@@ -7,6 +7,7 @@ import type {
   Schedule,
   Slot,
 } from '@medplum/fhirtypes';
+import dayjs from 'dayjs';
 import { apiRequest, bundleEntries, etagOf } from './client';
 import { specialtyName, systemUrl } from './terminology';
 
@@ -57,6 +58,43 @@ export async function searchSlots(q: SlotQuery): Promise<Slot[]> {
   qs.set('_count', '200');
   const { data } = await apiRequest<Bundle>(`/fhir/Slot?${qs}`);
   return bundleEntries<Slot>(data);
+}
+
+export interface SlotPageQuery {
+  readonly specialty?: string;
+  readonly practitioner?: string;
+  /** First day, `YYYY-MM-DD`; the server reads a date-only value in Vietnam time. */
+  readonly fromDate: string;
+  /** Last day included, `YYYY-MM-DD`; the request sends the day after it as an exclusive bound. */
+  readonly toDate: string;
+  readonly pageToken?: string;
+  readonly count?: number;
+}
+
+export interface SlotPage {
+  readonly slots: Slot[];
+  /** Opaque `_page_token` from `Bundle.link[next]`; absent on the last page. */
+  readonly nextPageToken?: string;
+}
+
+/** The `_page_token` carried by the `next` link of a search Bundle, if any. */
+export function nextPageToken(bundle: Bundle | undefined): string | undefined {
+  const url = bundle?.link?.find((l) => l.relation === 'next')?.url;
+  if (!url) return undefined;
+  const query = url.includes('?') ? url.slice(url.indexOf('?') + 1) : url;
+  return new URLSearchParams(query).get('_page_token') ?? undefined;
+}
+
+/** S8 with keyset pagination (07 section 4): one page of free slots sorted by start, plus the next page token. */
+export async function searchSlotPage(q: SlotPageQuery): Promise<SlotPage> {
+  const qs = new URLSearchParams({ status: 'free', _count: String(q.count ?? 20) });
+  if (q.specialty) qs.set('specialty', q.specialty);
+  if (q.practitioner) qs.set('practitioner', `Practitioner/${q.practitioner}`);
+  qs.append('start', `ge${q.fromDate}`);
+  qs.append('start', `lt${dayjs(q.toDate).add(1, 'day').format('YYYY-MM-DD')}`);
+  if (q.pageToken) qs.set('_page_token', q.pageToken);
+  const { data } = await apiRequest<Bundle>(`/fhir/Slot?${qs}`);
+  return { slots: bundleEntries<Slot>(data), nextPageToken: nextPageToken(data) };
 }
 
 /** S11: book an appointment. Same idempotencyKey + same content returns the already-created appointment (double click does not create 2 appointments). */
@@ -276,4 +314,39 @@ export function schedulePractitionerId(schedule: Schedule): string | undefined {
 
 export function scheduleSpecialtyCode(schedule: Schedule): string | undefined {
   return schedule.specialty?.[0]?.coding?.[0]?.code;
+}
+
+export interface GenerateSlotsResult {
+  readonly created: number;
+  readonly skippedExisting: number;
+}
+
+/** S7: generate slots from the effective weekly template for a date range (Nurse, Admin). Safe to repeat. */
+export async function generateSlots(scheduleId: string, from: string, to: string): Promise<GenerateSlotsResult> {
+  const { data } = await apiRequest<GenerateSlotsResult>(`/api/v1/scheduling/schedules/${scheduleId}/slots:generate`, {
+    method: 'POST',
+    body: { from, to },
+  });
+  return data;
+}
+
+/** S9: block a free slot (Nurse, Admin). 409 slot-has-appointment when a valid appointment holds the slot. */
+export async function blockSlot(slot: Slot, reason: string, idempotencyKey: string): Promise<Slot> {
+  const { data } = await apiRequest<Slot>(`/fhir/Slot/${slot.id}/$block`, {
+    method: 'POST',
+    body: { reason },
+    idempotencyKey,
+    ifMatch: etagOf(slot),
+  });
+  return data;
+}
+
+/** S10: unblock a blocked slot (busy-unavailable → free). 409 invalid-state-transition otherwise. */
+export async function unblockSlot(slot: Slot, idempotencyKey: string): Promise<Slot> {
+  const { data } = await apiRequest<Slot>(`/fhir/Slot/${slot.id}/$unblock`, {
+    method: 'POST',
+    idempotencyKey,
+    ifMatch: etagOf(slot),
+  });
+  return data;
 }

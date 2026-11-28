@@ -1,5 +1,6 @@
 import {
   IconCalendarPlus,
+  IconCalendarSearch,
   IconCalendarTime,
   IconClipboardHeart,
   IconHome,
@@ -8,6 +9,8 @@ import {
   IconBooks,
   IconMessageChatbot,
   IconStethoscope,
+  IconUserEdit,
+  IconUserPlus,
   IconUserSearch,
   IconUsers,
 } from '@tabler/icons-react';
@@ -36,9 +39,17 @@ const ALL: readonly Role[] = ['patient', 'doctor', 'nurse', 'admin', 'dpo'];
 export const MENU: readonly MenuGroup[] = [
   { title: 'groupMain', links: [{ href: '/', label: 'home', icon: <IconHome />, roles: ALL }] },
   {
+    title: 'groupRecord',
+    links: [
+      { href: '/profile', label: 'profile', icon: <IconUserEdit />, roles: ['patient'] },
+      { href: '/registration', label: 'registerPatient', icon: <IconUserPlus />, roles: ['nurse'] },
+    ],
+  },
+  {
     title: 'groupBooking',
     links: [
       { href: '/doctors', label: 'findDoctor', icon: <IconUserSearch />, roles: ['patient', 'nurse'] },
+      { href: '/slots', label: 'findSlots', icon: <IconCalendarSearch />, roles: ['patient', 'nurse'] },
       { href: '/book', label: 'book', icon: <IconCalendarPlus />, roles: ['patient'] },
       { href: '/appointments', label: 'myAppointments', icon: <IconListCheck />, roles: ['patient'] },
     ],
