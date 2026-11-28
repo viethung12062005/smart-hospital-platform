@@ -17,11 +17,11 @@ spring:
     locations: classpath:db/migration,classpath:db/shp-messaging/postgres
   cloud:
     function:
-      definition: encounterEvents
+      definition: clinicalEvents
     stream:
       bindings:
-        # 13 §2: E6 encounter-finished -> Appointment arrived -> fulfilled (emits E5)
-        encounterEvents-in-0:
+        # 13 §1.1: clinical events consumed by scheduling (E7 patient-merged, E6 encounter-finished)
+        clinicalEvents-in-0:
           destination: shp-events
           group: scheduling
 shp:
