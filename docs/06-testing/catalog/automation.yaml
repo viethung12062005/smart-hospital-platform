@@ -319,6 +319,11 @@ automation:
     refs:
       - services/clinical/src/test/java/org/shp/clinical/api/ObservationAuthzTest.java::aDoctorWithoutCareIsDeniedWithNoCareRelationship
     gap: "The matrix denies a doctor without care (no-care-relationship) with the facts POST /fhir/Observation builds; the deny audit is written by the shared AuthzInterceptor, not asserted over HTTP here. Owner: D2."
+  TC-AC-UD.1:
+    status: partial
+    refs:
+      - services/document/src/test/java/org/shp/document/api/UploadRequestTest.java::tooLargeOrNonPositiveSizeIs413
+    gap: "The D1 request check answers a file over 20 MiB with file-too-large (413) before any link is signed; the HTTP test DocumentUploadApiTest (Testcontainers) is written but was not run, Docker was not available. Owner: D3."
   # ---- Clinical: national ID number (CCCD) ----
   TC-AC-ID.1:
     status: automated
@@ -335,11 +340,13 @@ automation:
   TC-AC-01.3:
     status: automated
     refs:
+      - web/src/pages/patient/ProfilePage.test.tsx::saves a new phone number as a new version
       - libs/java/shp-data-mongo/src/test/java/org/shp/data/mongo/MongoResourceStoreTest.java::updateWithTheCurrentVersionWritesANewHistoryVersion
       - services/clinical/src/test/java/org/shp/clinical/api/PatientApiTest.java::aRecordEditedTwiceHasThreeVersionsInTheHistory
   TC-AC-01.1:
     status: automated
     refs:
+      - web/src/pages/patient/ProfilePage.test.tsx::shows the own record with the identity fields locked
       - services/clinical/src/test/java/org/shp/clinical/api/PatientApiTest.java::aPatientReadsOwnRecordWithItsVersion
       - services/clinical/src/test/java/org/shp/clinical/api/PatientApiTest.java::anotherPatientsRecordIsA404ThatLooksLikeAMissingOne
   TC-AC-UP.1:
@@ -349,6 +356,7 @@ automation:
   TC-AC-01.2:
     status: automated
     refs:
+      - web/src/pages/patient/ProfilePage.test.tsx::shows the duplicate notice on 422 and creates nothing
       - services/clinical/src/test/java/org/shp/clinical/app/DuplicatePatientCheckTest.java::samePhoneAndBirthDateIsASuspectedDuplicate
       - services/clinical/src/test/java/org/shp/clinical/app/DuplicatePatientCheckTest.java::theRefusalDisclosesNothingFromTheExistingRecord
       - services/clinical/src/test/java/org/shp/clinical/api/RegistrationApiTest.java::samePhoneAndBirthDateIsRefusedWithoutLeakingTheExistingRecord

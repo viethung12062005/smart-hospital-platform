@@ -25,6 +25,10 @@ const PatientDetailPage = lazy(() =>
   import('@/pages/clinical/PatientDetailPage').then((m) => ({ default: m.PatientDetailPage })),
 );
 const PatientsPage = lazy(() => import('@/pages/clinical/PatientsPage').then((m) => ({ default: m.PatientsPage })));
+const ProfilePage = lazy(() => import('@/pages/patient/ProfilePage').then((m) => ({ default: m.ProfilePage })));
+const RegisterPatientPage = lazy(() =>
+  import('@/pages/staff/RegisterPatientPage').then((m) => ({ default: m.RegisterPatientPage })),
+);
 const SlotSearchPage = lazy(() =>
   import('@/pages/patient/SlotSearchPage').then((m) => ({ default: m.SlotSearchPage })),
 );
@@ -80,6 +84,8 @@ export function AppRoutes() {
           <Protected>
             <Routes>
               <Route index element={<HomePage />} />
+              <Route path="profile" element={route(['patient'], <ProfilePage />)} />
+              <Route path="registration" element={route(['nurse'], <RegisterPatientPage />)} />
               <Route path="doctors" element={route(['patient', 'nurse'], <FindDoctorPage />)} />
               <Route path="slots" element={route(['patient', 'nurse'], <SlotSearchPage />)} />
               <Route path="book" element={route(['patient'], <BookAppointmentPage />)} />
