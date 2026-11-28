@@ -20,10 +20,14 @@ automation:
       - services/clinical/src/test/java/org/shp/clinical/api/ClinicalAuthzMatrixTest.java::rolesWithoutARuleAreRefusedOnEveryEndpointWithAnAudit
       - services/clinical/src/test/java/org/shp/clinical/api/ClinicalAuthzMatrixTest.java::adminIsRefusedOnEveryClinicalDataEndpoint
       - services/clinical/src/test/java/org/shp/clinical/api/ClinicalAuthzMatrixTest.java::everyEndpointDeclaresItsAuthorizationRule
+      - services/scheduling/src/test/java/org/shp/scheduling/api/SchedulingAuthzMatrixTest.java::everySchedulingCellDecidesAsTheMatrixSays
+      - services/scheduling/src/test/java/org/shp/scheduling/api/SchedulingAuthzMatrixTest.java::rolesWithoutARuleAreRefusedOnEveryEndpointWithAnAudit
+      - services/scheduling/src/test/java/org/shp/scheduling/api/SchedulingAuthzMatrixTest.java::everyEndpointDeclaresItsAuthorizationRule
       - services/scheduling/src/test/java/org/shp/scheduling/api/AppointmentHistoryApiTest.java::historyAuthorizationMatrix
       - services/scheduling/src/test/java/org/shp/scheduling/api/AppointmentApiTest.java::s12AndS13RolePermissions
       - services/scheduling/src/test/java/org/shp/scheduling/api/SlotBlockApiTest.java::blockAndUnblockAuthorizationMatrix
       - services/scheduling/src/test/java/org/shp/scheduling/api/InternalAppointmentApiTest.java::otherServicesAndAllUserRolesAreDeniedWith403AndSystemAudit
+      - services/scheduling/src/test/java/org/shp/scheduling/api/CheckInApiTest.java::nonNurseRolesAreDeniedWith403AndAudited
     gap: "Only at the decision-library and interface level; no test calls each real endpoint yet (SCH-/CLN-/DOC-). Owner: D1, D2."
   TC-NFR-SEC1:
     status: partial
@@ -97,7 +101,8 @@ automation:
     status: partial
     refs:
       - libs/java/shp-authz/src/test/java/org/shp/authz/MatrixDrivenTest.java::unknownResourceOrActionIsDenied
-    gap: "Need tests generated from OpenAPI + the matrix calling every endpoint per role (once services have endpoints)."
+      - services/scheduling/src/test/java/org/shp/scheduling/api/SchedulingAuthzMatrixTest.java::rolesWithoutARuleAreRefusedOnEveryEndpointWithAnAudit
+    gap: "Scheduling and clinical call every real endpoint per role; the other services are not covered yet. Need tests generated from OpenAPI + the matrix calling every endpoint per role (once services have endpoints)."
 
   # ---- Audit, events, idempotency, inbox ----
   TC-AC-03.2:
@@ -138,6 +143,7 @@ automation:
     status: automated
     refs:
       - services/scheduling/src/test/java/org/shp/scheduling/api/BookingApiTest.java::bookingForSomeoneElseIsDeniedAndAudited
+      - services/scheduling/src/test/java/org/shp/scheduling/api/BookingApiTest.java::linkedProfileBooking
   TC-AC-MA.1:
     status: automated
     refs:
@@ -162,6 +168,8 @@ automation:
     status: automated
     refs:
       - services/notification/src/test/java/org/shp/notification/app/ReminderServiceTest.java::bookedCreatesConfirmationAndFutureMilestones
+      - services/notification/src/test/java/org/shp/notification/messaging/ReminderConsumerIntegrationTest.java::highRiskScoreWithTimeLeftCreatesT6hRiskReminderOnce
+      - services/notification/src/test/java/org/shp/notification/messaging/ReminderConsumerIntegrationTest.java::lowRiskOrNoTimeLeftCreatesNoT6hRiskReminder
       - services/notification/src/test/java/org/shp/notification/app/ReminderServiceTest.java::replayedBookedCreatesNoDuplicates
       - libs/java/shp-data-mongo/src/test/java/org/shp/data/mongo/MongoInboxIdempotencyTest.java::sameEventDeliveredTwiceIsHandledOnce
       - libs/java/shp-data-postgres/src/test/java/org/shp/data/postgres/InboxTest.java::sameEventDeliveredTwiceIsHandledOnce
@@ -174,6 +182,11 @@ automation:
     refs:
       - services/notification/src/test/java/org/shp/notification/app/ReminderServiceTest.java::withoutNoShowScoreT24hAndT2hAreStillCreated
       - services/notification/src/test/java/org/shp/notification/app/ReminderServiceTest.java::bookedCreatesConfirmationAndFutureMilestones
+  TC-AC-NS.1:
+    status: automated
+    refs:
+      - services/scheduling/src/test/java/org/shp/scheduling/app/NoShowMarkingJobTest.java::bookedPastEndPlus30MinutesBecomesNoshowWithHistoryAndSchemaValidEvent
+      - services/scheduling/src/test/java/org/shp/scheduling/app/NoShowMarkingJobTest.java::twoReplicasRunningConcurrentlyDoNotDoubleProcess
 
   # ---- Scheduling: doctor work schedule ----
   TC-AC-02.3:
@@ -198,6 +211,7 @@ automation:
     status: automated
     refs:
       - services/scheduling/src/test/java/org/shp/scheduling/api/SlotBlockApiTest.java::blockingBusySlotReturns409SlotHasAppointment
+      - web/src/pages/staff/SchedulePage.test.tsx::TC-AC-02.2
   TC-AC-FS.1:
     status: automated
     refs:
@@ -280,7 +294,13 @@ automation:
     refs:
       - services/clinical/src/test/java/org/shp/clinical/api/PatientMergeApiTest.java::aNurseMergesTheSourceIntoTheTarget
       - services/clinical/src/test/java/org/shp/clinical/api/PatientMergeApiTest.java::mergingAnAlreadyMergedRecordIs409
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/PatientMergedConsumerTest.java::patientMergedViaBusReassignsAllAppointmentsAndUpdatesFhirContentAndHistory
   # ---- Clinical: encounter addendum ----
+  TC-AC-CI.1:
+    status: automated
+    refs:
+      - services/scheduling/src/test/java/org/shp/scheduling/api/CheckInApiTest.java::checkingInTomorrowAppointmentReturns422
+      - services/scheduling/src/test/java/org/shp/scheduling/app/CheckInServiceTest.java::outsideCheckInWindowReturns422AndEmitsNothing
   TC-AC-AD.1:
     status: automated
     refs:
