@@ -20,7 +20,7 @@ spring:
       definition: clinicalEvents
     stream:
       bindings:
-        # 13 §1.1: clinical events consumed by scheduling (E7 patient-merged)
+        # 13 §1.1: clinical events consumed by scheduling (E7 patient-merged, E6 encounter-finished)
         clinicalEvents-in-0:
           destination: shp-events
           group: scheduling
