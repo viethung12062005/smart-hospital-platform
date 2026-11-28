@@ -7,9 +7,9 @@
 | Metric | Value |
 |---|---|
 | Test case | 204 |
-| Automated or partially automated | 100 (49%) |
+| Automated or partially automated | 101 (49%) |
 | Fully automated | 64 |
-| P0 (security, patient data, patient safety) | 123, automated at least partially: 58 |
+| P0 (security, patient data, patient safety) | 123, automated at least partially: 59 |
 
 ## By module and status
 
@@ -17,7 +17,7 @@
 |---|---|---|---|---|---|
 | ai | 16 | 9 | 0 | 7 | 0 |
 | clinical | 44 | 18 | 6 | 20 | 0 |
-| documents | 7 | 0 | 0 | 7 | 0 |
+| documents | 7 | 0 | 1 | 6 | 0 |
 | nfr | 62 | 7 | 16 | 35 | 4 |
 | privacy-admin | 15 | 4 | 0 | 11 | 0 |
 | scheduling | 21 | 14 | 3 | 4 | 0 |
@@ -31,7 +31,7 @@
 | unit | 5 | 2 | 2 | 1 | 0 |
 | contract | 1 | 0 | 1 | 0 | 0 |
 | integration | 29 | 7 | 8 | 14 | 0 |
-| api | 90 | 32 | 12 | 46 | 0 |
+| api | 90 | 32 | 13 | 45 | 0 |
 | e2e | 10 | 1 | 3 | 6 | 0 |
 | security | 12 | 6 | 0 | 6 | 0 |
 | performance | 10 | 0 | 4 | 6 | 0 |
@@ -80,7 +80,6 @@
 | TC-AC-SP.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-TL.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-TL.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
-| TC-AC-UD.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-UD.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-VD.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-NFR-A4 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
@@ -230,7 +229,7 @@
 | AC-ST.1 | TC-AC-ST.1 (api, P1) | automated |
 | AC-TL.1 | TC-AC-TL.1 (api, P0) | planned |
 | AC-TL.2 | TC-AC-TL.2 (api, P0) | planned |
-| AC-UD.1 | TC-AC-UD.1 (api, P0) | planned |
+| AC-UD.1 | TC-AC-UD.1 (api, P0) | partial |
 | AC-UD.2 | TC-AC-UD.2 (integration, P0) | planned |
 | AC-UP.1 | TC-AC-UP.1 (api, P0) | automated |
 | AC-VD.1 | TC-AC-VD.1 (api, P0) | planned |
