@@ -21,25 +21,48 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * NTF-14 (13 §1.1, §5): the notification side of the event contracts, without a database.
- * Notification consumes E1 (appointment-booked) and E10 (no-show-scored) and produces no domain
- * event of its own. The reminder milestones created from the examples are asserted in {@code
- * ReminderServiceTest} and {@code ReminderConsumerIntegrationTest}; here the contract itself is
- * checked: the producer examples validate against the published schemas, the fields the consumer
- * reads are required by them, and a within-version addition does not break validation.
+ * Notification consumes E1 (appointment-booked), E10 (no-show-scored), E9 (document-released) and
+ * E7 (patient-merged) and produces no domain event of its own. The reminder milestones created from
+ * the examples are asserted in {@code ReminderServiceTest} and {@code
+ * ReminderConsumerIntegrationTest}; here the contract itself is checked: the producer examples
+ * validate against the published schemas, the fields the consumer reads are required by them, and a
+ * within-version addition does not break validation.
  */
 class NotificationEventContractTest {
   static final Clock CLOCK = Clock.fixed(Instant.parse("2026-11-20T02:00:00Z"), ZoneOffset.UTC);
 
   @Test
-  void notificationConsumesExactlyE1AndE10AndBothHaveASchema() {
-    assertThat(List.of(ReminderService.BOOKED_TYPE, ReminderService.NO_SHOW_SCORED_TYPE))
-        .containsExactly("shp.scheduling.appointment-booked.v1", "shp.ml.no-show-scored.v1");
-    assertThat(EventSchemas.knownTypes())
-        .contains(ReminderService.BOOKED_TYPE, ReminderService.NO_SHOW_SCORED_TYPE);
+  void notificationConsumesExactlyE1E10E9E7AndEachHasASchema() throws IOException {
+    // The allowed set is built inline in ReminderConsumerConfig from the ReminderService
+    // constants. Every *_TYPE constant of the service is a consumed type, so the set is read
+    // from the code by reflection; the integration test sends every other known type through the
+    // real consumer bean and checks that it is ignored (ReminderConsumerIntegrationTest).
+    List<String> consumed = new java.util.ArrayList<>();
+    for (var field : ReminderService.class.getFields()) {
+      if (field.getName().endsWith("_TYPE") && field.getType() == String.class) {
+        try {
+          consumed.add((String) field.get(null));
+        } catch (IllegalAccessException e) {
+          throw new IllegalStateException(e);
+        }
+      }
+    }
+    assertThat(consumed)
+        .containsExactlyInAnyOrder(
+            "shp.scheduling.appointment-booked.v1",
+            "shp.ml.no-show-scored.v1",
+            "shp.document.document-released.v1",
+            "shp.clinical.patient-merged.v1");
+    assertThat(EventSchemas.knownTypes()).containsAll(consumed);
   }
 
   @ParameterizedTest
-  @CsvSource({"scheduling,appointment-booked", "ml,no-show-scored"})
+  @CsvSource({
+    "scheduling,appointment-booked",
+    "ml,no-show-scored",
+    "document,document-released",
+    "clinical,patient-merged"
+  })
   void theProducerExampleIsValid(String context, String event) throws IOException {
     CloudEvent e = event(context, event, example(context, event));
     assertThat(EventSchemas.validate(e)).as(event).isEmpty();
@@ -48,7 +71,9 @@ class NotificationEventContractTest {
   @ParameterizedTest
   @CsvSource({
     "scheduling,appointment-booked,appointmentId;patientId;start;bookedAt",
-    "ml,no-show-scored,appointmentId;patientId;start;highRisk"
+    "ml,no-show-scored,appointmentId;patientId;start;highRisk",
+    "document,document-released,documentId;patientId",
+    "clinical,patient-merged,sourcePatientId;targetPatientId"
   })
   void theFieldsTheConsumerReadsAreRequiredByTheSchema(String context, String event, String fields)
       throws IOException {
@@ -62,7 +87,12 @@ class NotificationEventContractTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"scheduling,appointment-booked", "ml,no-show-scored"})
+  @CsvSource({
+    "scheduling,appointment-booked",
+    "ml,no-show-scored",
+    "document,document-released",
+    "clinical,patient-merged"
+  })
   void anUnknownOptionalFieldWithinTheSameVersionStillValidates(String context, String event)
       throws IOException {
     ObjectNode data = example(context, event);
@@ -71,7 +101,12 @@ class NotificationEventContractTest {
   }
 
   @ParameterizedTest
-  @CsvSource({"scheduling,appointment-booked,patientId", "ml,no-show-scored,highRisk"})
+  @CsvSource({
+    "scheduling,appointment-booked,patientId",
+    "ml,no-show-scored,highRisk",
+    "document,document-released,patientId",
+    "clinical,patient-merged,targetPatientId"
+  })
   void aMissingRequiredFieldIsRejectedByTheSchema(String context, String event, String field)
       throws IOException {
     ObjectNode data = example(context, event);
@@ -83,10 +118,22 @@ class NotificationEventContractTest {
     return CloudEvents.create(
         context,
         "shp." + context + "." + event + ".v1",
-        "Appointment/" + data.get("appointmentId").asString(),
+        subject(event),
         data,
         CLOCK,
         Uuids.v7(CLOCK));
+  }
+
+  /**
+   * The CloudEvent subject per event, independent of the data so a removed field cannot break it.
+   */
+  private static String subject(String event) {
+    String id = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e01";
+    return switch (event) {
+      case "document-released" -> "DocumentReference/" + id;
+      case "patient-merged" -> "Patient/" + id;
+      default -> "Appointment/" + id;
+    };
   }
 
   static Path root() {

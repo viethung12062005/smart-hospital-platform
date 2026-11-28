@@ -216,6 +216,114 @@ class NotificationAuthzMatrixTest {
     }
   }
 
+  /**
+   * N2 has a condition (patient: own; doctor and nurse: self-practitioner), so the roles with a
+   * rule are not covered by the no-rule test above: a caller who is not the owner of the token is
+   * refused as not found, audited, and the token stays.
+   */
+  @Test
+  void aCallerWhoDoesNotOwnTheDeviceIsRefusedAsNotFoundAndAuditedForEachRoleWithARule()
+      throws Exception {
+    Guarded unregister = unregisterEndpoint();
+    int denied = 0;
+    for (String role : List.of("patient", "doctor", "nurse")) {
+      int before = deniedAudits();
+      assertThat(callAs(role, unregister)).as(role).isEqualTo(404);
+      assertThat(deniedAudits()).as(role + " audit").isEqualTo(before + 1);
+      assertThat(mongo.findById(DEVICE_ID, Document.class, "device_tokens"))
+          .as(role + " device kept")
+          .isNotNull();
+      denied++;
+    }
+    assertThat(deniedAudits()).isEqualTo(denied);
+  }
+
+  /** Controls: the owner passes the same condition, with no new denied audit. */
+  @Test
+  void theOwnerOfTheDeviceMayUnregisterItAsPatientDoctorAndNurse() throws Exception {
+    Guarded unregister = unregisterEndpoint();
+    String patientDevice = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e81";
+    String practitionerDevice = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e82";
+    saveDevice(patientDevice, "Patient/" + PATIENT);
+    saveDevice(practitionerDevice, "Practitioner/" + PRACTITIONER);
+
+    assertThat(callAs("patient", unregister, patientDevice)).isEqualTo(200);
+    assertThat(callAs("doctor", unregister, practitionerDevice)).isEqualTo(200);
+    assertThat(mongo.findById(patientDevice, Document.class, "device_tokens")).isNull();
+    assertThat(mongo.findById(practitionerDevice, Document.class, "device_tokens")).isNull();
+    saveDevice(practitionerDevice, "Practitioner/" + PRACTITIONER);
+    assertThat(callAs("nurse", unregister, practitionerDevice)).isEqualTo(200);
+    assertThat(deniedAudits()).isZero();
+  }
+
+  /**
+   * N3 has no condition and no id: the preferences are always those of the caller's own identity,
+   * so a patient cannot name somebody else's. Two patients each see only their own document.
+   */
+  @Test
+  void aPatientReadsOnlyTheirOwnPreferencesNeverAnotherPatients() throws Exception {
+    String other = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e77";
+    LINKS.put("sub-other", new IdentityLink("Patient", other, false));
+    mongo.dropCollection("preferences");
+    mongo.save(
+        new Document("_id", other)
+            .append("patientId", other)
+            .append("channels", List.of("sms"))
+            .append("locale", "en")
+            .append("version", 1L),
+        "preferences");
+    Guarded read =
+        guarded().stream()
+            .filter(g -> "GET".equals(g.method()) && g.pattern().endsWith("/preferences"))
+            .findFirst()
+            .orElseThrow();
+
+    HttpResponse<String> mine = send("GET", read.pattern(), token("patient", "sub-patient"));
+    HttpResponse<String> theirs = send("GET", read.pattern(), token("patient", "sub-other"));
+
+    assertThat(theirs.statusCode()).isEqualTo(200);
+    assertThat(theirs.body()).contains("sms").doesNotContain(PATIENT);
+    assertThat(mine.body()).doesNotContain("\"sms\"");
+    assertThat(deniedAudits()).isZero();
+  }
+
+  Guarded unregisterEndpoint() {
+    return guarded().stream()
+        .filter(g -> "DELETE".equals(g.method()) && g.pattern().contains("/devices/"))
+        .findFirst()
+        .orElseThrow();
+  }
+
+  void saveDevice(String id, String ownerRef) {
+    mongo.save(
+        new Document("_id", id)
+            .append("token", "synthetic-device-token-" + id)
+            .append("platform", "android")
+            .append("ownerRef", ownerRef),
+        "device_tokens");
+  }
+
+  int deniedAudits() {
+    return (int)
+        auditRecords().stream().filter(a -> "denied".equals(a.getString("outcome"))).count();
+  }
+
+  int callAs(String role, Guarded g, String tokenId) throws Exception {
+    return send(g.method(), g.pattern().replace("{tokenId}", tokenId), token(role, "sub-" + role))
+        .statusCode();
+  }
+
+  HttpResponse<String> send(String method, String path, String bearer) throws Exception {
+    var b =
+        HttpRequest.newBuilder(
+                URI.create("http://localhost:" + env.getProperty("local.server.port") + path))
+            .method(method, HttpRequest.BodyPublishers.noBody())
+            .header("Authorization", "Bearer " + bearer);
+    try (var c = HttpClient.newHttpClient()) {
+      return c.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+  }
+
   List<Guarded> guarded() {
     List<Guarded> out = new ArrayList<>();
     ctx.getBeansOfType(RequestMappingHandlerMapping.class)
