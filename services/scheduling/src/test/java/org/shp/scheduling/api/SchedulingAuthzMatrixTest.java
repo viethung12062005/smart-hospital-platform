@@ -235,6 +235,26 @@ class SchedulingAuthzMatrixTest {
   }
 
   /**
+   * The check-in endpoint (S16) is one of the guarded endpoints, its only rule (nurse) carries no
+   * condition, so there is no conditional denial to add; every other role is refused and audited by
+   * the loop below, and the nurse is not refused (an unknown appointment is a 404, not a 403).
+   */
+  @Test
+  void checkInIsGuardedForNurseOnlyAndTheNurseIsNotRefused() throws Exception {
+    Guarded checkIn =
+        guarded().stream()
+            .filter(g -> g.pattern().endsWith("/$check-in"))
+            .findFirst()
+            .orElseThrow();
+    assertThat(MATRIX.rulesFor("Appointment", "check-in"))
+        .extracting(AuthzRule::role)
+        .containsExactly("nurse");
+    int before = deniedAudits();
+    assertThat(callAs("nurse", checkIn)).isEqualTo(404);
+    assertThat(deniedAudits()).isEqualTo(before);
+  }
+
+  /**
    * Roles without a rule for the endpoint's (resource, action): refused, and the refusal audited.
    */
   @Test
