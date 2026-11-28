@@ -64,7 +64,7 @@ class AppointmentFulfillmentTest {
   @Autowired java.time.Clock clock;
 
   @Autowired
-  @Qualifier("encounterEvents")
+  @Qualifier("clinicalEvents")
   Consumer<Message<byte[]>> consumer;
 
   private BookingTestSupport data;
@@ -211,5 +211,57 @@ class AppointmentFulfillmentTest {
     assertThat(count("SELECT count(*) FROM outbox")).isZero();
     assertThat(count("SELECT count(*) FROM scheduling.resource_history WHERE version_id = 2"))
         .isZero();
+  }
+
+  private Message<byte[]> merged(UUID source, UUID target) {
+    CloudEvent e =
+        CloudEvents.create(
+            "clinical",
+            "shp.clinical.patient-merged.v1",
+            "Patient/" + target,
+            Map.of(
+                "sourcePatientId", source.toString(),
+                "targetPatientId", target.toString(),
+                "mergedAt", clock.instant().toString()),
+            clock,
+            null);
+    return MessageBuilder.withPayload(CloudEvents.toJson(e).getBytes(StandardCharsets.UTF_8))
+        .build();
+  }
+
+  @Test
+  @DisplayName(
+      "one consumer handles both types: encounter-finished fulfils, patient-merged reassigns, duplicates change nothing")
+  void singleConsumerHandlesBothEventTypes() {
+    status("arrived");
+    UUID target = UUID.randomUUID();
+    Message<byte[]> finishedMsg = finished(appointment);
+    Message<byte[]> mergedMsg = merged(patient, target);
+
+    consumer.accept(finishedMsg);
+    assertThat(
+            one(
+                "SELECT status || ':' || version_id FROM scheduling.appointment WHERE id = ?",
+                appointment))
+        .isEqualTo("fulfilled:2");
+
+    consumer.accept(mergedMsg);
+    String afterMerge =
+        one(
+            "SELECT status || ':' || patient_id || ':' || version_id FROM scheduling.appointment WHERE id = ?",
+            appointment);
+    assertThat(afterMerge).startsWith("fulfilled:" + target + ":");
+    int outbox = count("SELECT count(*) FROM outbox");
+
+    consumer.accept(finishedMsg);
+    consumer.accept(mergedMsg);
+
+    assertThat(
+            one(
+                "SELECT status || ':' || patient_id || ':' || version_id FROM scheduling.appointment WHERE id = ?",
+                appointment))
+        .isEqualTo(afterMerge);
+    assertThat(count("SELECT count(*) FROM outbox")).isEqualTo(outbox);
+    assertThat(count("SELECT count(*) FROM inbox WHERE consumer = 'scheduling'")).isEqualTo(2);
   }
 }
