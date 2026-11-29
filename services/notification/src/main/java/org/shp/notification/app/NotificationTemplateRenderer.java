@@ -85,7 +85,8 @@ public class NotificationTemplateRenderer {
     return loadTemplatePath("templates/" + kind.value() + "." + locale + ".txt");
   }
 
-  private String loadTemplatePath(String resourcePath) {
+  // Package-private so the tests can reach the missing-template path: every kind has a template.
+  String loadTemplatePath(String resourcePath) {
     String cached = templates.get(resourcePath);
     if (cached != null) {
       return cached;

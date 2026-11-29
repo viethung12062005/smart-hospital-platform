@@ -291,7 +291,9 @@ class ReminderConsumerIntegrationTest {
             ReminderService.BOOKED_TYPE,
             ReminderService.NO_SHOW_SCORED_TYPE,
             ReminderService.DOCUMENT_RELEASED_TYPE,
-            ReminderService.PATIENT_MERGED_TYPE);
+            ReminderService.PATIENT_MERGED_TYPE,
+            ReminderService.CANCELLED_TYPE,
+            ReminderService.RESCHEDULED_TYPE);
     var others =
         org.shp.events.EventSchemas.knownTypes().stream()
             .filter(t -> !consumed.contains(t))
