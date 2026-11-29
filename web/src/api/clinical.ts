@@ -9,7 +9,7 @@ import type {
 } from '@medplum/fhirtypes';
 import { apiRequest, bundleEntries, etagOf } from './client';
 
-// Endpoints per docs/03-architecture/detailed-design/09-api-clinical.md (C1, C2, C3, C4, C5, C6, C9, C12).
+// Endpoints per docs/03-architecture/detailed-design/09-api-clinical.md (C1, C2, C3, C4, C5, C6, C9, C11, C12, C13, C16).
 
 export interface Me {
   readonly sub: string;
@@ -162,4 +162,64 @@ export async function getPatientSummary(patientId: string): Promise<PatientSumma
     allergies: bundleEntries<AllergyIntolerance>(a.data),
     vitals: bundleEntries<Observation>(o.data),
   };
+}
+
+/** C12: one Encounter with its version (ETag) for C13. */
+export async function getEncounter(id: string): Promise<{ encounter: Encounter; etag?: string }> {
+  const { data, etag } = await apiRequest<Encounter>(`/fhir/Encounter/${id}`);
+  return { encounter: data, etag: etag ?? etagOf(data) };
+}
+
+/** C11: the appointment's doctor opens the visit (arrived -> in-progress). */
+export async function startEncounter(id: string): Promise<Encounter> {
+  const { data } = await apiRequest<Encounter>(`/fhir/Encounter/${id}/$start`, { method: 'POST' });
+  return data;
+}
+
+export const CLINICAL_NOTE_URL = 'https://shp.example.org/fhir/StructureDefinition/clinical-note';
+
+/** The visit history / clinical examination text (extension[clinical-note]). */
+export function clinicalNote(e: Encounter | undefined): string {
+  return e?.extension?.find((x) => x.url === CLINICAL_NOTE_URL)?.valueMarkdown ?? '';
+}
+
+/**
+ * C13: record the visit reason and the history before the visit ends. Only `reasonCode[].text`, the clinical note and
+ * `diagnosis` are taken by the server; the stored diagnoses are sent back unchanged. If-Match is the version shown.
+ */
+export async function updateEncounterNote(
+  encounter: Encounter,
+  etag: string | undefined,
+  reason: string,
+  note: string,
+): Promise<{ encounter: Encounter; etag?: string }> {
+  const body: Encounter = {
+    resourceType: 'Encounter',
+    id: encounter.id,
+    status: encounter.status,
+    class: encounter.class,
+    subject: encounter.subject,
+    reasonCode: reason.trim() ? [{ text: reason.trim() }] : [],
+    diagnosis: encounter.diagnosis,
+    extension: note.trim() ? [{ url: CLINICAL_NOTE_URL, valueMarkdown: note }] : [],
+  };
+  const { data, etag: next } = await apiRequest<Encounter>(`/fhir/Encounter/${encounter.id}`, {
+    method: 'PUT',
+    body,
+    ifMatch: etag,
+  });
+  return { encounter: data, etag: next ?? etagOf(data) };
+}
+
+/** C16: record one Observation (vital sign); 422 value-out-of-range names the value that is not plausible. */
+export async function createObservation(o: Observation): Promise<Observation> {
+  const { data } = await apiRequest<Observation>('/fhir/Observation', { method: 'POST', body: o });
+  return data;
+}
+
+/** C16 search: the patient's vital signs, newest first (search parameters: patient, category, code, _count). */
+export async function searchVitalSigns(patientId: string): Promise<Observation[]> {
+  const qs = new URLSearchParams({ patient: `Patient/${patientId}`, category: 'vital-signs', _count: '50' });
+  const { data } = await apiRequest<Bundle>(`/fhir/Observation?${qs}`);
+  return bundleEntries<Observation>(data);
 }
