@@ -282,6 +282,39 @@ class ReminderConsumerIntegrationTest {
   }
 
   @Test
+  void everyOtherKnownEventTypeIsIgnoredByTheRealConsumer() throws java.io.IOException {
+    var consumed =
+        java.util.Set.of(
+            ReminderService.BOOKED_TYPE,
+            ReminderService.NO_SHOW_SCORED_TYPE,
+            ReminderService.DOCUMENT_RELEASED_TYPE,
+            ReminderService.PATIENT_MERGED_TYPE);
+    var others =
+        org.shp.events.EventSchemas.knownTypes().stream()
+            .filter(t -> !consumed.contains(t))
+            .toList();
+    assertThat(others).isNotEmpty();
+    for (String type : others) {
+      String[] parts = type.split("\\.");
+      var example =
+          (tools.jackson.databind.node.ObjectNode)
+              CloudEvents.JSON.readTree(
+                  java.nio.file.Files.readString(
+                      NotificationEventContractTest.root()
+                          .resolve("contracts/events")
+                          .resolve(parts[1])
+                          .resolve(parts[2] + ".v1.example.json")));
+      CONSUMER.accept(
+          message(
+              CloudEvents.create(
+                  parts[1], type, "Example/" + parts[2], example, CLOCK, Uuids.v7(CLOCK))));
+    }
+
+    assertThat(count()).isZero();
+    assertThat(DB.getCollection(MongoMessaging.INBOX).countDocuments()).isZero();
+  }
+
+  @Test
   void bookedEventThroughConsumerCreatesThreeReminders() {
     Instant start = NOW.plus(Duration.ofDays(3));
 
