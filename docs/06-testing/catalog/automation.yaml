@@ -20,10 +20,18 @@ automation:
       - services/clinical/src/test/java/org/shp/clinical/api/ClinicalAuthzMatrixTest.java::rolesWithoutARuleAreRefusedOnEveryEndpointWithAnAudit
       - services/clinical/src/test/java/org/shp/clinical/api/ClinicalAuthzMatrixTest.java::adminIsRefusedOnEveryClinicalDataEndpoint
       - services/clinical/src/test/java/org/shp/clinical/api/ClinicalAuthzMatrixTest.java::everyEndpointDeclaresItsAuthorizationRule
+      - services/notification/src/test/java/org/shp/notification/api/NotificationAuthzMatrixCellsTest.java::everyCellDecidesAsTheMatrixSays
+      - services/notification/src/test/java/org/shp/notification/api/NotificationAuthzMatrixTest.java::rolesWithoutARuleAreRefusedOnEveryEndpointWithAnAudit
+      - services/notification/src/test/java/org/shp/notification/api/NotificationAuthzMatrixTest.java::dpoIsRefusedEverywhereAndAdminOnlyReachesTheOperationsTheMatrixGivesIt
+      - services/notification/src/test/java/org/shp/notification/api/NotificationAuthzMatrixTest.java::everyEndpointDeclaresItsAuthorizationRule
+      - services/scheduling/src/test/java/org/shp/scheduling/api/SchedulingAuthzMatrixTest.java::everySchedulingCellDecidesAsTheMatrixSays
+      - services/scheduling/src/test/java/org/shp/scheduling/api/SchedulingAuthzMatrixTest.java::rolesWithoutARuleAreRefusedOnEveryEndpointWithAnAudit
+      - services/scheduling/src/test/java/org/shp/scheduling/api/SchedulingAuthzMatrixTest.java::everyEndpointDeclaresItsAuthorizationRule
       - services/scheduling/src/test/java/org/shp/scheduling/api/AppointmentHistoryApiTest.java::historyAuthorizationMatrix
       - services/scheduling/src/test/java/org/shp/scheduling/api/AppointmentApiTest.java::s12AndS13RolePermissions
       - services/scheduling/src/test/java/org/shp/scheduling/api/SlotBlockApiTest.java::blockAndUnblockAuthorizationMatrix
       - services/scheduling/src/test/java/org/shp/scheduling/api/InternalAppointmentApiTest.java::otherServicesAndAllUserRolesAreDeniedWith403AndSystemAudit
+      - services/scheduling/src/test/java/org/shp/scheduling/api/CheckInApiTest.java::nonNurseRolesAreDeniedWith403AndAudited
     gap: "Only at the decision-library and interface level; no test calls each real endpoint yet (SCH-/CLN-/DOC-). Owner: D1, D2."
   TC-NFR-SEC1:
     status: partial
@@ -56,6 +64,13 @@ automation:
       - libs/java/shp-web/src/test/java/org/shp/web/UnitTest.java::linkIsCachedForSixtySecondsThenRefreshed
       - services/clinical/src/test/java/org/shp/clinical/api/IdentityApiTest.java::aLockIsRejectedAtTheLatestWhenTheSixtySecondIdentityCacheExpires
       - services/clinical/src/test/java/org/shp/clinical/api/IdentityApiTest.java::internalLookupReturnsTheLinkAndTheLockStateImmediately
+  TC-AC-RG.4:
+    status: automated
+    refs:
+      - services/notification/src/test/java/org/shp/notification/app/OtpServiceIntegrationTest.java::aCorrectCodeVerifiesOnceAndOnlyOnce
+      - services/notification/src/test/java/org/shp/notification/app/OtpServiceIntegrationTest.java::aCodeExpiresAfterFiveMinutes
+      - services/notification/src/test/java/org/shp/notification/app/OtpServiceIntegrationTest.java::fiveWrongAttemptsLockTheChallengeForFifteenMinutes
+      - services/notification/src/test/java/org/shp/notification/app/OtpServiceIntegrationTest.java::aSixthCodeWithinAnHourForOneNumberIsRejected
   TC-AC-LP.1:
     status: automated
     refs:
@@ -90,7 +105,8 @@ automation:
     status: partial
     refs:
       - libs/java/shp-authz/src/test/java/org/shp/authz/MatrixDrivenTest.java::unknownResourceOrActionIsDenied
-    gap: "Need tests generated from OpenAPI + the matrix calling every endpoint per role (once services have endpoints)."
+      - services/scheduling/src/test/java/org/shp/scheduling/api/SchedulingAuthzMatrixTest.java::rolesWithoutARuleAreRefusedOnEveryEndpointWithAnAudit
+    gap: "Scheduling and clinical call every real endpoint per role; the other services are not covered yet. Need tests generated from OpenAPI + the matrix calling every endpoint per role (once services have endpoints)."
 
   # ---- Audit, events, idempotency, inbox ----
   TC-AC-03.2:
@@ -131,6 +147,7 @@ automation:
     status: automated
     refs:
       - services/scheduling/src/test/java/org/shp/scheduling/api/BookingApiTest.java::bookingForSomeoneElseIsDeniedAndAudited
+      - services/scheduling/src/test/java/org/shp/scheduling/api/BookingApiTest.java::linkedProfileBooking
   TC-AC-MA.1:
     status: automated
     refs:
@@ -155,6 +172,8 @@ automation:
     status: automated
     refs:
       - services/notification/src/test/java/org/shp/notification/app/ReminderServiceTest.java::bookedCreatesConfirmationAndFutureMilestones
+      - services/notification/src/test/java/org/shp/notification/messaging/ReminderConsumerIntegrationTest.java::highRiskScoreWithTimeLeftCreatesT6hRiskReminderOnce
+      - services/notification/src/test/java/org/shp/notification/messaging/ReminderConsumerIntegrationTest.java::lowRiskOrNoTimeLeftCreatesNoT6hRiskReminder
       - services/notification/src/test/java/org/shp/notification/app/ReminderServiceTest.java::replayedBookedCreatesNoDuplicates
       - libs/java/shp-data-mongo/src/test/java/org/shp/data/mongo/MongoInboxIdempotencyTest.java::sameEventDeliveredTwiceIsHandledOnce
       - libs/java/shp-data-postgres/src/test/java/org/shp/data/postgres/InboxTest.java::sameEventDeliveredTwiceIsHandledOnce
@@ -167,6 +186,11 @@ automation:
     refs:
       - services/notification/src/test/java/org/shp/notification/app/ReminderServiceTest.java::withoutNoShowScoreT24hAndT2hAreStillCreated
       - services/notification/src/test/java/org/shp/notification/app/ReminderServiceTest.java::bookedCreatesConfirmationAndFutureMilestones
+  TC-AC-NS.1:
+    status: automated
+    refs:
+      - services/scheduling/src/test/java/org/shp/scheduling/app/NoShowMarkingJobTest.java::bookedPastEndPlus30MinutesBecomesNoshowWithHistoryAndSchemaValidEvent
+      - services/scheduling/src/test/java/org/shp/scheduling/app/NoShowMarkingJobTest.java::twoReplicasRunningConcurrentlyDoNotDoubleProcess
 
   # ---- Scheduling: doctor work schedule ----
   TC-AC-02.3:
@@ -191,6 +215,7 @@ automation:
     status: automated
     refs:
       - services/scheduling/src/test/java/org/shp/scheduling/api/SlotBlockApiTest.java::blockingBusySlotReturns409SlotHasAppointment
+      - web/src/pages/staff/SchedulePage.test.tsx::TC-AC-02.2
   TC-AC-FS.1:
     status: automated
     refs:
@@ -273,7 +298,13 @@ automation:
     refs:
       - services/clinical/src/test/java/org/shp/clinical/api/PatientMergeApiTest.java::aNurseMergesTheSourceIntoTheTarget
       - services/clinical/src/test/java/org/shp/clinical/api/PatientMergeApiTest.java::mergingAnAlreadyMergedRecordIs409
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/PatientMergedConsumerTest.java::patientMergedViaBusReassignsAllAppointmentsAndUpdatesFhirContentAndHistory
   # ---- Clinical: encounter addendum ----
+  TC-AC-CI.1:
+    status: automated
+    refs:
+      - services/scheduling/src/test/java/org/shp/scheduling/api/CheckInApiTest.java::checkingInTomorrowAppointmentReturns422
+      - services/scheduling/src/test/java/org/shp/scheduling/app/CheckInServiceTest.java::outsideCheckInWindowReturns422AndEmitsNothing
   TC-AC-AD.1:
     status: automated
     refs:
@@ -292,6 +323,11 @@ automation:
     refs:
       - services/clinical/src/test/java/org/shp/clinical/api/ObservationAuthzTest.java::aDoctorWithoutCareIsDeniedWithNoCareRelationship
     gap: "The matrix denies a doctor without care (no-care-relationship) with the facts POST /fhir/Observation builds; the deny audit is written by the shared AuthzInterceptor, not asserted over HTTP here. Owner: D2."
+  TC-AC-UD.1:
+    status: partial
+    refs:
+      - services/document/src/test/java/org/shp/document/api/UploadRequestTest.java::tooLargeOrNonPositiveSizeIs413
+    gap: "The D1 request check answers a file over 20 MiB with file-too-large (413) before any link is signed; the HTTP test DocumentUploadApiTest (Testcontainers) is written but was not run, Docker was not available. Owner: D3."
   # ---- Clinical: national ID number (CCCD) ----
   TC-AC-ID.1:
     status: automated
@@ -308,11 +344,13 @@ automation:
   TC-AC-01.3:
     status: automated
     refs:
+      - web/src/pages/patient/ProfilePage.test.tsx::saves a new phone number as a new version
       - libs/java/shp-data-mongo/src/test/java/org/shp/data/mongo/MongoResourceStoreTest.java::updateWithTheCurrentVersionWritesANewHistoryVersion
       - services/clinical/src/test/java/org/shp/clinical/api/PatientApiTest.java::aRecordEditedTwiceHasThreeVersionsInTheHistory
   TC-AC-01.1:
     status: automated
     refs:
+      - web/src/pages/patient/ProfilePage.test.tsx::shows the own record with the identity fields locked
       - services/clinical/src/test/java/org/shp/clinical/api/PatientApiTest.java::aPatientReadsOwnRecordWithItsVersion
       - services/clinical/src/test/java/org/shp/clinical/api/PatientApiTest.java::anotherPatientsRecordIsA404ThatLooksLikeAMissingOne
   TC-AC-UP.1:
@@ -322,6 +360,7 @@ automation:
   TC-AC-01.2:
     status: automated
     refs:
+      - web/src/pages/patient/ProfilePage.test.tsx::shows the duplicate notice on 422 and creates nothing
       - services/clinical/src/test/java/org/shp/clinical/app/DuplicatePatientCheckTest.java::samePhoneAndBirthDateIsASuspectedDuplicate
       - services/clinical/src/test/java/org/shp/clinical/app/DuplicatePatientCheckTest.java::theRefusalDisclosesNothingFromTheExistingRecord
       - services/clinical/src/test/java/org/shp/clinical/api/RegistrationApiTest.java::samePhoneAndBirthDateIsRefusedWithoutLeakingTheExistingRecord
@@ -330,7 +369,10 @@ automation:
     refs:
       - libs/java/shp-events/src/test/java/org/shp/events/audit/AuditTest.java::deniedDecisionIsAuditedWithReasonAndAllowedWithPurpose
       - libs/java/shp-data-postgres/src/test/java/org/shp/data/postgres/AuditSinkTest.java::auditSurvivesARolledBackBusinessTransaction
-    gap: "Allowed and denied audit is checked in the library; not yet cross-checked against 100% of operations in each service and a delay <= 1 minute (AUD-xx)."
+      - services/audit/src/test/java/org/shp/audit/app/AuditSinkShipperTest.java::aRecordReachesTheSinkOnTheFirstPollWithoutWaitingForTheBatch
+      - services/audit/src/test/java/org/shp/audit/app/AuditSinkShipperTest.java::aSinkErrorKeepsTheRecordsAndTheNextPollSendsThem
+      - services/audit/src/test/java/org/shp/audit/app/AuditSinkShipperTest.java::aSinkOutageNeverLetsTheBatchFlusherRemoveRecordsTheSinkHasNotAccepted
+    gap: "Allowed and denied audit is checked in the library; the audit service ships records to the query sink on the first poll and retries on a sink error (against a local Loki stand-in; Log Analytics not exercised). Not yet cross-checked against 100% of operations in each service."
   TC-AC-09.2:
     status: planned
     blocked_by: "No WORM audit store and query API yet (AUD-02, AUD-06)."
@@ -361,6 +403,9 @@ automation:
       - "tools/contracts/test_validators.py::def test_"
       - services/notification/src/test/java/org/shp/notification/app/ReminderServiceTest.java::contractBookedExampleCreatesTheReminderMilestones
       - services/notification/src/test/java/org/shp/notification/app/ReminderServiceTest.java::contractNoShowScoredExampleAddsTheHighRiskReminder
+      - services/notification/src/test/java/org/shp/notification/messaging/NotificationEventContractTest.java::theProducerExampleIsValid
+      - services/notification/src/test/java/org/shp/notification/messaging/NotificationEventContractTest.java::anUnknownOptionalFieldWithinTheSameVersionStillValidates
+      - services/notification/src/test/java/org/shp/notification/messaging/NotificationEventContractTest.java::aMissingRequiredFieldIsRejectedByTheSchema
       - services/ml/tests/test_event_contracts.py::test_every_consumed_type_has_a_producer_example
       - services/ml/tests/test_event_contracts.py::test_consumer_accepts_every_producer_example
       - services/ml/tests/test_event_contracts.py::test_booked_then_cancelled_example_marks_the_fact_cancelled
@@ -448,7 +493,13 @@ automation:
   # ---- Performance (k6) ----
   TC-NFR-P1: {status: partial, refs: ["tests/performance/k6/slots-search.js::p(95)<300"], gap: "The script exists and its syntax is checked in CI; run on a production-sized UAT when Azure is available (PRD-10, PRD-01)."}
   TC-NFR-P2: {status: partial, refs: ["tests/performance/k6/booking.js::p(95)<800"], gap: "As above."}
-  TC-NFR-S2: {status: partial, refs: ["tests/performance/k6/slots-search.js::scenarios"], gap: "The 5x scenario is in the script; run when UAT is available."}
+  TC-NFR-S2:
+    status: partial
+    refs:
+      - tests/performance/k6/slots-search.js::scenarios
+      - services/scheduling/src/test/java/org/shp/scheduling/api/SlotSearchCacheIntegrationTest.java::repeatedSlotSearchHitsRedisCacheWith5sTtlAndMeasurableHitRatio
+      - services/scheduling/src/test/java/org/shp/scheduling/api/SlotSearchCacheFallbackTest.java::redisDownFallsBackToDatabaseAndKeepsReadinessAndWritesWorking
+    gap: "The 5x scenario is in the script; run when UAT is available."
   TC-NFR-S3: {status: partial, refs: ["tests/performance/k6/slots-search.js::scenarios"], gap: "The 10x scenario; run when UAT is available."}
   TC-NFR-S1: {status: planned, blocked_by: "Requires KEDA/HPA on UAT (PRD-11).", owner: SA}
 

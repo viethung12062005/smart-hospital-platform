@@ -1,4 +1,12 @@
-import type { Appointment, Bundle, OperationOutcome, Parameters, Resource, Schedule } from '@medplum/fhirtypes';
+import type {
+  Appointment,
+  Bundle,
+  OperationOutcome,
+  Parameters,
+  Patient,
+  Resource,
+  Schedule,
+} from '@medplum/fhirtypes';
 import dayjs from 'dayjs';
 import { http, HttpResponse, type HttpResponseResolver } from 'msw';
 import type { ScheduleTemplateInput } from '@/api/scheduling';
@@ -22,9 +30,42 @@ import { createDb, type MockDb } from './data';
 let db: MockDb = createDb();
 const idempotency = new Map<string, { body: string; appointmentId: string }>();
 let scheduleSeq = 0;
+/** Accounts that registered themselves in this session (token sub -> Patient/<id>). */
+const registrations = new Map<string, string>();
+
+function duplicateOf(phone: string, birthDate: string): boolean {
+  return db.patients.some(
+    (p) => p.birthDate === birthDate && p.telecom?.some((t) => t.system === 'phone' && t.value === phone),
+  );
+}
+
+function newPatient(
+  family: string,
+  given: string[],
+  gender: Patient['gender'],
+  birthDate: string,
+  phone: string,
+  email?: string,
+): Patient {
+  const n = db.patients.length + 1;
+  const patient: Patient = {
+    resourceType: 'Patient',
+    id: `p-new-${n}`,
+    active: true,
+    meta: { versionId: '1' },
+    identifier: [{ system: 'urn:shp:mrn', value: `BN-2026-${String(n).padStart(6, '0')}` }],
+    name: [{ family, given }],
+    gender,
+    birthDate,
+    telecom: [{ system: 'phone', value: phone }, ...(email ? [{ system: 'email' as const, value: email }] : [])],
+  };
+  db.patients.push(patient);
+  return patient;
+}
 
 export function resetMockDb(): void {
   db = createDb();
+  registrations.clear();
   idempotency.clear();
   scheduleSeq = 0;
   resetAiMock();
@@ -33,6 +74,9 @@ export function resetMockDb(): void {
 export function mockDb(): MockDb {
   return db;
 }
+
+/** Patients a mock doctor has no care relationship with (AC-06.2). */
+const NO_CARE_PATIENTS = ['p-003'];
 
 const MESSAGES: Record<string, [string, string]> = {
   'slot-unavailable': ['Giờ khám này không còn trống.', 'This time slot is no longer available.'],
@@ -57,10 +101,24 @@ const MESSAGES: Record<string, [string, string]> = {
     'Ngoài khung giờ check-in (60 phút trước đến 30 phút sau giờ hẹn).',
     'Outside the check-in window.',
   ],
+  'no-care-relationship': [
+    'Bạn chưa có quan hệ điều trị với bệnh nhân này.',
+    'You have no care relationship with this patient.',
+  ],
   forbidden: ['Bạn không có quyền thực hiện thao tác này.', 'You are not allowed to do this.'],
   'not-found': ['Không tìm thấy.', 'Not found.'],
   unauthenticated: ['Chưa đăng nhập.', 'Not signed in.'],
   'validation-failed': ['Dữ liệu không hợp lệ.', 'Validation failed.'],
+  'already-registered': ['Tài khoản này đã có hồ sơ.', 'This account already has a record.'],
+  'duplicate-patient-suspected': [
+    'Đã có hồ sơ trùng số điện thoại và ngày sinh. Không tạo hồ sơ mới.',
+    'A record with the same phone number and date of birth already exists. No new record was created.',
+  ],
+  'slot-has-appointment': [
+    'Slot đã có lịch hẹn, hãy hủy hoặc đổi lịch hẹn trước.',
+    'The slot has an appointment; cancel or reschedule it first.',
+  ],
+  'schedule-inactive': ['Lịch làm việc không còn hoạt động.', 'The schedule is inactive.'],
 };
 
 function problemJson(request: Request, status: number, code: string) {
@@ -164,7 +222,94 @@ export const handlers = [
 
   http.get(
     '/api/v1/me',
-    authed(({ me }) => HttpResponse.json({ sub: me.sub, roles: me.roles, fhirUser: me.fhirUser })),
+    authed(({ me }) =>
+      HttpResponse.json({ sub: me.sub, roles: me.roles, fhirUser: me.fhirUser ?? registrations.get(me.sub) }),
+    ),
+  ),
+
+  // C1: self-registration of an account that has no record yet (see 09-api-clinical §2).
+  http.post(
+    '/api/v1/registration',
+    authed(async ({ request, me }) => {
+      if (!request.headers.get('Idempotency-Key')) return problemJson(request, 400, 'idempotency-key-required');
+      if (registrations.has(me.sub)) return problemJson(request, 409, 'already-registered');
+      const body = (await request.json()) as {
+        name: { family: string; given: string[] };
+        phone: string;
+        email?: string;
+        gender: Patient['gender'];
+        birthDate: string;
+        address?: { city?: string; district?: string };
+      };
+      if (!/^(0|\+84)\d{9}$/.test(body.phone)) return problemJson(request, 400, 'validation-failed');
+      if (duplicateOf(body.phone, body.birthDate)) return problemJson(request, 422, 'duplicate-patient-suspected');
+      const patient = newPatient(
+        body.name.family,
+        body.name.given,
+        body.gender,
+        body.birthDate,
+        body.phone,
+        body.email,
+      );
+      patient.address = [{ city: body.address?.city, district: body.address?.district }];
+      registrations.set(me.sub, `Patient/${patient.id}`);
+      return HttpResponse.json({ patientId: patient.id, mrn: patient.identifier?.[0]?.value }, { status: 201 });
+    }),
+  ),
+
+  // C3: a nurse creates a record for a patient who has no account. After an in-person check the nurse may override a
+  // suspected duplicate with ?forceCreate=true and an X-Duplicate-Override-Reason of 10 to 200 characters.
+  http.post(
+    '/fhir/Patient',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('nurse')) return outcome(request, 403, 'forbidden');
+      const force = new URL(request.url).searchParams.get('forceCreate') === 'true';
+      const reason = request.headers.get('X-Duplicate-Override-Reason')?.trim() ?? '';
+      if (force && (reason.length < 10 || reason.length > 200)) return outcome(request, 400, 'validation-failed');
+      const body = (await request.json()) as Patient;
+      const phone = body.telecom?.find((t) => t.system === 'phone')?.value ?? '';
+      if (!force && duplicateOf(phone, body.birthDate ?? '')) {
+        return outcome(request, 422, 'duplicate-patient-suspected');
+      }
+      const email = body.telecom?.find((t) => t.system === 'email')?.value;
+      const patient = newPatient(
+        body.name?.[0]?.family ?? '',
+        body.name?.[0]?.given ?? [],
+        body.gender,
+        body.birthDate ?? '',
+        phone,
+        email,
+      );
+      patient.address = body.address;
+      return withEtag(patient, 201);
+    }),
+  ),
+
+  // C5: a patient edits own telecom and address only; locked fields are 403, an old version is 412.
+  http.put(
+    '/fhir/Patient/:id',
+    authed(async ({ request, params, me }) => {
+      const current = db.patients.find((x) => x.id === params['id']);
+      if (!current) return outcome(request, 404, 'not-found');
+      const isNurse = me.roles.includes('nurse');
+      if (!isNurse && me.fhirUser !== `Patient/${current.id}` && registrations.get(me.sub) !== `Patient/${current.id}`)
+        return outcome(request, 404, 'not-found');
+      if (!request.headers.get('If-Match')) return outcome(request, 428, 'precondition-required');
+      if (request.headers.get('If-Match') !== `W/"${current.meta?.versionId}"`)
+        return outcome(request, 412, 'version-conflict');
+      const body = (await request.json()) as Patient;
+      const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+      if (
+        !isNurse &&
+        (!same(body.name, current.name) ||
+          body.birthDate !== current.birthDate ||
+          body.gender !== current.gender ||
+          !same(body.identifier, current.identifier))
+      )
+        return outcome(request, 403, 'forbidden');
+      Object.assign(current, body, { meta: { versionId: String(Number(current.meta?.versionId ?? '1') + 1) } });
+      return withEtag(current);
+    }),
   ),
 
   http.get(
@@ -396,7 +541,107 @@ export const handlers = [
           inRange(s.start, qs.getAll('start')) &&
           (!isPatient || dayjs(s.start).isAfter(dayjs())),
       );
-      return HttpResponse.json(bundle(slots));
+      const sorted = [...slots].sort((a, b) => a.start.localeCompare(b.start));
+      const count = Math.min(Number(qs.get('_count') ?? 20), 100);
+      const offset = Number(qs.get('_page_token') ?? 0);
+      const result = bundle(sorted.slice(offset, offset + count));
+      if (offset + count < sorted.length) {
+        const next = new URL(request.url);
+        next.searchParams.set('_page_token', String(offset + count));
+        result.link = [{ relation: 'next', url: next.toString() }];
+      }
+      return HttpResponse.json(result);
+    }),
+  ),
+
+  http.post(
+    '/api/v1/scheduling/schedules/:id/slots\\:generate',
+    authed(async ({ request, params, me }) => {
+      if (!canManageSchedule(me)) return problemJson(request, 403, 'forbidden');
+      const schedule = db.schedules.find((x) => x.id === params['id']);
+      if (!schedule) return problemJson(request, 404, 'not-found');
+      if (!schedule.active) return problemJson(request, 422, 'schedule-inactive');
+      const body = (await request.json()) as { from?: string; to?: string };
+      const from = dayjs(body.from);
+      const to = dayjs(body.to);
+      const today = dayjs().startOf('day');
+      if (
+        !from.isValid() ||
+        !to.isValid() ||
+        from.isBefore(today) ||
+        to.isBefore(from) ||
+        to.diff(from, 'day') >= 31 ||
+        to.isAfter(today.add(30, 'day'))
+      ) {
+        return problemJson(request, 400, 'validation-failed');
+      }
+      const pid = schedule.actor?.[0]?.reference?.replace('Practitioner/', '') ?? '';
+      const specialty = schedule.specialty?.[0]?.coding?.[0]?.code;
+      let created = 0;
+      let skippedExisting = 0;
+      for (let d = from; !d.isAfter(to, 'day'); d = d.add(1, 'day')) {
+        for (const [h, m] of [
+          [8, 0],
+          [8, 30],
+        ] as const) {
+          const start = d.hour(h).minute(m).second(0).millisecond(0);
+          const id = `s-${pid}-${start.format('YYYYMMDDHHmm')}`;
+          if (db.slots.some((s) => s.id === id)) {
+            skippedExisting++;
+            continue;
+          }
+          db.slots.push({
+            resourceType: 'Slot',
+            id,
+            schedule: { reference: `Schedule/${schedule.id}`, display: schedule.actor?.[0]?.display },
+            serviceType: [{ coding: [{ code: specialty }] }],
+            status: 'free',
+            start: start.format(),
+            end: start.add(30, 'minute').format(),
+            meta: { versionId: '1' },
+          });
+          created++;
+        }
+      }
+      return HttpResponse.json({ created, skippedExisting });
+    }),
+  ),
+
+  http.post(
+    '/fhir/Slot/:id/$block',
+    authed(async ({ request, params, me }) => {
+      if (!canManageSchedule(me)) return outcome(request, 403, 'forbidden');
+      const slot = db.slots.find((s) => s.id === params['id']);
+      if (!slot) return outcome(request, 404, 'not-found');
+      const ifMatch = request.headers.get('If-Match');
+      if (!ifMatch) return outcome(request, 428, 'precondition-required');
+      if (ifMatch !== `W/"${slot.meta?.versionId ?? '1'}"`) return outcome(request, 412, 'version-conflict');
+      const body = (await request.json()) as { reason?: string };
+      const reason = body.reason?.trim() ?? '';
+      if (reason.length < 1 || reason.length > 200) return outcome(request, 400, 'validation-failed');
+      if (slot.status === 'busy') return outcome(request, 409, 'slot-has-appointment');
+      if (slot.status !== 'free') return outcome(request, 409, 'invalid-state-transition');
+      slot.status = 'busy-unavailable';
+      slot.comment = reason;
+      slot.meta = { versionId: String(Number(slot.meta?.versionId ?? '1') + 1) };
+      return withEtag(slot);
+    }),
+  ),
+
+  http.post(
+    '/fhir/Slot/:id/$unblock',
+    authed(({ request, params, me }) => {
+      if (!canManageSchedule(me)) return outcome(request, 403, 'forbidden');
+      const slot = db.slots.find((s) => s.id === params['id']);
+      if (!slot) return outcome(request, 404, 'not-found');
+      const ifMatch = request.headers.get('If-Match');
+      if (!ifMatch) return outcome(request, 428, 'precondition-required');
+      if (ifMatch !== `W/"${slot.meta?.versionId ?? '1'}"`) return outcome(request, 412, 'version-conflict');
+      if (slot.status !== 'busy-unavailable') return outcome(request, 409, 'invalid-state-transition');
+      slot.status = 'free';
+      delete slot.comment;
+      slot.meta = { versionId: String(Number(slot.meta?.versionId ?? '1') + 1) };
+      return withEtag(slot);
     }),
   ),
 
@@ -543,7 +788,7 @@ export const handlers = [
 
   http.post(
     '/fhir/Patient/_search',
-    authed(async ({ request }) => {
+    authed(async ({ request, me }) => {
       const form = new URLSearchParams(await request.text());
       const name = form.get('name');
       const phone = form.get('phone');
@@ -554,13 +799,26 @@ export const handlers = [
         if (mrn) return p.identifier?.some((i) => i.value === mrn);
         return false;
       });
-      return HttpResponse.json(bundle(list));
+      // C6 answers an abbreviated Patient; a doctor without Care for that patient gets only the birth year.
+      const noCare = (id: string | undefined) => me.roles.includes('doctor') && NO_CARE_PATIENTS.includes(id ?? '');
+      const abbreviated = list.map((p) => ({
+        resourceType: 'Patient' as const,
+        id: p.id,
+        identifier: p.identifier?.filter((i) => i.system === 'urn:shp:mrn'),
+        name: p.name,
+        gender: p.gender,
+        birthDate: noCare(p.id) ? p.birthDate?.slice(0, 4) : p.birthDate,
+      }));
+      return HttpResponse.json(bundle(abbreviated));
     }),
   ),
 
   http.get(
     '/fhir/Patient/:id',
-    authed(({ request, params }) => {
+    authed(({ request, params, me }) => {
+      if (me.roles.includes('doctor') && NO_CARE_PATIENTS.includes(params['id'] ?? '')) {
+        return outcome(request, 403, 'no-care-relationship');
+      }
       const p = db.patients.find((x) => x.id === params['id']);
       return p ? withEtag(p) : outcome(request, 404, 'not-found');
     }),

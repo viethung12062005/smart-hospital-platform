@@ -19,8 +19,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Reminder event consumers (04-db-notification-ml §1.3, 13-events §1.1): E1 creates the booking
- * reminders; E10 adds the high-risk t-6h reminder. Both are processed exactly once through the
- * inbox.
+ * reminders; E10 adds the high-risk t-6h reminder; E9 adds the generic result-available reminder;
+ * E7 re-points the patient id. All are processed exactly once through the inbox.
  */
 @Configuration
 class ReminderConsumerConfig {
@@ -38,7 +38,9 @@ class ReminderConsumerConfig {
             ReminderService.BOOKED_TYPE,
             ReminderService.NO_SHOW_SCORED_TYPE,
             ReminderService.CANCELLED_TYPE,
-            ReminderService.RESCHEDULED_TYPE),
+            ReminderService.RESCHEDULED_TYPE,
+            ReminderService.DOCUMENT_RELEASED_TYPE,
+            ReminderService.PATIENT_MERGED_TYPE),
         inbox::handleOnce,
         event -> {
           if (ReminderService.BOOKED_TYPE.equals(event.type())) {
@@ -49,6 +51,10 @@ class ReminderConsumerConfig {
             reminders.onCancelled(event);
           } else if (ReminderService.RESCHEDULED_TYPE.equals(event.type())) {
             reminders.onRescheduled(event);
+          } else if (ReminderService.DOCUMENT_RELEASED_TYPE.equals(event.type())) {
+            reminders.onDocumentReleased(event);
+          } else if (ReminderService.PATIENT_MERGED_TYPE.equals(event.type())) {
+            reminders.onPatientMerged(event);
           }
         });
   }
