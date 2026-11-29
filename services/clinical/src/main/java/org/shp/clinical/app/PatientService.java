@@ -1,5 +1,6 @@
 package org.shp.clinical.app;
 
+import com.mongodb.MongoException;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -22,10 +23,13 @@ import org.shp.authz.ResourceContext;
 import org.shp.clinical.infra.PatientRepository;
 import org.shp.data.mongo.MongoResourceStore.Entry;
 import org.shp.data.mongo.MongoResourceStore.History;
+import org.shp.data.mongo.search.SearchIndexes;
 import org.shp.events.audit.AuditSink;
 import org.shp.events.audit.AuthzAudit;
 import org.shp.fhir.FhirJson;
 import org.shp.web.errors.ShpException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
 /**
@@ -111,7 +115,57 @@ public class PatientService {
       throw new ShpException(
           "validation-failed", "Patient.identifier, active and link are managed by the server.");
     }
-    return patients.update(incoming, (int) expectedVersion, principal.subject(), null, nationalId);
+    for (int attempt = 1; ; attempt++) {
+      try {
+        return patients.update(
+            incoming, (int) expectedVersion, principal.subject(), null, nationalId);
+      } catch (DuplicateKeyException race) {
+        // Two records saved the same number at once: the check above passed for both and the
+        // unique partial index refused the second (03 §2.2). Same answer as the check (AC-ID.2).
+        if (nationalId != null
+            && String.valueOf(race.getMessage())
+                .contains(SearchIndexes.IX_PATIENTS_NATIONAL_ID_HASH)) {
+          throw NationalIdRules.duplicate();
+        }
+        throw race;
+      } catch (DataIntegrityViolationException conflict) {
+        // Inside a transaction the same race is a transient WriteConflict (112) rather than a
+        // duplicate key. Check again once the other write had time to commit: the number is then
+        // held by the other record (422), or the record itself changed meanwhile (412).
+        if (nationalId == null || !isWriteConflict(conflict) || attempt >= WRITE_CONFLICT_TRIES) {
+          throw conflict;
+        }
+        pause(attempt);
+        if (read(id).versionId() != expectedVersion) {
+          throw new ShpException("version-conflict");
+        }
+        nationalId =
+            nationalIds.accept(principal.roles().contains("nurse"), cccd.get(0), incoming, id);
+      }
+    }
+  }
+
+  static final int WRITE_CONFLICT_TRIES = 3;
+
+  /** MongoDB's transient transaction conflict (error 112, label TransientTransactionError). */
+  static boolean isWriteConflict(Throwable e) {
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      if (t instanceof MongoException m
+          && (m.getCode() == 112
+              || m.hasErrorLabel(MongoException.TRANSIENT_TRANSACTION_ERROR_LABEL))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static void pause(int attempt) {
+    try {
+      Thread.sleep(25L * attempt);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new ShpException("version-conflict");
+    }
   }
 
   /** Every version of a patient as a FHIR history Bundle, newest first (C7). */
