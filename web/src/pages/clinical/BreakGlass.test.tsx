@@ -56,7 +56,7 @@ describe('break-glass flow (WEB-24, C20)', () => {
     expect(await screen.findByText(/Hoàng Yến/)).toBeInTheDocument();
     expect(screen.queryByText('Bạn không điều trị bệnh nhân này')).not.toBeInTheDocument();
 
-    // leaving the screen and coming back (or reloading) keeps the banner: it lasts as long as the session
+    // leaving the screen and coming back keeps the banner: it lasts as long as the session
     cleanup();
     renderApp('/patients/p-003', 'doctor');
     expect(await screen.findByRole('region', { name: 'Truy cập khẩn cấp' })).toHaveTextContent(
