@@ -15,10 +15,12 @@ import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
 import org.shp.scheduling.domain.AppointmentFhir;
 import org.shp.scheduling.domain.AppointmentRecord;
+import org.shp.scheduling.domain.SlotAvailabilityChangedEvent;
 import org.shp.scheduling.infra.AppointmentRepository;
 import org.shp.scheduling.infra.SlotRepository;
 import org.shp.web.errors.ShpException;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -38,6 +40,7 @@ public class CancellationService {
   private final PostgresOutbox outbox;
   private final Clock clock;
   private final boolean validateEvents;
+  private final ApplicationEventPublisher events;
 
   public CancellationService(
       PostgresIdempotency idempotency,
@@ -45,13 +48,15 @@ public class CancellationService {
       SlotRepository slots,
       PostgresOutbox outbox,
       Clock clock,
-      @Value("${shp.events.validate-schema:false}") boolean validateEvents) {
+      @Value("${shp.events.validate-schema:false}") boolean validateEvents,
+      ApplicationEventPublisher events) {
     this.idempotency = Objects.requireNonNull(idempotency, "idempotency must not be null");
     this.appointments = Objects.requireNonNull(appointments, "appointments must not be null");
     this.slots = Objects.requireNonNull(slots, "slots must not be null");
     this.outbox = Objects.requireNonNull(outbox, "outbox must not be null");
     this.clock = Objects.requireNonNull(clock, "clock must not be null");
     this.validateEvents = validateEvents;
+    this.events = Objects.requireNonNull(events, "events must not be null");
   }
 
   /** The cancelled appointment and whether this was a replay of an earlier request. */
@@ -107,6 +112,10 @@ public class CancellationService {
             .orElseThrow(() -> new ShpException("version-conflict"));
     slots.releaseIfFuture(current.slotId(), now);
     outbox.add(cancelledEvent(cancelled, reason, staff, now, remaining), validateEvents);
+    // Published inside the transaction; the slot cache is invalidated after the commit.
+    events.publishEvent(
+        SlotAvailabilityChangedEvent.forSlot(
+            current.practitionerId(), current.specialty(), null, current.start()));
     return new Result(cancelled, false);
   }
 

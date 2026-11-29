@@ -26,6 +26,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.shp.scheduling.app.BookingTestSupport;
+import org.shp.scheduling.domain.SlotAvailabilityChangedEvent;
+import org.shp.scheduling.infra.FakePatientClient;
 import org.shp.security.ShpAuthProperties;
 import org.shp.security.ShpJwt;
 import org.shp.web.auth.IdentityLink;
@@ -37,6 +39,7 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.context.event.EventListener;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpHeaders;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -85,6 +88,7 @@ class CancelApiTest {
   @Autowired Environment env;
   @Autowired TestSecurityConfig.FakeIdentityLinkClient identityLinks;
   @Autowired JdbcClient jdbc;
+  @Autowired TestSecurityConfig.SlotEvents slotEvents;
 
   @TestConfiguration
   static class TestSecurityConfig {
@@ -106,8 +110,29 @@ class CancelApiTest {
 
     @Bean
     @Primary
+    FakePatientClient fakePatientClient() {
+      return new FakePatientClient();
+    }
+
+    @Bean
+    @Primary
     FakeIdentityLinkClient fakeIdentityLinkClient() {
       return new FakeIdentityLinkClient();
+    }
+
+    @Bean
+    SlotEvents slotEvents() {
+      return new SlotEvents();
+    }
+
+    static class SlotEvents {
+      final List<SlotAvailabilityChangedEvent> received =
+          new java.util.concurrent.CopyOnWriteArrayList<>();
+
+      @EventListener
+      void on(SlotAvailabilityChangedEvent event) {
+        received.add(event);
+      }
     }
 
     static class FakeIdentityLinkClient implements IdentityLinkClient {
@@ -282,6 +307,7 @@ class CancelApiTest {
       "200: a patient cancels 3 hours ahead; the slot is free again and the event is queued")
   void patientCancelsEarlyEnough() throws Exception {
     UUID id = bookedIn(180);
+    slotEvents.received.clear();
 
     var res = cancel(patientAToken, "key-cancel-001", id, "W/\"1\"", "patient-request");
 
@@ -293,6 +319,9 @@ class CancelApiTest {
     assertThat(a.path("cancelationReason").path("coding").path(0).path("code").asString())
         .isEqualTo("patient-request");
     assertThat(slotStatus(id)).isEqualTo("free");
+    // The freed slot invalidates the slot cache, like the booking path does.
+    assertThat(slotEvents.received).hasSize(1);
+    assertThat(slotEvents.received.getFirst().practitionerId()).isEqualTo(doctor);
     assertThat(count("SELECT count(*) FROM scheduling.resource_history WHERE version_id = 2"))
         .isEqualTo(1);
     var events =
