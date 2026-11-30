@@ -371,6 +371,21 @@ export const vi = {
     openRecord: 'Mở hồ sơ',
   },
   gender: { male: 'Nam', female: 'Nữ', other: 'Khác', unknown: 'Không rõ' },
+  breakGlass: {
+    open: 'Truy cập khẩn cấp (break-glass)',
+    title: 'Truy cập khẩn cấp hồ sơ bệnh nhân',
+    warning:
+      'Chỉ dùng trong tình huống cấp cứu. Hồ sơ mở ở chế độ chỉ đọc trong 60 phút, mọi lần xem đều được ghi nhật ký và DPO được thông báo.',
+    reason: 'Lý do truy cập khẩn cấp',
+    reasonHint: 'Mô tả tình huống cấp cứu, từ {{min}} đến {{max}} ký tự. DPO sẽ xem lại lý do này.',
+    reasonTooShort: 'Lý do cần ít nhất {{min}} ký tự.',
+    counter: '{{count}}/{{max}} ký tự',
+    start: 'Mở truy cập khẩn cấp',
+    bannerLabel: 'Truy cập khẩn cấp',
+    bannerTitle: 'Đang truy cập khẩn cấp: còn {{time}}',
+    bannerText:
+      'Hồ sơ chỉ đọc. Mọi lần xem trong phiên này được ghi nhật ký với mục đích cấp cứu và DPO đã được thông báo.',
+  },
   encounter: {
     title: 'Lần khám',
     sub: 'Các lần khám gần đây.',
