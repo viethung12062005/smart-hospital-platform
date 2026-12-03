@@ -17,5 +17,16 @@ spring:
 shp:
   clinical:
     url: ${SHP_CLINICAL_URL:http://clinical}
+  otp:
+    zalo:
+      mode: ${SHP_OTP_ZALO_MODE:fake}
+      timeout-ms: ${SHP_OTP_ZALO_TIMEOUT_MS:30000}
+    sms:
+      mode: ${SHP_OTP_SMS_MODE:fake}
+      unit-cost: ${SHP_OTP_SMS_UNIT_COST:0}
+      monthly-budget: ${SHP_OTP_SMS_MONTHLY_BUDGET:0}
+    email:
+      mode: ${SHP_OTP_EMAIL_MODE:fake}
+
 server:
   port: 8080
