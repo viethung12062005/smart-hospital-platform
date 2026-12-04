@@ -10,16 +10,8 @@ import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
 import { formatName } from '@/api/fhir';
 import { participantName, participantRef, rescheduleAppointment, searchDoctors, searchSlots } from '@/api/scheduling';
 import { specialtyName } from '@/api/terminology';
-import { VN_TIMEZONE, vnDay, vnTime } from '@/api/vnTime';
+import { vnDateTime, vnDay, vnTime, vnToday } from '@/api/vnTime';
 import { EmptyState, Loading, ProblemAlert } from '@/components/ui';
-
-function formatVnDateTime(value: string | undefined): string {
-  return value ? dayjs(value).tz(VN_TIMEZONE).format('HH:mm · DD/MM/YYYY') : '';
-}
-
-function vnTodayDayjs(): dayjs.Dayjs {
-  return dayjs(dayjs().tz(VN_TIMEZONE).format('YYYY-MM-DD'));
-}
 
 /**
  * S15 reschedule modal: keeps the old appointment intact if the new slot is taken (409) or < 2h remain (422).
@@ -29,7 +21,7 @@ export function RescheduleModal(props: { readonly appointment: Appointment; read
   const queryClient = useQueryClient();
   const { appointment } = props;
 
-  const today = vnTodayDayjs();
+  const today = vnToday();
   const maxDay = today.add(30, 'day');
   const specialty = appointment.serviceType?.[0]?.coding?.[0]?.code;
   const initialPractitioner = participantRef(appointment, 'Practitioner')?.replace('Practitioner/', '') ?? null;
@@ -148,7 +140,7 @@ export function RescheduleModal(props: { readonly appointment: Appointment; read
           <Text size="xs" c="dimmed">
             {t('appt.rescheduleCurrent')}
           </Text>
-          <Text fw={600}>{formatVnDateTime(appointment.start)}</Text>
+          <Text fw={600}>{vnDateTime(appointment.start)}</Text>
           <Text size="sm" c="dimmed">
             {participantName(appointment, 'Practitioner')}
             {specialty ? ` · ${specialtyName(specialty)}` : ''}
@@ -245,7 +237,7 @@ export function RescheduleModal(props: { readonly appointment: Appointment; read
                       })
                     }
                   >
-                    {formatVnDateTime(s.start)}
+                    {vnDateTime(s.start)}
                     {s.schedule.display ? ` · ${s.schedule.display}` : ''}
                   </Button>
                 ))}

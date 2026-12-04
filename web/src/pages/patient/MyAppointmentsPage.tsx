@@ -10,16 +10,12 @@ import { getMe } from '@/api/clinical';
 import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
 import { cancelAppointment, getAppointment, participantName, searchAppointments } from '@/api/scheduling';
 import { CANCEL_REASONS, specialtyName } from '@/api/terminology';
-import { VN_TIMEZONE } from '@/api/vnTime';
+import { vnDateTime } from '@/api/vnTime';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
 import { RescheduleModal } from './RescheduleModal';
 
 // Reasons a patient may pick when self-cancelling (other reasons are for the system/staff use).
 const PATIENT_REASONS = CANCEL_REASONS.filter((r) => ['patient-request', 'other'].includes(r.code));
-
-function formatVnDateTime(value: string | undefined): string {
-  return value ? dayjs(value).tz(VN_TIMEZONE).format('HH:mm · DD/MM/YYYY') : '';
-}
 
 function cancelReasonDisplay(appt: Appointment): string | undefined {
   const code = appt.cancelationReason?.coding?.[0]?.code;
@@ -130,7 +126,7 @@ export function MyAppointmentsPage() {
                 <tbody>
                   {rows.map((a) => (
                     <tr key={a.id}>
-                      <td className="strong">{formatVnDateTime(a.start)}</td>
+                      <td className="strong">{vnDateTime(a.start)}</td>
                       <td>
                         {participantName(a, 'Practitioner')}
                         {a.description && <span className="sub">{a.description}</span>}
@@ -185,7 +181,7 @@ export function MyAppointmentsPage() {
             <Stack gap="sm">
               <dl className="shp-kv">
                 <dt>{t('appt.when')}</dt>
-                <dd className="strong">{formatVnDateTime(detail.data.start)}</dd>
+                <dd className="strong">{vnDateTime(detail.data.start)}</dd>
                 <dt>{t('appt.doctor')}</dt>
                 <dd>{participantName(detail.data, 'Practitioner')}</dd>
                 <dt>{t('appt.specialty')}</dt>
@@ -232,7 +228,7 @@ export function MyAppointmentsPage() {
       <Modal opened={!!cancelling} onClose={() => setCancelling(undefined)} title={t('appt.cancelTitle')}>
         {cancelling && (
           <>
-            <Text fw={600}>{formatVnDateTime(cancelling.start)}</Text>
+            <Text fw={600}>{vnDateTime(cancelling.start)}</Text>
             <Text size="sm" c="dimmed" mb="md">
               {participantName(cancelling, 'Practitioner')}
             </Text>

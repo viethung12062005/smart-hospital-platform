@@ -16,6 +16,11 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+function oneHourBefore(appointmentId: string): Date {
+  const start = mockDb().appointments.find((a) => a.id === appointmentId)!.start!;
+  return new Date(Date.parse(start) - 60 * 60 * 1000);
+}
+
 describe('MyAppointmentsPage (WEB-05)', () => {
   it('views upcoming and past appointments and loads S12 appointment details', async () => {
     const user = userEvent.setup();
@@ -41,8 +46,7 @@ describe('MyAppointmentsPage (WEB-05)', () => {
 
   it('shows proactive < 2h warning and clear message on 422 cancellation-too-late', async () => {
     const user = userEvent.setup();
-    // a-001 is at 09:00 on 06/11; 08:00 leaves 1 hour (< 2h).
-    vi.setSystemTime(new Date('2026-11-06T08:00:00+07:00'));
+    vi.setSystemTime(oneHourBefore('a-001'));
     renderApp('/appointments', 'patient');
 
     await user.click(await screen.findByRole('button', { name: 'Hủy lịch' }));
@@ -101,7 +105,7 @@ describe('MyAppointmentsPage (WEB-05)', () => {
 
   it('shows < 2h warning and 422 cancellation-too-late on reschedule without changing the old appointment', async () => {
     const user = userEvent.setup();
-    vi.setSystemTime(new Date('2026-11-06T08:00:00+07:00'));
+    vi.setSystemTime(oneHourBefore('a-001'));
     renderApp('/appointments', 'patient');
 
     const rescheduleButtons = await screen.findAllByRole('button', { name: 'Đổi lịch' });
