@@ -59,7 +59,10 @@ public class RescheduleController {
       produces = {FhirJson.MEDIA_TYPE, MediaType.APPLICATION_JSON_VALUE})
   @RequireIdempotencyKey
   @RequireIfMatch
-  @RequireShpAuthz(resource = "Appointment", action = "cancel", context = "appointmentCancelFacts")
+  @RequireShpAuthz(
+      resource = "Appointment",
+      action = "reschedule",
+      context = "appointmentCancelFacts")
   public ResponseEntity<String> reschedule(@PathVariable String id, HttpServletRequest request) {
     Principal principal = IdentityInterceptor.principal(request);
     RescheduleRequest body = RescheduleRequest.from(request);

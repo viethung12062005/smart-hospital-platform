@@ -20,6 +20,7 @@
 | Schedule / Slot: create / update / block | No | No | Yes | Yes | No |
 | Appointment: book | Own | No | Yes | No | No |
 | Appointment: cancel | Own (>= 2h before the visit) | No | Yes | No | No |
+| Appointment: reschedule | Own (>= 2h before the visit) | No | Yes | No | No |
 | Appointment: view | Own | The doctor's own | Yes | No | No |
 | Appointment: view version history (`GET /fhir/Appointment/{id}/_history`) | No | No | Yes | Yes | No |
 | Appointment: check-in | No | No | Yes | No | No |
