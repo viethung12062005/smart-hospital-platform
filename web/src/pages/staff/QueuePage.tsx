@@ -13,6 +13,7 @@ import { checkIn, participantName, participantRef, searchAppointments } from '@/
 import { specialtyName } from '@/api/terminology';
 import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, KpiTile, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
+import { CccdSupplementModal } from './CccdSupplementModal';
 
 const STATUSES = ['booked', 'arrived', 'fulfilled', 'noshow', 'cancelled'] as const;
 
@@ -23,6 +24,9 @@ export function QueuePage() {
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<string | undefined>();
   const [text, setText] = useState('');
+  const [cccdTarget, setCccdTarget] = useState<
+    { readonly patientId: string; readonly patientName: string; readonly afterCheckIn: boolean } | undefined
+  >();
   const today = dayjs().startOf('day');
 
   const appts = useQuery({
@@ -35,11 +39,16 @@ export function QueuePage() {
   const checkInMut = useMutation({
     mutationFn: (a: Appointment) => checkIn(a),
     onSuccess: (a) => {
+      const patientName = participantName(a, 'Patient');
       notifications.show({
         color: 'teal',
-        message: t('queue.checkedIn', { name: participantName(a, 'Patient') }),
+        message: t('queue.checkedIn', { name: patientName }),
       });
       void queryClient.invalidateQueries({ queryKey: ['queue'] });
+      const patientId = refId(participantRef(a, 'Patient'));
+      if (patientId) {
+        setCccdTarget({ patientId, patientName, afterCheckIn: true });
+      }
     },
     onError: (e) => {
       notifications.show({ color: 'red', message: e instanceof ApiError ? e.message : t('error.title') });
@@ -129,6 +138,21 @@ export function QueuePage() {
                             {t('queue.checkIn')}
                           </Button>
                         )}
+                        {canCheckIn && patientId && (
+                          <Button
+                            size="xs"
+                            variant="subtle"
+                            onClick={() =>
+                              setCccdTarget({
+                                patientId,
+                                patientName: participantName(a, 'Patient'),
+                                afterCheckIn: false,
+                              })
+                            }
+                          >
+                            {t('cccd.button')}
+                          </Button>
+                        )}
                       </Group>
                     </td>
                   </tr>
@@ -138,6 +162,14 @@ export function QueuePage() {
           </table>
         )}
       </Card>
+      {cccdTarget && (
+        <CccdSupplementModal
+          patientId={cccdTarget.patientId}
+          patientName={cccdTarget.patientName}
+          afterCheckIn={cccdTarget.afterCheckIn}
+          onClose={() => setCccdTarget(undefined)}
+        />
+      )}
     </div>
   );
 }
