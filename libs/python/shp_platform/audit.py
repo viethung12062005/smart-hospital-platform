@@ -20,6 +20,7 @@ ACTIONS = frozenset(
         "create",
         "update",
         "delete",
+        "reschedule",
         "download-url",
         "ai-query",
         "ai-summary",

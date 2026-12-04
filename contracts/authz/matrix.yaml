@@ -32,7 +32,7 @@ resources:
   Patient:         { clinical: true,  actions: [read, create, update, search, merge, reveal] }
   Schedule:        { clinical: false, actions: [read, create, update, search] }
   Slot:            { clinical: false, actions: [read, create, update, block] }
-  Appointment:     { clinical: true,  actions: [book, cancel, read, check-in] }
+  Appointment:     { clinical: true,  actions: [book, cancel, reschedule, read, check-in] }
   AppointmentHistory: { clinical: false, actions: [read] }
   Encounter:       { clinical: true,  actions: [read, create, update] }
   Observation:     { clinical: true,  actions: [read, create] }
@@ -105,6 +105,9 @@ rules:
   - { id: APPT-CANCEL-PAT, resource: Appointment, action: cancel, role: patient, when: [own, before-2h] }
   - { id: APPT-CANCEL-LINKED, resource: Appointment, action: cancel, role: patient, when: [linked, before-2h] }
   - { id: APPT-CANCEL-NUR, resource: Appointment, action: cancel, role: nurse,   when: [] }
+  - { id: APPT-RESCHED-PAT, resource: Appointment, action: reschedule, role: patient, when: [own, before-2h] }
+  - { id: APPT-RESCHED-LINKED, resource: Appointment, action: reschedule, role: patient, when: [linked, before-2h] }
+  - { id: APPT-RESCHED-NUR, resource: Appointment, action: reschedule, role: nurse,   when: [] }
   - { id: APPT-READ-PAT,   resource: Appointment, action: read,   role: patient, when: [own] }
   - { id: APPT-READ-LINKED, resource: Appointment, action: read,   role: patient, when: [linked] }
   - { id: APPT-READ-DOC,   resource: Appointment, action: read,   role: doctor,  when: [self-practitioner] }

@@ -26,6 +26,7 @@ public final class AuthzAudit {
           Map.entry("release", AuditActions.UPDATE),
           Map.entry("book", AuditActions.CREATE),
           Map.entry("cancel", AuditActions.UPDATE),
+          Map.entry("reschedule", AuditActions.RESCHEDULE),
           Map.entry("check-in", AuditActions.UPDATE),
           Map.entry("block", AuditActions.UPDATE),
           Map.entry("merge", AuditActions.UPDATE),

@@ -621,6 +621,7 @@ class RescheduleApiTest {
             .list();
     assertThat(audits).hasSize(1);
     JsonNode auditData = JSON.readTree(audits.getFirst()).path("data");
+    assertThat(auditData.path("action").asString()).isEqualTo("reschedule");
     assertThat(auditData.path("onBehalfOf").asString()).isEqualTo("Patient/" + CHILD);
     assertThat(auditData.path("relationship").asString()).isEqualTo("guardian");
 
@@ -807,6 +808,17 @@ class RescheduleApiTest {
                     valid)
                 .statusCode())
         .isEqualTo(403);
+    assertThat(
+            jdbc.sql(
+                    """
+                    SELECT payload->'data'->>'action' FROM outbox
+                     WHERE event_type = 'shp.audit.recorded.v1'
+                       AND payload->'data'->>'outcome' = 'denied'
+                    """)
+                .query(String.class)
+                .list())
+        .hasSize(3)
+        .containsOnly("reschedule");
 
     // Invalid bodies -> 400 validation-failed
     List<String> badBodies =
