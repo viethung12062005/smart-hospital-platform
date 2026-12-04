@@ -141,6 +141,12 @@ export async function searchAppointments(q: AppointmentQuery): Promise<Appointme
   return bundleEntries<Appointment>(data);
 }
 
+/** S12: read a single Appointment by ID. */
+export async function getAppointment(id: string): Promise<Appointment> {
+  const { data } = await apiRequest<Appointment>(`/fhir/Appointment/${id}`);
+  return data;
+}
+
 /** S14: cancel; needs the If-Match of the version being displayed (avoids cancelling a version someone else changed). */
 export async function cancelAppointment(
   appt: Appointment,
@@ -152,6 +158,26 @@ export async function cancelAppointment(
     body: { resourceType: 'Parameters', parameter: [{ name: 'reason', valueCode: reason }] },
     idempotencyKey,
     ifMatch: etagOf(appt),
+  });
+  return data;
+}
+
+/** S15: reschedule; atomically books the new slot and cancels the old appointment. */
+export async function rescheduleAppointment(input: {
+  appointment: Appointment;
+  slotId: string;
+  comment?: string;
+  idempotencyKey: string;
+}): Promise<Appointment> {
+  const comment = input.comment?.trim();
+  const { data } = await apiRequest<Appointment>(`/fhir/Appointment/${input.appointment.id}/$reschedule`, {
+    method: 'POST',
+    body: {
+      slot: { reference: `Slot/${input.slotId}` },
+      ...(comment ? { comment } : {}),
+    },
+    idempotencyKey: input.idempotencyKey,
+    ifMatch: etagOf(input.appointment),
   });
   return data;
 }
