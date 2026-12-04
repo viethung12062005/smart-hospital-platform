@@ -72,6 +72,10 @@ CREATE TABLE slot (
 CREATE INDEX ix_slot_free_by_specialty ON slot (specialty, start_at) WHERE status = 'free';
 -- A doctor's schedule (schedule management screen, filter by doctor)
 CREATE INDEX ix_slot_by_practitioner ON slot (practitioner_id, start_at);
+-- Free-slot search filtered by practitioner (ADR-0014, SCH-31)
+CREATE INDEX ix_slot_free_by_practitioner ON slot (practitioner_id, start_at, id) WHERE status = 'free';
+-- Slots of a schedule filtered/ordered by start_at, id without full GiST schedule scan (SCH-31)
+CREATE INDEX ix_slot_by_schedule_start ON slot (schedule_id, start_at, id);
 
 -- Appointment (FHIR Appointment)
 CREATE TABLE appointment (
@@ -193,13 +197,13 @@ UPDATE slot SET status = 'free', version_id = version_id + 1, last_updated = now
 
 | Query | Simplified SQL | Index |
 |---|---|---|
-| Find free slots (NFR-P1) | `WHERE status = 'free' AND specialty = $s AND start_at >= $from AND start_at < $to [AND practitioner_id = $p] ORDER BY start_at LIMIT $n` | `ix_slot_free_by_specialty` (partial: contains only free slots so it is small) |
+| Find free slots (NFR-P1) | `WHERE status = 'free' AND specialty = $s AND start_at >= $from AND start_at < $to ORDER BY start_at, id LIMIT $n` | `ix_slot_free_by_specialty` (partial: contains only free slots so it is small) |
+| Find free slots by practitioner | `WHERE status = 'free' AND practitioner_id = $p AND start_at >= $from AND start_at < $to ORDER BY start_at, id LIMIT $n` | `ix_slot_free_by_practitioner` (partial: added in `V003`, satisfies `ORDER BY start_at, id` with no sort) |
 | Patient appointments | `WHERE patient_id = $p ORDER BY start_at DESC` | `ix_appointment_patient_start` |
 | Doctor appointments by day | `WHERE practitioner_id = $d AND start_at >= $day AND start_at < $day + 1` | `ix_appointment_practitioner_start` |
-| Slots of a Schedule | `WHERE schedule_id = $s AND tstzrange(start_at, end_at) && $range` | GiST of `ex_slot_no_overlap` |
+| Slots of a Schedule | `WHERE schedule_id = $s AND tstzrange(start_at, end_at) && $range` (overlap) / `WHERE schedule_id = $s AND start_at >= $from AND start_at < $to ORDER BY start_at, id` | GiST of `ex_slot_no_overlap` (overlap) / `ix_slot_by_schedule_start` (start range + keyset sort, added in `V003`) |
 
-All the above queries are checked with `EXPLAIN (ANALYZE, BUFFERS)` on year-1 synthetic data (task SCH-03), and results
-are stored in the performance document.
+All of the above queries are verified with `EXPLAIN (ANALYZE, BUFFERS)` on year-1 synthetic data (`1,202,400` slots, `330,000` appointments, task `SCH-31`) in [the scheduling query plans report](../../06-testing/scheduling-query-plans.md) and checked on every build by `SchedulingHotQueriesExplainTest`.
 
 ## 5. Capacity, retention, permissions
 
@@ -224,3 +228,4 @@ The DDL in section 2 was run on PostgreSQL 16.15 together with the following che
 | **50 concurrent sessions booking the same slot** using the SQL in section 3.1 | **Exactly 1 appointment**, slot `busy`, `version_id = 2` |
 | Insert a second active appointment into an already-booked slot (skipping the slot acquisition step) | Blocked by `ux_appointment_one_active_per_slot` |
 | `EXPLAIN` of the free-slot query | `Index Scan using ix_slot_free_by_specialty` |
+| Year-1 `EXPLAIN (ANALYZE, BUFFERS)` (`SCH-31`, 1.2M slots + 330k appointments) | Recorded in [scheduling-query-plans.md](../../06-testing/scheduling-query-plans.md); `V003__slot_search_indexes.sql` added `ix_slot_by_schedule_start` and `ix_slot_free_by_practitioner` |
