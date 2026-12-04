@@ -54,9 +54,9 @@ class NotificationTemplateRendererCacheTest {
   @Test
   void aMissingTemplateIsReportedOnEveryCallNotCached() {
     for (int i = 0; i < 3; i++) {
-      assertThatThrownBy(() -> renderer.render(ReminderKind.CANCELLATION, "vi", VARIABLES))
+      assertThatThrownBy(() -> renderer.loadTemplatePath("templates/no-such-kind.vi.txt"))
           .isInstanceOf(NotificationTemplateException.class)
-          .hasMessageContaining("cancellation.vi.txt");
+          .hasMessageContaining("no-such-kind.vi.txt");
     }
   }
 }
