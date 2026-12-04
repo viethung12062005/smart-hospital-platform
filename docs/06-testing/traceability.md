@@ -8,7 +8,7 @@
 |---|---|
 | Test case | 204 |
 | Automated or partially automated | 102 (50%) |
-| Fully automated | 65 |
+| Fully automated | 66 |
 | P0 (security, patient data, patient safety) | 123, automated at least partially: 60 |
 
 ## By module and status
@@ -20,7 +20,7 @@
 | documents | 7 | 0 | 1 | 6 | 0 |
 | nfr | 62 | 7 | 16 | 35 | 4 |
 | privacy-admin | 15 | 4 | 0 | 11 | 0 |
-| scheduling | 21 | 14 | 3 | 4 | 0 |
+| scheduling | 21 | 15 | 2 | 4 | 0 |
 | security | 29 | 8 | 9 | 12 | 0 |
 | system | 10 | 4 | 2 | 4 | 0 |
 
@@ -31,7 +31,7 @@
 | unit | 5 | 2 | 2 | 1 | 0 |
 | contract | 1 | 0 | 1 | 0 | 0 |
 | integration | 29 | 8 | 8 | 13 | 0 |
-| api | 90 | 32 | 13 | 45 | 0 |
+| api | 90 | 33 | 12 | 45 | 0 |
 | e2e | 10 | 1 | 3 | 6 | 0 |
 | security | 12 | 6 | 0 | 6 | 0 |
 | performance | 10 | 0 | 4 | 6 | 0 |
@@ -122,7 +122,7 @@
 | AC-03.2 | TC-AC-03.2 (api, P0) | automated |
 | AC-03.3 | TC-AC-03.3 (api, P0) | automated |
 | AC-03.4 | TC-AC-03.4 (api, P0) | automated |
-| AC-03.5 | TC-AC-03.5 (api, P0) | partial |
+| AC-03.5 | TC-AC-03.5 (api, P0) | automated |
 | AC-03.6 | TC-AC-03.6 (api, P0) | automated |
 | AC-03.7 | TC-AC-03.7 (api, P0) | planned |
 | AC-04.1 | TC-AC-04.1 (api, P0) | planned |
