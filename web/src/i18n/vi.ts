@@ -221,6 +221,30 @@ export const vi = {
     cancelled: 'Đã hủy lịch hẹn',
     none: 'Bạn chưa có lịch hẹn nào.',
     patient: 'Bệnh nhân',
+    detailTitle: 'Chi tiết lịch hẹn',
+    reason: 'Lý do khám',
+    cancelledReason: 'Lý do hủy',
+    rescheduledFrom: 'Đổi từ lịch hẹn trước',
+    cancelTooLateWarnTitle: 'Sắp đến giờ khám (còn dưới 2 giờ)',
+    cancelTooLateWarn:
+      'Còn dưới 2 giờ trước giờ khám. Theo quy định, bệnh nhân không thể tự hủy trong khoảng thời gian này; vui lòng liên hệ quầy tiếp đón nếu cần hỗ trợ.',
+    cancelTooLateDetail:
+      'Lịch hẹn vẫn được giữ nguyên vì đã quá thời hạn tự hủy (ít nhất 2 giờ trước giờ khám). Vui lòng liên hệ bệnh viện hoặc điều dưỡng nếu bạn không thể đến.',
+    reschedule: 'Đổi lịch',
+    rescheduleTitle: 'Đổi lịch hẹn',
+    rescheduleCurrent: 'Lịch hiện tại',
+    rescheduleNewSlot: 'Chọn giờ khám mới',
+    rescheduleConfirm: 'Xác nhận đổi lịch',
+    rescheduled: 'Đã đổi lịch hẹn',
+    rescheduleTooLateWarn:
+      'Còn dưới 2 giờ trước giờ khám. Bệnh nhân không thể tự đổi lịch trong khoảng thời gian này; vui lòng liên hệ quầy tiếp đón.',
+    rescheduleTooLateDetail:
+      'Không thể tự đổi lịch khi còn dưới 2 giờ trước giờ khám. Lịch hẹn cũ vẫn được giữ nguyên.',
+    rescheduleSlotTaken: 'Giờ khám mới vừa có người đặt. Lịch hẹn cũ vẫn được giữ nguyên; hãy chọn giờ trống khác:',
+    rescheduleNoSuggestions:
+      'Giờ khám mới không còn trống. Lịch hẹn cũ vẫn được giữ nguyên; hãy chọn ngày hoặc bác sĩ khác.',
+    rescheduleHint:
+      'Đổi lịch sẽ tự động hủy lịch cũ và đặt giờ mới trong cùng một thao tác; nếu giờ mới không còn trống, lịch cũ vẫn giữ nguyên.',
   },
   queue: {
     title: 'Hàng đợi hôm nay',
