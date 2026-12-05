@@ -1,6 +1,8 @@
 package org.shp.notification.infra;
 
+import java.time.Duration;
 import java.util.Objects;
+import java.util.concurrent.ExecutorService;
 import org.shp.notification.app.OtpChannel;
 
 /** OTP delivery through a configurable SMS provider transport. */
@@ -13,9 +15,11 @@ public final class SmsOtpChannel implements OtpChannel {
   }
 
   private final Transport transport;
+  private final BoundedDelivery bounded;
 
-  public SmsOtpChannel(Transport transport) {
+  public SmsOtpChannel(Transport transport, ExecutorService executor, Duration timeout) {
     this.transport = Objects.requireNonNull(transport);
+    this.bounded = new BoundedDelivery("sms", executor, timeout);
   }
 
   @Override
@@ -32,16 +36,6 @@ public final class SmsOtpChannel implements OtpChannel {
   public void send(String destination, String code, String purpose, String locale)
       throws OtpDeliveryException {
 
-    boolean delivered;
-
-    try {
-      delivered = transport.deliver(destination, code, purpose, locale);
-    } catch (OtpDeliveryException | RuntimeException e) {
-      throw new OtpDeliveryException("sms-delivery-failed");
-    }
-
-    if (!delivered) {
-      throw new OtpDeliveryException("sms-delivery-failed");
-    }
+    bounded.run(() -> transport.deliver(destination, code, purpose, locale));
   }
 }

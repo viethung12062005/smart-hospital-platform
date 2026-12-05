@@ -2,6 +2,7 @@ package org.shp.notification.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
@@ -54,7 +55,7 @@ class OtpFallbackIntegrationTest {
 
   private final OtpDeliveryMetrics metrics = new OtpDeliveryMetrics(registry, 500, 100000);
 
-  private final ExecutorService executor = Executors.newSingleThreadExecutor();
+  private final ExecutorService executor = Executors.newCachedThreadPool();
 
   @BeforeAll
   static void connect() {
@@ -131,10 +132,13 @@ class OtpFallbackIntegrationTest {
             Duration.ofSeconds(30));
 
     var sms =
-        new SmsOtpChannel((destination, code, purpose, locale) -> {
-          smsCode.set(code);
-          return true;
-        });
+        new SmsOtpChannel(
+            (destination, code, purpose, locale) -> {
+              smsCode.set(code);
+              return true;
+            },
+            executor,
+            Duration.ofSeconds(8));
 
     var otp = service(zalo, sms);
     var sent = send(otp);
@@ -177,10 +181,13 @@ class OtpFallbackIntegrationTest {
             Duration.ofSeconds(1));
 
     var sms =
-        new SmsOtpChannel((destination, code, purpose, locale) -> {
-          smsCode.set(code);
-          return true;
-        });
+        new SmsOtpChannel(
+            (destination, code, purpose, locale) -> {
+              smsCode.set(code);
+              return true;
+            },
+            executor,
+            Duration.ofSeconds(8));
 
     var otp = service(zalo, sms);
 
@@ -225,6 +232,47 @@ class OtpFallbackIntegrationTest {
     assertThat(counter("sms.messages")).isZero();
 
     assertThat(counter("delivery.attempts", "channel", "sms", "outcome", "failed")).isEqualTo(1);
+  }
+
+  @Test
+  void hungZaloAndHungSmsFailWithinTheSharedBudget() {
+    var blocked = new CountDownLatch(1);
+    var zalo =
+        new ZaloOtpChannel(
+            (destination, code, purpose, locale) -> awaitRelease(blocked),
+            executor,
+            Duration.ofMillis(200));
+    var sms =
+        new SmsOtpChannel(
+            (destination, code, purpose, locale) -> awaitRelease(blocked),
+            executor,
+            Duration.ofMillis(200));
+    var otp = service(zalo, sms);
+
+    try {
+      assertTimeoutPreemptively(
+          Duration.ofSeconds(10),
+          () ->
+              assertThatThrownBy(() -> send(otp))
+                  .isInstanceOfSatisfying(
+                      ShpException.class,
+                      e -> assertThat(e.info().code()).isEqualTo("dependency-unavailable")));
+
+      assertThat(mongo.getCollection(MongoOtpStore.CHALLENGES).countDocuments()).isZero();
+      assertThat(counter("delivery.attempts", "channel", "sms", "outcome", "failed")).isEqualTo(1);
+    } finally {
+      blocked.countDown();
+    }
+  }
+
+  private static boolean awaitRelease(CountDownLatch latch) {
+    try {
+      latch.await();
+      return true;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      return false;
+    }
   }
 
   @Test

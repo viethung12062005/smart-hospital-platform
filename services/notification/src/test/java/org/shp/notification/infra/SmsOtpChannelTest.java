@@ -2,8 +2,15 @@ package org.shp.notification.infra;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.shp.notification.app.OtpChannel.OtpDeliveryException;
 
@@ -12,9 +19,20 @@ class SmsOtpChannelTest {
   private static final String PHONE = "+84900000001";
   private static final String CODE = "123456";
 
+  private final ExecutorService executor = Executors.newSingleThreadExecutor();
+
+  @AfterEach
+  void closeExecutor() {
+    executor.shutdownNow();
+  }
+
+  private SmsOtpChannel channel(SmsOtpChannel.Transport transport) {
+    return new SmsOtpChannel(transport, executor, Duration.ofSeconds(8));
+  }
+
   @Test
   void handlesPhoneButNotEmail() {
-    var channel = new SmsOtpChannel((destination, code, purpose, locale) -> true);
+    var channel = channel((destination, code, purpose, locale) -> true);
 
     assertThat(channel.name()).isEqualTo("sms");
     assertThat(channel.handles("phone")).isTrue();
@@ -26,7 +44,7 @@ class SmsOtpChannelTest {
     var calls = new AtomicInteger();
 
     var channel =
-        new SmsOtpChannel((destination, code, purpose, locale) -> {
+        channel((destination, code, purpose, locale) -> {
           assertThat(destination).isEqualTo(PHONE);
           assertThat(code).isEqualTo(CODE);
           assertThat(purpose).isEqualTo("register");
@@ -42,7 +60,7 @@ class SmsOtpChannelTest {
 
   @Test
   void rejectedDeliveryRaisesAnOtpDeliveryException() {
-    var channel = new SmsOtpChannel((destination, code, purpose, locale) -> false);
+    var channel = channel((destination, code, purpose, locale) -> false);
 
     assertThatThrownBy(() -> channel.send(PHONE, CODE, "register", "vi"))
         .isInstanceOf(OtpDeliveryException.class)
@@ -52,7 +70,7 @@ class SmsOtpChannelTest {
   @Test
   void runtimeExceptionDoesNotExposeSensitiveData() {
     var channel =
-        new SmsOtpChannel((destination, code, purpose, locale) -> {
+        channel((destination, code, purpose, locale) -> {
           throw new IllegalStateException(destination + ":" + code);
         });
 
@@ -65,7 +83,7 @@ class SmsOtpChannelTest {
   @Test
   void providerDeliveryExceptionIsSanitized() {
     var channel =
-        new SmsOtpChannel((destination, code, purpose, locale) -> {
+        channel((destination, code, purpose, locale) -> {
           throw new OtpDeliveryException(destination + ":" + code);
         });
 
@@ -73,5 +91,43 @@ class SmsOtpChannelTest {
         .isInstanceOf(OtpDeliveryException.class)
         .hasMessage("sms-delivery-failed")
         .hasNoCause();
+  }
+
+  @Test
+  void hungDeliveryTimesOut() {
+    var blocked = new CountDownLatch(1);
+    var channel =
+        new SmsOtpChannel(
+            (destination, code, purpose, locale) -> {
+              try {
+                blocked.await();
+                return true;
+              } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+              }
+            },
+            executor,
+            Duration.ofMillis(100));
+
+    try {
+      assertTimeoutPreemptively(
+          Duration.ofSeconds(5),
+          () ->
+              assertThatThrownBy(() -> channel.send(PHONE, CODE, "register", "vi"))
+                  .isInstanceOf(OtpDeliveryException.class)
+                  .hasMessage("sms-delivery-timeout"));
+    } finally {
+      blocked.countDown();
+    }
+  }
+
+  @Test
+  void timeoutMustBePositiveAndWithinThirtySeconds() {
+    for (var timeout : List.of(Duration.ZERO, Duration.ofSeconds(31))) {
+      assertThatThrownBy(() ->
+              new SmsOtpChannel((destination, code, purpose, locale) -> true, executor, timeout))
+          .isInstanceOf(IllegalArgumentException.class);
+    }
   }
 }

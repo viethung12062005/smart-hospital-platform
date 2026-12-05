@@ -52,7 +52,11 @@ class OtpChannelConfigTest {
   void realZaloModeRequiresAProviderTransport() {
     realModes()
         .withBean(SmsOtpChannel.Transport.class, () -> (destination, code, purpose, locale) -> true)
-        .run(context -> assertThat(context).hasFailed());
+        .run(context ->
+            assertThat(context)
+                .getFailure()
+                .hasStackTraceContaining(
+                    "shp.otp.zalo.mode=real needs a ZaloOtpChannel.Transport bean"));
   }
 
   @Test
@@ -60,7 +64,11 @@ class OtpChannelConfigTest {
     realModes()
         .withBean(
             ZaloOtpChannel.Transport.class, () -> (destination, code, purpose, locale) -> true)
-        .run(context -> assertThat(context).hasFailed());
+        .run(context ->
+            assertThat(context)
+                .getFailure()
+                .hasStackTraceContaining(
+                    "shp.otp.sms.mode=real needs a SmsOtpChannel.Transport bean"));
   }
 
   @Test
@@ -116,6 +124,27 @@ class OtpChannelConfigTest {
   void invalidZaloTimeoutFailsStartup() {
     realTransports()
         .withPropertyValues("shp.otp.zalo.timeout-ms=31000")
+        .run(context -> assertThat(context).hasFailed());
+  }
+
+  @Test
+  void zaloAndSmsTimeoutsShareThirtySeconds() {
+    realTransports()
+        .withPropertyValues("shp.otp.zalo.timeout-ms=22000", "shp.otp.sms.timeout-ms=8000")
+        .run(context -> assertThat(context).hasNotFailed());
+
+    realTransports()
+        .withPropertyValues("shp.otp.zalo.timeout-ms=22001", "shp.otp.sms.timeout-ms=8000")
+        .run(context ->
+            assertThat(context)
+                .getFailure()
+                .hasStackTraceContaining("must not exceed 30000 ms together"));
+  }
+
+  @Test
+  void zaloCannotConsumeTheWholeBudget() {
+    realTransports()
+        .withPropertyValues("shp.otp.zalo.timeout-ms=30000")
         .run(context -> assertThat(context).hasFailed());
   }
 
