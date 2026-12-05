@@ -100,6 +100,11 @@ describe('BookAppointmentPage (WEB-04)', () => {
 
     await waitFor(() => expect(calls).toBe(1));
     expect(submitBtn).toBeDisabled();
+    const note = screen.getByLabelText('Lý do khám (không bắt buộc)');
+    expect(note).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Quay lại' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: /Bác sĩ và giờ/ }));
+    expect(note).toBeInTheDocument();
 
     release();
     expect(await screen.findByText('Đặt lịch thành công')).toBeInTheDocument();
