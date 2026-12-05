@@ -1,6 +1,7 @@
 package org.shp.scheduling.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
@@ -13,6 +14,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
@@ -609,21 +611,26 @@ class RescheduleApiTest {
             "application/json",
             plainBody(target, null));
     assertThat(ok.statusCode()).isEqualTo(201);
-    var audits =
-        jdbc.sql(
-                """
-                SELECT payload::text FROM outbox
-                 WHERE event_type = 'shp.audit.recorded.v1'
-                   AND payload->'data'->'actor'->>'subject' = 'guardian-1'
-                   AND payload->'data'->>'outcome' = 'success'
-                """)
-            .query(String.class)
-            .list();
-    assertThat(audits).hasSize(1);
-    JsonNode auditData = JSON.readTree(audits.getFirst()).path("data");
-    assertThat(auditData.path("action").asString()).isEqualTo("reschedule");
-    assertThat(auditData.path("onBehalfOf").asString()).isEqualTo("Patient/" + CHILD);
-    assertThat(auditData.path("relationship").asString()).isEqualTo("guardian");
+    // The authorization interceptor records the audit in afterCompletion.
+    await()
+        .atMost(Duration.ofSeconds(10))
+        .untilAsserted(() -> {
+          var audits =
+              jdbc.sql(
+                      """
+                      SELECT payload::text FROM outbox
+                       WHERE event_type = 'shp.audit.recorded.v1'
+                         AND payload->'data'->'actor'->>'subject' = 'guardian-1'
+                         AND payload->'data'->>'outcome' = 'success'
+                      """)
+                  .query(String.class)
+                  .list();
+          assertThat(audits).hasSize(1);
+          JsonNode auditData = JSON.readTree(audits.getFirst()).path("data");
+          assertThat(auditData.path("action").asString()).isEqualTo("reschedule");
+          assertThat(auditData.path("onBehalfOf").asString()).isEqualTo("Patient/" + CHILD);
+          assertThat(auditData.path("relationship").asString()).isEqualTo("guardian");
+        });
 
     UUID unused = freeSlot(6);
     assertThat(

@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -67,7 +67,12 @@ def book_model(scenario: str) -> Any:
         tool_msgs = [m for m in msgs if m.role == "tool"]
         if not tool_msgs:
             if scenario == "search":
-                return _call(SEARCH_SLOTS, {"specialty": "cardiology", "from": "2026-12-01", "to": "2026-12-10"})
+                today = date.today()
+                end = today + timedelta(days=7)
+                return _call(
+                    SEARCH_SLOTS,
+                    {"specialty": "cardiology", "from": today.isoformat(), "to": end.isoformat()},
+                )
             if scenario == "propose_booking":
                 return _call(PROPOSE_BOOKING, {"slotId": SLOT_ID, "comment": "Đau ngực"})
             if scenario == "list_then_cancel":
