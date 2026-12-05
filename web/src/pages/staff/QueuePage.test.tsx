@@ -53,6 +53,30 @@ describe('nationalId helpers (WEB-28)', () => {
 });
 
 describe('QueuePage CCCD supplement & reveal (WEB-28)', () => {
+  it('does not reopen the same patient after check-in completes while their dialog is open', async () => {
+    const user = userEvent.setup();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const original = scheduling.checkIn;
+    vi.spyOn(scheduling, 'checkIn').mockImplementation(async (appointment) => {
+      await pending;
+      return original(appointment);
+    });
+    renderApp('/queue', 'nurse');
+    const row = (await screen.findByText('Hoàng Thị Mai')).closest('tr')!;
+    await user.click(within(row as HTMLElement).getByRole('button', { name: 'Check-in' }));
+    await user.click(within(row as HTMLElement).getByRole('button', { name: 'CCCD' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(await within(dialog).findByLabelText('Số CCCD (12 chữ số)'), '000194012345');
+    await user.click(within(dialog).getByRole('checkbox', { name: /Bệnh nhân đã đồng ý/ }));
+    release();
+    await screen.findByText('Đã check-in Hoàng Thị Mai');
+    await user.click(within(dialog).getByRole('button', { name: 'Đóng' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
   it('defers a completed check-in until the current patient dialog closes', async () => {
     const user = userEvent.setup();
     let release!: () => void;
