@@ -1,6 +1,7 @@
+import type { Appointment } from '@medplum/fhirtypes';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http } from 'msw';
+import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mockDb, resetMockDb } from '@/mocks/handlers';
 import { server } from '@/mocks/server';
@@ -170,5 +171,154 @@ describe('MyAppointmentsPage (WEB-05)', () => {
     expect(await screen.findByText('Đã đổi lịch hẹn')).toBeInTheDocument();
     expect(keys).toHaveLength(2);
     expect(keys[1]).not.toBe(keys[0]);
+  });
+
+  /** Another actor moves the appointment while a dialog is open, so the displayed version is stale. */
+  function changeElsewhere(changes: Partial<Appointment> = {}): void {
+    const appt = mockDb().appointments.find((a) => a.id === 'a-001')!;
+    Object.assign(appt, changes, { meta: { versionId: '2' } });
+  }
+
+  function recordIfMatch(operation: '$cancel' | '$reschedule'): (string | null)[] {
+    const seen: (string | null)[] = [];
+    server.use(
+      http.post(`/fhir/Appointment/:id/${operation}`, ({ request }) => {
+        seen.push(request.headers.get('If-Match'));
+        return undefined;
+      }),
+    );
+    return seen;
+  }
+
+  const CONFIRM_AGAIN = /Lịch hẹn vừa được thay đổi\. Hãy kiểm tra thông tin mới nhất rồi xác nhận lại/;
+
+  it('asks to confirm the cancellation again against the refreshed appointment after a 412', async () => {
+    const user = userEvent.setup();
+    const ifMatch = recordIfMatch('$cancel');
+    renderApp('/appointments', 'patient');
+
+    await user.click(await screen.findByRole('button', { name: 'Hủy lịch' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Hủy lịch hẹn' });
+    changeElsewhere();
+    await user.click(within(dialog).getByRole('button', { name: 'Hủy lịch' }));
+
+    expect(await within(dialog).findByText(CONFIRM_AGAIN)).toBeInTheDocument();
+    expect(ifMatch).toEqual(['W/"1"']);
+    expect(mockDb().appointments.find((a) => a.id === 'a-001')?.status).toBe('booked');
+
+    await user.click(within(dialog).getByRole('button', { name: 'Hủy lịch' }));
+
+    expect(await screen.findByText('Đã hủy lịch hẹn')).toBeInTheDocument();
+    expect(ifMatch).toEqual(['W/"1"', 'W/"2"']);
+  });
+
+  it('asks to confirm the reschedule again against the refreshed appointment after a 412', async () => {
+    const user = userEvent.setup();
+    const ifMatch = recordIfMatch('$reschedule');
+    renderApp('/appointments', 'patient');
+
+    await user.click((await screen.findAllByRole('button', { name: 'Đổi lịch' }))[0]!);
+    const dialog = await screen.findByRole('dialog', { name: 'Đổi lịch hẹn' });
+    await user.click((await within(dialog).findAllByRole('option'))[0]!);
+    changeElsewhere({ comment: 'Updated synthetic note' });
+    await user.click(within(dialog).getByRole('button', { name: 'Xác nhận đổi lịch' }));
+
+    expect(await within(dialog).findByText(CONFIRM_AGAIN)).toBeInTheDocument();
+    expect(within(dialog).getByRole('textbox', { name: 'Lý do khám (không bắt buộc)' })).toHaveValue(
+      'Updated synthetic note',
+    );
+    expect(ifMatch).toEqual(['W/"1"']);
+
+    await user.click(within(dialog).getByRole('button', { name: 'Xác nhận đổi lịch' }));
+
+    expect(await screen.findByText('Đã đổi lịch hẹn')).toBeInTheDocument();
+    expect(ifMatch).toEqual(['W/"1"', 'W/"2"']);
+  });
+
+  it('blocks a new confirmation when the appointment refreshed after a 412 is no longer booked', async () => {
+    const user = userEvent.setup();
+    renderApp('/appointments', 'patient');
+
+    await user.click(await screen.findByRole('button', { name: 'Hủy lịch' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Hủy lịch hẹn' });
+    changeElsewhere({ status: 'cancelled' });
+    await user.click(within(dialog).getByRole('button', { name: 'Hủy lịch' }));
+
+    expect(await within(dialog).findByText('Lịch hẹn này không còn hủy hoặc đổi lịch được nữa.')).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Hủy lịch' })).toBeDisabled();
+  });
+
+  it('reschedules an appointment in the server shape (specialty and comment) and keeps the note', async () => {
+    const user = userEvent.setup();
+    const appt = mockDb().appointments.find((a) => a.id === 'a-001')!;
+    appt.specialty = appt.serviceType;
+    appt.comment = 'Synthetic server note';
+    delete appt.serviceType;
+    delete appt.description;
+    let body: unknown;
+    server.use(
+      http.post('/fhir/Appointment/:id/$reschedule', async ({ request }) => {
+        body = await request.clone().json();
+        return undefined;
+      }),
+    );
+    renderApp('/appointments', 'patient');
+
+    expect(await screen.findByText('Synthetic server note')).toBeInTheDocument();
+    await user.click((await screen.findAllByRole('button', { name: 'Đổi lịch' }))[0]!);
+    const dialog = await screen.findByRole('dialog', { name: 'Đổi lịch hẹn' });
+    await user.click((await within(dialog).findAllByRole('option'))[0]!);
+    await user.click(within(dialog).getByRole('button', { name: 'Xác nhận đổi lịch' }));
+
+    expect(await screen.findByText('Đã đổi lịch hẹn')).toBeInTheDocument();
+    expect(body).toEqual({
+      slot: { reference: expect.stringMatching(/^Slot\//) },
+      comment: 'Synthetic server note',
+    });
+  });
+
+  it('offers a 409 suggestion from the S15 response itself and selects its slot', async () => {
+    const user = userEvent.setup();
+    const slotId = '0192f8a4-0000-7000-8000-000000000001';
+    const sent: string[] = [];
+    server.use(
+      http.post('/fhir/Appointment/:id/$reschedule', async ({ request }) => {
+        sent.push(((await request.json()) as { slot: { reference: string } }).slot.reference);
+        return HttpResponse.json(
+          {
+            resourceType: 'OperationOutcome',
+            extension: [
+              {
+                url: 'https://shp.example.org/fhir/StructureDefinition/suggested-slots',
+                extension: [
+                  {
+                    url: 'slot',
+                    extension: [
+                      { url: 'reference', valueReference: { reference: `Slot/${slotId}` } },
+                      { url: 'practitioner', valueReference: { reference: 'Practitioner/pr-001' } },
+                      { url: 'start', valueInstant: '2026-11-09T02:00:00Z' },
+                      { url: 'end', valueInstant: '2026-11-09T02:30:00Z' },
+                    ],
+                  },
+                ],
+              },
+            ],
+            issue: [{ severity: 'error', code: 'conflict', details: { coding: [{ code: 'slot-unavailable' }] } }],
+          },
+          { status: 409 },
+        );
+      }),
+    );
+    renderApp('/appointments', 'patient');
+
+    await user.click((await screen.findAllByRole('button', { name: 'Đổi lịch' }))[0]!);
+    const dialog = await screen.findByRole('dialog', { name: 'Đổi lịch hẹn' });
+    await user.click((await within(dialog).findAllByRole('option'))[0]!);
+    await user.click(within(dialog).getByRole('button', { name: 'Xác nhận đổi lịch' }));
+    await user.click(await within(dialog).findByRole('button', { name: /09\/11\/2026/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Xác nhận đổi lịch' }));
+
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toBe(`Slot/${slotId}`);
   });
 });

@@ -8,10 +8,18 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { getMe } from '@/api/clinical';
 import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
-import { cancelAppointment, getAppointment, participantName, searchAppointments } from '@/api/scheduling';
+import {
+  appointmentComment,
+  appointmentSpecialty,
+  cancelAppointment,
+  getAppointment,
+  participantName,
+  searchAppointments,
+} from '@/api/scheduling';
 import { CANCEL_REASONS, specialtyName } from '@/api/terminology';
 import { vnDateTime } from '@/api/vnTime';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
+import { isRefreshedAfterConflict, reloadAfterConflict } from './appointmentConflict';
 import { RescheduleModal } from './RescheduleModal';
 
 // Reasons a patient may pick when self-cancelling (other reasons are for the system/staff use).
@@ -48,9 +56,9 @@ export function MyAppointmentsPage() {
   });
 
   const cancel = useMutation({
-    mutationFn: () => {
+    mutationFn: (target: Appointment) => {
       idemKey.current ??= newIdempotencyKey();
-      return cancelAppointment(cancelling!, reason ?? 'patient-request', idemKey.current);
+      return cancelAppointment(target, reason ?? 'patient-request', idemKey.current);
     },
     onSuccess: () => {
       notifications.show({ color: 'teal', message: t('appt.cancelled') });
@@ -60,11 +68,10 @@ export function MyAppointmentsPage() {
       void queryClient.invalidateQueries({ queryKey: ['home-appointments'] });
       void queryClient.invalidateQueries({ queryKey: ['slots'] });
     },
-    onError: (e) => {
+    onError: async (e, target) => {
       if (isClientError(e)) idemKey.current = undefined;
-      if (e instanceof ApiError && e.status === 412) {
-        void queryClient.invalidateQueries({ queryKey: ['appointments'] });
-      }
+      const fresh = await reloadAfterConflict(queryClient, e, target.id!);
+      if (fresh) setCancelling((open) => (open?.id === fresh.id ? fresh : open));
     },
     onSettled: () => {
       cancelSubmitting.current = false;
@@ -74,7 +81,7 @@ export function MyAppointmentsPage() {
   function handleConfirmCancel(): void {
     if (cancelSubmitting.current || cancel.isPending || !cancelling) return;
     cancelSubmitting.current = true;
-    cancel.mutate();
+    cancel.mutate(cancelling);
   }
 
   const now = dayjs();
@@ -129,9 +136,9 @@ export function MyAppointmentsPage() {
                       <td className="strong">{vnDateTime(a.start)}</td>
                       <td>
                         {participantName(a, 'Practitioner')}
-                        {a.description && <span className="sub">{a.description}</span>}
+                        {appointmentComment(a) && <span className="sub">{appointmentComment(a)}</span>}
                       </td>
-                      <td>{specialtyName(a.serviceType?.[0]?.coding?.[0]?.code)}</td>
+                      <td>{specialtyName(appointmentSpecialty(a))}</td>
                       <td>
                         <StatusChip status={a.status} />
                       </td>
@@ -185,15 +192,15 @@ export function MyAppointmentsPage() {
                 <dt>{t('appt.doctor')}</dt>
                 <dd>{participantName(detail.data, 'Practitioner')}</dd>
                 <dt>{t('appt.specialty')}</dt>
-                <dd>{specialtyName(detail.data.serviceType?.[0]?.coding?.[0]?.code)}</dd>
+                <dd>{specialtyName(appointmentSpecialty(detail.data))}</dd>
                 <dt>{t('appt.status')}</dt>
                 <dd>
                   <StatusChip status={detail.data.status} />
                 </dd>
-                {detail.data.description && (
+                {appointmentComment(detail.data) && (
                   <>
                     <dt>{t('appt.reason')}</dt>
-                    <dd>{detail.data.description}</dd>
+                    <dd>{appointmentComment(detail.data)}</dd>
                   </>
                 )}
                 {cancelReasonDisplay(detail.data) && (
@@ -223,7 +230,13 @@ export function MyAppointmentsPage() {
         )}
       </Modal>
 
-      {rescheduling && <RescheduleModal appointment={rescheduling} onClose={() => setRescheduling(undefined)} />}
+      {rescheduling && (
+        <RescheduleModal
+          appointment={rescheduling}
+          onRefreshed={(fresh) => setRescheduling((open) => (open?.id === fresh.id ? fresh : open))}
+          onClose={() => setRescheduling(undefined)}
+        />
+      )}
 
       <Modal opened={!!cancelling} onClose={() => setCancelling(undefined)} title={t('appt.cancelTitle')}>
         {cancelling && (
@@ -253,6 +266,17 @@ export function MyAppointmentsPage() {
               </Alert>
             )}
             <ProblemAlert error={cancel.error} />
+            {cancelling.status !== 'booked' ? (
+              <Alert color="orange" mb="md">
+                {t('appt.noLongerChangeable')}
+              </Alert>
+            ) : (
+              isRefreshedAfterConflict(cancel.error, cancel.variables, cancelling) && (
+                <Alert color="orange" mb="md">
+                  {t('appt.confirmAgain')}
+                </Alert>
+              )
+            )}
             {cancelTooLateError && (
               <Alert color="orange" mb="md">
                 {t('appt.cancelTooLateDetail')}
@@ -265,7 +289,7 @@ export function MyAppointmentsPage() {
               <Button
                 color="red.9"
                 loading={cancel.isPending}
-                disabled={cancel.isPending}
+                disabled={cancel.isPending || cancelling.status !== 'booked'}
                 onClick={handleConfirmCancel}
               >
                 {t('appt.cancel')}

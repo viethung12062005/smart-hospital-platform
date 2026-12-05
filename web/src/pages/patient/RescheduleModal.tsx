@@ -8,22 +8,36 @@ import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
 import { formatName } from '@/api/fhir';
-import { participantName, participantRef, rescheduleAppointment, searchDoctors, searchSlots } from '@/api/scheduling';
+import {
+  appointmentComment,
+  appointmentSpecialty,
+  participantName,
+  participantRef,
+  rescheduleAppointment,
+  searchDoctors,
+  searchSlots,
+} from '@/api/scheduling';
 import { specialtyName } from '@/api/terminology';
 import { vnDateTime, vnDay, vnTime, vnToday } from '@/api/vnTime';
 import { EmptyState, Loading, ProblemAlert } from '@/components/ui';
+import { isRefreshedAfterConflict, reloadAfterConflict } from './appointmentConflict';
 
 /**
  * S15 reschedule modal: keeps the old appointment intact if the new slot is taken (409) or < 2h remain (422).
  */
-export function RescheduleModal(props: { readonly appointment: Appointment; readonly onClose: () => void }) {
+export function RescheduleModal(props: {
+  readonly appointment: Appointment;
+  /** Called with the current version after a 412, before the patient confirms again. */
+  readonly onRefreshed: (appointment: Appointment) => void;
+  readonly onClose: () => void;
+}) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { appointment } = props;
 
   const today = vnToday();
   const maxDay = today.add(30, 'day');
-  const specialty = appointment.serviceType?.[0]?.coding?.[0]?.code;
+  const specialty = appointmentSpecialty(appointment);
   const initialPractitioner = participantRef(appointment, 'Practitioner')?.replace('Practitioner/', '') ?? null;
   const currentSlotRef = appointment.slot?.[0]?.reference;
 
@@ -37,7 +51,9 @@ export function RescheduleModal(props: { readonly appointment: Appointment; read
     return apptDay.toDate();
   });
   const [selectedSlot, setSelectedSlot] = useState<Slot | undefined>();
-  const [comment, setComment] = useState(appointment.description ?? '');
+  // Until the patient types, the note follows the displayed version (it may change after a 412).
+  const [editedComment, setComment] = useState<string>();
+  const comment = editedComment ?? appointmentComment(appointment) ?? '';
   const idemKey = useRef<string | undefined>(undefined);
   const submitting = useRef(false);
 
@@ -67,10 +83,10 @@ export function RescheduleModal(props: { readonly appointment: Appointment; read
   const availableSlots = (slots.data ?? []).filter((s) => `Slot/${s.id}` !== currentSlotRef);
 
   const mut = useMutation({
-    mutationFn: () => {
+    mutationFn: (target: Appointment) => {
       idemKey.current ??= newIdempotencyKey();
       return rescheduleAppointment({
-        appointment,
+        appointment: target,
         slotId: selectedSlot!.id!,
         comment,
         idempotencyKey: idemKey.current,
@@ -84,14 +100,13 @@ export function RescheduleModal(props: { readonly appointment: Appointment; read
       void queryClient.invalidateQueries({ queryKey: ['slots'] });
       props.onClose();
     },
-    onError: (e) => {
+    onError: async (e, target) => {
       if (isClientError(e)) idemKey.current = undefined;
-      if (e instanceof ApiError && e.status === 412) {
-        void queryClient.invalidateQueries({ queryKey: ['appointments'] });
-      }
       if (e instanceof ApiError && e.code === 'slot-unavailable') {
         void slots.refetch();
       }
+      const fresh = await reloadAfterConflict(queryClient, e, target.id!);
+      if (fresh) props.onRefreshed(fresh);
     },
     onSettled: () => {
       submitting.current = false;
@@ -107,29 +122,26 @@ export function RescheduleModal(props: { readonly appointment: Appointment; read
   function handleConfirm(): void {
     if (submitting.current || mut.isPending || !selectedSlot?.id) return;
     submitting.current = true;
-    mut.mutate();
+    mut.mutate(appointment);
   }
 
   const mutApiError = mut.error instanceof ApiError ? mut.error : undefined;
-  const suggestedIds = useMemo(
-    () =>
-      mutApiError?.code === 'slot-unavailable' ? mutApiError.suggestedSlots.map((r) => r.replace('Slot/', '')) : [],
-    [mutApiError],
-  );
-
-  const suggestedLookup = useQuery({
-    queryKey: ['slots-reschedule-suggested', specialty, practitioner, suggestedIds.join(',')],
-    queryFn: () =>
-      searchSlots({
-        specialty,
-        practitioner: specialty ? undefined : (practitioner ?? undefined),
-        from: today.format('YYYY-MM-DD'),
-        to: maxDay.add(1, 'day').format('YYYY-MM-DD'),
+  // S15 answers 409 like S11: each suggestion carries the slot reference, practitioner, start and end.
+  const suggestedSlots = (mutApiError?.code === 'slot-unavailable' ? mutApiError.suggestedSlotDetails : []).flatMap(
+    (s) => {
+      if (!s.start) return [];
+      const practitionerId = s.practitioner?.replace('Practitioner/', '');
+      const slot: Slot = {
+        resourceType: 'Slot',
+        id: s.reference.replace('Slot/', ''),
         status: 'free',
-      }),
-    enabled: suggestedIds.length > 0 && (!!specialty || !!practitioner),
-  });
-  const suggestedSlots = (suggestedLookup.data ?? []).filter((s) => suggestedIds.includes(s.id ?? ''));
+        start: s.start,
+        end: s.end ?? s.start,
+        schedule: {},
+      };
+      return [{ slot, practitionerId, doctorName: doctorOptions.find((d) => d.value === practitionerId)?.label }];
+    },
+  );
 
   const isWithinTwoHours = dayjs(appointment.start).diff(dayjs(), 'minute') < 120;
 
@@ -224,34 +236,45 @@ export function RescheduleModal(props: { readonly appointment: Appointment; read
               <Group gap="xs">
                 {suggestedSlots.map((s) => (
                   <Button
-                    key={s.id}
+                    key={s.slot.id}
                     size="xs"
                     variant="light"
                     onClick={() =>
                       choose(() => {
-                        const slotPid = s.schedule.reference?.replace('Schedule/sch-', '');
-                        if (slotPid) setPractitioner(slotPid);
-                        const slotDay = vnDay(s.start);
+                        if (s.practitionerId) setPractitioner(s.practitionerId);
+                        const slotDay = vnDay(s.slot.start);
                         if (slotDay) setDate(dayjs(slotDay).toDate());
-                        setSelectedSlot(s);
+                        setSelectedSlot(s.slot);
                       })
                     }
                   >
-                    {vnDateTime(s.start)}
-                    {s.schedule.display ? ` · ${s.schedule.display}` : ''}
+                    {vnDateTime(s.slot.start)}
+                    {s.doctorName ? ` · ${s.doctorName}` : ''}
                   </Button>
                 ))}
               </Group>
             </Alert>
           ) : (
-            !suggestedLookup.isLoading && <Alert color="orange">{t('appt.rescheduleNoSuggestions')}</Alert>
+            <Alert color="orange">{t('appt.rescheduleNoSuggestions')}</Alert>
           ))}
+
+        {appointment.status !== 'booked' ? (
+          <Alert color="orange">{t('appt.noLongerChangeable')}</Alert>
+        ) : (
+          isRefreshedAfterConflict(mut.error, mut.variables, appointment) && (
+            <Alert color="orange">{t('appt.confirmAgain')}</Alert>
+          )
+        )}
 
         <Group justify="flex-end" mt="xs">
           <Button variant="default" onClick={props.onClose} disabled={mut.isPending}>
             {t('common.close')}
           </Button>
-          <Button onClick={handleConfirm} loading={mut.isPending} disabled={!selectedSlot || mut.isPending}>
+          <Button
+            onClick={handleConfirm}
+            loading={mut.isPending}
+            disabled={!selectedSlot || mut.isPending || appointment.status !== 'booked'}
+          >
             {t('appt.rescheduleConfirm')}
           </Button>
         </Group>

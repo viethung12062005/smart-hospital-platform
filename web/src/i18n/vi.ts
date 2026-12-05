@@ -243,6 +243,8 @@ export const vi = {
     rescheduleSlotTaken: 'Giờ khám mới vừa có người đặt. Lịch hẹn cũ vẫn được giữ nguyên; hãy chọn giờ trống khác:',
     rescheduleNoSuggestions:
       'Giờ khám mới không còn trống. Lịch hẹn cũ vẫn được giữ nguyên; hãy chọn ngày hoặc bác sĩ khác.',
+    confirmAgain: 'Lịch hẹn vừa được thay đổi. Hãy kiểm tra thông tin mới nhất rồi xác nhận lại nếu vẫn muốn tiếp tục.',
+    noLongerChangeable: 'Lịch hẹn này không còn hủy hoặc đổi lịch được nữa.',
     rescheduleHint:
       'Đổi lịch sẽ tự động hủy lịch cũ và đặt giờ mới trong cùng một thao tác; nếu giờ mới không còn trống, lịch cũ vẫn giữ nguyên.',
   },

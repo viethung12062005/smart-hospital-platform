@@ -191,6 +191,16 @@ export async function checkIn(appt: Appointment): Promise<Appointment> {
   return data;
 }
 
+/** Specialty code of an appointment: the server copies it into `specialty` (01-domain-model 4.5). */
+export function appointmentSpecialty(appt: Appointment): string | undefined {
+  return appt.specialty?.[0]?.coding?.[0]?.code ?? appt.serviceType?.[0]?.coding?.[0]?.code;
+}
+
+/** Patient note of an appointment: the server stores it in `comment` (01-domain-model 4.5). */
+export function appointmentComment(appt: Appointment): string | undefined {
+  return appt.comment ?? appt.description;
+}
+
 export function participantRef(appt: Appointment, type: 'Patient' | 'Practitioner'): string | undefined {
   return appt.participant?.find((p) => p.actor?.reference?.startsWith(`${type}/`))?.actor?.reference;
 }

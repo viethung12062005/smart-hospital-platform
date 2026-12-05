@@ -881,7 +881,17 @@ export const handlers = [
                     url: 'https://shp.example.org/fhir/StructureDefinition/suggested-slots',
                     extension: suggestions.map((s) => ({
                       url: 'slot',
-                      valueReference: { reference: `Slot/${s.id}` },
+                      extension: [
+                        { url: 'reference', valueReference: { reference: `Slot/${s.id}` } },
+                        {
+                          url: 'practitioner',
+                          valueReference: {
+                            reference: `Practitioner/${s.schedule.reference?.replace('Schedule/sch-', '') ?? ''}`,
+                          },
+                        },
+                        { url: 'start', valueInstant: s.start },
+                        { url: 'end', valueInstant: s.end },
+                      ],
                     })),
                   },
                 ],
@@ -911,7 +921,11 @@ export const handlers = [
         end: newSlot.end,
         slot: [{ reference: `Slot/${newSlot.id}` }],
         serviceType: newSlot.serviceType ?? appt.serviceType,
-        description: body.comment?.trim() || appt.description,
+        specialty: newSlot.serviceType ?? appt.specialty,
+        // The server keeps the note in `comment` and does not copy it from the old appointment. `description` repeats it
+        // like the appointments created by the mock $book.
+        comment: body.comment?.trim() || undefined,
+        description: body.comment?.trim() || undefined,
         extension: [
           {
             url: 'https://shp.example.org/fhir/StructureDefinition/rescheduled-from',
