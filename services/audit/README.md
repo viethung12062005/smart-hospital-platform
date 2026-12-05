@@ -34,3 +34,16 @@ container; the lock is created by IAC-12 in the cloud.
 `eventId` through the inbox and spools the record in the same transaction (collection `audit_spool`); a 1-second timer writes a
 batch to `WormAuditLog` when `shp.audit-batch.max-records` (5000) records wait or the oldest is `max-age` (60 s) old. Without blob
 settings the service starts, warns once and keeps the records in the spool. Design: `05-storage-audit-blob.md` §1.2.
+
+## Hash chain integrity check (AUD-06)
+The service verifies every chain 1 minute after start and then every 24 hours (`shp.audit-integrity.interval`,
+`SHP_AUDIT_INTEGRITY_INTERVAL`); DPO and Admin read the latest result with `GET /api/v1/audit/integrity`. The same walk runs
+on demand and read-only from the built jar, with the storage settings above:
+
+```bash
+java -Dloader.main=org.shp.audit.AuditVerifyTool -cp services/audit/target/app.jar \
+  org.springframework.boot.loader.launch.PropertiesLauncher
+```
+
+Exit code 0 intact, 1 broken (one `BREAK <type> blob=<path>` line each), 2 could not run. The command keeps no anchors or
+witnesses, so only the service notices that the newest verified batches were removed. Rules: `05-storage-audit-blob.md` §1.2.

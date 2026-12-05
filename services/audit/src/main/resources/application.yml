@@ -45,5 +45,10 @@ shp:
     max-records: 5000
     max-age: 60s
     poll-interval: 1s
+  audit-integrity:
+    # Hash chain check over the whole WORM log; its latest result is served by A4.
+    initial-delay: 1m
+    interval: ${SHP_AUDIT_INTEGRITY_INTERVAL:24h}
+    write-grace: 5m
 server:
   port: 8080

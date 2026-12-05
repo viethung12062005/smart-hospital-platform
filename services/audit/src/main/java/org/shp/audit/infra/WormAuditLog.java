@@ -48,7 +48,7 @@ public class WormAuditLog {
   private static final DateTimeFormatter HOUR_PATH =
       DateTimeFormatter.ofPattern("yyyy/MM/dd/HH").withZone(ZoneOffset.UTC);
   private static final int MAX_BLOCK_BYTES = 4 * 1024 * 1024;
-  private static final String PREFIX = "v1/";
+  static final String PREFIX = "v1/";
 
   private final BlobContainerClient container;
   private final String instance;
