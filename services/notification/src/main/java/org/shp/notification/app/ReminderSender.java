@@ -148,22 +148,29 @@ public class ReminderSender {
       if (message == null) {
         result = NotificationResult.definiteFailure("channel-unavailable");
       } else {
-        // Persisted first: if this worker stops from here on, recovery knows the provider may
-        // have accepted the message. A worker that lost its claim must not send.
-        if (!queue.beginSend(claimed, channelName)) {
-          return false;
-        }
+        // Nothing here can reach the provider, so an interruption is not yet a resend risk.
+        NotificationChannel.Preparation preparation = prepareSend(channel, message);
 
-        called = true;
+        if (preparation.failure() != null) {
+          result = preparation.failure();
+        } else {
+          // Persisted first: if this worker stops from here on, recovery knows the provider may
+          // have accepted the message. A worker that lost its claim must not send.
+          if (!queue.beginSend(claimed, channelName)) {
+            return false;
+          }
 
-        try {
-          result = channel.send(message);
-          if (result == null) {
+          called = true;
+
+          try {
+            result = preparation.transmission().get();
+            if (result == null) {
+              result = NotificationResult.failure("provider-error");
+            }
+          } catch (RuntimeException exception) {
+            // Provider exception messages may contain PII: do not log or persist them.
             result = NotificationResult.failure("provider-error");
           }
-        } catch (RuntimeException exception) {
-          // Provider exception messages may contain PII: do not log or persist them.
-          result = NotificationResult.failure("provider-error");
         }
       }
 
@@ -251,6 +258,16 @@ public class ReminderSender {
     }
 
     return persisted;
+  }
+
+  private static NotificationChannel.Preparation prepareSend(
+      NotificationChannel channel, NotificationMessage message) {
+    try {
+      return channel.prepare(message);
+    } catch (RuntimeException exception) {
+      // Nothing was sent. Exception messages may contain PII: do not log or persist them.
+      return NotificationChannel.Preparation.failed("provider-error");
+    }
   }
 
   /**

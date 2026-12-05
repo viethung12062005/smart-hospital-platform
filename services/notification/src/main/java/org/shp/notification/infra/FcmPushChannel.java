@@ -99,14 +99,23 @@ public class FcmPushChannel implements NotificationChannel {
 
   @Override
   public NotificationResult send(NotificationMessage message) {
+    return prepare(message).complete();
+  }
+
+  /** Obtains or refreshes the access token and builds the request; FCM is not called. */
+  @Override
+  public Preparation prepare(NotificationMessage message) {
     Objects.requireNonNull(message, "Notification message is required");
-    HttpRequest request;
     try {
-      request = request(message, tokens.accessToken());
+      HttpRequest request = request(message, tokens.accessToken());
+      return Preparation.ready(() -> transmit(request));
     } catch (IOException | RuntimeException e) {
       // Nothing was sent to FCM. The exception is not logged: it may quote credentials.
-      return NotificationResult.definiteFailure("provider-error");
+      return Preparation.failed("provider-error");
     }
+  }
+
+  private NotificationResult transmit(HttpRequest request) {
     CompletableFuture<HttpResponse<String>> exchange = null;
     try {
       exchange = http.sendAsync(request, HttpResponse.BodyHandlers.ofString());

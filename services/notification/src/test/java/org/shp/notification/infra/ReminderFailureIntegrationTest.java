@@ -916,6 +916,97 @@ class ReminderFailureIntegrationTest {
   }
 
   @Test
+  void interruptionsDuringTokenRefreshNeverCountAsPossiblySent() {
+    AtomicBoolean refreshInterrupted = new AtomicBoolean(true);
+    AtomicInteger requests = new AtomicInteger();
+    FcmPushChannel push =
+        fcm.channel(
+            () -> {
+              assertNull(storedReminder().get("sendStartedAt"));
+              if (refreshInterrupted.get()) {
+                throw new SimulatedWorkerStop();
+              }
+              return "synthetic-access-token";
+            },
+            () -> {
+              requests.incrementAndGet();
+              return "synthetic-provider-message";
+            });
+    ReminderSender sender = new ReminderSender(queue, List.of(push), metrics, Clock.systemUTC());
+
+    for (int interruption = 1; interruption <= 2; interruption++) {
+      assertThrows(
+          SimulatedWorkerStop.class,
+          () ->
+              loop.runBatch(claimed ->
+                  sender.sendClaimed(
+                      claimed, List.of("push"), ReminderFailureIntegrationTest::message)));
+      expireAndRecover();
+      assertEquals("scheduled", storedReminder().getString("status"));
+      assertEquals(0, storedReminder().getInteger("attempts"));
+      assertNull(storedReminder().get("unknownOutcomes"));
+    }
+    assertEquals(0, requests.get());
+
+    refreshInterrupted.set(false);
+    sendSuccessfully(push);
+
+    assertEquals("sent", storedReminder().getString("status"));
+    assertEquals(2, storedReminder().getInteger("preSendInterruptions"));
+    assertEquals(1, requests.get());
+  }
+
+  /** An Error, so that no adapter handles it: the worker simply stops. */
+  private static final class SimulatedWorkerStop extends Error {}
+
+  @Test
+  void smtpRejectionsOfAnEmailOnlyReminderDoNotUseTheUnknownBound() {
+    try (SmtpStub smtp = new SmtpStub()) {
+      smtp.reply(SmtpStub.Stage.END, "451 synthetic local error");
+      List<NotificationChannel> adapters =
+          List.of(new SmtpEmailChannel(smtp.sender(), "noreply@example.test"));
+
+      for (int attempt = 1; attempt <= 2; attempt++) {
+        runClaim(adapters, List.of("email"), ReminderFailureIntegrationTest::message);
+        assertEquals("scheduled", storedReminder().getString("status"));
+        assertNull(storedReminder().get("unknownOutcomes"));
+        makeRetryDue();
+      }
+
+      smtp.acceptEverything();
+      runClaim(adapters, List.of("email"), ReminderFailureIntegrationTest::message);
+
+      assertEquals("sent", storedReminder().getString("status"));
+      assertEquals(3, smtp.receivedMessages());
+    }
+  }
+
+  @Test
+  void smtpRejectionAfterUnknownPushKeepsTheRemainingSend() {
+    AtomicInteger pushCalls = new AtomicInteger();
+    try (SmtpStub smtp = new SmtpStub()) {
+      smtp.reply(SmtpStub.Stage.END, "451 synthetic local error");
+      List<NotificationChannel> adapters =
+          List.of(
+              unavailablePush(pushCalls),
+              new SmtpEmailChannel(smtp.sender(), "noreply@example.test"));
+
+      runClaim(adapters, List.of("push", "email"), ReminderFailureIntegrationTest::message);
+      assertEquals("scheduled", storedReminder().getString("status"));
+      assertEquals(1, storedReminder().getInteger("unknownOutcomes"));
+      makeRetryDue();
+
+      smtp.acceptEverything();
+      runClaim(adapters, List.of("push", "email"), ReminderFailureIntegrationTest::message);
+
+      assertEquals("sent", storedReminder().getString("status"));
+      assertEquals(1, storedReminder().getInteger("unknownOutcomes"));
+      assertEquals(1, pushCalls.get());
+      assertEquals(2, smtp.receivedMessages());
+    }
+  }
+
+  @Test
   void workerWithAnExpiredClaimDoesNotSend() {
     AtomicInteger providerAcceptances = new AtomicInteger();
     ReminderSender sender =

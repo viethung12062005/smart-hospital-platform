@@ -68,6 +68,7 @@ sequenceDiagram
         W->>DB: fetch due reminders (FOR UPDATE SKIP LOCKED) → sending
     end
     W->>CLN: GET /internal/v1/patients/{id}/contact (audit)
+    Note over W: prepare the send without calling the provider (push: access token, request)
     W->>DB: sendStartedAt = now, sendChannel (only while the claim is still owned)
     W->>PUSH: send (priority channel 1)
     alt push succeeds

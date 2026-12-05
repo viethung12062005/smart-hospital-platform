@@ -30,6 +30,11 @@ final class FcmStub implements AutoCloseable {
    * message name is an acceptance, an exception is answered with HTTP 503 UNAVAILABLE.
    */
   FcmPushChannel channel(Supplier<String> provider) {
+    return channel(() -> "synthetic-access-token", provider);
+  }
+
+  /** As {@link #channel(Supplier)}, with the given access token source. */
+  FcmPushChannel channel(FcmPushChannel.AccessTokenSource tokens, Supplier<String> provider) {
     String project = "synthetic-project-" + projects.incrementAndGet();
     server.createContext(
         "/v1/projects/" + project + "/",
@@ -54,7 +59,7 @@ final class FcmStub implements AutoCloseable {
                 + InetAddress.getLoopbackAddress().getHostAddress()
                 + ":"
                 + server.getAddress().getPort());
-    return new FcmPushChannel(endpoint, project, () -> "synthetic-access-token");
+    return new FcmPushChannel(endpoint, project, tokens);
   }
 
   @Override
