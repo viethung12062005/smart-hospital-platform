@@ -437,11 +437,11 @@ automation:
       - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::everyPublishedSchedulingSchemaAndExampleIsValid
       - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e1BookingEmitsSchemaValidEventAndAgeBandPublisherMatchesExample
       - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e2CancelEmitsSchemaValidEventMatchingExample
-      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e3RescheduledExampleMatchesPublishedSchemaUntilSch19Merges
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e3RescheduleEmitsSchemaValidEventMatchingExample
       - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e4CheckInEmitsSchemaValidEventMatchingExample
       - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e5FulfilledAndNoshowEmitSchemaValidEventsMatchingExample
       - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::schedulingConsumerAcceptsClinicalE6AndE7ContractExamplesAndToleratesExtraFields
-    gap: "OpenAPI schemas validate; the notification, ml, clinical and scheduling consumers read the producer examples; clinical E6 and scheduling E1/E2/E4/E5 producers match their schemas (E3 example-checked pending SCH-19). FHIR resources are not yet validated with the FHIR validator, clinical does not produce E7 yet (CLN-09), and the ai consumer has no consumer contract test."
+    gap: "OpenAPI schemas validate; the notification, ml, clinical and scheduling consumers read the producer examples; clinical E6 and scheduling E1-E5 producers match their schemas. FHIR resources are not yet validated with the FHIR validator, clinical does not produce E7 yet (CLN-09), and the ai consumer has no consumer contract test."
   TC-NFR-SEC9:
     status: automated
     refs:

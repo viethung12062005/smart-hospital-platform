@@ -31,9 +31,11 @@ import org.shp.scheduling.app.BookingTestSupport;
 import org.shp.scheduling.app.CancellationService;
 import org.shp.scheduling.app.CheckInService;
 import org.shp.scheduling.app.NoShowMarkingJob;
+import org.shp.scheduling.app.RescheduleService;
 import org.shp.scheduling.domain.AppointmentFhir;
 import org.shp.scheduling.domain.AppointmentRecord;
 import org.shp.scheduling.domain.BookingCommand;
+import org.shp.scheduling.domain.RescheduleCommand;
 import org.shp.scheduling.infra.AppointmentRepository;
 import org.shp.web.idempotency.IdempotencyKeys;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -53,15 +55,14 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * SCH-30 (US-015, 13 §1–§5): contract tests for scheduling's published events E1–E5 and consumed
- * clinical events E6–E7 against {@code contracts/events/}. Note: live E3 ({@code
- * appointment-rescheduled}) producer verification awaits SCH-19 ({@code RescheduleService}); until
- * then its published schema and example are verified here.
+ * clinical events E6–E7 against {@code contracts/events/}.
  */
 @SpringBootTest(
     properties = {
       "shp.auth.authority=https://idp.test/realms/shp",
       "shp.auth.audience=shp-api",
-      "shp.events.validate-schema=true"
+      "shp.events.validate-schema=true",
+      "shp.scheduling.no-show.cron=-"
     })
 @Testcontainers
 class SchedulingEventContractTest {
@@ -81,6 +82,7 @@ class SchedulingEventContractTest {
 
   @Autowired BookingService booking;
   @Autowired CancellationService cancellation;
+  @Autowired RescheduleService reschedule;
   @Autowired CheckInService checkIn;
   @Autowired NoShowMarkingJob noShowJob;
   @Autowired AppointmentRepository appointments;
@@ -227,20 +229,62 @@ class SchedulingEventContractTest {
   }
 
   @Test
-  @DisplayName("E3: appointment-rescheduled example matches published schema until SCH-19 merges")
-  void e3RescheduledExampleMatchesPublishedSchemaUntilSch19Merges() throws IOException {
-    ObjectNode ex = example("scheduling", "appointment-rescheduled");
-    CloudEvent evt = schedulingEvent("appointment-rescheduled", ex);
-    assertThat(EventSchemas.validate(evt)).isEmpty();
+  @DisplayName(
+      "E3: $reschedule emits schema-valid appointment-rescheduled matching the published example")
+  void e3RescheduleEmitsSchemaValidEventMatchingExample() throws IOException {
+    UUID patient = UUID.randomUUID();
+    Instant oldStart = clock.instant().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+    UUID oldSlot = data.slot(schedule, doctor, "cardiology", "free", oldStart);
+    Instant newStart = clock.instant().plus(2, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+    UUID newSlot = data.slot(schedule, doctor, "cardiology", "free", newStart);
+    byte[] bookHash = IdempotencyKeys.hashBody("{}".getBytes(StandardCharsets.UTF_8));
+    AppointmentRecord oldAppt =
+        booking
+            .book(
+                new BookingCommand(
+                    "sub-" + patient, "key-e3-book", bookHash, oldSlot, patient, "web", null))
+            .appointment();
+    jdbc.sql("DELETE FROM scheduling.outbox").update();
 
-    JsonNode schema =
-        CloudEvents.JSON.readTree(
-            Files.readString(
-                repoRoot().resolve("contracts/events/scheduling/appointment-rescheduled.v1.json")));
-    List<String> required = new ArrayList<>();
-    schema.get("required").forEach(n -> required.add(n.asString()));
-    assertThat(fields(ex)).containsAll(required);
-    assertNoPiiFields(ex);
+    byte[] rescheduleHash =
+        IdempotencyKeys.hashBody(
+            ("{\"slot\":\"" + newSlot + "\"}").getBytes(StandardCharsets.UTF_8));
+    AppointmentRecord newAppt =
+        reschedule
+            .reschedule(
+                new RescheduleCommand(
+                    "sub-" + patient,
+                    "key-e3-reschedule",
+                    rescheduleHash,
+                    oldAppt.id(),
+                    1L,
+                    newSlot,
+                    "Prefer afternoon",
+                    false))
+            .appointment();
+
+    assertThat(jdbc.sql("SELECT count(*) FROM scheduling.outbox").query(Long.class).single())
+        .isEqualTo(1L);
+    CloudEvent produced = singleOutboxEvent("shp.scheduling.appointment-rescheduled.v1");
+    assertThat(produced.source()).isEqualTo("/services/scheduling");
+    assertThat(produced.type()).isEqualTo("shp.scheduling.appointment-rescheduled.v1");
+    assertThat(produced.subject()).isEqualTo("Appointment/" + newAppt.id());
+    assertThat(EventSchemas.validate(produced)).isEmpty();
+    assertThat(fields(produced.data()))
+        .containsExactlyInAnyOrderElementsOf(
+            fields(example("scheduling", "appointment-rescheduled")));
+    assertThat(produced.data().get("oldAppointmentId").asString())
+        .isEqualTo(oldAppt.id().toString());
+    assertThat(produced.data().get("newAppointmentId").asString())
+        .isEqualTo(newAppt.id().toString());
+    assertThat(produced.data().get("version").asInt()).isEqualTo(1);
+    assertThat(produced.data().get("patientId").asString()).isEqualTo(patient.toString());
+    assertThat(produced.data().get("practitionerId").asString()).isEqualTo(doctor.toString());
+    assertThat(produced.data().get("oldStart").asString()).isEqualTo(oldStart.toString());
+    assertThat(produced.data().get("newStart").asString()).isEqualTo(newStart.toString());
+    assertThat(produced.data().get("newEnd").asString()).isEqualTo(newAppt.end().toString());
+    assertThat(produced.data().get("specialty").asString()).isEqualTo("cardiology");
+    assertNoPiiFields(produced.data());
   }
 
   @Test
