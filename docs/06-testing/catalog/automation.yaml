@@ -169,7 +169,12 @@ automation:
       - services/notification/src/test/java/org/shp/notification/infra/ReminderRetryIntegrationTest.java::staleWorkerCannotOverwriteReclaimedAttempt
       - services/notification/src/test/java/org/shp/notification/infra/HttpContactClientTest.java::failureIsDependencyUnavailableAndLogsNoContactData
       - services/notification/src/test/java/org/shp/notification/config/ContactClientConfigTest.java::wiredClientSendsTheServiceTokenToClinical
-    gap: "NTF-07 tests cover transient provider failures, fallback, retry and conditional delivery persistence. Provider-level deduplication after a successful send followed by worker crash still awaits NTF-12 adapters."
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::fcmOutageFallsBackToSmtpWithoutDuplicateSend
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::providerOutagePreservesReminderUntilRecovery
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::sustainedProviderOutageDeadLettersWithoutDataLoss
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::workerInterruptedBeforeSendIsRecoveredAndSentOnce
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::crashAfterProviderAcceptanceExposesDeduplicationGap
+    gap: "NTF-07 and NTF-15 tests cover provider outage, fallback, retry, dead-letter, conditional delivery persistence and recovery of a worker interrupted before the send. NTF-15 result: a single interruption after provider acceptance and before persistence gives two provider acceptances and one persisted accepted delivery. Provider-level deduplication is still open, and no test bounds the duplicates after repeated interruptions."
   TC-AC-SN.1:
     status: partial
     refs:
@@ -586,6 +591,15 @@ automation:
       - services/ai/tests/test_assistant_stream.py::test_tokens_stream_in_order_then_citations_then_done
       - libs/python/tests/test_llm_streaming.py::test_first_token_metric_uses_injected_clock_and_fires_before_provider_finishes
     gap: "The stream, its ordering and the per-model first-token histogram (shp_ai_assistant_first_token_seconds) are tested with fake models on an injected clock; the p95 <= 3 s on real DeepSeek/Gemini needs API keys and the 100-question run on UAT."
+  TC-NFR-A6:
+    status: partial
+    refs:
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::fcmOutageFallsBackToSmtpWithoutDuplicateSend
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::providerOutagePreservesReminderUntilRecovery
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::sustainedProviderOutageDeadLettersWithoutDataLoss
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::workerInterruptedBeforeSendIsRecoveredAndSentOnce
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::crashAfterProviderAcceptanceExposesDeduplicationGap
+    gap: "NTF-15 simulates push and email outages and worker interruption in integration tests with fake transports: the reminder document is kept, retried, falls back from push to email and is dead-lettered after the fifth failed attempt. An interruption after provider acceptance sends twice (provider-level deduplication open). SMS, LLM and ML failure simulation and the UAT run are not covered here."
   TC-NFR-AI1:
     status: partial
     refs:
