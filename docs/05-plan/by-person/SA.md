@@ -4,7 +4,7 @@
 
 **Definition of Done for every task:** unit tests green, lint clean, no secrets, PR reviewed and merged through the pipeline.
 
-Total: **235 tasks, 815 hours**. Done: **165**, partially done: **36** (☑ done, ◐ partial, ☐ not started; recorded in `tools/plan/status.py`).
+Total: **235 tasks, 815 hours**. Done: **166**, partially done: **35** (☑ done, ◐ partial, ☐ not started; recorded in `tools/plan/status.py`).
 
 ## Week 1 — 42 hours
 
@@ -194,7 +194,7 @@ Total: **235 tasks, 815 hours**. Done: **165**, partially done: **36** (☑ done
 | ☑ | ML-23 | Retraining job: train → data check → quality gate → register candidate alias, never auto-switch production **[done, commit 3a39c95: retrain.run_pending: lock, Parquet snapshot with hash, gated pipeline, candidate only, audit; end-to-end test with shifted data]** | Stops and keeps production when gate fails; every run has links and audit | 4 | ML-22, ML-05, ML-14, ML-17 | US-074 |
 | ☑ | ML-24 | Shadow mode in serving: candidate model scores in parallel, record only, do not use results **[done, commit d5d63c1: Shadow: candidate scores in parallel, shadow predictions stored, agreement metric; E10 always from production]** | No user-side latency increase; agreement metric with running model | 3 | ML-09 | US-073 |
 | ☑ | ML-25 | Export metrics for canary analysis: error rate, p95, score distribution, agreement, version label **[done, commit d37ed5d: export the candidate-vs-production score PSI for canary analysis (#719)]** | Prometheus has metrics per model_version for AnalysisTemplate | 3 | ML-08 | US-073 |
-| ◐ | WEB-10 | Pipeline + chart for the web app **[partially done, commit branch WEB-01-frontend-base; shp-gitops branch WEB-10-web-app; templates v0.1.5: Non-root nginx Dockerfile (Trivy 0 HIGH/CRITICAL), svc-web.yml + node-ci, chart pathPrefixes/configFiles, uat/prod values; NOT YET real pipeline run and not yet deployed to the cluster]** | Non-root nginx container using the shared chart | 2 | WEB-01 | US-066 |
+| ☑ | WEB-10 | Pipeline + chart for the web app **[done, commit #780: non-root nginx image built and signed by svc-web, uat/prod values in shp-gitops, started under the shared chart security context as UID 10001 and 101 (#780); a real uat deployment is not exercised (no Azure)]** | Non-root nginx container using the shared chart | 2 | WEB-01 | US-066 |
 
 ## Week 7 — 94 hours
 

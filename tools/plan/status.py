@@ -254,7 +254,7 @@ STATUS = {
     "WEB-20": ("done", "b98c315", "patient search shows the abbreviated result (birth year only) and a non-Care doctor gets the break-glass suggestion (#814)"),
     "WEB-27": ("done", "bd2fe54", "profile screen: self-registration, view and edit with locked identity fields, front-desk registration, 422 duplicate-patient-suspected notice (#817); tested against MSW mocks only"),
     "WEB-06": ("done", "27b4b41", "add doctor schedule and weekly template management screen (#753)"),
-    "WEB-10": ("partial", "branch WEB-01-frontend-base; shp-gitops branch WEB-10-web-app; templates v0.1.5", "Non-root nginx Dockerfile (Trivy 0 HIGH/CRITICAL), svc-web.yml + node-ci, chart pathPrefixes/configFiles, uat/prod values; NOT YET real pipeline run and not yet deployed to the cluster"),
+    "WEB-10": ("done", "#780", "non-root nginx image built and signed by svc-web, uat/prod values in shp-gitops, started under the shared chart security context as UID 10001 and 101 (#780); a real uat deployment is not exercised (no Azure)"),
     "SCH-01": ("done", "ffbc26e", "migration V001 schedule/slot tables (#530)"),
     "SCH-02": ("done", "18e006e", "migration V002 appointment/resource_history/outbox/inbox (#576)"),
     "SCH-03": ("done", "db4b6f7", "schedule repository with version CAS + history (#577)"),
