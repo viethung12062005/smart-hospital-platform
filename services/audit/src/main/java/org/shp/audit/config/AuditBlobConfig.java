@@ -22,6 +22,17 @@ public class AuditBlobConfig {
   @Bean
   @Lazy
   BlobContainerClient auditContainerClient(AuditBlobProperties props) {
+    BlobContainerClient container = containerClient(props);
+    if (props.createContainerIfMissing()) {
+      container.createIfNotExists();
+    }
+    return container;
+  }
+
+  /**
+   * Client of the audit container; never creates it. Also used by the {@code audit-verify} tool.
+   */
+  public static BlobContainerClient containerClient(AuditBlobProperties props) {
     BlobServiceClientBuilder builder = new BlobServiceClientBuilder();
     if (!props.connectionString().isBlank()) {
       builder.connectionString(props.connectionString());
@@ -32,11 +43,7 @@ public class AuditBlobConfig {
           "Audit blob storage is not configured: set AZURE_STORAGE_CONNECTION_STRING (local "
               + "Azurite) or SHP_AUDIT_BLOB_ACCOUNT_URL (managed identity, cloud).");
     }
-    BlobContainerClient container = builder.buildClient().getBlobContainerClient(props.container());
-    if (props.createContainerIfMissing()) {
-      container.createIfNotExists();
-    }
-    return container;
+    return builder.buildClient().getBlobContainerClient(props.container());
   }
 
   @Bean

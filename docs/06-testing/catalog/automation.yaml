@@ -385,8 +385,14 @@ automation:
     blocked_by: "No WORM audit store and query API yet (AUD-02, AUD-06)."
     owner: D2
   TC-SEC-26:
-    status: planned
-    blocked_by: "Requires audit-verify and Blob WORM (AUD-02, AUD-06, IAC-12)."
+    status: partial
+    refs:
+      - services/audit/src/test/java/org/shp/audit/app/AuditIntegrityCheckTest.java::anAlteredRecordIsReportedAtItsBatch
+      - services/audit/src/test/java/org/shp/audit/app/AuditIntegrityCheckTest.java::aMissingBatchInTheMiddleIsReportedWithTheBatchThatPointsToIt
+      - services/audit/src/test/java/org/shp/audit/app/AuditIntegrityCheckTest.java::removedNewestBatchesAreReportedFromTheAnchorAndStayReported
+      - services/audit/src/test/java/org/shp/audit/api/AuditIntegrityApiTest.java::dpoAndAdminReadWhereTheChainBroke
+      - services/audit/src/test/java/org/shp/audit/AuditVerifyToolTest.java::exitsZeroForAnIntactChainAndOneWithTheLocationOfABreak
+    gap: "Detection of altered and missing batches is checked on Azurite. Rejection of delete/overwrite by the immutability policy is not (IAC-12, AUD-08)."
     owner: D2
   TC-SEC-11:
     status: partial

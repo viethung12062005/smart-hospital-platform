@@ -37,7 +37,7 @@ Can be exported to FHIR `AuditEvent` when exchange is needed (1-1 mapping of the
 - **Hash chain** against silent modification/deletion: the first line of each file is the header
   `{"type":"batch-header","prevBatch":"<path>","prevHash":"<sha256>","count":N}`; the batch hash is
   `SHA-256(prevHash + content of the lines)`, stored in blob metadata `batchHash` and used as `prevHash` for the next batch
-  (per instance). The `audit-verify` tool (AUD-06) walks the whole chain and reports breaks.
+  (per instance). The `audit-verify` tool (AUD-06, below) walks the whole chain and reports breaks.
 - **Exact hash definition** (implemented by AUD-02): `prevHash` is the lowercase hex of the previous batch; the input of
   `SHA-256` is the UTF-8 bytes of `prevHash` followed by every record line (header excluded) each ended by `\n`. The first batch
   of an instance has `prevBatch: null` and `prevHash` = 64 zeros. `prevBatch` is the blob name inside the container
@@ -62,6 +62,37 @@ Can be exported to FHIR `AuditEvent` when exchange is needed (1-1 mapping of the
   records are written again in the next batch. Each record line is the `data` of the event as received, compact JSON. A spooled record
   belongs to the instance that received it (`shp.audit-blob.instance`); the instance id must therefore be stable across
   restarts (a StatefulSet pod name), otherwise the records of a replaced pod wait until an instance with that id runs again.
+- **Integrity check (AUD-06).** The service checks every chain 1 minute after start and then 24 hours after the previous check ends
+  (`shp.audit-integrity.initial-delay`, `interval`), on its own thread so the batch writer is not delayed, and keeps the latest
+  result in `audit_integrity_result` (served by A4). Batches are read one at a time. Breaks reported with the blob path:
+  `content-mismatch` (incomplete, or the lines do not match `batchHash`), `missing-batch` (a `prevBatch`, an anchor or a witness that
+  is gone), `link-mismatch` (`prevHash` differs from the predecessor's `batchHash`, or `prevBatch` is not an earlier batch of the
+  same instance), `fork` (two complete batches with the same predecessor), `anchor-mismatch` (an anchor or a witness now has another
+  hash) and `unrecognized-blob`. A gap in sequence numbers alone is not a break. The newest blob of an instance that is still
+  incomplete and younger than 5 minutes (`write-grace`) is counted as pending.
+- Nothing points at the newest batch, so the service keeps a state per instance. Its **anchor** (`audit_integrity_anchor`) is the
+  newest batch verified by an unbroken path of complete, matching links from the previous anchor, or from the first batch
+  (`prevBatch: null`) while there is none. A check that finds `fork`, `link-mismatch`, `missing-batch` or `anchor-mismatch` in an
+  instance neither moves nor creates its anchor; `content-mismatch` alone does not stop it (the blob of a failed write stays for
+  good), but the path never runs through such a blob. The state also keeps **witnesses** (`audit_integrity_witness`, one document
+  per blob and hash, `_id` = `instance`, `blob`, `batchHash`): the other judged blobs that no complete batch points at with a
+  matching `prevHash` (for example both ends of a fork); a link in an incomplete or altered batch does not count. The anchor and the witnesses are reported as `missing-batch` when they disappear
+  and `anchor-mismatch` when their hash changes, and stay reported; so removing batches that an earlier check saw is detected,
+  also after a break. Removal of batches written after the last check cannot be seen; the immutability policy is the control for
+  that.
+- Replicas check independently. The result document carries a `version`, and a check publishes (result, anchors and removal of
+  witnesses now covered by a link, in one transaction) only against the version it read before walking. New witnesses are only
+  added, before that transaction. An overtaken check overwrites nothing: it keeps every batch it remembered as a witness and walks
+  again (at most 5 walks), and its result also carries the breaks of the overtaken walks. If all walks are overtaken it logs them
+  and fails, leaving the published result.
+- The published result stays within the MongoDB document limit: at most 100 breaks, each text cut to 1,024 characters. The three
+  collections are created by the service on first publication and need no index besides `_id`.
+- **Retention.** Anchors and witnesses have no TTL and nothing deletes them when the retention of the blobs ends; a witness is
+  removed only when a complete batch points at it or it has become the anchor. A blob removed after its retention is therefore
+  reported as `missing-batch` like any other removal. Telling expiry apart from tampering needs its own approved procedure, which
+  AUD-06 does not provide.
+- The `audit-verify` command (`org.shp.audit.AuditVerifyTool`) runs the same walk read-only against the container, without
+  MongoDB and therefore without anchors or witnesses. Exit code 0 intact, 1 broken, 2 could not run.
 - Only the audit service has `Storage Blob Data Contributor` on the container; nobody has delete permission during the lock period (including the Owner).
 
 ### 1.3 Query table (Log Analytics)
