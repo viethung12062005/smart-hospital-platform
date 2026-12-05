@@ -3,6 +3,8 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as clinical from '@/api/clinical';
+import * as scheduling from '@/api/scheduling';
 import {
   CCCD_CONSENT_URL,
   CCCD_REASON_URL,
@@ -22,6 +24,7 @@ beforeEach(() => {
   resetMockDb();
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -50,6 +53,62 @@ describe('nationalId helpers (WEB-28)', () => {
 });
 
 describe('QueuePage CCCD supplement & reveal (WEB-28)', () => {
+  it('defers a completed check-in until the current patient dialog closes', async () => {
+    const user = userEvent.setup();
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const original = scheduling.checkIn;
+    vi.spyOn(scheduling, 'checkIn').mockImplementation(async (appointment) => {
+      await pending;
+      return original(appointment);
+    });
+    renderApp('/queue', 'nurse');
+    const first = (await screen.findByText('Hoàng Thị Mai')).closest('tr')!;
+    const second = (await screen.findByText('Vũ Minh Khang')).closest('tr')!;
+    await user.click(within(first as HTMLElement).getByRole('button', { name: 'Check-in' }));
+    await user.click(within(second as HTMLElement).getByRole('button', { name: 'CCCD' }));
+    const dialog = await screen.findByRole('dialog');
+    const input = await within(dialog).findByLabelText('Số CCCD (12 chữ số)');
+    await user.type(input, '000194012345');
+    await user.click(within(dialog).getByRole('checkbox', { name: /Bệnh nhân đã đồng ý/ }));
+    release();
+    await screen.findByText('Đã check-in Hoàng Thị Mai');
+    expect(within(dialog).getByText('Vũ Minh Khang')).toBeInTheDocument();
+    expect(input).toHaveValue('000194012345');
+    await user.click(within(dialog).getByRole('button', { name: 'Đóng' }));
+    const next = await screen.findByRole('dialog');
+    expect(await within(next).findByText('Hoàng Thị Mai')).toBeInTheDocument();
+    expect(await within(next).findByLabelText('Số CCCD (12 chữ số)')).toHaveValue('');
+    expect(within(next).getByRole('checkbox', { name: /Bệnh nhân đã đồng ý/ })).not.toBeChecked();
+  });
+
+  it('ignores a reveal response after confirmation is cancelled', async () => {
+    const user = userEvent.setup();
+    let release!: (value: string) => void;
+    const pending = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    const reveal = vi.spyOn(clinical, 'revealPatientNationalId').mockReturnValue(pending);
+    renderApp('/queue', 'nurse');
+    const row = (await screen.findByText('Hoàng Thị Mai')).closest('tr')!;
+    await user.click(within(row as HTMLElement).getByRole('button', { name: 'CCCD' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(await within(dialog).findByLabelText('Số CCCD (12 chữ số)'), '000194012345');
+    await user.click(within(dialog).getByRole('checkbox', { name: /Bệnh nhân đã đồng ý/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'Lưu CCCD' }));
+    await within(dialog).findByText('********2345');
+    await user.click(within(dialog).getByRole('button', { name: 'Hiện số đầy đủ' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Xác nhận xem' }));
+    expect(reveal).toHaveBeenCalledOnce();
+    await user.click(within(dialog).getByRole('button', { name: 'Hủy' }));
+    release('000194012345');
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Hiện số đầy đủ' })).toBeEnabled());
+    expect(within(dialog).queryByText('000194012345')).not.toBeInTheDocument();
+    expect(within(dialog).getByText('********2345')).toBeInTheDocument();
+  });
+
   it('opens CCCD supplement modal after check-in and allows skipping without saving', async () => {
     const user = userEvent.setup();
     let putCalls = 0;

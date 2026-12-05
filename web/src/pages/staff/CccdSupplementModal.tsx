@@ -1,7 +1,7 @@
 import { Alert, Button, Checkbox, Group, Modal, Stack, Text, Textarea, TextInput } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '@/api/client';
 import { getPatientWithVersion, revealPatientNationalId, savePatientNationalId } from '@/api/clinical';
@@ -38,6 +38,7 @@ export function CccdSupplementModal(props: CccdSupplementModalProps) {
   const [editing, setEditing] = useState(false);
   const [confirmingReveal, setConfirmingReveal] = useState(false);
   const [revealed, setRevealed] = useState<string | undefined>();
+  const revealGeneration = useRef(0);
 
   const record = useQuery({
     queryKey: ['patient', patientId],
@@ -53,8 +54,9 @@ export function CccdSupplementModal(props: CccdSupplementModalProps) {
     !mismatch?.hasMismatch || (trimmedReason.length >= CCCD_REASON_MIN && trimmedReason.length <= CCCD_REASON_MAX);
 
   const revealMut = useMutation({
-    mutationFn: () => revealPatientNationalId(patientId),
-    onSuccess: (val) => {
+    mutationFn: (_generation: number) => revealPatientNationalId(patientId),
+    onSuccess: (val, generation) => {
+      if (generation !== revealGeneration.current) return;
       setRevealed(val);
       setConfirmingReveal(false);
     },
@@ -165,14 +167,22 @@ export function CccdSupplementModal(props: CccdSupplementModalProps) {
                     <Alert color="orange" title={t('cccd.revealConfirmTitle')}>
                       <Text size="sm">{t('cccd.revealConfirmHint')}</Text>
                       <Group gap="xs" mt="xs">
-                        <Button size="xs" variant="default" onClick={() => setConfirmingReveal(false)}>
+                        <Button
+                          size="xs"
+                          variant="default"
+                          onClick={() => {
+                            revealGeneration.current++;
+                            revealMut.reset();
+                            setConfirmingReveal(false);
+                          }}
+                        >
                           {t('common.cancel')}
                         </Button>
                         <Button
                           size="xs"
                           color="orange"
                           loading={revealMut.isPending}
-                          onClick={() => revealMut.mutate()}
+                          onClick={() => revealMut.mutate(++revealGeneration.current)}
                         >
                           {t('cccd.revealConfirm')}
                         </Button>
