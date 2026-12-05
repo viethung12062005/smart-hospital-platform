@@ -146,9 +146,14 @@ export function BookAppointmentPage() {
     <div className="shp-page">
       <PageHeader title={t('book.title')} sub={t('book.sub')} />
       <Card>
-        <Stepper active={step} onStepClick={(s) => s < step && step < 3 && setStep(s)} size="sm" mb="lg">
-          <Stepper.Step label={t('book.step1')} />
-          <Stepper.Step label={t('book.step2')} />
+        <Stepper
+          active={step}
+          onStepClick={(s) => !book.isPending && s < step && step < 3 && setStep(s)}
+          size="sm"
+          mb="lg"
+        >
+          <Stepper.Step label={t('book.step1')} allowStepSelect={!book.isPending} />
+          <Stepper.Step label={t('book.step2')} allowStepSelect={!book.isPending} />
           <Stepper.Step label={t('book.step3')} />
         </Stepper>
 
@@ -251,6 +256,7 @@ export function BookAppointmentPage() {
               maxLength={500}
               autosize
               minRows={3}
+              disabled={book.isPending}
               value={comment}
               onChange={(e) => {
                 const v = e.currentTarget.value;
