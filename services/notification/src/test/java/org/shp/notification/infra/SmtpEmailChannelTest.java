@@ -48,6 +48,29 @@ class SmtpEmailChannelTest {
 
     assertThat(result.successful()).isFalse();
     assertThat(result.errorCode()).isEqualTo("provider-error");
+    assertThat(result.outcomeUnknown()).isTrue();
+  }
+
+  @Test
+  void authenticationFailureIsDefinitelyNotAccepted() {
+    SmtpEmailChannel channel = channel();
+    doThrow(new org.springframework.mail.MailAuthenticationException("rejected"))
+        .when(sender)
+        .send(any(MimeMessage.class));
+    NotificationResult result = channel.send(new NotificationMessage("a@example.test", null, "c"));
+    assertThat(result.outcomeUnknown()).isFalse();
+    assertThat(result.errorCode()).isEqualTo("provider-error");
+  }
+
+  @Test
+  void connectFailureIsDefinitelyNotAccepted() {
+    SmtpEmailChannel channel = channel();
+    doThrow(new MailSendException("connect failed", new java.net.ConnectException("refused")))
+        .when(sender)
+        .send(any(MimeMessage.class));
+    NotificationResult result = channel.send(new NotificationMessage("a@example.test", null, "c"));
+    assertThat(result.outcomeUnknown()).isFalse();
+    assertThat(result.successful()).isFalse();
   }
 
   @Test

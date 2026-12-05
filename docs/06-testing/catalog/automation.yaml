@@ -173,8 +173,37 @@ automation:
       - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::providerOutagePreservesReminderUntilRecovery
       - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::sustainedProviderOutageDeadLettersWithoutDataLoss
       - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::workerInterruptedBeforeSendIsRecoveredAndSentOnce
-      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::crashAfterProviderAcceptanceExposesDeduplicationGap
-    gap: "NTF-07 and NTF-15 tests cover provider outage, fallback, retry, dead-letter, conditional delivery persistence and recovery of a worker interrupted before the send. NTF-15 result: a single interruption after provider acceptance and before persistence gives two provider acceptances and one persisted accepted delivery. Provider-level deduplication is still open, and no test bounds the duplicates after repeated interruptions."
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::crashAfterProviderAcceptanceResendsOnce
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::repeatedInterruptionsAfterAcceptanceDeadLetterAfterOneDuplicate
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::repeatedInterruptionsBeforeSendDoNotLoseTheReminder
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::interruptionAfterAKnownFailureIsNotCountedAsUnknown
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::workerWithAnExpiredClaimDoesNotSend
+      - services/notification/src/test/java/org/shp/notification/app/ReminderSenderTest.java::aWorkerThatLostItsClaimDoesNotCallTheProvider
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::repeatedDefiniteFailuresRetryFiveTimes
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::repeatedUnknownProviderOutcomesAllowOnlyOneResend
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::interruptionBeforeSendOnTheFifthAttemptKeepsTheAttempt
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::endlessInterruptionsBeforeSendAreStoppedByTheGuard
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::unknownPushOutcomeFallsBackToEmailInTheSameClaim
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::unknownPushThenUnknownEmailDeadLetters
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::unknownPushWithoutAnEmailAddressRetriesPush
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::unknownPushWithoutAnEmailPreferenceRetriesPush
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::rejectedEmailAfterUnknownPushIsRetriedOnEmailOnly
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::permanentlyRejectedEmailAfterUnknownPushLeavesThePushRetry
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::interruptedPushIsResentByEmail
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::interruptionBetweenUnknownPushAndEmailStillSendsTheEmail
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::interruptedEmailFallbackAfterUnknownPushDeadLetters
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::sendsOneAuthorizedMessagesSendRequest
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::anExplicitRejectionIsDefinite
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::aServerOrAmbiguousErrorIsUnknownAndSentOnce
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::anUnreadableResponseIsUnknownAndSentOnce
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::aRedirectIsNotFollowed
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::aTimeoutBeforeTheResponseIsUnknownAndSentOnce
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::aStalledResponseBodyIsUnknownAndSentOnce
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::aConnectionLostAfterSendingIsUnknownAndNotReplayed
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::aRefusedConnectionIsDefinite
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::aTokenFetchFailureIsDefiniteAndSendsNothing
+      - services/notification/src/test/java/org/shp/notification/config/NotificationChannelConfigTest.java::theServiceAccountTokenIsFetchedBeforeTheSend
+    gap: "Proven with a local HTTP stub: one FCM messages:send request per push send, also on 503, timeout, lost connection and redirect (ADR-0020), and at most one automatic duplicate after unknown outcomes or interruptions; email uses a mocked mail sender. Live delivery against real FCM is not yet verified, and there is no provider-level deduplication."
   TC-AC-SN.1:
     status: partial
     refs:
@@ -598,8 +627,35 @@ automation:
       - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::providerOutagePreservesReminderUntilRecovery
       - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::sustainedProviderOutageDeadLettersWithoutDataLoss
       - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::workerInterruptedBeforeSendIsRecoveredAndSentOnce
-      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::crashAfterProviderAcceptanceExposesDeduplicationGap
-    gap: "NTF-15 simulates push and email outages and worker interruption in integration tests with fake transports: the reminder document is kept, retried, falls back from push to email and is dead-lettered after the fifth failed attempt. An interruption after provider acceptance sends twice (provider-level deduplication open). SMS, LLM and ML failure simulation and the UAT run are not covered here."
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::crashAfterProviderAcceptanceResendsOnce
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::repeatedInterruptionsAfterAcceptanceDeadLetterAfterOneDuplicate
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::repeatedInterruptionsBeforeSendDoNotLoseTheReminder
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::interruptionAfterAKnownFailureIsNotCountedAsUnknown
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::workerWithAnExpiredClaimDoesNotSend
+      - services/notification/src/test/java/org/shp/notification/app/ReminderSenderTest.java::aWorkerThatLostItsClaimDoesNotCallTheProvider
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::interruptionBeforeSendOnTheFifthAttemptKeepsTheAttempt
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::endlessInterruptionsBeforeSendAreStoppedByTheGuard
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::unknownPushOutcomeFallsBackToEmailInTheSameClaim
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::unknownPushThenUnknownEmailDeadLetters
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::unknownPushWithoutAnEmailAddressRetriesPush
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::unknownPushWithoutAnEmailPreferenceRetriesPush
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::rejectedEmailAfterUnknownPushIsRetriedOnEmailOnly
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::permanentlyRejectedEmailAfterUnknownPushLeavesThePushRetry
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::interruptedPushIsResentByEmail
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::interruptionBetweenUnknownPushAndEmailStillSendsTheEmail
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderFailureIntegrationTest.java::interruptedEmailFallbackAfterUnknownPushDeadLetters
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::sendsOneAuthorizedMessagesSendRequest
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::anExplicitRejectionIsDefinite
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::aServerOrAmbiguousErrorIsUnknownAndSentOnce
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::anUnreadableResponseIsUnknownAndSentOnce
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::aRedirectIsNotFollowed
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::aTimeoutBeforeTheResponseIsUnknownAndSentOnce
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::aStalledResponseBodyIsUnknownAndSentOnce
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::aConnectionLostAfterSendingIsUnknownAndNotReplayed
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::aRefusedConnectionIsDefinite
+      - services/notification/src/test/java/org/shp/notification/infra/FcmPushChannelTest.java::aTokenFetchFailureIsDefiniteAndSendsNothing
+      - services/notification/src/test/java/org/shp/notification/config/NotificationChannelConfigTest.java::theServiceAccountTokenIsFetchedBeforeTheSend
+    gap: "NTF-15 simulates push and email outages and worker interruption in integration tests with a local FCM HTTP stub and a mocked mail sender: the reminder document is kept, retried, falls back from push to email and is dead-lettered after the fifth failed attempt. An interruption after provider acceptance is resent at most once and then dead-lettered (provider-level deduplication open). The push adapter makes one request per send against a local HTTP stub (ADR-0020); live delivery against real FCM is not yet verified. SMS, LLM and ML failure simulation and the UAT run are not covered here."
   TC-NFR-AI1:
     status: partial
     refs:

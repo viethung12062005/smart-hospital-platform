@@ -4,7 +4,9 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -25,6 +27,9 @@ import org.springframework.stereotype.Service;
  */
 @Service
 public class ReminderSender {
+
+  private static final String PUSH = "push";
+  private static final String EMAIL = "email";
 
   private static final Set<String> PERMANENT_ERRORS =
       Set.of("invalid-number", "invalid-recipient", "unregistered-token");
@@ -76,8 +81,14 @@ public class ReminderSender {
   /**
    * Sends through priority-ordered channels.
    *
-   * <p>messageForChannel resolves a temporary message for that particular channel. Its
-   * recipient/content must not be written to MongoDB or logs.
+   * <p>messageForChannel resolves a temporary message for that particular channel, or returns null
+   * when the patient has no address for it. Its recipient/content must not be written to MongoDB or
+   * logs.
+   *
+   * <p>{@code priority} holds the channels the patient's preferences allow. After an unknown push
+   * outcome the one remaining possibly-accepted send goes to email when email is usable: in the
+   * same claim, or in the next one after an interruption or an explicit email rejection. Without a
+   * usable email the push is retried. A second unknown outcome dead-letters the reminder.
    *
    * @return true when the result was persisted by the current lock owner
    */
@@ -102,21 +113,48 @@ public class ReminderSender {
       throw new IllegalArgumentException("Invalid channel priority");
     }
 
+    // Each channel's message is resolved at most once per claim.
+    Map<String, NotificationMessage> messages = new HashMap<>();
+    Function<String, NotificationMessage> prepare =
+        name -> {
+          if (!messages.containsKey(name)) {
+            messages.put(name, messageForChannel.apply(name));
+          }
+          return messages.get(name);
+        };
+
+    boolean afterUnknownPush =
+        MongoReminderWorkQueue.unknownOutcomes(claimed) > 0
+            && PUSH.equals(claimed.getString("unknownChannel"))
+            && emailUsable(claimed, priority, prepare);
+
+    Deque<String> pending = new ArrayDeque<>(afterUnknownPush ? emailRoute(priority) : priority);
     List<Document> deliveries = new ArrayList<>();
     boolean sent = false;
     boolean retryableFailure = false;
+    boolean unknownOutcome = false;
 
-    for (String channelName : priority) {
+    while (!pending.isEmpty()) {
+      String channelName = pending.removeFirst();
       NotificationChannel channel = channels.get(channelName);
       NotificationResult result;
+      boolean called = false;
 
       long started = System.nanoTime();
 
-      if (channel == null) {
-        result = NotificationResult.failure("channel-unavailable");
+      // Message preparation errors are not provider failures.
+      NotificationMessage message = channel == null ? null : prepare.apply(channelName);
+
+      if (message == null) {
+        result = NotificationResult.definiteFailure("channel-unavailable");
       } else {
-        // Message preparation errors are not provider failures.
-        NotificationMessage message = messageForChannel.apply(channelName);
+        // Persisted first: if this worker stops from here on, recovery knows the provider may
+        // have accepted the message. A worker that lost its claim must not send.
+        if (!queue.beginSend(claimed, channelName)) {
+          return false;
+        }
+
+        called = true;
 
         try {
           result = channel.send(message);
@@ -148,15 +186,46 @@ public class ReminderSender {
         break;
       }
 
+      if (result.outcomeUnknown()) {
+        boolean emailFallback =
+            PUSH.equals(channelName)
+                && MongoReminderWorkQueue.unknownOutcomes(claimed) == 0
+                && deliveries.stream().noneMatch(d -> EMAIL.equals(d.getString("channel")))
+                && emailUsable(claimed, priority, prepare);
+
+        if (!emailFallback) {
+          unknownOutcome = true;
+          break;
+        }
+
+        if (!queue.recordUnknownPush(claimed)) {
+          return false;
+        }
+
+        afterUnknownPush = true;
+        pending = new ArrayDeque<>(emailRoute(priority));
+        continue;
+      }
+
       if (!PERMANENT_ERRORS.contains(result.errorCode())) {
         retryableFailure = true;
       }
+
+      // The failure is a known outcome: an interruption before the next send is not a resend risk.
+      if (called && !queue.endSend(claimed)) {
+        return false;
+      }
     }
 
-    boolean permanentFailure = !sent && !retryableFailure;
+    // After an unknown push, a permanently rejected email leaves the push to retry.
+    boolean permanentFailure = !sent && !unknownOutcome && !retryableFailure && !afterUnknownPush;
+    int previousUnknown = MongoReminderWorkQueue.unknownOutcomes(claimed);
+    boolean unknownExhausted = unknownOutcome && previousUnknown >= 1;
 
     boolean persisted =
-        queue.finishAttempt(claimed, deliveries, clock.instant(), sent, permanentFailure);
+        unknownOutcome
+            ? queue.finishUnknownAttempt(claimed, deliveries, clock.instant())
+            : queue.finishAttempt(claimed, deliveries, clock.instant(), sent, permanentFailure);
 
     if (persisted) {
       for (Document delivery : deliveries) {
@@ -170,7 +239,7 @@ public class ReminderSender {
             .increment();
       }
 
-      if (!sent && (attempt == 5 || permanentFailure)) {
+      if (!sent && (attempt == 5 || permanentFailure || unknownExhausted)) {
         metrics.counter("shp.notification.deadletter.total").increment();
         recordSendFailure(claimed, deliveries.get(deliveries.size() - 1));
       }
@@ -182,6 +251,34 @@ public class ReminderSender {
     }
 
     return persisted;
+  }
+
+  /**
+   * Email is a usable fallback when preferences allow it, an adapter is registered, the patient has
+   * an address and no earlier delivery rejected that address permanently.
+   */
+  private boolean emailUsable(
+      Document claimed, List<String> priority, Function<String, NotificationMessage> prepare) {
+    if (!priority.contains(EMAIL) || !channels.containsKey(EMAIL)) {
+      return false;
+    }
+
+    List<Document> history = claimed.getList("deliveries", Document.class, List.of());
+    boolean rejectedForGood =
+        history.stream()
+            .anyMatch(d ->
+                EMAIL.equals(d.getString("channel"))
+                    && d.getString("errorCode") != null
+                    && PERMANENT_ERRORS.contains(d.getString("errorCode")));
+
+    return !rejectedForGood && prepare.apply(EMAIL) != null;
+  }
+
+  /** Email first, then the channels that follow it in the priority; never push again. */
+  private static List<String> emailRoute(List<String> priority) {
+    return priority.subList(priority.indexOf(EMAIL), priority.size()).stream()
+        .filter(name -> !PUSH.equals(name))
+        .toList();
   }
 
   /**

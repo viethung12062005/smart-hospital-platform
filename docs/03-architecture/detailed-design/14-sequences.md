@@ -61,26 +61,44 @@ sequenceDiagram
     participant CLN as Clinical
     participant PUSH as Push provider
     participant SMS as SMS provider
+    participant MAIL as Email provider
     participant OBS as Alerting
 
     loop every 10 seconds
         W->>DB: fetch due reminders (FOR UPDATE SKIP LOCKED) → sending
     end
     W->>CLN: GET /internal/v1/patients/{id}/contact (audit)
+    W->>DB: sendStartedAt = now, sendChannel (only while the claim is still owned)
     W->>PUSH: send (priority channel 1)
     alt push succeeds
         W->>DB: delivery_attempt accepted, reminder = sent
-    else transient push error
+    else definite transient push error
+        W->>DB: sendStartedAt = null, then set again before the next channel
         W->>SMS: send (fallback channel)
         alt SMS succeeds
             W->>DB: attempt accepted (channel=sms), reminder = sent
         else all channels fail
             W->>DB: reminder = scheduled, due_at = now + backoff (1, 5, 15, 60 minutes)
         end
+    else unknown push outcome (timeout, UNAVAILABLE) and email usable
+        W->>DB: unknownOutcomes + 1, unknownChannel = push, sendStartedAt = null
+        W->>DB: sendStartedAt = now, sendChannel = email
+        W->>MAIL: send (the one remaining send)
+        alt email succeeds
+            W->>DB: attempt accepted (channel=email), reminder = sent
+        else unknown email outcome
+            W->>DB: unknownOutcomes + 1, reminder = dead-lettered
+            W->>OBS: metric + DLQ alert
+        else email rejected explicitly
+            W->>DB: reminder = scheduled (next claim starts at email, or retries push if the address is invalid)
+        end
+    else unknown push outcome, no usable email
+        W->>DB: unknownOutcomes + 1, first: reminder = scheduled (push retried), second: dead-lettered
     end
-    Note over W,DB: 5th failure → dead-lettered
+    Note over W,DB: 5th definite failure → dead-lettered
     W->>OBS: metric + DLQ alert
-    Note over W,DB: Worker dies mid-way: locked_until expires → the row is reclaimed and sent again (idempotent thanks to the unique attempt)
+    Note over W,DB: Worker dies before a send: lockedUntil expires → requeued and the attempt is given back (the 20th such interruption → dead-lettered)
+    Note over W,DB: Worker dies with sendStartedAt set (outcome unknown): requeued once (after push → email if usable), the 2nd time → dead-lettered + DLQ alert (AC-07.2: at most 1 duplicate)
 ```
 
 ## 3. Check-in → visit → finish (UC-04) — S16, C11, C14, E4–E6

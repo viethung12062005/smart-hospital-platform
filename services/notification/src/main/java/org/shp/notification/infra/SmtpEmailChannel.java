@@ -5,6 +5,7 @@ import java.util.Objects;
 import org.shp.notification.app.NotificationChannel;
 import org.shp.notification.app.NotificationMessage;
 import org.shp.notification.app.NotificationResult;
+import org.springframework.mail.MailAuthenticationException;
 import org.springframework.mail.MailException;
 import org.springframework.mail.MailParseException;
 import org.springframework.mail.javamail.JavaMailSender;
@@ -47,8 +48,16 @@ public class SmtpEmailChannel implements NotificationChannel {
       mailSender.send(mime);
       return NotificationResult.success(null);
     } catch (MailParseException | jakarta.mail.MessagingException e) {
-      return NotificationResult.failure("invalid-recipient");
+      return NotificationResult.definiteFailure("invalid-recipient");
+    } catch (MailAuthenticationException e) {
+      // Refused while connecting, before the message was transmitted.
+      return NotificationResult.definiteFailure("provider-error");
     } catch (MailException | IllegalArgumentException e) {
+      for (Throwable cause = e; cause != null; cause = cause.getCause()) {
+        if (cause instanceof java.net.ConnectException) {
+          return NotificationResult.definiteFailure("provider-error");
+        }
+      }
       return NotificationResult.failure("provider-error");
     }
   }
