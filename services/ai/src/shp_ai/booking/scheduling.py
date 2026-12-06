@@ -13,6 +13,39 @@ import httpx
 
 from shp_platform.errors import ShpError
 
+SUGGESTED_SLOTS_URL = "https://shp.example.org/fhir/StructureDefinition/suggested-slots"
+
+
+def parse_suggested_slots(outcome: Any) -> list[dict[str, Any]]:
+    """Slots offered by a 409 OperationOutcome, as `{"id", "start"}` dicts (never raises).
+
+    Scheduling (BookingController.suggestedSlots) puts a top-level `extension` on the OperationOutcome:
+    `[{url: <suggested-slots>, extension: [{url: "slot", extension: [{url: "reference", valueReference:
+    {reference: "Slot/<id>"}}, {url: "start", valueInstant: <instant>}, ...]}]}]`. Missing or malformed parts become
+    None so the caller can drop the slot.
+    """
+
+    def sub(items: Any, url: str) -> dict[str, Any]:
+        for item in items if isinstance(items, list) else []:
+            if isinstance(item, dict) and item.get("url") == url:
+                return item
+        return {}
+
+    slots: list[dict[str, Any]] = []
+    top = outcome.get("extension") if isinstance(outcome, dict) else None
+    for group in top if isinstance(top, list) else []:
+        if not isinstance(group, dict) or group.get("url") != SUGGESTED_SLOTS_URL:
+            continue
+        entries = group.get("extension")
+        for item in entries if isinstance(entries, list) else []:
+            if not isinstance(item, dict) or item.get("url") != "slot":
+                continue
+            parts = item.get("extension")
+            reference = (sub(parts, "reference").get("valueReference") or {}).get("reference")
+            slot_id = reference.removeprefix("Slot/") if isinstance(reference, str) else None
+            slots.append({"id": slot_id or None, "start": sub(parts, "start").get("valueInstant")})
+    return slots
+
 
 class SlotConflictError(ShpError):
     """409 slot-unavailable with the 3 nearest suggested slots (S11) — the bot proposes again instead of just
@@ -97,10 +130,9 @@ class SchedulingClient:
             "POST", "/fhir/Appointment/$book", json=body, headers=self._headers(idempotency_key=idempotency_key)
         )
         if res.status_code == 409:
-            # S11: a 409 on $book always means slot-unavailable; OperationOutcome carries extension[suggested-slots]
+            # S11: a 409 on $book always means slot-unavailable; its OperationOutcome lists suggested slots
             info = res.json() if res.content else {}
-            suggestions = (info.get("issue", [{}])[0].get("extension", {}) or {}).get("suggested-slots") or []
-            raise SlotConflictError(suggestions)
+            raise SlotConflictError(parse_suggested_slots(info))
         if res.status_code not in (200, 201):
             raise ShpError(self._problem_code(res))
         return dict(res.json())

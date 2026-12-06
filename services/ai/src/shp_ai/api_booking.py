@@ -10,7 +10,7 @@ from shp_ai import main, usage
 from shp_ai.assistant import conversations as conv
 from shp_ai.booking import pending
 from shp_ai.booking.scheduling import SchedulingClient, SlotConflictError
-from shp_ai.booking.service import TASK, BookingUnavailableError, format_slot, run_turn
+from shp_ai.booking.service import NO_SLOTS_REPLY, TASK, BookingUnavailableError, run_turn, usable_options
 from shp_ai.deps import Deps, record_audit
 from shp_ai.llm_config import cost_usd
 from shp_platform.errors import ShpError
@@ -114,10 +114,14 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 result = scheduling.cancel(action["arguments"]["appointmentId"], etag, idempotency_key)
         except SlotConflictError as exc:
             record_audit(d, p, request, action="update", resource=f"PendingAction/{action_id}", outcome="denied")
-            return {
+            alternatives = usable_options(exc.suggestions, 3)
+            body: dict[str, Any] = {
                 "status": "conflict",
-                "options": [{"slotId": s.get("id"), "label": format_slot(s).label} for s in exc.suggestions[:3]],
+                "options": [{"slotId": o.slot_id, "label": o.label} for o in alternatives],
             }
+            if not alternatives:
+                body["reply"] = NO_SLOTS_REPLY
+            return body
         except ShpError:
             record_audit(d, p, request, action="update", resource=f"PendingAction/{action_id}", outcome="error")
             raise
