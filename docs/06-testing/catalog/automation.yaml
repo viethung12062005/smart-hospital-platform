@@ -64,6 +64,15 @@ automation:
       - libs/java/shp-web/src/test/java/org/shp/web/UnitTest.java::linkIsCachedForSixtySecondsThenRefreshed
       - services/clinical/src/test/java/org/shp/clinical/api/IdentityApiTest.java::aLockIsRejectedAtTheLatestWhenTheSixtySecondIdentityCacheExpires
       - services/clinical/src/test/java/org/shp/clinical/api/IdentityApiTest.java::internalLookupReturnsTheLinkAndTheLockStateImmediately
+  TC-AC-RG.3:
+    status: automated
+    refs:
+      - services/notification/src/test/java/org/shp/notification/app/OtpFallbackIntegrationTest.java::rejectedZaloDeliveryFallsBackWithExactlyTheSameCode
+      - services/notification/src/test/java/org/shp/notification/app/OtpFallbackIntegrationTest.java::zaloTimeoutTriggersSmsFallbackWithTheSameCode
+      - services/notification/src/test/java/org/shp/notification/app/OtpFallbackIntegrationTest.java::hungZaloAndHungSmsFailWithinTheSharedBudget
+      - services/notification/src/test/java/org/shp/notification/config/OtpChannelConfigTest.java::zaloAndSmsTimeoutsShareThirtySeconds
+      - services/notification/src/test/java/org/shp/notification/config/OtpChannelConfigTest.java::zaloCannotConsumeTheWholeBudget
+      - services/notification/src/test/java/org/shp/notification/infra/SmsOtpChannelTest.java::hungDeliveryTimesOut
   TC-AC-RG.4:
     status: automated
     refs:
