@@ -88,10 +88,10 @@ class NotificationTemplateRendererTest {
   }
 
   @Test
-  void rejectsMissingTemplateForUnsupportedReminderKind() {
-    assertThatThrownBy(() -> renderer.render(ReminderKind.CANCELLATION, "vi", VARIABLES))
+  void rejectsAMissingTemplateResource() {
+    assertThatThrownBy(() -> renderer.loadTemplatePath("templates/no-such-kind.vi.txt"))
         .isInstanceOf(NotificationTemplateException.class)
-        .hasMessageContaining("cancellation.vi.txt");
+        .hasMessageContaining("no-such-kind.vi.txt");
   }
 
   @Test

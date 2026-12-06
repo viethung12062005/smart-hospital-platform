@@ -385,6 +385,30 @@ class SchedulingAuthzMatrixTest {
                         bookingBody(patientA)),
                 null),
             new ConditionalCase(
+                "POST /fhir/Appointment/{id}/$cancel",
+                "patient",
+                "own: cancelling another patient's appointment",
+                403,
+                () ->
+                    cancelRequest(
+                        appointmentOfA, tokenFor("patient", patientB.toString(), List.of()), 1),
+                // The control meets the condition, so it passes the guard and stops at the
+                // version check (412) without changing the appointment.
+                () ->
+                    cancelRequest(
+                        appointmentOfA, tokenFor("patient", patientA.toString(), List.of()), 9)),
+            new ConditionalCase(
+                "POST /fhir/Appointment/{id}/$cancel",
+                "patient",
+                "linked: the token's linked profile is someone else",
+                403,
+                () ->
+                    cancelRequest(
+                        appointmentOfA,
+                        tokenFor("patient", patientB.toString(), linkedToSomeoneElse),
+                        1),
+                null),
+            new ConditionalCase(
                 "GET /fhir/Schedule/{id}",
                 "doctor",
                 "self-practitioner: a schedule the doctor does not own",
@@ -499,6 +523,19 @@ class SchedulingAuthzMatrixTest {
     }
     return b.header(HttpHeaders.CONTENT_TYPE, "application/fhir+json")
         .method(method, HttpRequest.BodyPublishers.ofString(body))
+        .build();
+  }
+
+  /** {@code $cancel} of {@code appointment} at {@code If-Match} version {@code version}. */
+  HttpRequest cancelRequest(UUID appointment, String token, int version) {
+    return HttpRequest.newBuilder(url("/fhir/Appointment/" + appointment + "/$cancel"))
+        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+        .header(HttpHeaders.CONTENT_TYPE, "application/fhir+json")
+        .header(HttpHeaders.IF_MATCH, "W/\"" + version + "\"")
+        .header("Idempotency-Key", UUID.randomUUID().toString())
+        .POST(
+            HttpRequest.BodyPublishers.ofString(
+                "{\"resourceType\":\"Parameters\",\"parameter\":[{\"name\":\"reason\",\"valueCode\":\"patient-request\"}]}"))
         .build();
   }
 
