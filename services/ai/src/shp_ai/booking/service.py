@@ -74,7 +74,7 @@ class TurnResult:
     attempts: list[RouterResult] = field(default_factory=list)
 
 
-_OFFSET = re.compile(r"([+-])(\d{2})(?::?(\d{2}))?(?::?(\d{2}))?$")
+_OFFSET = re.compile(r"[+-](\d{2})(?::?(\d{2}))?(?::?(\d{2}))?(?:[.,]\d+)?$")
 
 
 def _offset_is_valid(start: str) -> bool:
@@ -83,7 +83,7 @@ def _offset_is_valid(start: str) -> bool:
     match = _OFFSET.search(time_part)
     if match is None:
         return True  # "Z" or no offset: nothing to validate here (zone-less is rejected by the caller)
-    _, hours, minutes, seconds = match.groups()
+    hours, minutes, seconds = match.groups()
     return int(hours) <= 23 and int(minutes or 0) <= 59 and int(seconds or 0) <= 59
 
 

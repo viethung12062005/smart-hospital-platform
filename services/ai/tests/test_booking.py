@@ -42,6 +42,17 @@ def conflict_outcome(slots: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+@pytest.mark.parametrize("value_reference", ["Slot/bad", {"reference": "Practitioner/bad"}, {"reference": "Slot/"}])
+def test_parse_suggested_slots_skips_invalid_reference(value_reference: Any) -> None:
+    from shp_ai.booking.scheduling import parse_suggested_slots
+
+    start = "2026-12-01T20:30:00Z"
+    outcome = conflict_outcome([{"id": "bad", "start": start}, {"id": "good", "start": start}])
+    outcome["extension"][0]["extension"][0]["extension"][0]["valueReference"] = value_reference
+
+    assert parse_suggested_slots(outcome) == [{"id": "good", "start": start}]
+
+
 def scheduling_mock(book_status: int = 201, cancel_status: int = 200) -> httpx.Client:
     def handler(req: httpx.Request) -> httpx.Response:
         assert req.headers["authorization"].startswith("Bearer ")
@@ -382,6 +393,10 @@ def test_usable_options_filters_before_limit_and_keeps_order() -> None:
         ("9999-12-31T23:59:59-12:00", None),
         ("bad", None),
         ("2026-12-01T20:30:00Z", "2026-12-02T03:30:00+07:00"),
+        ("2026-12-01T20:30:00+07:00", "2026-12-01T20:30:00+07:00"),
+        ("2026-12-01T20:30:00.125Z", "2026-12-02T03:30:00.125000+07:00"),
+        ("2026-12-01T20:30:00.125+07:00", "2026-12-01T20:30:00.125000+07:00"),
+        ("2026-12-01T20:30:00+00:99.1", None),
     ],
 )
 def test_local_iso_never_raises(start: Any, expected: Any) -> None:

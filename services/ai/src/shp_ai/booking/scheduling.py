@@ -22,7 +22,7 @@ def parse_suggested_slots(outcome: Any) -> list[dict[str, Any]]:
     Scheduling (BookingController.suggestedSlots) puts a top-level `extension` on the OperationOutcome:
     `[{url: <suggested-slots>, extension: [{url: "slot", extension: [{url: "reference", valueReference:
     {reference: "Slot/<id>"}}, {url: "start", valueInstant: <instant>}, ...]}]}]`. Missing or malformed parts become
-    None so the caller can drop the slot.
+    None for the start time, while an invalid slot reference causes the entry to be skipped.
     """
 
     def sub(items: Any, url: str) -> dict[str, Any]:
@@ -41,9 +41,15 @@ def parse_suggested_slots(outcome: Any) -> list[dict[str, Any]]:
             if not isinstance(item, dict) or item.get("url") != "slot":
                 continue
             parts = item.get("extension")
-            reference = (sub(parts, "reference").get("valueReference") or {}).get("reference")
-            slot_id = reference.removeprefix("Slot/") if isinstance(reference, str) else None
-            slots.append({"id": slot_id or None, "start": sub(parts, "start").get("valueInstant")})
+            value_reference = sub(parts, "reference").get("valueReference")
+            if not isinstance(value_reference, dict):
+                continue
+            reference = value_reference.get("reference")
+            if not isinstance(reference, str) or not reference.startswith("Slot/"):
+                continue
+            slot_id = reference.removeprefix("Slot/")
+            if slot_id:
+                slots.append({"id": slot_id, "start": sub(parts, "start").get("valueInstant")})
     return slots
 
 
