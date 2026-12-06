@@ -9,20 +9,37 @@ import { currentLang } from '@/i18n';
  * - everything else → Problem Details (RFC 9457) with `code` and `detail`.
  * The server has already translated the message per Accept-Language, so the UI displays `message` directly.
  */
+export interface SuggestedSlot {
+  readonly reference: string;
+  readonly practitioner?: string;
+  readonly start?: string;
+  readonly end?: string;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly traceId?: string;
-  /** 409 slot-unavailable: the suggested free slots (extension suggested-slots). */
+  /** 409 slot-unavailable: the suggested free slot references (extension suggested-slots). */
   readonly suggestedSlots: string[];
+  /** 409 slot-unavailable: full S11 suggested slot details (reference, practitioner, start, end). */
+  readonly suggestedSlotDetails: readonly SuggestedSlot[];
 
-  constructor(status: number, code: string, message: string, traceId?: string, suggestedSlots: string[] = []) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    traceId?: string,
+    suggestedSlots: string[] = [],
+    suggestedSlotDetails: readonly SuggestedSlot[] = [],
+  ) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.traceId = traceId;
     this.suggestedSlots = suggestedSlots;
+    this.suggestedSlotDetails = suggestedSlotDetails;
   }
 }
 
@@ -137,13 +154,31 @@ function toApiError(res: Response, body: unknown): ApiError {
   if (isOperationOutcome(body)) {
     const issue = body.issue?.[0];
     const code = issue?.details?.coding?.[0]?.code ?? issue?.code ?? 'exception';
-    const suggested =
-      body.extension
-        ?.filter((e) => e.url.endsWith('suggested-slots'))
-        .flatMap((e) => e.extension ?? [])
-        .map((e) => e.valueReference?.reference)
-        .filter((r): r is string => !!r) ?? [];
-    return new ApiError(res.status, code, issue?.diagnostics ?? res.statusText, traceId, suggested);
+    const suggestedDetails: SuggestedSlot[] = [];
+    for (const ext of body.extension?.filter((e) => e.url.endsWith('suggested-slots')) ?? []) {
+      for (const item of ext.extension ?? []) {
+        if (item.extension?.length) {
+          const reference = item.extension.find((x) => x.url === 'reference')?.valueReference?.reference;
+          if (!reference) continue;
+          suggestedDetails.push({
+            reference,
+            practitioner: item.extension.find((x) => x.url === 'practitioner')?.valueReference?.reference,
+            start: item.extension.find((x) => x.url === 'start')?.valueInstant,
+            end: item.extension.find((x) => x.url === 'end')?.valueInstant,
+          });
+        } else if (item.valueReference?.reference) {
+          suggestedDetails.push({ reference: item.valueReference.reference });
+        }
+      }
+    }
+    return new ApiError(
+      res.status,
+      code,
+      issue?.diagnostics ?? res.statusText,
+      traceId,
+      suggestedDetails.map((s) => s.reference),
+      suggestedDetails,
+    );
   }
   if (body && typeof body === 'object' && 'code' in body) {
     const p = body as { code: string; detail?: string; title?: string };

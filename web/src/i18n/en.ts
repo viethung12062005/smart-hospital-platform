@@ -193,6 +193,18 @@ export const en: Messages = {
     successSub: 'You will get a reminder before the visit. You can view or cancel it under My appointments.',
     toMyAppointments: 'Go to my appointments',
     suggested: 'This slot was just taken. Nearest open slots:',
+    noSuggestions:
+      'No alternative open slots are available in the next 30 days. Please go back and choose another date or doctor.',
+    chooseAnother: 'Choose another slot',
+    maxAppointmentsTitle: 'Upcoming appointment limit reached',
+    maxAppointmentsHint:
+      'Each patient can hold at most 3 upcoming appointments. Cancel or reschedule an existing one before booking another.',
+    outsideWindowTitle: 'Outside the 30-day booking window',
+    outsideWindowHint:
+      'Appointments can only be booked within the next 30 days from today. Please go back and pick an earlier date.',
+    pickAnotherDate: 'Pick another date',
+    noProfile: 'Your account does not have a patient profile yet. Please complete your profile before booking.',
+    toProfile: 'Complete profile',
   },
   appt: {
     title: 'My appointments',
