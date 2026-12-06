@@ -1,12 +1,11 @@
 package org.shp.notification.config;
 
 import com.google.auth.oauth2.GoogleCredentials;
-import com.google.firebase.FirebaseApp;
-import com.google.firebase.FirebaseOptions;
-import com.google.firebase.messaging.FirebaseMessaging;
+import com.google.auth.oauth2.ServiceAccountCredentials;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import org.shp.notification.app.NotificationChannel;
 import org.shp.notification.infra.FakeNotificationChannel;
 import org.shp.notification.infra.FcmPushChannel;
@@ -46,12 +45,23 @@ public class NotificationChannelConfig {
     GoogleCredentials credentials =
         GoogleCredentials.fromStream(
             new ByteArrayInputStream(credentialsJson.getBytes(StandardCharsets.UTF_8)));
-    FirebaseOptions options = FirebaseOptions.builder().setCredentials(credentials).build();
-    FirebaseApp app =
-        FirebaseApp.getApps().isEmpty()
-            ? FirebaseApp.initializeApp(options)
-            : FirebaseApp.getInstance();
-    return FcmPushChannel.of(FirebaseMessaging.getInstance(app));
+    if (!(credentials instanceof ServiceAccountCredentials account)
+        || account.getProjectId() == null
+        || account.getProjectId().isBlank()) {
+      throw new IllegalStateException(
+          "shp.notification.channel.push.credentials-json must be a service account JSON with"
+              + " project_id");
+    }
+    return new FcmPushChannel(
+        FcmPushChannel.ENDPOINT, account.getProjectId(), accessTokens(account));
+  }
+
+  static FcmPushChannel.AccessTokenSource accessTokens(GoogleCredentials credentials) {
+    GoogleCredentials scoped = credentials.createScoped(List.of(FcmPushChannel.SCOPE));
+    return () -> {
+      scoped.refreshIfExpired();
+      return scoped.getAccessToken().getTokenValue();
+    };
   }
 
   @Bean
