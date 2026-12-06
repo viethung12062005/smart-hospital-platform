@@ -5,11 +5,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.shp.scheduling.domain.AppointmentSearchCriteria;
+import org.shp.scheduling.domain.SlotSearchCriteria;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.SimpleDriverDataSource;
 import org.testcontainers.junit.jupiter.Container;
@@ -193,73 +196,72 @@ class SchedulingHotQueriesExplainTest {
   @DisplayName("all four hot queries and slot search variants use indexes with no sequential scans")
   void allFourHotQueriesAndSlotVariantsUseIndexes() {
     Timestamp from = Timestamp.from(START);
-    Timestamp sevenDays = Timestamp.from(START.plusSeconds(7L * 24 * 3600));
     Timestamp oneDay = Timestamp.from(START.plusSeconds(24L * 3600));
 
-    // Q1a: free slots by specialty + 7-day range (SlotSearchRepository, NFR-P1)
+    SlotSearchRepository slots = new SlotSearchRepository(jdbc);
+    Instant end = START.plusSeconds(7L * 24 * 3600);
     String q1a =
-        explain(
-            """
-            SELECT id, start_at
-              FROM scheduling.slot
-             WHERE status = 'free'
-               AND specialty = ?
-               AND start_at >= ?
-               AND start_at < ?
-             ORDER BY start_at ASC, id ASC
-             LIMIT 20
-            """,
-            "cardiology",
-            from,
-            sevenDays);
+        slots.explain(
+            new SlotSearchCriteria(
+                Set.of("free"), "cardiology", null, null, START, end, null, null, 20));
     assertThat(q1a).contains("ix_slot_free_by_specialty").doesNotContain("Seq Scan");
 
-    // Q1c: free slots by practitioner + 7-day range (SlotSearchRepository, tuned in V003)
+    String q1b =
+        slots.explain(
+            new SlotSearchCriteria(
+                Set.of("free"),
+                "cardiology",
+                targetPractitionerId,
+                null,
+                START,
+                end,
+                null,
+                null,
+                20));
+    assertThat(q1b).contains("Index").doesNotContain("Seq Scan");
+
     String q1c =
-        explain(
-            """
-            SELECT id, start_at
-              FROM scheduling.slot
-             WHERE status = 'free'
-               AND practitioner_id = ?
-               AND start_at >= ?
-               AND start_at < ?
-             ORDER BY start_at ASC, id ASC
-             LIMIT 20
-            """,
-            targetPractitionerId,
-            from,
-            sevenDays);
+        slots.explain(
+            new SlotSearchCriteria(
+                Set.of("free"), null, targetPractitionerId, null, START, end, null, null, 20));
     assertThat(q1c).contains("ix_slot_free_by_practitioner").doesNotContain("Seq Scan");
 
+    String q1d =
+        slots.explain(
+            new SlotSearchCriteria(
+                Set.of("free"),
+                "cardiology",
+                null,
+                null,
+                START,
+                end,
+                START.plusSeconds(1800),
+                new UUID(0, 0),
+                20));
+    assertThat(q1d).contains("ix_slot_free_by_specialty").doesNotContain("Seq Scan");
+
     // Q2: appointments of a patient ordered newest first (AppointmentSearchRepository)
+    AppointmentSearchRepository appointments = new AppointmentSearchRepository(jdbc);
     String q2 =
-        explain(
-            """
-            SELECT id, start_at
-              FROM scheduling.appointment
-             WHERE patient_id = ?
-             ORDER BY start_at DESC, id ASC
-             LIMIT 20
-            """,
-            targetPatientId);
+        appointments.explain(
+            new AppointmentSearchCriteria(
+                targetPatientId, null, Set.of(), null, null, null, true, null, null, 20));
     assertThat(q2).contains("ix_appointment_patient_start").doesNotContain("Seq Scan");
 
     // Q3: appointments of a doctor on a day (AppointmentSearchRepository)
     String q3 =
-        explain(
-            """
-            SELECT id, start_at
-              FROM scheduling.appointment
-             WHERE practitioner_id = ?
-               AND start_at >= ?
-               AND start_at < ?
-             ORDER BY start_at ASC, id ASC
-             LIMIT 20
-            """,
-            targetPractitionerId,
-            from,
-            oneDay);
+        appointments.explain(
+            new AppointmentSearchCriteria(
+                null,
+                targetPractitionerId,
+                Set.of(),
+                null,
+                START,
+                START.plusSeconds(24L * 3600),
+                false,
+                null,
+                null,
+                20));
     assertThat(q3).contains("ix_appointment_practitioner_start").doesNotContain("Seq Scan");
 
     // Q4a: slots of a schedule by tstzrange overlap (02-db-scheduling.md §4)
@@ -279,19 +281,17 @@ class SchedulingHotQueriesExplainTest {
 
     // Q4b: slots of a schedule by start_at range (SlotSearchRepository, tuned in V003)
     String q4b =
-        explain(
-            """
-            SELECT id, start_at
-              FROM scheduling.slot
-             WHERE schedule_id = ?
-               AND start_at >= ?
-               AND start_at < ?
-             ORDER BY start_at ASC, id ASC
-             LIMIT 20
-            """,
-            targetScheduleId,
-            from,
-            sevenDays);
+        slots.explain(
+            new SlotSearchCriteria(
+                Set.of("free", "busy", "busy-unavailable"),
+                null,
+                null,
+                targetScheduleId,
+                START,
+                end,
+                null,
+                null,
+                20));
     assertThat(q4b).contains("ix_slot_by_schedule_start").doesNotContain("Seq Scan");
   }
 }

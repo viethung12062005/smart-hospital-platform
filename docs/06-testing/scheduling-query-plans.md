@@ -12,7 +12,30 @@
 
 ## 1. Environment & Year-1 Synthetic Dataset
 
-Benchmarks were executed against ephemeral `postgres:16-alpine` containers (`--shm-size=512m`) initialized with the production Flyway migrations, seeded with synthetic year-1 scale data, and analyzed with `VACUUM ANALYZE`.
+**Not reproduced:** The historical measurements and dataset statistics below were reported for an earlier run, but its seed, exact query parameters and cache state were not retained. They are not evidence that the replay below produces the same results. The replay fixture is a new deterministic, synthetic year-one-scale workload; its status and patient distributions differ from the historical dataset.
+
+### Reproduce with the synthetic fixture
+
+From the repository root, with Docker available, create a disposable database and apply the scheduling migrations directly (the messaging schema is not used by these queries). The container uses trust authentication and must not be exposed on a host port. The seed creates 120 schedules, 1,202,400 slots over 334 days, and 330,000 appointments across up to 20,000 synthetic patient IDs. UUIDs are deterministic MD5-derived identifiers; no real data is used. The seed must run only once on an empty database.
+
+```bash
+docker run -d --name sch31-benchmark --shm-size=512m -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16-alpine
+until docker exec sch31-benchmark pg_isready -U postgres; do sleep 1; done
+docker exec -i sch31-benchmark psql -v ON_ERROR_STOP=1 -U postgres -d postgres < services/scheduling/src/main/resources/db/migration/V001__schedule_template_slot.sql
+docker exec -i sch31-benchmark psql -v ON_ERROR_STOP=1 -U postgres -d postgres < services/scheduling/src/main/resources/db/migration/V002__appointment_history.sql
+docker exec -i sch31-benchmark psql -v ON_ERROR_STOP=1 -U postgres -d postgres < docs/06-testing/scheduling-query-seed.sql
+docker exec -i sch31-benchmark psql -v ON_ERROR_STOP=1 -U postgres -d postgres < docs/06-testing/scheduling-query-replay.sql
+docker exec -i sch31-benchmark psql -v ON_ERROR_STOP=1 -U postgres -d postgres < docs/06-testing/scheduling-query-replay.sql
+docker exec -i sch31-benchmark psql -v ON_ERROR_STOP=1 -U postgres -d postgres < services/scheduling/src/main/resources/db/migration/V003__slot_search_indexes.sql
+docker exec sch31-benchmark psql -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'VACUUM ANALYZE scheduling.slot'
+docker exec -i sch31-benchmark psql -v ON_ERROR_STOP=1 -U postgres -d postgres < docs/06-testing/scheduling-query-replay.sql
+docker exec -i sch31-benchmark psql -v ON_ERROR_STOP=1 -U postgres -d postgres < docs/06-testing/scheduling-query-replay.sql
+docker rm -f sch31-benchmark
+```
+
+The replay file supplies every query and parameter, including the cursor and status predicates. `VACUUM ANALYZE` refreshes statistics. Run the replay once as a warm-up and again to record warm-cache results for each migration state. PostgreSQL shared buffers and the host OS cache are not cleared by this procedure; a cold-cache comparison requires a separately controlled host and must report how both caches were cleared. Record image digest, hardware, PostgreSQL settings, row counts, complete plans and repeated timings with any new results. Do not compare those results directly with the historical figures below.
+
+On 2026-12-06, one replay per migration state completed on the new fixture. The specialty slot search used `ix_slot_free_by_specialty` both before and after V003. Cache conditions were uncontrolled, so these runs are a functional check of the procedure and index choice, not a timing benchmark.
 
 ### Row counts & table sizes
 

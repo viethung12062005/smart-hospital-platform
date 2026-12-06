@@ -203,7 +203,7 @@ UPDATE slot SET status = 'free', version_id = version_id + 1, last_updated = now
 | Doctor appointments by day | `WHERE practitioner_id = $d AND start_at >= $day AND start_at < $day + 1` | `ix_appointment_practitioner_start` |
 | Slots of a Schedule | `WHERE schedule_id = $s AND tstzrange(start_at, end_at) && $range` (overlap) / `WHERE schedule_id = $s AND start_at >= $from AND start_at < $to ORDER BY start_at, id` | GiST of `ex_slot_no_overlap` (overlap) / `ix_slot_by_schedule_start` (start range + keyset sort, added in `V003`) |
 
-All of the above queries are verified with `EXPLAIN (ANALYZE, BUFFERS)` on year-1 synthetic data (`1,202,400` slots, `330,000` appointments, task `SCH-31`) in [the scheduling query plans report](../../06-testing/scheduling-query-plans.md) and checked on every build by `SchedulingHotQueriesExplainTest`.
+The historical year-1 `EXPLAIN (ANALYZE, BUFFERS)` measurements are not reproduced; see [the scheduling query plans report](../../06-testing/scheduling-query-plans.md) for the synthetic fixture and replay procedure. `SchedulingHotQueriesExplainTest` checks query plans on a smaller dataset.
 
 ## 5. Capacity, retention, permissions
 
