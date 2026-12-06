@@ -3,6 +3,7 @@ package org.shp.notification.infra;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.mongodb.client.MongoClients;
+import com.mongodb.client.model.Updates;
 import java.time.Instant;
 import java.util.Date;
 import java.util.Set;
@@ -107,6 +108,8 @@ class MongoReminderWorkQueueTest {
     Instant now = Instant.now();
 
     insertReminder("stuck-reminder", now.minusSeconds(120), "sending", now.minusSeconds(30));
+    // A claimed reminder has used an attempt; it gets it back because nothing was sent.
+    mongo.getCollection("reminders").updateOne(new Document(), Updates.set("attempts", 1));
 
     assertEquals(1, queue.recoverExpiredClaims());
 

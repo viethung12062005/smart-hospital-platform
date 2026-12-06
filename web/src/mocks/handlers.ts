@@ -19,6 +19,17 @@ import {
   type TemplateRowDraft,
   validateTemplateRows,
 } from '@/pages/staff/scheduleValidation';
+import {
+  CCCD_CONSENT_URL,
+  CCCD_REASON_MAX,
+  CCCD_REASON_MIN,
+  CCCD_REASON_URL,
+  CCCD_SYSTEM,
+  checkCccdMismatch,
+  isMaskedCccd,
+  isValidCccdFormat,
+  maskCccd,
+} from '@/api/nationalId';
 import { aiHandlers, resetAiMock } from './ai';
 import { createDb, type MockDb } from './data';
 
@@ -34,6 +45,8 @@ let scheduleSeq = 0;
 const registrations = new Map<string, string>();
 /** C20 break-glass sessions opened in this session: `${sub}|${patientId}` -> end time (epoch ms). */
 const breakGlass = new Map<string, number>();
+/** Clear-text CCCD vault in mock memory (patientId -> 12-digit number), never echoed in normal GET/PUT. */
+const nationalIds = new Map<string, string>();
 
 function duplicateOf(phone: string, birthDate: string): boolean {
   return db.patients.some(
@@ -69,6 +82,7 @@ export function resetMockDb(): void {
   db = createDb();
   registrations.clear();
   breakGlass.clear();
+  nationalIds.clear();
   idempotency.clear();
   scheduleSeq = 0;
   resetAiMock();
@@ -317,7 +331,38 @@ export const handlers = [
           !same(body.identifier, current.identifier))
       )
         return outcome(request, 403, 'forbidden');
-      Object.assign(current, body, { meta: { versionId: String(Number(current.meta?.versionId ?? '1') + 1) } });
+
+      const incomingCccd = body.identifier?.find((i) => i.system === CCCD_SYSTEM);
+      let nextIdentifier = body.identifier;
+      if (incomingCccd && !isMaskedCccd(incomingCccd.value)) {
+        if (!isNurse) return outcome(request, 403, 'forbidden');
+        const num = incomingCccd.value?.trim() ?? '';
+        if (!isValidCccdFormat(num)) return outcome(request, 400, 'validation-failed');
+        const consented = incomingCccd.extension?.some((e) => e.url === CCCD_CONSENT_URL && e.valueBoolean === true);
+        if (!consented) return outcome(request, 400, 'validation-failed');
+        const mismatch = checkCccdMismatch(num, current);
+        if (mismatch?.hasMismatch) {
+          const reasonExt = incomingCccd.extension?.find((e) => e.url === CCCD_REASON_URL)?.valueString?.trim() ?? '';
+          if (reasonExt.length < CCCD_REASON_MIN || reasonExt.length > CCCD_REASON_MAX) {
+            return outcome(request, 400, 'validation-failed');
+          }
+        }
+        for (const [pid, existing] of nationalIds.entries()) {
+          if (pid !== current.id && existing === num) {
+            return outcome(request, 422, 'duplicate-patient-suspected');
+          }
+        }
+        nationalIds.set(current.id!, num);
+        nextIdentifier = [
+          ...(body.identifier ?? []).filter((i) => i.system !== CCCD_SYSTEM),
+          { system: CCCD_SYSTEM, value: maskCccd(num) },
+        ];
+      }
+
+      Object.assign(current, body, {
+        identifier: nextIdentifier,
+        meta: { versionId: String(Number(current.meta?.versionId ?? '1') + 1) },
+      });
       return withEtag(current);
     }),
   ),
@@ -834,7 +879,24 @@ export const handlers = [
         return outcome(request, 403, 'no-care-relationship');
       }
       const p = db.patients.find((x) => x.id === params['id']);
-      return p ? withEtag(p) : outcome(request, 404, 'not-found');
+      if (!p) return outcome(request, 404, 'not-found');
+      const reveal = new URL(request.url).searchParams.get('reveal');
+      if (reveal !== null) {
+        if (reveal !== 'national-id') return outcome(request, 400, 'validation-failed');
+        if (!me.roles.includes('nurse')) return outcome(request, 403, 'forbidden');
+        const clear = nationalIds.get(p.id!);
+        const revealed: Patient = clear
+          ? {
+              ...p,
+              identifier: [
+                ...(p.identifier ?? []).filter((i) => i.system !== CCCD_SYSTEM),
+                { system: CCCD_SYSTEM, value: clear },
+              ],
+            }
+          : p;
+        return withEtag(revealed);
+      }
+      return withEtag(p);
     }),
   ),
 

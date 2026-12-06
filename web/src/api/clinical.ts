@@ -8,6 +8,7 @@ import type {
   Practitioner,
 } from '@medplum/fhirtypes';
 import { apiRequest, bundleEntries, etagOf } from './client';
+import { cccdValueOf, withCccdIdentifier } from './nationalId';
 
 // Endpoints per docs/03-architecture/detailed-design/09-api-clinical.md (C1, C2, C3, C4, C5, C6, C9, C12).
 
@@ -146,6 +147,21 @@ export async function updatePatient(
     ifMatch: etag,
   });
   return { patient: data, etag: saved ?? etagOf(data) };
+}
+
+/** C4 (?reveal=national-id): Nurse reveals full CCCD number (audited on backend). */
+export async function revealPatientNationalId(id: string): Promise<string | undefined> {
+  const { data } = await apiRequest<Patient>(`/fhir/Patient/${id}?reveal=national-id`);
+  return cccdValueOf(data);
+}
+
+/** C5: Nurse stores/updates the patient's CCCD with consent (and mismatch reason when required). */
+export async function savePatientNationalId(
+  patient: Patient,
+  etag: string | undefined,
+  input: { readonly number: string; readonly consent: boolean; readonly reason?: string },
+): Promise<{ patient: Patient; etag?: string }> {
+  return updatePatient(withCccdIdentifier(patient, input), etag);
 }
 
 export async function searchPractitioners(): Promise<Practitioner[]> {
