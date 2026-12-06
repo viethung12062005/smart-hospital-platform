@@ -3,7 +3,7 @@ import { IconShieldExclamation } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { ApiError } from '@/api/client';
 import { getPatient, getPatientSummary, searchEncounters } from '@/api/clinical';
 import { conceptText, formatDateTime } from '@/api/fhir';
@@ -66,7 +66,10 @@ export function PatientDetailPage() {
                     <span className="v">{e.class?.code?.[0]}</span>
                     <div>
                       <div className="tt">
-                        {conceptText(e.reasonCode?.[0])} <StatusChip status={e.status} />
+                        <Link to={`/encounters/${e.id}`}>
+                          {conceptText(e.reasonCode?.[0]) || t('encounterForm.title')}
+                        </Link>{' '}
+                        <StatusChip status={e.status} />
                       </div>
                       <div className="td">
                         {formatDateTime(e.period?.start)} · {e.participant?.[0]?.individual?.display}

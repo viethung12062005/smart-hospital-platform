@@ -285,6 +285,7 @@ export function createDb(now: Dayjs = dayjs()): MockDb {
     enc('e-003', 'p-008', 'pr-003', workday.hour(9).minute(10), 'in-progress', 'Đau thượng vị'),
     enc('e-004', 'p-001', 'pr-003', now.subtract(20, 'day').hour(10), 'finished', 'Khám sức khỏe định kỳ'),
     enc('e-005', 'p-002', 'pr-001', now.subtract(60, 'day').hour(9), 'finished', 'Tăng huyết áp'),
+    enc('e-006', 'p-005', 'pr-001', workday.hour(9).minute(30), 'arrived', 'Đau đầu kéo dài'),
   ];
 
   const conditions: Condition[] = [
@@ -348,6 +349,10 @@ function cond(id: string, patient: string, code: string, display: string, onset:
     id,
     subject: { reference: `Patient/${patient}` },
     clinicalStatus: { coding: [{ code: 'active' }] },
+    // the seeded conditions are the patient's underlying conditions (problem list), not a visit's diagnosis
+    category: [
+      { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/condition-category', code: 'problem-list-item' }] },
+    ],
     code: { coding: [{ system: 'http://hl7.org/fhir/sid/icd-10', code, display }], text: display },
     onsetDateTime: onset,
   };
