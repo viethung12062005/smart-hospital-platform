@@ -141,6 +141,7 @@ automation:
     refs:
       - services/scheduling/src/test/java/org/shp/scheduling/api/CancelApiTest.java::lateCancellation
       - services/scheduling/src/test/java/org/shp/scheduling/api/CancelApiTest.java::patientCancelsEarlyEnough
+      - web/src/pages/patient/MyAppointmentsPage.test.tsx::shows proactive < 2h warning and clear message on 422 cancellation-too-late
   TC-AC-03.4:
     status: automated
     refs:
