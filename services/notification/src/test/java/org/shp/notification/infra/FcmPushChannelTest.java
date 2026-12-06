@@ -37,7 +37,9 @@ import tools.jackson.databind.json.JsonMapper;
 /** HTTP transport level tests of the FCM adapter against a local stub server. */
 class FcmPushChannelTest {
 
-  private static final Duration TIMEOUT = Duration.ofMillis(500);
+  /** The request deadline of the tests in which the stub never completes its answer. */
+  private static final Duration STALL_TIMEOUT = Duration.ofSeconds(2);
+
   private static final NotificationMessage MESSAGE =
       new NotificationMessage("synthetic-token", "Reminder", "Visit \"tomorrow\"");
 
@@ -52,6 +54,7 @@ class FcmPushChannelTest {
   private volatile String response = "{\"name\":\"projects/synthetic-project/messages/1\"}";
   private volatile boolean stallBeforeHeaders;
   private volatile boolean stallBody;
+  private volatile Duration answerDelay = Duration.ZERO;
 
   @BeforeEach
   void startStub() throws IOException {
@@ -67,6 +70,7 @@ class FcmPushChannelTest {
                   exchange.getRequestHeaders().getFirst("Authorization"),
                   exchange.getRequestHeaders().getFirst("Content-Type"),
                   new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)));
+          pause(answerDelay);
           if (stallBeforeHeaders) {
             await();
           }
@@ -144,6 +148,17 @@ class FcmPushChannelTest {
     assertThat(requests).hasSize(1);
   }
 
+  /** A first request on a loaded build machine can take more than half a second. */
+  @Test
+  void aSlowExplicitRejectionIsStillDefinite() {
+    answerDelay = Duration.ofMillis(700);
+    status = 400;
+    response = error("INVALID_ARGUMENT", "");
+
+    assertDefiniteRetryable(channel().send(MESSAGE));
+    assertThat(requests).hasSize(1);
+  }
+
   @ParameterizedTest
   @CsvSource({
     "500, INTERNAL, INTERNAL",
@@ -200,7 +215,7 @@ class FcmPushChannelTest {
   void aTimeoutBeforeTheResponseIsUnknownAndSentOnce() {
     stallBeforeHeaders = true;
 
-    assertUnknown(channel().send(MESSAGE));
+    assertUnknown(stallingChannel().send(MESSAGE));
     assertThat(requests).hasSize(1);
   }
 
@@ -208,7 +223,7 @@ class FcmPushChannelTest {
   void aStalledResponseBodyIsUnknownAndSentOnce() {
     stallBody = true;
 
-    assertUnknown(channel().send(MESSAGE));
+    assertUnknown(stallingChannel().send(MESSAGE));
     assertThat(requests).hasSize(1);
   }
 
@@ -266,8 +281,19 @@ class FcmPushChannelTest {
     return channel(stubUri(), () -> "synthetic-access-token");
   }
 
+  private FcmPushChannel stallingChannel() {
+    return new FcmPushChannel(
+        stubUri(),
+        "synthetic-project",
+        () -> "synthetic-access-token",
+        STALL_TIMEOUT,
+        STALL_TIMEOUT);
+  }
+
   private static FcmPushChannel channel(URI endpoint, FcmPushChannel.AccessTokenSource tokens) {
-    return new FcmPushChannel(endpoint, "synthetic-project", tokens, TIMEOUT, TIMEOUT);
+    // The production deadlines: an answer that is merely slow must not turn into an unknown
+    // outcome.
+    return new FcmPushChannel(endpoint, "synthetic-project", tokens);
   }
 
   private URI stubUri() {
@@ -299,6 +325,14 @@ class FcmPushChannelTest {
                 + fcmCode
                 + "\"}]";
     return "{\"error\":{\"status\":\"" + canonical + "\"" + details + "}}";
+  }
+
+  private static void pause(Duration delay) {
+    try {
+      Thread.sleep(delay);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
   }
 
   private void await() {

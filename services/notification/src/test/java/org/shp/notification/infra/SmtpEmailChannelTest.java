@@ -184,6 +184,77 @@ class SmtpEmailChannelTest {
     }
   }
 
+  /** The mail library returns the bytes before a closed connection as if they ended a line. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "451 rejected",
+        "451 rejected\r",
+        "554",
+        "451-synthetic\r\n451 local error",
+        "451-synthetic\r\n",
+        "250 accepted"
+      })
+  void aReplyCutOffByAClosedConnectionIsUnknown(String bytes) {
+    try (SmtpStub smtp = new SmtpStub()) {
+      smtp.reply(Stage.END, SmtpStub.CLOSE_AFTER + bytes);
+
+      NotificationResult result = sendOver(smtp);
+
+      assertThat(result.successful()).isFalse();
+      assertThat(result.outcomeUnknown()).isTrue();
+      assertThat(smtp.receivedMessages()).isEqualTo(1);
+    }
+  }
+
+  @ParameterizedTest
+  @CsvSource({"MAIL, 550 refused", "RCPT, 451 busy", "RCPT, 550 refused", "DATA, 451 error"})
+  void aCutOffReplyBeforeTheDataIsUnknown(Stage stage, String bytes) {
+    try (SmtpStub smtp = new SmtpStub()) {
+      smtp.reply(stage, SmtpStub.CLOSE_AFTER + bytes);
+
+      assertThat(sendOver(smtp).outcomeUnknown()).isTrue();
+      assertThat(smtp.receivedMessages()).isZero();
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"451 rejected\r\n", "451-synthetic\r\n451 local error\r\n"})
+  void aCompleteRejectionFollowedByACloseIsDefinite(String bytes) {
+    try (SmtpStub smtp = new SmtpStub()) {
+      smtp.reply(Stage.END, SmtpStub.CLOSE_AFTER + bytes);
+
+      assertThat(sendOver(smtp).outcomeUnknown()).isFalse();
+    }
+  }
+
+  /** Only CRLF ends a reply line; the mail library also accepts other endings. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "451 rejected\n",
+        "451 rejected\r\r\n",
+        "451 rejected\r\r",
+        "451 rej\rected\r\n",
+        "554 refused\n",
+        "451-synthetic\n451 local error\r\n",
+        "451-synthetic\r\r\n451 local error\r\n",
+        "451-synthetic\r\n451 local error\n",
+        "451-synthetic\r\n451 local error\r\r\n",
+        "250 accepted\n"
+      })
+  void aReplyWithAMalformedLineEndingIsUnknown(String bytes) {
+    try (SmtpStub smtp = new SmtpStub()) {
+      smtp.reply(Stage.END, SmtpStub.CLOSE_AFTER + bytes);
+
+      NotificationResult result = sendOver(smtp);
+
+      assertThat(result.successful()).isFalse();
+      assertThat(result.outcomeUnknown()).isTrue();
+      assertThat(smtp.receivedMessages()).isEqualTo(1);
+    }
+  }
+
   @Test
   void preparationDoesNotContactTheMailServer() {
     SmtpEmailChannel channel = channel();

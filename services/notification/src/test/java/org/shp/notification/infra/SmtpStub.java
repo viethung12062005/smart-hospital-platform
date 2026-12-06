@@ -11,6 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLSocket;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 
 /** Local SMTP stub, so that tests run the real mail sender over a socket. */
@@ -30,6 +32,16 @@ final class SmtpStub implements AutoCloseable {
   /** Reply that closes the connection without answering. */
   static final String DROP = "drop";
 
+  /** How the connection is protected. */
+  enum Security {
+    PLAIN,
+    STARTTLS,
+    SMTPS
+  }
+
+  /** Prefix of a reply whose bytes are written exactly as given, after which the stub closes. */
+  static final String CLOSE_AFTER = "close-after:";
+
   /** Reply that never arrives. */
   static final String STALL = "stall";
 
@@ -37,7 +49,17 @@ final class SmtpStub implements AutoCloseable {
   private final Map<Stage, String> replies = new ConcurrentHashMap<>();
   private final AtomicInteger messages = new AtomicInteger();
 
+  private final Security security;
+  private final SSLContext tls;
+
   SmtpStub() {
+    this(Security.PLAIN, null);
+  }
+
+  /** A TLS stub; {@code tls} holds the server key and is also trusted by {@link #sender()}. */
+  SmtpStub(Security security, SSLContext tls) {
+    this.security = security;
+    this.tls = tls;
     try {
       server = new ServerSocket(0, 10, InetAddress.getLoopbackAddress());
     } catch (IOException e) {
@@ -65,15 +87,32 @@ final class SmtpStub implements AutoCloseable {
     JavaMailSenderImpl sender = new JavaMailSenderImpl();
     sender.setHost(InetAddress.getLoopbackAddress().getHostAddress());
     sender.setPort(server.getLocalPort());
-    sender.getJavaMailProperties().put("mail.smtp.connectiontimeout", "2000");
-    sender.getJavaMailProperties().put("mail.smtp.timeout", "500");
+    String protocol = security == Security.SMTPS ? "smtps" : "smtp";
+    sender.setProtocol(protocol);
+    String prefix = "mail." + protocol + ".";
+    sender.getJavaMailProperties().put(prefix + "connectiontimeout", "2000");
+    // A TLS handshake on a loaded build machine needs more than a stalled plain reply does.
+    sender.getJavaMailProperties().put(prefix + "timeout", tls == null ? "500" : "10000");
+    if (tls != null) {
+      sender.getJavaMailProperties().put(prefix + "ssl.socketFactory", tls.getSocketFactory());
+    }
+    if (security == Security.STARTTLS) {
+      sender.getJavaMailProperties().put(prefix + "starttls.required", "true");
+      sender.getJavaMailProperties().put(prefix + "starttls.enable", "true");
+    }
     return sender;
   }
 
   private void accept() {
     while (!server.isClosed()) {
       try (Socket connection = server.accept()) {
-        converse(connection);
+        if (security == Security.SMTPS) {
+          try (Socket secured = secure(connection)) {
+            converse(secured);
+          }
+        } else {
+          converse(connection);
+        }
       } catch (IOException e) {
         // The client or the test closed the connection.
       }
@@ -81,34 +120,68 @@ final class SmtpStub implements AutoCloseable {
   }
 
   private void converse(Socket connection) throws IOException {
-    BufferedReader in =
-        new BufferedReader(
-            new InputStreamReader(connection.getInputStream(), StandardCharsets.ISO_8859_1));
+    BufferedReader in = reader(connection);
     if (!answer(connection, in, Stage.GREETING, "220 synthetic")) {
       return;
     }
     for (String line = in.readLine(); line != null; line = in.readLine()) {
-      String command = line.length() < 4 ? line : line.substring(0, 4).toUpperCase();
-      boolean open =
-          switch (command) {
-            case "EHLO" -> answer(connection, in, Stage.EHLO, "250 synthetic");
-            case "HELO" -> answer(connection, in, Stage.HELO, "250 synthetic");
-            case "MAIL" -> answer(connection, in, Stage.MAIL, "250 OK");
-            case "RCPT" -> answer(connection, in, Stage.RCPT, "250 OK");
-            case "DATA" -> data(connection, in);
-            case "QUIT" -> {
-              write(connection, "221 bye");
-              yield false;
-            }
-            default -> {
-              write(connection, "250 OK");
-              yield true;
-            }
-          };
-      if (!open) {
+      if (security == Security.STARTTLS && "STARTTLS".equalsIgnoreCase(line)) {
+        write(connection, "220 go ahead");
+        try (Socket secured = secure(connection)) {
+          commands(secured, reader(secured));
+        }
+        return;
+      }
+      if (!command(connection, in, line)) {
         return;
       }
     }
+  }
+
+  private void commands(Socket connection, BufferedReader in) throws IOException {
+    for (String line = in.readLine(); line != null; line = in.readLine()) {
+      if (!command(connection, in, line)) {
+        return;
+      }
+    }
+  }
+
+  private static BufferedReader reader(Socket connection) throws IOException {
+    return new BufferedReader(
+        new InputStreamReader(connection.getInputStream(), StandardCharsets.ISO_8859_1));
+  }
+
+  private Socket secure(Socket connection) throws IOException {
+    SSLSocket secured = (SSLSocket) tls.getSocketFactory().createSocket(connection, null, true);
+    secured.setUseClientMode(false);
+    return secured;
+  }
+
+  /** Answers one command; false once the connection is to be closed. */
+  private boolean command(Socket connection, BufferedReader in, String line) throws IOException {
+    String command = line.length() < 4 ? line : line.substring(0, 4).toUpperCase();
+    return switch (command) {
+      case "EHLO" ->
+          answer(
+              connection,
+              in,
+              Stage.EHLO,
+              security == Security.STARTTLS && !(connection instanceof SSLSocket)
+                  ? "250-synthetic\r\n250 STARTTLS"
+                  : "250 synthetic");
+      case "HELO" -> answer(connection, in, Stage.HELO, "250 synthetic");
+      case "MAIL" -> answer(connection, in, Stage.MAIL, "250 OK");
+      case "RCPT" -> answer(connection, in, Stage.RCPT, "250 OK");
+      case "DATA" -> data(connection, in);
+      case "QUIT" -> {
+        write(connection, "221 bye");
+        yield false;
+      }
+      default -> {
+        write(connection, "250 OK");
+        yield true;
+      }
+    };
   }
 
   private boolean data(Socket connection, BufferedReader in) throws IOException {
@@ -141,12 +214,20 @@ final class SmtpStub implements AutoCloseable {
       }
       return false;
     }
+    if (reply.startsWith(CLOSE_AFTER)) {
+      send(connection, reply.substring(CLOSE_AFTER.length()));
+      return false;
+    }
     write(connection, reply);
     return true;
   }
 
   private static void write(Socket connection, String reply) throws IOException {
-    connection.getOutputStream().write((reply + "\r\n").getBytes(StandardCharsets.ISO_8859_1));
+    send(connection, reply + "\r\n");
+  }
+
+  private static void send(Socket connection, String bytes) throws IOException {
+    connection.getOutputStream().write(bytes.getBytes(StandardCharsets.ISO_8859_1));
     connection.getOutputStream().flush();
   }
 

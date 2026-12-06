@@ -18,6 +18,7 @@ import org.springframework.mail.MailException;
 import org.springframework.mail.MailParseException;
 import org.springframework.mail.MailSendException;
 import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.mail.javamail.MimeMessageHelper;
 
 /** Email channel that sends through Spring Mail (Gmail SMTP in the real mode). */
@@ -34,12 +35,19 @@ public class SmtpEmailChannel implements NotificationChannel {
   private final JavaMailSender mailSender;
   private final String from;
 
+  /**
+   * A {@link JavaMailSenderImpl} gets the transports of {@link SmtpReplyFraming}, so its mail
+   * properties must be complete.
+   */
   public SmtpEmailChannel(JavaMailSender mailSender, String from) {
     this.mailSender = Objects.requireNonNull(mailSender, "Mail sender is required");
     if (from == null || from.isBlank()) {
       throw new IllegalArgumentException("Email sender address is required");
     }
     this.from = from;
+    if (mailSender instanceof JavaMailSenderImpl smtp) {
+      SmtpReplyFraming.install(smtp.getSession());
+    }
   }
 
   @Override
