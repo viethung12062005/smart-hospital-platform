@@ -106,6 +106,36 @@ class RescheduleServiceTest {
   }
 
   @Test
+  void preservesPractitionerDisplayForSamePractitioner() {
+    UUID patient = UUID.randomUUID();
+    UUID oldAppt = book(patient, slot("free", in(2)), "key-display-book");
+    jdbc.sql(
+            "UPDATE scheduling.appointment SET content = jsonb_set(content, '{participant,1,actor,display}', to_jsonb('Dr Example'::text)) WHERE id = ?")
+        .param(oldAppt)
+        .update();
+    var result =
+        rescheduleService.reschedule(
+            cmd(patient, oldAppt, slot("free", in(4)), "key-display-reschedule", false));
+    assertThat(result.appointment().content()).contains("Dr Example");
+  }
+
+  @Test
+  void doesNotCopyDisplayToDifferentPractitioner() {
+    UUID patient = UUID.randomUUID();
+    UUID oldAppt = book(patient, slot("free", in(2)), "key-other-book");
+    jdbc.sql(
+            "UPDATE scheduling.appointment SET content = jsonb_set(content, '{participant,1,actor,display}', to_jsonb('Dr Example'::text)) WHERE id = ?")
+        .param(oldAppt)
+        .update();
+    UUID other = UUID.randomUUID();
+    UUID otherSchedule = data.schedule(other, "cardiology");
+    UUID newSlot = data.slot(otherSchedule, other, "cardiology", "free", in(4));
+    var result =
+        rescheduleService.reschedule(cmd(patient, oldAppt, newSlot, "key-other-reschedule", false));
+    assertThat(result.appointment().content()).doesNotContain("Dr Example");
+  }
+
+  @Test
   @DisplayName("Midway failure at outbox insert rolls back everything and keeps old appointment")
   void midwayFailureRollsBackEverything() {
     UUID patient = UUID.randomUUID();

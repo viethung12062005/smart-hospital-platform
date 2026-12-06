@@ -151,7 +151,7 @@ public class RescheduleService {
             cmd.subject(),
             "{}");
     AppointmentRecord booked =
-        draft.withContent(AppointmentFhir.rescheduled(draft, old.id(), cmd.comment()));
+        draft.withContent(AppointmentFhir.rescheduled(draft, old, cmd.comment()));
     String storedContent;
     try {
       storedContent = appointments.insertWithHistory(booked, old.id());
