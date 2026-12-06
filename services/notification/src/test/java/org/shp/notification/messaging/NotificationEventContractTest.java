@@ -21,18 +21,18 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * NTF-14 (13 §1.1, §5): the notification side of the event contracts, without a database.
- * Notification consumes E1 (appointment-booked), E10 (no-show-scored), E9 (document-released) and
- * E7 (patient-merged) and produces no domain event of its own. The reminder milestones created from
- * the examples are asserted in {@code ReminderServiceTest} and {@code
- * ReminderConsumerIntegrationTest}; here the contract itself is checked: the producer examples
- * validate against the published schemas, the fields the consumer reads are required by them, and a
- * within-version addition does not break validation.
+ * Notification consumes E1 (appointment-booked), E10 (no-show-scored), E9 (document-released), E7
+ * (patient-merged), appointment-cancelled and appointment-rescheduled and produces no domain event
+ * of its own. The reminder milestones created from the examples are asserted in {@code
+ * ReminderServiceTest} and {@code ReminderConsumerIntegrationTest}; here the contract itself is
+ * checked: the producer examples validate against the published schemas, the fields the consumer
+ * reads are required by them, and a within-version addition does not break validation.
  */
 class NotificationEventContractTest {
   static final Clock CLOCK = Clock.fixed(Instant.parse("2026-11-20T02:00:00Z"), ZoneOffset.UTC);
 
   @Test
-  void notificationConsumesExactlyE1E10E9E7AndEachHasASchema() throws IOException {
+  void notificationConsumesExactlyTheSixTypesAndEachHasASchema() throws IOException {
     // The allowed set is built inline in ReminderConsumerConfig from the ReminderService
     // constants. Every *_TYPE constant of the service is a consumed type, so the set is read
     // from the code by reflection; the integration test sends every other known type through the
@@ -52,7 +52,9 @@ class NotificationEventContractTest {
             "shp.scheduling.appointment-booked.v1",
             "shp.ml.no-show-scored.v1",
             "shp.document.document-released.v1",
-            "shp.clinical.patient-merged.v1");
+            "shp.clinical.patient-merged.v1",
+            "shp.scheduling.appointment-cancelled.v1",
+            "shp.scheduling.appointment-rescheduled.v1");
     assertThat(EventSchemas.knownTypes()).containsAll(consumed);
   }
 
@@ -61,7 +63,9 @@ class NotificationEventContractTest {
     "scheduling,appointment-booked",
     "ml,no-show-scored",
     "document,document-released",
-    "clinical,patient-merged"
+    "clinical,patient-merged",
+    "scheduling,appointment-cancelled",
+    "scheduling,appointment-rescheduled"
   })
   void theProducerExampleIsValid(String context, String event) throws IOException {
     CloudEvent e = event(context, event, example(context, event));
@@ -73,7 +77,9 @@ class NotificationEventContractTest {
     "scheduling,appointment-booked,appointmentId;patientId;start;bookedAt",
     "ml,no-show-scored,appointmentId;patientId;start;highRisk",
     "document,document-released,documentId;patientId",
-    "clinical,patient-merged,sourcePatientId;targetPatientId"
+    "clinical,patient-merged,sourcePatientId;targetPatientId",
+    "scheduling,appointment-cancelled,appointmentId;patientId;start",
+    "scheduling,appointment-rescheduled,oldAppointmentId;newAppointmentId;patientId;oldStart;newStart"
   })
   void theFieldsTheConsumerReadsAreRequiredByTheSchema(String context, String event, String fields)
       throws IOException {
@@ -91,7 +97,9 @@ class NotificationEventContractTest {
     "scheduling,appointment-booked",
     "ml,no-show-scored",
     "document,document-released",
-    "clinical,patient-merged"
+    "clinical,patient-merged",
+    "scheduling,appointment-cancelled",
+    "scheduling,appointment-rescheduled"
   })
   void anUnknownOptionalFieldWithinTheSameVersionStillValidates(String context, String event)
       throws IOException {
@@ -105,7 +113,9 @@ class NotificationEventContractTest {
     "scheduling,appointment-booked,patientId",
     "ml,no-show-scored,highRisk",
     "document,document-released,patientId",
-    "clinical,patient-merged,targetPatientId"
+    "clinical,patient-merged,targetPatientId",
+    "scheduling,appointment-cancelled,patientId",
+    "scheduling,appointment-rescheduled,newAppointmentId"
   })
   void aMissingRequiredFieldIsRejectedByTheSchema(String context, String event, String field)
       throws IOException {

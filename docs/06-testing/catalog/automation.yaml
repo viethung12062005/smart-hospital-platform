@@ -131,6 +131,11 @@ automation:
       - services/scheduling/src/test/java/org/shp/scheduling/app/BookingServiceTest.java::oneWinnerOnARace
       - services/scheduling/src/test/java/org/shp/scheduling/api/BookingConcurrencyApiTest.java::fiftyConcurrentBookingsOfOneSlotCreateOneAppointment
       - services/scheduling/src/test/java/org/shp/scheduling/api/BookingConcurrencyApiTest.java::fiftyRetriesOfOneRequestCreateOneAppointment
+  TC-AC-03.5:
+    status: automated
+    refs:
+      - services/scheduling/src/test/java/org/shp/scheduling/api/CancelApiTest.java::lateCancellation
+      - services/scheduling/src/test/java/org/shp/scheduling/api/CancelApiTest.java::patientCancelsEarlyEnough
   TC-AC-03.4:
     status: automated
     refs:
@@ -162,6 +167,8 @@ automation:
       - services/notification/src/test/java/org/shp/notification/infra/ReminderRetryIntegrationTest.java::workLoopDispatchesAndRetriesUntilSuccess
       - services/notification/src/test/java/org/shp/notification/infra/ReminderRetryIntegrationTest.java::sameClaimCannotPersistDeliveryTwice
       - services/notification/src/test/java/org/shp/notification/infra/ReminderRetryIntegrationTest.java::staleWorkerCannotOverwriteReclaimedAttempt
+      - services/notification/src/test/java/org/shp/notification/infra/HttpContactClientTest.java::failureIsDependencyUnavailableAndLogsNoContactData
+      - services/notification/src/test/java/org/shp/notification/config/ContactClientConfigTest.java::wiredClientSendsTheServiceTokenToClinical
     gap: "NTF-07 tests cover transient provider failures, fallback, retry and conditional delivery persistence. Provider-level deduplication after a successful send followed by worker crash still awaits NTF-12 adapters."
   TC-AC-SN.1:
     status: partial
