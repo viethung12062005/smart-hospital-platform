@@ -2,7 +2,7 @@
 
 import json
 from collections.abc import Sequence
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 
 import httpx
@@ -16,6 +16,32 @@ from .conftest import PATIENT, bearer, fake_providers
 CHAT = "/api/v1/ai/booking/chat"
 SLOT_ID = "22222222-2222-4222-8222-222222222222"
 APPOINTMENT_ID = "33333333-3333-4333-8333-333333333333"
+# 00:30 on 7 December in Asia/Ho_Chi_Minh, while a UTC host is still on 6 December.
+NOW = datetime(2026, 12, 6, 17, 30, tzinfo=UTC)
+TODAY = date(2026, 12, 7)
+
+
+def _pin_clock(monkeypatch: pytest.MonkeyPatch, instant: datetime) -> None:
+    """Freeze the clock seen by the tool validator, on a host whose local zone is UTC (like the container)."""
+
+    class PinnedDatetime(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> "PinnedDatetime":
+            local = instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+            return cls.combine(local.date(), local.timetz())
+
+    class UtcHostDate(date):
+        @classmethod
+        def today(cls) -> "UtcHostDate":
+            return cls(instant.year, instant.month, instant.day)
+
+    monkeypatch.setattr("shp_ai.booking.tools.datetime", PinnedDatetime)
+    monkeypatch.setattr("shp_ai.booking.tools.date", UtcHostDate)
+
+
+@pytest.fixture(autouse=True)
+def pinned_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    _pin_clock(monkeypatch, NOW)
 
 
 def _call(name: str, args: dict[str, Any], call_id: str = "call_1") -> tuple[ToolCall, ...]:
@@ -83,16 +109,10 @@ def book_model(scenario: str) -> Any:
         tool_msgs = [m for m in msgs if m.role == "tool"]
         if not tool_msgs:
             if scenario == "search":
-                today = date.today() + timedelta(
-                    days=1
-                )  # same local-date basis as the tool validator; tomorrow avoids midnight races
+                end = TODAY + timedelta(days=7)
                 return _call(
                     SEARCH_SLOTS,
-                    {
-                        "specialty": "cardiology",
-                        "from": today.isoformat(),
-                        "to": (today + timedelta(days=9)).isoformat(),
-                    },
+                    {"specialty": "cardiology", "from": TODAY.isoformat(), "to": end.isoformat()},
                 )
             if scenario == "propose_booking":
                 return _call(PROPOSE_BOOKING, {"slotId": SLOT_ID, "comment": "Đau ngực"})
@@ -252,7 +272,7 @@ def test_only_patients_can_use_booking_chat(api: Any, role: str) -> None:
 def test_validate_args_rejects_bad_tool_calls() -> None:
     from shp_ai.booking.tools import ToolValidationError, validate_args
 
-    today = datetime.now(UTC).date()
+    today = TODAY
     far = today + timedelta(days=60)
     cases = [
         ("delete_everything", {}),  # tool not in the allow-list
@@ -285,12 +305,35 @@ def test_validate_args_rejects_bad_tool_calls() -> None:
 def test_validate_args_accepts_a_good_search() -> None:
     from shp_ai.booking.tools import validate_args
 
-    today = datetime.now(UTC).date()
+    today = TODAY
     args = validate_args(
         SEARCH_SLOTS,
         {"specialty": "cardiology", "from": today.isoformat(), "to": (today + timedelta(days=7)).isoformat()},
     )
     assert args["specialty"] == "cardiology" and args["from"] == today.isoformat()
+
+
+@pytest.mark.parametrize(
+    ("instant", "hospital_today"),
+    [
+        (datetime(2026, 12, 6, 16, 59, 59, tzinfo=UTC), date(2026, 12, 6)),  # 23:59:59 at the hospital
+        (datetime(2026, 12, 6, 17, 0, tzinfo=UTC), date(2026, 12, 7)),  # 00:00, the UTC date lags behind
+    ],
+)
+def test_past_date_check_uses_the_hospital_date_at_the_day_boundary(
+    monkeypatch: pytest.MonkeyPatch, instant: datetime, hospital_today: date
+) -> None:
+    from shp_ai.booking.tools import ToolValidationError, validate_args
+
+    _pin_clock(monkeypatch, instant)
+    to = (hospital_today + timedelta(days=7)).isoformat()
+
+    def search(start: date) -> dict[str, Any]:
+        return validate_args(SEARCH_SLOTS, {"specialty": "cardiology", "from": start.isoformat(), "to": to})
+
+    assert search(hospital_today)["from"] == hospital_today.isoformat()
+    with pytest.raises(ToolValidationError, match="not in the past"):
+        search(hospital_today - timedelta(days=1))
 
 
 def test_the_deadline_stops_the_loop_at_ten_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
