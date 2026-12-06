@@ -391,6 +391,11 @@ automation:
     status: automated
     refs:
       - services/clinical/src/test/java/org/shp/clinical/api/NationalIdApiTest.java::aMalformedNumberOrNoConsentIsRejected
+  TC-AC-ID.4:
+    status: partial
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/NationalIdLeakTest.java::theNumberAppearsInNoOutputExceptTheAuditedReveal
+    gap: "Every output of clinical is scanned for a fake CCCD (prefix 000): API answers by each role, history, search, the reads the AI service makes, internal lookups, events and audit in the outbox, every collection and the application log (CLN-32). What notification sends and what the ai service passes to the LLM are not scanned in their own services yet. Owner: D2."
   TC-AC-01.3:
     status: automated
     refs:

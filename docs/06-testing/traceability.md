@@ -7,16 +7,16 @@
 | Metric | Value |
 |---|---|
 | Test case | 204 |
-| Automated or partially automated | 103 (50%) |
-| Fully automated | 66 |
-| P0 (security, patient data, patient safety) | 123, automated at least partially: 60 |
+| Automated or partially automated | 105 (51%) |
+| Fully automated | 67 |
+| P0 (security, patient data, patient safety) | 123, automated at least partially: 61 |
 
 ## By module and status
 
 | Module | Total | Automated | Partial | Planned | Manual |
 |---|---|---|---|---|---|
 | ai | 16 | 9 | 0 | 7 | 0 |
-| clinical | 44 | 19 | 6 | 19 | 0 |
+| clinical | 44 | 20 | 7 | 17 | 0 |
 | documents | 7 | 0 | 1 | 6 | 0 |
 | nfr | 62 | 7 | 17 | 34 | 4 |
 | privacy-admin | 15 | 4 | 0 | 11 | 0 |
@@ -30,10 +30,10 @@
 |---|---|---|---|---|---|
 | unit | 5 | 2 | 2 | 1 | 0 |
 | contract | 1 | 0 | 1 | 0 | 0 |
-| integration | 29 | 8 | 8 | 13 | 0 |
+| integration | 29 | 9 | 8 | 12 | 0 |
 | api | 90 | 33 | 12 | 45 | 0 |
 | e2e | 10 | 1 | 3 | 6 | 0 |
-| security | 12 | 6 | 0 | 6 | 0 |
+| security | 12 | 6 | 1 | 5 | 0 |
 | performance | 10 | 0 | 4 | 6 | 0 |
 | resilience | 10 | 0 | 1 | 9 | 0 |
 | ai-eval | 24 | 13 | 3 | 8 | 0 |
@@ -63,7 +63,6 @@
 | TC-AC-CS.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-EA.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-FB.1 | Waiting for the corresponding feature or environment to be implemented. | 24021501-hunglk |
-| TC-AC-ID.4 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-IS.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-LK.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-LK.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
@@ -196,7 +195,7 @@
 | AC-ID.1 | TC-AC-ID.1 (api, P0) | automated |
 | AC-ID.2 | TC-AC-ID.2 (api, P0) | automated |
 | AC-ID.3 | TC-AC-ID.3 (api, P1) | automated |
-| AC-ID.4 | TC-AC-ID.4 (security, P0) | planned |
+| AC-ID.4 | TC-AC-ID.4 (security, P0) | partial |
 | AC-IS.1 | TC-AC-IS.1 (api, P0) | planned |
 | AC-KB.1 | TC-AC-KB.1 (ai-eval, P1) | planned |
 | AC-LK.1 | TC-AC-LK.1 (api, P0) | planned |
@@ -213,7 +212,7 @@
 | AC-RE.1 | TC-AC-RE.1 (api, P0) | planned |
 | AC-RG.1 | TC-AC-RG.1 (api, P0) | planned |
 | AC-RG.2 | TC-AC-RG.2 (api, P0) | planned |
-| AC-RG.3 | TC-AC-RG.3 (integration, P1) | planned |
+| AC-RG.3 | TC-AC-RG.3 (integration, P1) | automated |
 | AC-RG.4 | TC-AC-RG.4 (integration, P0) | automated |
 | AC-RS.1 | TC-AC-RS.1 (api, P0) | planned |
 | AC-RS.2 | TC-AC-RS.2 (api, P1) | planned |
