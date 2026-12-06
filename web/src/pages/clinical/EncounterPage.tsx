@@ -19,13 +19,16 @@ import {
 import { formatDateTime, refId } from '@/api/fhir';
 import { PatientBanner } from '@/components/PatientSummary';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
+import { BreakGlassBanner } from './BreakGlass';
+import { useBreakGlass } from './breakGlassSessions';
 import { AddendumCard, AllergyCard, DiagnosisCard, FinishButton } from './EncounterClinical';
 import { fieldOf, VITAL_FIELDS, vitalObservation, vitalValue, type VitalField, type VitalInput } from './vitals';
 
 /**
  * The encounter screen (WEB-22; US-024, US-025): the doctor starts the visit (C11) and records the reason and the
  * history (C13); a nurse or the doctor records vital signs (C16) with the server's error under the field it concerns.
- * Nothing is editable once the visit is finished (09 C13: use $addendum).
+ * Nothing is editable once the visit is finished (09 C13: use $addendum), nor while the doctor reads the record
+ * through a break-glass session (C20 is read-only): the banner is shown and every write action is hidden.
  */
 export function EncounterPage() {
   const { t } = useTranslation();
@@ -45,6 +48,9 @@ export function EncounterPage() {
   const e = encounter.data?.encounter;
   const attender = e?.participant?.[0]?.individual?.reference;
   const finished = e?.status === 'finished';
+  // a break-glass session gives read access only (C20): hide what the server would refuse with 403
+  const breakGlass = useBreakGlass(patientId ?? '') !== undefined;
+  const canWrite = !breakGlass;
 
   const start = useMutation({
     mutationFn: () => startEncounter(id),
@@ -54,6 +60,7 @@ export function EncounterPage() {
   if (encounter.isLoading) return <Loading />;
   return (
     <div className="shp-page">
+      {patientId && <BreakGlassBanner patientId={patientId} />}
       <PageHeader
         title={t('encounterForm.title')}
         sub={e ? formatDateTime(e.period?.start) : undefined}
@@ -61,12 +68,12 @@ export function EncounterPage() {
           e && (
             <Group gap="sm">
               <StatusChip status={e.status} />
-              {isDoctor && e.status === 'arrived' && attender === user?.fhirUser && (
+              {canWrite && isDoctor && e.status === 'arrived' && attender === user?.fhirUser && (
                 <Button loading={start.isPending} onClick={() => start.mutate()}>
                   {t('encounterForm.start')}
                 </Button>
               )}
-              {isDoctor && e.status === 'in-progress' && patientId && (
+              {canWrite && isDoctor && e.status === 'in-progress' && patientId && (
                 <FinishButton encounterId={id} patientId={patientId} />
               )}
             </Group>
@@ -88,7 +95,7 @@ export function EncounterPage() {
                 key={encounter.data?.etag}
                 encounter={e}
                 etag={encounter.data?.etag}
-                editable={isDoctor && !finished}
+                editable={canWrite && isDoctor && !finished}
                 onSaved={(saved) => queryClient.setQueryData(['encounter', id], saved)}
               />
             </Card>
@@ -97,7 +104,7 @@ export function EncounterPage() {
                 <VitalSigns
                   encounterId={id}
                   patientId={patientId}
-                  editable={(isNurse || isDoctor) && !finished && e.status !== 'cancelled'}
+                  editable={canWrite && (isNurse || isDoctor) && !finished && e.status !== 'cancelled'}
                 />
               )}
             </Card>
@@ -105,16 +112,16 @@ export function EncounterPage() {
           {patientId && (
             <SimpleGrid cols={{ base: 1, lg: 2 }}>
               <Card title={t('clinical.diagnoses')}>
-                <DiagnosisCard encounterId={id} patientId={patientId} editable={isDoctor && !finished} />
+                <DiagnosisCard encounterId={id} patientId={patientId} editable={canWrite && isDoctor && !finished} />
               </Card>
               <Card title={t('patient.allergies')}>
-                <AllergyCard patientId={patientId} editable={isNurse || isDoctor} />
+                <AllergyCard patientId={patientId} editable={canWrite && (isNurse || isDoctor)} />
               </Card>
             </SimpleGrid>
           )}
           {finished && (
             <Card title={t('clinical.addenda')}>
-              <AddendumCard encounter={e} etag={encounter.data?.etag} editable={isDoctor} />
+              <AddendumCard encounter={e} etag={encounter.data?.etag} editable={canWrite && isDoctor} />
             </Card>
           )}
         </Stack>

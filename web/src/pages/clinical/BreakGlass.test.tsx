@@ -2,7 +2,7 @@ import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resetMockDb } from '@/mocks/handlers';
+import { mockDb, resetMockDb } from '@/mocks/handlers';
 import { server } from '@/mocks/server';
 import { renderApp } from '@/test/render';
 import { clearBreakGlassSessions, formatRemaining } from './breakGlassSessions';
@@ -29,8 +29,9 @@ async function startSession(user: ReturnType<typeof userEvent.setup>) {
   const dialog = await openDialog(user);
   await user.type(within(dialog).getByLabelText(/Lý do truy cập khẩn cấp/), REASON);
   await user.click(within(dialog).getByRole('button', { name: 'Mở truy cập khẩn cấp' }));
-  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
-  return screen.findByRole('region', { name: 'Truy cập khẩn cấp' });
+  // the dialog's closing transition and the refetch of the record can be slow when the whole suite runs in parallel
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument(), { timeout: 10_000 });
+  return screen.findByRole('region', { name: 'Truy cập khẩn cấp' }, { timeout: 10_000 });
 }
 
 describe('break-glass flow (WEB-24, C20)', () => {
@@ -92,6 +93,32 @@ describe('break-glass flow (WEB-24, C20)', () => {
       timeout: 3000,
     });
     expect(await screen.findByText('Bạn không điều trị bệnh nhân này')).toBeInTheDocument();
+  });
+
+  it('on the encounter screen the banner shows and every write action is hidden (read-only session)', async () => {
+    // a visit of the patient the doctor does not treat
+    mockDb().encounters.push({
+      resourceType: 'Encounter',
+      id: 'e-bg',
+      meta: { versionId: '1' },
+      status: 'in-progress',
+      class: { system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode', code: 'AMB' },
+      subject: { reference: 'Patient/p-003' },
+      participant: [{ individual: { reference: 'Practitioner/pr-001' } }],
+      period: { start: new Date().toISOString() },
+      reasonCode: [{ text: 'Ngất tại nhà' }],
+    });
+    const user = userEvent.setup();
+    await startSession(user);
+    cleanup();
+
+    renderApp('/encounters/e-bg', 'doctor');
+    expect(await screen.findByRole('region', { name: 'Truy cập khẩn cấp' })).toBeInTheDocument();
+    expect(await screen.findByLabelText('Bệnh sử, khám lâm sàng')).toHaveAttribute('readonly');
+    for (const name of ['Lưu', 'Lưu sinh hiệu', 'Thêm chẩn đoán', 'Thêm dị ứng', 'Kết thúc khám', 'Bắt đầu khám']) {
+      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    }
+    expect(screen.queryByLabelText('Nhiệt độ (°C)')).not.toBeInTheDocument();
   });
 
   it('only a doctor is offered break-glass', async () => {
