@@ -7,6 +7,7 @@ import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HexFormat;
 import java.util.List;
@@ -47,13 +48,34 @@ public class OtpService {
   private final List<OtpChannel> channels;
   private final Clock clock;
   private final byte[] key;
+  private final OtpDeliveryMetrics deliveryMetrics;
   private final SecureRandom random = new SecureRandom();
 
   public OtpService(MongoOtpStore store, List<OtpChannel> channels, Clock clock, byte[] key) {
+    this(store, channels, clock, key, null);
+  }
+
+  public OtpService(
+      MongoOtpStore store,
+      List<OtpChannel> channels,
+      Clock clock,
+      byte[] key,
+      OtpDeliveryMetrics deliveryMetrics) {
     this.store = store;
-    this.channels = List.copyOf(channels);
+    this.channels =
+        channels.stream().sorted(Comparator.comparingInt(OtpService::channelPriority)).toList();
     this.clock = clock;
     this.key = key.clone();
+    this.deliveryMetrics = deliveryMetrics;
+  }
+
+  private static int channelPriority(OtpChannel channel) {
+    return switch (channel.name()) {
+      case "zalo" -> 0;
+      case "sms" -> 1;
+      case "email" -> 2;
+      default -> 3;
+    };
   }
 
   /** N8. {@code clientIp} may be null (then only the per-destination limit applies). */
@@ -103,19 +125,47 @@ public class OtpService {
             .append("expiresAt", Date.from(expires))
             .append("purgeAt", Date.from(expires)));
 
+    if (deliveryMetrics != null) {
+      deliveryMetrics.recordRequest(channelHint);
+    }
+
+    boolean zaloFailed = false;
+
     for (OtpChannel channel : channels) {
       if (!channel.handles(channelHint)) {
         continue;
       }
+
+      if (Thread.currentThread().isInterrupted()) {
+        break;
+      }
+
+      if ("sms".equals(channel.name()) && zaloFailed && deliveryMetrics != null) {
+        deliveryMetrics.recordFallback();
+      }
+
       try {
         channel.send(dest, code, purpose, lang);
-        // Single live challenge per destination and purpose: older codes stop working.
+
+        if (deliveryMetrics != null) {
+          deliveryMetrics.recordDelivery(channel.name(), true, channel.simulated());
+        }
+
         store.consumeOthers(destHash, purpose, id, now);
+
         return new Sent(id, channel.name(), expires);
+
       } catch (OtpDeliveryException e) {
-        // Try the next adapter (Zalo, then SMS). The exception holds no code or number.
+        if (deliveryMetrics != null) {
+          deliveryMetrics.recordDelivery(channel.name(), false, channel.simulated());
+        }
+
+        if ("zalo".equals(channel.name())) {
+          zaloFailed = true;
+        }
       }
     }
+
     store.removeChallenge(id);
     throw new ShpException("dependency-unavailable", "The code could not be delivered");
   }

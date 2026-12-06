@@ -10,6 +10,11 @@ public interface OtpChannel {
   /** Channel name reported to the caller, for example zalo, sms or email. */
   String name();
 
+  /** True when this adapter does not contact an external provider. */
+  default boolean simulated() {
+    return false;
+  }
+
   /** True when this adapter can deliver to the kind of destination: phone or email. */
   boolean handles(String destinationKind);
 

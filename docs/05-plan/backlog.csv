@@ -188,7 +188,7 @@ NTF-09,NTF,US-005,Device and preference API (N1-N4),Owner from identity; wrong c
 NTF-10,NTF,US-044,"Reminder view API by appointment and dead-letter, retry (N5-N7)",No contact info returned; retry after exam time 409,D3,3,"NTF-07, SHR-25",S4,5,"N5, N6, N7"
 NTF-11,NTF,"US-045, US-046, US-004","Consumer document-released, no-show-scored, patient-merged",t-6h-risk only when highRisk and time remains; result-available generic content,D3,3,NTF-02,S4,5,"E9(sub), E10(sub), E7(sub)"
 NTF-13,NTF,US-041,Send latency metric to measure NFR-P8,Histogram from due_at to sent; included in dashboard,D3,2,NTF-07,S5,5,NFR-P8
-NTF-15,NTF,"US-043, US-069","Failure tests: provider outage, worker killed midway",No loss and no duplicate sends; record results,D3,3,NTF-12,S5,5,NFR-A6
+NTF-15,NTF,"US-043, US-069","Failure tests: provider outage, worker killed midway",No loss; at most 1 duplicate send per reminder (AC-07.2); record results,D3,3,NTF-12,S5,5,NFR-A6
 NTF-16,NTF,US-079,"OTP service (N8, N9): otp_challenges (hashed, TTL 5 minutes), single-use, limits per number and IP, 15-minute lock",AC-RG.4; never log code or phone number,D3,4,NTF-06,S4,5,"N8, N9, ADR-0018"
 SCH-10,SCH,US-014,"Slot search API (S8): force status/start for patients, 400 when missing filter or > 31 days",Patient cannot see non-free slot; filter tests,D1,3,"SCH-09, SHR-25",S2,5,S8
 SCH-11,SCH,US-012,"Block/unblock slot API (S9, S10)",409 slot-has-appointment when slot busy; unblock wrong state 409; If-Match,D1,3,"SCH-03, SHR-25",S3,5,"S9, S10, AC-02.2"

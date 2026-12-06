@@ -8,14 +8,13 @@ import java.util.List;
 import java.util.Set;
 import org.shp.notification.api.InternalOtpFilter;
 import org.shp.notification.app.OtpChannel;
+import org.shp.notification.app.OtpDeliveryMetrics;
 import org.shp.notification.app.OtpService;
-import org.shp.notification.infra.FakeOtpChannel;
 import org.shp.notification.infra.MongoOtpStore;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationRunner;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -30,15 +29,6 @@ class OtpConfig {
   private static final Logger LOG = LoggerFactory.getLogger(OtpConfig.class);
 
   /**
-   * Default channel until the real Zalo, SMS and email adapters exist: a fake that sends nothing.
-   */
-  @Bean
-  @ConditionalOnMissingBean(OtpChannel.class)
-  FakeOtpChannel fakeOtpChannel() {
-    return new FakeOtpChannel();
-  }
-
-  /**
    * The HMAC key comes from {@code SHP_OTP_HMAC_KEY} (never from a file). Without it a random
    * per-process key is used, which is fine for one local replica but invalidates challenges on a
    * restart and does not work across replicas, so set it in every shared environment.
@@ -48,6 +38,7 @@ class OtpConfig {
       MongoOtpStore store,
       List<OtpChannel> channels,
       Clock clock,
+      OtpDeliveryMetrics deliveryMetrics,
       @Value("${shp.otp.hmac-key:}") String hmacKey) {
     byte[] key;
     if (hmacKey.isBlank()) {
@@ -57,7 +48,7 @@ class OtpConfig {
     } else {
       key = hmacKey.getBytes(StandardCharsets.UTF_8);
     }
-    return new OtpService(store, channels, clock, key);
+    return new OtpService(store, channels, clock, key, deliveryMetrics);
   }
 
   /** Callers of N8/N9: clinical, and Keycloak's authenticator client. */
