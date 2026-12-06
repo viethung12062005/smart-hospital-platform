@@ -134,6 +134,31 @@ def build(service: str, ops: list[dict]) -> dict:
         }
         if params:
             entry["parameters"] = params
+        if service == "scheduling" and o["id"] == "S15":
+            slot = {"type": "object", "required": ["reference"], "properties": {
+                "reference": {"type": "string", "pattern": r"^Slot/[0-9a-fA-F-]{36}$"},
+                "display": {"type": "string"}}, "additionalProperties": False}
+            plain = {"type": "object", "required": ["slot"], "properties": {
+                "slot": slot, "comment": {"type": ["string", "null"], "maxLength": 500}},
+                "additionalProperties": False}
+            parameters = {"type": "object", "required": ["resourceType", "parameter"], "properties": {
+                "resourceType": {"const": "Parameters"},
+                "parameter": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"oneOf": [
+                    {"type": "object", "required": ["name", "valueReference"], "properties": {
+                        "name": {"const": "slot"}, "valueReference": slot}},
+                    {"type": "object", "required": ["name", "valueString"], "properties": {
+                        "name": {"const": "comment"}, "valueString": {"type": "string", "maxLength": 500}}}]}}}}
+            entry["parameters"].extend([
+                {"name": name, "in": "header", "required": True, "schema": {"type": "string"}}
+                for name in ("Idempotency-Key", "If-Match")])
+            entry["requestBody"] = {"required": True, "content": {
+                media: {"schema": {"oneOf": [plain, parameters]}}
+                for media in ("application/fhir+json", "application/json")}}
+            entry["responses"]["200"]["description"] = "Idempotent replay returns the original appointment"
+            entry["responses"]["201"] = {"description": "New appointment created; ETag and Location returned"}
+            for code, description in (("412", "If-Match version conflict"), ("428", "Required precondition missing")):
+                entry["responses"][code] = {"description": description, "content": {
+                    err_ct: {"schema": {"$ref": err_schema}}}}
         if internal:
             entry["x-internal"] = True
             entry["security"] = [{"workloadIdentity": []}]

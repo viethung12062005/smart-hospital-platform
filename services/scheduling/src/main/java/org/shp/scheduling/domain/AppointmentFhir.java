@@ -92,12 +92,26 @@ public final class AppointmentFhir {
 
   /**
    * The resource of a rescheduled booking: version 1 of {@code a}, carrying {@code
-   * extension[rescheduled-from]} pointing to {@code oldAppointmentId}.
+   * extension[rescheduled-from]} pointing to the old appointment.
    */
-  public static String rescheduled(AppointmentRecord a, UUID oldAppointmentId, String comment) {
+  public static String rescheduled(AppointmentRecord a, AppointmentRecord old, String comment) {
     Appointment resource = bookedResource(a, comment);
+    if (a.practitionerId().equals(old.practitionerId())) {
+      String reference = "Practitioner/" + a.practitionerId();
+      var previous = FhirJson.parse(old.content(), Appointment.class);
+      previous.getParticipant().stream()
+          .filter(p -> p.hasActor() && reference.equals(p.getActor().getReference()))
+          .filter(p -> p.getActor().hasDisplay())
+          .findFirst()
+          .ifPresent(p ->
+              resource.getParticipant().stream()
+                  .filter(current ->
+                      current.hasActor() && reference.equals(current.getActor().getReference()))
+                  .findFirst()
+                  .ifPresent(current -> current.getActor().setDisplay(p.getActor().getDisplay())));
+    }
     resource.addExtension(
-        new Extension(RESCHEDULED_FROM_URL, new Reference("Appointment/" + oldAppointmentId)));
+        new Extension(RESCHEDULED_FROM_URL, new Reference("Appointment/" + old.id())));
     return FhirJson.serialize(resource);
   }
 
