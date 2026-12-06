@@ -327,9 +327,10 @@ class FcmPushChannelTest {
     return "{\"error\":{\"status\":\"" + canonical + "\"" + details + "}}";
   }
 
-  private static void pause(Duration delay) {
+  /** Waits for the delay, or until the test is over. */
+  private void pause(Duration delay) {
     try {
-      Thread.sleep(delay);
+      release.await(delay.toMillis(), TimeUnit.MILLISECONDS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     }
