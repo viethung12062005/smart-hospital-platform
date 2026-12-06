@@ -193,6 +193,17 @@ export const vi = {
     successSub: 'Bạn sẽ nhận nhắc lịch trước giờ khám. Có thể xem và hủy trong mục Lịch hẹn của tôi.',
     toMyAppointments: 'Xem lịch hẹn của tôi',
     suggested: 'Giờ này vừa có người đặt. Các giờ trống gần nhất:',
+    noSuggestions: 'Hiện không còn giờ trống thay thế trong 30 ngày tới. Vui lòng quay lại chọn ngày hoặc bác sĩ khác.',
+    chooseAnother: 'Chọn giờ khác',
+    maxAppointmentsTitle: 'Đã đạt giới hạn 3 lịch hẹn sắp tới',
+    maxAppointmentsHint:
+      'Mỗi bệnh nhân chỉ được giữ tối đa 3 lịch hẹn sắp tới. Hãy hủy hoặc đổi một lịch hiện có trước khi đặt mới.',
+    outsideWindowTitle: 'Ngoài phạm vi đặt lịch 30 ngày',
+    outsideWindowHint:
+      'Chỉ có thể đặt lịch khám trong vòng 30 ngày tới tính từ hôm nay. Hãy quay lại chọn ngày gần hơn.',
+    pickAnotherDate: 'Chọn ngày khác',
+    noProfile: 'Tài khoản chưa có hồ sơ bệnh nhân. Vui lòng hoàn tất hồ sơ trước khi đặt lịch.',
+    toProfile: 'Hoàn tất hồ sơ',
   },
   appt: {
     title: 'Lịch hẹn của tôi',
