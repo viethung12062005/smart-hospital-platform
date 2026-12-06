@@ -4,8 +4,9 @@ include the repo root).
 """
 
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 SPECIALTIES = (
     "internal-medicine",
@@ -22,6 +23,8 @@ SPECIALTIES = (
     "general-surgery",
 )
 MAX_RANGE_DAYS = 31
+# Slots are generated and displayed in hospital local time (detailed design, common conventions: Time).
+HOSPITAL_ZONE = ZoneInfo("Asia/Ho_Chi_Minh")
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 
 SEARCH_SLOTS = "search_slots"
@@ -106,7 +109,8 @@ def validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
             start, end = date.fromisoformat(from_), date.fromisoformat(to)
         except ValueError as exc:
             raise ToolValidationError("from/to must be a YYYY-MM-DD date") from exc
-        if end <= start or (end - start) > timedelta(days=MAX_RANGE_DAYS) or start < date.today():
+        today = datetime.now(HOSPITAL_ZONE).date()
+        if end <= start or (end - start) > timedelta(days=MAX_RANGE_DAYS) or start < today:
             raise ToolValidationError("invalid date range (at most 31 days, not in the past)")
         pid = args.get("practitionerId")
         if pid is not None and not _UUID.match(str(pid)):
