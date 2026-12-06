@@ -40,6 +40,23 @@ export async function searchPatients(text: string): Promise<Patient[]> {
   return bundleEntries<Patient>(data);
 }
 
+export interface BreakGlassSession {
+  /** End of the read-only emergency session (60 minutes after it started). */
+  readonly expiresAt: string;
+}
+
+/**
+ * C20: a doctor without a care relationship opens a 60-minute read-only emergency session for one patient.
+ * `reason` is 20-500 characters; the DPO is notified and every read in the session is audited (ETREAT).
+ */
+export async function startBreakGlass(patientId: string, reason: string): Promise<BreakGlassSession> {
+  const { data } = await apiRequest<BreakGlassSession>('/api/v1/clinical/break-glass', {
+    method: 'POST',
+    body: { patientId, reason },
+  });
+  return data;
+}
+
 export async function getPatient(id: string): Promise<Patient> {
   const { data } = await apiRequest<Patient>(`/fhir/Patient/${id}`);
   return data;

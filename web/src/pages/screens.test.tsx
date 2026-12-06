@@ -220,7 +220,7 @@ describe('find a patient (US-031)', () => {
   it('a doctor without a care relationship is told about break-glass access', async () => {
     renderApp('/patients/p-003', 'doctor');
     expect(await screen.findByText('Bạn không điều trị bệnh nhân này')).toBeInTheDocument();
-    expect(screen.getByText(/break-glass/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /break-glass/ })).toBeInTheDocument();
   });
 
   it('also treats 403 break-glass-required (15-authorization) as a missing care relationship', async () => {
@@ -229,7 +229,7 @@ describe('find a patient (US-031)', () => {
     );
     renderApp('/patients/p-002', 'doctor');
     expect(await screen.findByText('Bạn không điều trị bệnh nhân này')).toBeInTheDocument();
-    expect(screen.getByText(/break-glass/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /break-glass/ })).toBeInTheDocument();
   });
 });
 

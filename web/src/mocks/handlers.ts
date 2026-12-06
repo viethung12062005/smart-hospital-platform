@@ -47,6 +47,8 @@ const idempotency = new Map<string, { body: string; appointmentId: string }>();
 let scheduleSeq = 0;
 /** Accounts that registered themselves in this session (token sub -> Patient/<id>). */
 const registrations = new Map<string, string>();
+/** C20 break-glass sessions opened in this session: `${sub}|${patientId}` -> end time (epoch ms). */
+const breakGlass = new Map<string, number>();
 /** Clear-text CCCD vault in mock memory (patientId -> 12-digit number), never echoed in normal GET/PUT. */
 const nationalIds = new Map<string, string>();
 
@@ -83,6 +85,7 @@ function newPatient(
 export function resetMockDb(): void {
   db = createDb();
   registrations.clear();
+  breakGlass.clear();
   nationalIds.clear();
   idempotency.clear();
   scheduleSeq = 0;
@@ -95,6 +98,13 @@ export function mockDb(): MockDb {
 
 /** Patients a mock doctor has no care relationship with (AC-06.2). */
 const NO_CARE_PATIENTS = ['p-003'];
+/** Minutes a C20 session lasts (09 §3). */
+const BREAK_GLASS_MINUTES = 60;
+
+function inBreakGlass(me: Caller, patientId: string | undefined): boolean {
+  const until = breakGlass.get(`${me.sub}|${patientId ?? ''}`);
+  return until !== undefined && until > Date.now();
+}
 /** Plausible ranges of the vital signs (SRS BR vital-ranges; 09 C16), as the server checks them. */
 const PLAUSIBLE: Record<string, readonly [number, number]> = {
   '8310-5': [30, 43],
@@ -881,7 +891,11 @@ export const handlers = [
   http.get(
     '/fhir/Patient/:id',
     authed(({ request, params, me }) => {
-      if (me.roles.includes('doctor') && NO_CARE_PATIENTS.includes(params['id'] ?? '')) {
+      if (
+        me.roles.includes('doctor') &&
+        NO_CARE_PATIENTS.includes(params['id'] ?? '') &&
+        !inBreakGlass(me, params['id'])
+      ) {
         return outcome(request, 403, 'no-care-relationship');
       }
       const p = db.patients.find((x) => x.id === params['id']);
@@ -903,6 +917,24 @@ export const handlers = [
         return withEtag(revealed);
       }
       return withEtag(p);
+    }),
+  ),
+
+  // C20: a doctor without care opens a 60-minute read-only session; 409 when care exists or a session is still valid.
+  http.post(
+    '/api/v1/clinical/break-glass',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('doctor')) return problemJson(request, 403, 'forbidden');
+      const body = (await request.json()) as { patientId?: string; reason?: string };
+      const reason = body.reason?.trim() ?? '';
+      if (reason.length < 20 || reason.length > 500) return problemJson(request, 400, 'validation-failed');
+      if (!db.patients.some((p) => p.id === body.patientId)) return problemJson(request, 404, 'not-found');
+      if (!NO_CARE_PATIENTS.includes(body.patientId ?? '') || inBreakGlass(me, body.patientId)) {
+        return problemJson(request, 409, 'invalid-state-transition');
+      }
+      const until = Date.now() + BREAK_GLASS_MINUTES * 60_000;
+      breakGlass.set(`${me.sub}|${body.patientId}`, until);
+      return HttpResponse.json({ expiresAt: new Date(until).toISOString() }, { status: 201 });
     }),
   ),
 
