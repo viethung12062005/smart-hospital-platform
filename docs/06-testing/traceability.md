@@ -7,8 +7,8 @@
 | Metric | Value |
 |---|---|
 | Test case | 204 |
-| Automated or partially automated | 102 (50%) |
-| Fully automated | 66 |
+| Automated or partially automated | 104 (50%) |
+| Fully automated | 67 |
 | P0 (security, patient data, patient safety) | 123, automated at least partially: 60 |
 
 ## By module and status
@@ -16,9 +16,9 @@
 | Module | Total | Automated | Partial | Planned | Manual |
 |---|---|---|---|---|---|
 | ai | 16 | 9 | 0 | 7 | 0 |
-| clinical | 44 | 19 | 6 | 19 | 0 |
+| clinical | 44 | 20 | 6 | 18 | 0 |
 | documents | 7 | 0 | 1 | 6 | 0 |
-| nfr | 62 | 7 | 16 | 35 | 4 |
+| nfr | 62 | 7 | 17 | 34 | 4 |
 | privacy-admin | 15 | 4 | 0 | 11 | 0 |
 | scheduling | 21 | 15 | 2 | 4 | 0 |
 | security | 29 | 8 | 9 | 12 | 0 |
@@ -30,12 +30,12 @@
 |---|---|---|---|---|---|
 | unit | 5 | 2 | 2 | 1 | 0 |
 | contract | 1 | 0 | 1 | 0 | 0 |
-| integration | 29 | 8 | 8 | 13 | 0 |
+| integration | 29 | 9 | 8 | 12 | 0 |
 | api | 90 | 33 | 12 | 45 | 0 |
 | e2e | 10 | 1 | 3 | 6 | 0 |
 | security | 12 | 6 | 0 | 6 | 0 |
 | performance | 10 | 0 | 4 | 6 | 0 |
-| resilience | 10 | 0 | 0 | 10 | 0 |
+| resilience | 10 | 0 | 1 | 9 | 0 |
 | ai-eval | 24 | 13 | 3 | 8 | 0 |
 | monitoring | 2 | 1 | 0 | 0 | 1 |
 | ci | 5 | 1 | 3 | 1 | 0 |
@@ -213,7 +213,7 @@
 | AC-RE.1 | TC-AC-RE.1 (api, P0) | planned |
 | AC-RG.1 | TC-AC-RG.1 (api, P0) | planned |
 | AC-RG.2 | TC-AC-RG.2 (api, P0) | planned |
-| AC-RG.3 | TC-AC-RG.3 (integration, P1) | planned |
+| AC-RG.3 | TC-AC-RG.3 (integration, P1) | automated |
 | AC-RG.4 | TC-AC-RG.4 (integration, P0) | automated |
 | AC-RS.1 | TC-AC-RS.1 (api, P0) | planned |
 | AC-RS.2 | TC-AC-RS.2 (api, P1) | planned |
@@ -239,7 +239,7 @@
 | NFR-A3 | TC-NFR-A3 (resilience, P1) | planned |
 | NFR-A4 | TC-NFR-A4 (resilience, P0) | planned |
 | NFR-A5 | TC-NFR-A5 (resilience, P0) | planned |
-| NFR-A6 | TC-NFR-A6 (resilience, P1) | planned |
+| NFR-A6 | TC-NFR-A6 (resilience, P1) | partial |
 | NFR-A7 | TC-NFR-A7 (performance, P1) | planned |
 | NFR-AI1 | TC-NFR-AI1 (ai-eval, P1) | partial |
 | NFR-AI2 | TC-NFR-AI2 (ai-eval, P1) | partial |

@@ -17,5 +17,19 @@ spring:
 shp:
   clinical:
     url: ${SHP_CLINICAL_URL:http://clinical}
+  otp:
+    zalo:
+      mode: ${SHP_OTP_ZALO_MODE:fake}
+      # Zalo and SMS timeouts together must not exceed 30000 ms (AC-RG.3).
+      # mode=real needs a provider Transport bean; none ships until a provider is selected (ADR-0018).
+      timeout-ms: ${SHP_OTP_ZALO_TIMEOUT_MS:20000}
+    sms:
+      mode: ${SHP_OTP_SMS_MODE:fake}
+      timeout-ms: ${SHP_OTP_SMS_TIMEOUT_MS:8000}
+      unit-cost: ${SHP_OTP_SMS_UNIT_COST:0}
+      monthly-budget: ${SHP_OTP_SMS_MONTHLY_BUDGET:0}
+    email:
+      mode: ${SHP_OTP_EMAIL_MODE:fake}
+
 server:
   port: 8080
