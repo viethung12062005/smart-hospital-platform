@@ -20,15 +20,16 @@ import {
 import { specialtyName } from '@/api/terminology';
 import { vnDateTime, vnDay, vnTime, vnToday } from '@/api/vnTime';
 import { EmptyState, Loading, ProblemAlert } from '@/components/ui';
-import { isRefreshedAfterConflict, reloadAfterConflict } from './appointmentConflict';
+import { type ConflictReload, isRefreshedAfterConflict } from './appointmentConflict';
+import { ConflictReloadAlert } from './ConflictReloadAlert';
 
 /**
  * S15 reschedule modal: keeps the old appointment intact if the new slot is taken (409) or < 2h remain (422).
  */
 export function RescheduleModal(props: {
   readonly appointment: Appointment;
-  /** Called with the current version after a 412, before the patient confirms again. */
-  readonly onRefreshed: (appointment: Appointment) => void;
+  /** Page-scoped conflict state shared with cancel: a 412 stays guarded after this dialog is closed. */
+  readonly conflict: ConflictReload;
   readonly onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -56,6 +57,7 @@ export function RescheduleModal(props: {
   const comment = editedComment ?? appointmentComment(appointment) ?? '';
   const idemKey = useRef<string | undefined>(undefined);
   const submitting = useRef(false);
+  const { conflict } = props;
 
   const doctors = useQuery({
     queryKey: ['doctors', specialty],
@@ -105,8 +107,7 @@ export function RescheduleModal(props: {
       if (e instanceof ApiError && e.code === 'slot-unavailable') {
         void slots.refetch();
       }
-      const fresh = await reloadAfterConflict(queryClient, e, target.id!);
-      if (fresh) props.onRefreshed(fresh);
+      await conflict.onError(e, target);
     },
     onSettled: () => {
       submitting.current = false;
@@ -120,7 +121,7 @@ export function RescheduleModal(props: {
   }
 
   function handleConfirm(): void {
-    if (submitting.current || mut.isPending || !selectedSlot?.id) return;
+    if (submitting.current || mut.isPending || conflict.isStale(appointment) || !selectedSlot?.id) return;
     submitting.current = true;
     mut.mutate(appointment);
   }
@@ -258,6 +259,13 @@ export function RescheduleModal(props: {
             <Alert color="orange">{t('appt.rescheduleNoSuggestions')}</Alert>
           ))}
 
+        {conflict.isStale(appointment) && (!mut.isPending || conflict.isReloading(appointment)) && (
+          <ConflictReloadAlert
+            loading={conflict.isReloading(appointment)}
+            onRetry={() => void conflict.reload(appointment)}
+          />
+        )}
+
         {appointment.status !== 'booked' ? (
           <Alert color="orange">{t('appt.noLongerChangeable')}</Alert>
         ) : (
@@ -273,7 +281,9 @@ export function RescheduleModal(props: {
           <Button
             onClick={handleConfirm}
             loading={mut.isPending}
-            disabled={!selectedSlot || mut.isPending || appointment.status !== 'booked'}
+            disabled={
+              !selectedSlot || mut.isPending || conflict.isStale(appointment) || appointment.status !== 'booked'
+            }
           >
             {t('appt.rescheduleConfirm')}
           </Button>

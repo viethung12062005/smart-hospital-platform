@@ -245,6 +245,8 @@ export const vi = {
       'Giờ khám mới không còn trống. Lịch hẹn cũ vẫn được giữ nguyên; hãy chọn ngày hoặc bác sĩ khác.',
     confirmAgain: 'Lịch hẹn vừa được thay đổi. Hãy kiểm tra thông tin mới nhất rồi xác nhận lại nếu vẫn muốn tiếp tục.',
     noLongerChangeable: 'Lịch hẹn này không còn hủy hoặc đổi lịch được nữa.',
+    refreshFailed: 'Chưa tải được thông tin mới nhất của lịch hẹn. Hãy thử lại trước khi xác nhận.',
+    refreshing: 'Đang tải thông tin mới nhất của lịch hẹn…',
     rescheduleHint:
       'Đổi lịch sẽ tự động hủy lịch cũ và đặt giờ mới trong cùng một thao tác; nếu giờ mới không còn trống, lịch cũ vẫn giữ nguyên.',
   },

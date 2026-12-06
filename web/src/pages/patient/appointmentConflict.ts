@@ -1,31 +1,77 @@
 import type { Appointment } from '@medplum/fhirtypes';
-import type { QueryClient } from '@tanstack/react-query';
+import { useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
 import { ApiError } from '@/api/client';
 import { getAppointment } from '@/api/scheduling';
 
+export type ConflictReload = {
+  /** The S12 result kept for this appointment when it is newer than the given copy, otherwise the given copy. */
+  readonly current: (appointment: Appointment) => Appointment;
+  readonly reload: (target: Appointment) => Promise<void>;
+  /** True while the S12 re-read for this appointment is in flight. */
+  readonly isReloading: (shown: Appointment) => boolean;
+  /** True from a 412 until the S12 re-read for this appointment succeeds, whatever dialog is open. */
+  readonly isStale: (shown: Appointment) => boolean;
+  readonly onError: (error: unknown, sent: Appointment) => Promise<void>;
+};
+
+const keyOf = (appointment: Appointment): string => appointment.id ?? '';
+
+const versionOf = (appointment: Appointment): number => Number(appointment.meta?.versionId ?? 0);
+
+function without<T>(map: Readonly<Record<string, T>>, key: string): Record<string, T> {
+  const copy = { ...map };
+  delete copy[key];
+  return copy;
+}
+
 /**
- * After a 412 on $cancel or $reschedule: refresh the lists and read the current version (S12), so that the open dialog
- * can ask the patient to confirm again. Returns undefined when the read fails; the dialog then keeps the old version,
- * which the server rejects again.
+ * After a 412 on $cancel or $reschedule: refresh the lists and read the current version (S12). The appointment stays
+ * stale, and must not be confirmed by either action, until that read succeeds; `reload` repeats it. The result is kept
+ * per appointment id, because the dialog may be closed by then and the list may still hold the rejected version.
+ *
+ * Call it once at page scope and share it between the actions: closing a dialog or switching action must not discard it.
  */
-export async function reloadAfterConflict(
-  queryClient: QueryClient,
-  error: unknown,
-  id: string,
-): Promise<Appointment | undefined> {
-  if (!(error instanceof ApiError) || error.status !== 412) return undefined;
-  void queryClient.invalidateQueries({ queryKey: ['appointments'] });
-  void queryClient.invalidateQueries({ queryKey: ['home-appointments'] });
-  void queryClient.invalidateQueries({ queryKey: ['slots'] });
-  try {
-    return await queryClient.fetchQuery({
-      queryKey: ['appointment', id],
-      queryFn: () => getAppointment(id),
-      staleTime: 0,
-    });
-  } catch {
-    return undefined;
+export function useConflictReload(): ConflictReload {
+  const queryClient = useQueryClient();
+  const [stale, setStale] = useState<Readonly<Record<string, true>>>({});
+  const [reloading, setReloading] = useState<Readonly<Record<string, true>>>({});
+  const [reread, setReread] = useState<Readonly<Record<string, Appointment>>>({});
+
+  async function reload(target: Appointment): Promise<void> {
+    const key = keyOf(target);
+    setStale((m) => ({ ...m, [key]: true }));
+    setReloading((m) => ({ ...m, [key]: true }));
+    void queryClient.invalidateQueries({ queryKey: ['appointments'] });
+    void queryClient.invalidateQueries({ queryKey: ['home-appointments'] });
+    void queryClient.invalidateQueries({ queryKey: ['slots'] });
+    try {
+      const fresh = await queryClient.fetchQuery({
+        queryKey: ['appointment', target.id],
+        queryFn: () => getAppointment(target.id!),
+        staleTime: 0,
+      });
+      setReread((m) => ({ ...m, [key]: fresh }));
+      setStale((m) => without(m, key));
+    } catch {
+      // This appointment stays stale; the dialog offers to read it again.
+    } finally {
+      setReloading((m) => without(m, key));
+    }
   }
+
+  return {
+    current: (appointment) => {
+      const kept = reread[keyOf(appointment)];
+      return kept && versionOf(kept) > versionOf(appointment) ? kept : appointment;
+    },
+    reload,
+    isReloading: (shown) => keyOf(shown) in reloading,
+    isStale: (shown) => keyOf(shown) in stale,
+    onError: async (error, sent) => {
+      if (error instanceof ApiError && error.status === 412) await reload(sent);
+    },
+  };
 }
 
 /** True when the 412 shown by a dialog was for an older version than the appointment it now displays. */

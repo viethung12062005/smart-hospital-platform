@@ -9,7 +9,7 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { ApiError } from '@/api/client';
 import { formatTime, refId } from '@/api/fhir';
-import { checkIn, participantName, participantRef, searchAppointments } from '@/api/scheduling';
+import { appointmentSpecialty, checkIn, participantName, participantRef, searchAppointments } from '@/api/scheduling';
 import { specialtyName } from '@/api/terminology';
 import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, KpiTile, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
@@ -114,7 +114,7 @@ export function QueuePage() {
                       )}
                     </td>
                     <td>{participantName(a, 'Practitioner')}</td>
-                    <td>{specialtyName(a.serviceType?.[0]?.coding?.[0]?.code)}</td>
+                    <td>{specialtyName(appointmentSpecialty(a))}</td>
                     <td>
                       <StatusChip status={a.status} />
                     </td>

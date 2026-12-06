@@ -247,6 +247,8 @@ export const en: Messages = {
     confirmAgain:
       'The appointment was changed in the meantime. Check the latest details, then confirm again if you still want to continue.',
     noLongerChangeable: 'This appointment can no longer be cancelled or rescheduled.',
+    refreshFailed: 'The latest version of this appointment could not be loaded. Retry before confirming.',
+    refreshing: 'Loading the latest version of this appointment…',
     rescheduleHint:
       'Rescheduling cancels your old appointment and books the new slot atomically; if the new slot is unavailable, your old appointment stays unchanged.',
   },

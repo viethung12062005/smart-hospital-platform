@@ -174,8 +174,8 @@ describe('MyAppointmentsPage (WEB-05)', () => {
   });
 
   /** Another actor moves the appointment while a dialog is open, so the displayed version is stale. */
-  function changeElsewhere(changes: Partial<Appointment> = {}): void {
-    const appt = mockDb().appointments.find((a) => a.id === 'a-001')!;
+  function changeElsewhere(changes: Partial<Appointment> = {}, id = 'a-001'): void {
+    const appt = mockDb().appointments.find((a) => a.id === id)!;
     Object.assign(appt, changes, { meta: { versionId: '2' } });
   }
 
@@ -230,6 +230,80 @@ describe('MyAppointmentsPage (WEB-05)', () => {
     expect(ifMatch).toEqual(['W/"1"']);
 
     await user.click(within(dialog).getByRole('button', { name: 'Xác nhận đổi lịch' }));
+
+    expect(await screen.findByText('Đã đổi lịch hẹn')).toBeInTheDocument();
+    expect(ifMatch).toEqual(['W/"1"', 'W/"2"']);
+  });
+
+  const REFRESH_FAILED = /Chưa tải được thông tin mới nhất của lịch hẹn/;
+
+  /** Makes the S12 read fail until the returned switch is turned off. */
+  function failAppointmentRead(): { failing: boolean } {
+    const read = { failing: true };
+    server.use(
+      http.get('/fhir/Appointment/:id', () => (read.failing ? new HttpResponse(null, { status: 503 }) : undefined)),
+    );
+    return read;
+  }
+
+  it('keeps the cancellation disabled until the re-read after a 412 succeeds', async () => {
+    const user = userEvent.setup();
+    const ifMatch = recordIfMatch('$cancel');
+    const read = failAppointmentRead();
+    renderApp('/appointments', 'patient');
+
+    await user.click(await screen.findByRole('button', { name: 'Hủy lịch' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Hủy lịch hẹn' });
+    changeElsewhere();
+    const confirm = within(dialog).getByRole('button', { name: 'Hủy lịch' });
+    await user.click(confirm);
+
+    expect(await within(dialog).findByText(REFRESH_FAILED)).toBeInTheDocument();
+    expect(confirm).toBeDisabled();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Thử lại' }));
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Thử lại' })).toBeEnabled());
+    expect(confirm).toBeDisabled();
+
+    read.failing = false;
+    await user.click(within(dialog).getByRole('button', { name: 'Thử lại' }));
+
+    expect(await within(dialog).findByText(CONFIRM_AGAIN)).toBeInTheDocument();
+    expect(within(dialog).queryByText(REFRESH_FAILED)).not.toBeInTheDocument();
+    expect(ifMatch).toEqual(['W/"1"']);
+
+    await user.click(confirm);
+
+    expect(await screen.findByText('Đã hủy lịch hẹn')).toBeInTheDocument();
+    expect(ifMatch).toEqual(['W/"1"', 'W/"2"']);
+  });
+
+  it('keeps the reschedule disabled after a failed re-read, even when the selection changes', async () => {
+    const user = userEvent.setup();
+    const ifMatch = recordIfMatch('$reschedule');
+    const read = failAppointmentRead();
+    renderApp('/appointments', 'patient');
+
+    await user.click((await screen.findAllByRole('button', { name: 'Đổi lịch' }))[0]!);
+    const dialog = await screen.findByRole('dialog', { name: 'Đổi lịch hẹn' });
+    await user.click((await within(dialog).findAllByRole('option'))[0]!);
+    changeElsewhere();
+    const confirm = within(dialog).getByRole('button', { name: 'Xác nhận đổi lịch' });
+    await user.click(confirm);
+
+    expect(await within(dialog).findByText(REFRESH_FAILED)).toBeInTheDocument();
+    expect(confirm).toBeDisabled();
+
+    // Another selection clears the 412 message, but the displayed version is still the stale one.
+    await user.click((await within(dialog).findAllByRole('option'))[1]!);
+    expect(confirm).toBeDisabled();
+
+    read.failing = false;
+    await user.click(within(dialog).getByRole('button', { name: 'Thử lại' }));
+
+    await waitFor(() => expect(confirm).toBeEnabled());
+    expect(within(dialog).queryByText(REFRESH_FAILED)).not.toBeInTheDocument();
+    await user.click(confirm);
 
     expect(await screen.findByText('Đã đổi lịch hẹn')).toBeInTheDocument();
     expect(ifMatch).toEqual(['W/"1"', 'W/"2"']);
@@ -321,4 +395,202 @@ describe('MyAppointmentsPage (WEB-05)', () => {
     await waitFor(() => expect(sent).toHaveLength(2));
     expect(sent[1]).toBe(`Slot/${slotId}`);
   });
+
+  it('keeps the cancellation guarded after closing and reopening the dialog while the re-read still fails', async () => {
+    const user = userEvent.setup();
+    const ifMatch = recordIfMatch('$cancel');
+    const read = failAppointmentRead();
+    renderApp('/appointments', 'patient');
+
+    await user.click(await screen.findByRole('button', { name: 'Hủy lịch' }));
+    let dialog = await screen.findByRole('dialog', { name: 'Hủy lịch hẹn' });
+    changeElsewhere();
+    await user.click(within(dialog).getByRole('button', { name: 'Hủy lịch' }));
+    expect(await within(dialog).findByText(REFRESH_FAILED)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Đóng' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await user.click(await screen.findByRole('button', { name: 'Hủy lịch' }));
+    dialog = await screen.findByRole('dialog', { name: 'Hủy lịch hẹn' });
+    expect(await within(dialog).findByText(REFRESH_FAILED)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Hủy lịch' })).toBeDisabled();
+
+    read.failing = false;
+    await user.click(within(dialog).getByRole('button', { name: 'Thử lại' }));
+    await waitFor(() => expect(within(dialog).queryByText(REFRESH_FAILED)).not.toBeInTheDocument());
+    await user.click(within(dialog).getByRole('button', { name: 'Hủy lịch' }));
+
+    expect(await screen.findByText('Đã hủy lịch hẹn')).toBeInTheDocument();
+    expect(ifMatch).toEqual(['W/"1"', 'W/"2"']);
+  });
+
+  it('keeps the reschedule guarded after closing and reopening the dialog while the re-read still fails', async () => {
+    const user = userEvent.setup();
+    const ifMatch = recordIfMatch('$reschedule');
+    const read = failAppointmentRead();
+    renderApp('/appointments', 'patient');
+
+    await user.click((await screen.findAllByRole('button', { name: 'Đổi lịch' }))[0]!);
+    let dialog = await screen.findByRole('dialog', { name: 'Đổi lịch hẹn' });
+    await user.click((await within(dialog).findAllByRole('option'))[0]!);
+    changeElsewhere();
+    await user.click(within(dialog).getByRole('button', { name: 'Xác nhận đổi lịch' }));
+    expect(await within(dialog).findByText(REFRESH_FAILED)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole('button', { name: 'Đóng' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    await user.click((await screen.findAllByRole('button', { name: 'Đổi lịch' }))[0]!);
+    dialog = await screen.findByRole('dialog', { name: 'Đổi lịch hẹn' });
+    const confirm = within(dialog).getByRole('button', { name: 'Xác nhận đổi lịch' });
+    await user.click((await within(dialog).findAllByRole('option'))[0]!);
+    expect(await within(dialog).findByText(REFRESH_FAILED)).toBeInTheDocument();
+    expect(confirm).toBeDisabled();
+
+    read.failing = false;
+    await user.click(within(dialog).getByRole('button', { name: 'Thử lại' }));
+    await waitFor(() => expect(confirm).toBeEnabled());
+    await user.click(confirm);
+
+    expect(await screen.findByText('Đã đổi lịch hẹn')).toBeInTheDocument();
+    expect(ifMatch).toEqual(['W/"1"', 'W/"2"']);
+  });
+
+  it('keeps the first appointment guarded when a second appointment also gets a 412', async () => {
+    const user = userEvent.setup();
+    const existing = mockDb().appointments.find((a) => a.id === 'a-001')!;
+    existing.comment = 'Synthetic first visit';
+    mockDb().appointments.push({ ...existing, id: 'a-extra-1', comment: 'Synthetic second visit' });
+    const ifMatch = recordIfMatch('$reschedule');
+    failAppointmentRead();
+    renderApp('/appointments', 'patient');
+
+    const rowOf = async (comment: string): Promise<HTMLElement> =>
+      (await screen.findByText(comment)).closest('tr') as HTMLElement;
+
+    // First appointment: 412 and a failed re-read, then the dialog is closed.
+    let row = await rowOf('Synthetic first visit');
+    await user.click(within(row).getByRole('button', { name: 'Đổi lịch' }));
+    let dialog = await screen.findByRole('dialog', { name: 'Đổi lịch hẹn' });
+    await user.click((await within(dialog).findAllByRole('option'))[0]!);
+    changeElsewhere();
+    await user.click(within(dialog).getByRole('button', { name: 'Xác nhận đổi lịch' }));
+    expect(await within(dialog).findByText(REFRESH_FAILED)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Đóng' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // Second appointment: its own 412 and failed re-read must not replace the first guard.
+    row = await rowOf('Synthetic second visit');
+    await user.click(within(row).getByRole('button', { name: 'Đổi lịch' }));
+    dialog = await screen.findByRole('dialog', { name: 'Đổi lịch hẹn' });
+    await user.click((await within(dialog).findAllByRole('option'))[0]!);
+    changeElsewhere({}, 'a-extra-1');
+    await user.click(within(dialog).getByRole('button', { name: 'Xác nhận đổi lịch' }));
+    expect(await within(dialog).findByText(REFRESH_FAILED)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Đóng' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    // Reopen the first appointment: it must still refuse to confirm the version it already sent.
+    row = await rowOf('Synthetic first visit');
+    await user.click(within(row).getByRole('button', { name: 'Đổi lịch' }));
+    dialog = await screen.findByRole('dialog', { name: 'Đổi lịch hẹn' });
+    const confirm = within(dialog).getByRole('button', { name: 'Xác nhận đổi lịch' });
+    await user.click((await within(dialog).findAllByRole('option'))[0]!);
+    expect(await within(dialog).findByText(REFRESH_FAILED)).toBeInTheDocument();
+    expect(confirm).toBeDisabled();
+    expect(ifMatch).toEqual(['W/"1"', 'W/"1"']);
+  });
+
+  const REFRESHING = /Đang tải thông tin mới nhất của lịch hẹn/;
+
+  const ACTIONS = {
+    cancel: { operation: '$cancel', open: 'Hủy lịch', title: 'Hủy lịch hẹn', confirm: 'Hủy lịch' },
+    reschedule: { operation: '$reschedule', open: 'Đổi lịch', title: 'Đổi lịch hẹn', confirm: 'Xác nhận đổi lịch' },
+  } as const;
+
+  type Action = keyof typeof ACTIONS;
+  type User = ReturnType<typeof userEvent.setup>;
+
+  /** Opens the dialog of the first appointment; for a reschedule it also picks a slot, so only the guard can block. */
+  async function openAction(user: User, action: Action): Promise<{ dialog: HTMLElement; confirm: HTMLElement }> {
+    await user.click((await screen.findAllByRole('button', { name: ACTIONS[action].open }))[0]!);
+    const dialog = await screen.findByRole('dialog', { name: ACTIONS[action].title });
+    if (action === 'reschedule') await user.click((await within(dialog).findAllByRole('option'))[0]!);
+    return { dialog, confirm: within(dialog).getByRole('button', { name: ACTIONS[action].confirm }) };
+  }
+
+  /** Escape also works while the Close button is disabled by a pending confirmation. */
+  async function closeDialog(user: User): Promise<void> {
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  }
+
+  it.each([
+    ['cancel', 'reschedule'],
+    ['reschedule', 'cancel'],
+  ] as const)('keeps the guard when switching from %s to %s after a failed re-read', async (first, second) => {
+    const user = userEvent.setup();
+    const firstIfMatch = recordIfMatch(ACTIONS[first].operation);
+    const secondIfMatch = recordIfMatch(ACTIONS[second].operation);
+    const read = failAppointmentRead();
+    renderApp('/appointments', 'patient');
+
+    const opened = await openAction(user, first);
+    changeElsewhere();
+    await user.click(opened.confirm);
+    expect(await within(opened.dialog).findByText(REFRESH_FAILED)).toBeInTheDocument();
+    await closeDialog(user);
+
+    const other = await openAction(user, second);
+    expect(await within(other.dialog).findByText(REFRESH_FAILED)).toBeInTheDocument();
+    expect(other.confirm).toBeDisabled();
+
+    read.failing = false;
+    await user.click(within(other.dialog).getByRole('button', { name: 'Thử lại' }));
+    await waitFor(() => expect(other.confirm).toBeEnabled());
+    await user.click(other.confirm);
+
+    await waitFor(() => expect(secondIfMatch).toEqual(['W/"2"']));
+    expect(firstIfMatch).toEqual(['W/"1"']);
+  });
+
+  it.each(['cancel', 'reschedule'] as const)(
+    'uses the re-read version when the %s dialog was closed before S12 succeeded and the list is stale',
+    async (action) => {
+      const user = userEvent.setup();
+      const ifMatch = recordIfMatch(ACTIONS[action].operation);
+      let release = (): void => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      server.use(
+        http.get('/fhir/Appointment/:id', async () => {
+          await held;
+          return undefined;
+        }),
+      );
+      renderApp('/appointments', 'patient');
+
+      const opened = await openAction(user, action);
+      changeElsewhere({ comment: 'Updated synthetic note' });
+      // The list cannot be refreshed any more, so it keeps showing the rejected version.
+      server.use(http.get('/fhir/Appointment', () => new HttpResponse(null, { status: 503 })));
+      await user.click(opened.confirm);
+
+      expect(await within(opened.dialog).findByText(REFRESHING)).toBeInTheDocument();
+      expect(within(opened.dialog).queryByText(REFRESH_FAILED)).not.toBeInTheDocument();
+      await closeDialog(user);
+      expect(screen.queryByText('Updated synthetic note')).not.toBeInTheDocument();
+
+      release();
+      expect(await screen.findByText('Updated synthetic note')).toBeInTheDocument();
+
+      const reopened = await openAction(user, action);
+      await waitFor(() => expect(reopened.confirm).toBeEnabled());
+      await user.click(reopened.confirm);
+
+      await waitFor(() => expect(ifMatch).toEqual(['W/"1"', 'W/"2"']));
+    },
+  );
 });

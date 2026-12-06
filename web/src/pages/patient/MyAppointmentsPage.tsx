@@ -19,7 +19,8 @@ import {
 import { CANCEL_REASONS, specialtyName } from '@/api/terminology';
 import { vnDateTime } from '@/api/vnTime';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
-import { isRefreshedAfterConflict, reloadAfterConflict } from './appointmentConflict';
+import { isRefreshedAfterConflict, useConflictReload } from './appointmentConflict';
+import { ConflictReloadAlert } from './ConflictReloadAlert';
 import { RescheduleModal } from './RescheduleModal';
 
 // Reasons a patient may pick when self-cancelling (other reasons are for the system/staff use).
@@ -41,6 +42,9 @@ export function MyAppointmentsPage() {
   const [reason, setReason] = useState<string | null>('patient-request');
   const idemKey = useRef<string | undefined>(undefined);
   const cancelSubmitting = useRef(false);
+  // One guard at page scope for both actions: it survives closing a dialog and switching between cancel and reschedule.
+  const conflict = useConflictReload();
+  const cancelTarget = cancelling && conflict.current(cancelling);
 
   const me = useQuery({ queryKey: ['me'], queryFn: getMe });
   const appts = useQuery({
@@ -70,8 +74,7 @@ export function MyAppointmentsPage() {
     },
     onError: async (e, target) => {
       if (isClientError(e)) idemKey.current = undefined;
-      const fresh = await reloadAfterConflict(queryClient, e, target.id!);
-      if (fresh) setCancelling((open) => (open?.id === fresh.id ? fresh : open));
+      await conflict.onError(e, target);
     },
     onSettled: () => {
       cancelSubmitting.current = false;
@@ -79,18 +82,18 @@ export function MyAppointmentsPage() {
   });
 
   function handleConfirmCancel(): void {
-    if (cancelSubmitting.current || cancel.isPending || !cancelling) return;
+    if (cancelSubmitting.current || cancel.isPending || !cancelTarget || conflict.isStale(cancelTarget)) return;
     cancelSubmitting.current = true;
-    cancel.mutate(cancelling);
+    cancel.mutate(cancelTarget);
   }
 
   const now = dayjs();
-  const all = appts.data ?? [];
+  const all = (appts.data ?? []).map(conflict.current);
   const upcoming = all.filter((a) => dayjs(a.start).isAfter(now) && a.status !== 'cancelled');
   const past = all.filter((a) => !upcoming.includes(a)).reverse();
   const rows = tab === 'upcoming' ? upcoming : past;
 
-  const isCancelWithinTwoHours = !!cancelling && dayjs(cancelling.start).diff(now, 'minute') < 120;
+  const isCancelWithinTwoHours = !!cancelTarget && dayjs(cancelTarget.start).diff(now, 'minute') < 120;
   const cancelTooLateError = cancel.error instanceof ApiError && cancel.error.code === 'cancellation-too-late';
 
   return (
@@ -232,18 +235,18 @@ export function MyAppointmentsPage() {
 
       {rescheduling && (
         <RescheduleModal
-          appointment={rescheduling}
-          onRefreshed={(fresh) => setRescheduling((open) => (open?.id === fresh.id ? fresh : open))}
+          appointment={conflict.current(rescheduling)}
+          conflict={conflict}
           onClose={() => setRescheduling(undefined)}
         />
       )}
 
       <Modal opened={!!cancelling} onClose={() => setCancelling(undefined)} title={t('appt.cancelTitle')}>
-        {cancelling && (
+        {cancelTarget && (
           <>
-            <Text fw={600}>{vnDateTime(cancelling.start)}</Text>
+            <Text fw={600}>{vnDateTime(cancelTarget.start)}</Text>
             <Text size="sm" c="dimmed" mb="md">
-              {participantName(cancelling, 'Practitioner')}
+              {participantName(cancelTarget, 'Practitioner')}
             </Text>
             <Select
               label={t('appt.cancelReason')}
@@ -266,12 +269,18 @@ export function MyAppointmentsPage() {
               </Alert>
             )}
             <ProblemAlert error={cancel.error} />
-            {cancelling.status !== 'booked' ? (
+            {conflict.isStale(cancelTarget) && (!cancel.isPending || conflict.isReloading(cancelTarget)) && (
+              <ConflictReloadAlert
+                loading={conflict.isReloading(cancelTarget)}
+                onRetry={() => void conflict.reload(cancelTarget)}
+              />
+            )}
+            {cancelTarget.status !== 'booked' ? (
               <Alert color="orange" mb="md">
                 {t('appt.noLongerChangeable')}
               </Alert>
             ) : (
-              isRefreshedAfterConflict(cancel.error, cancel.variables, cancelling) && (
+              isRefreshedAfterConflict(cancel.error, cancel.variables, cancelTarget) && (
                 <Alert color="orange" mb="md">
                   {t('appt.confirmAgain')}
                 </Alert>
@@ -289,7 +298,7 @@ export function MyAppointmentsPage() {
               <Button
                 color="red.9"
                 loading={cancel.isPending}
-                disabled={cancel.isPending || cancelling.status !== 'booked'}
+                disabled={cancel.isPending || conflict.isStale(cancelTarget) || cancelTarget.status !== 'booked'}
                 onClick={handleConfirmCancel}
               >
                 {t('appt.cancel')}
