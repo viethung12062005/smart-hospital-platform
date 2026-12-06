@@ -387,6 +387,10 @@ automation:
     status: automated
     refs:
       - services/clinical/src/test/java/org/shp/clinical/api/NationalIdApiTest.java::aNumberHeldByAnotherRecordIs422
+      - services/clinical/src/test/java/org/shp/clinical/api/NationalIdApiTest.java::theDuplicateAnswerSuggestsMergingWithoutNamingTheOtherRecord
+      - services/clinical/src/test/java/org/shp/clinical/api/NationalIdApiTest.java::concurrentSavesOfOneNumberStoreItOnce
+      - services/clinical/src/test/java/org/shp/clinical/api/NationalIdApiTest.java::theDatabaseRefusesASecondRecordWithTheSameNumber
+      - services/clinical/src/test/java/org/shp/clinical/api/NationalIdApiTest.java::noCollectionHoldsTheClearNumber
   TC-AC-ID.3:
     status: automated
     refs:

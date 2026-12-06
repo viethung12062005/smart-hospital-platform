@@ -1,9 +1,15 @@
 package org.shp.clinical.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.net.http.HttpResponse;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.bson.Document;
 import org.hl7.fhir.r4.model.BooleanType;
 import org.hl7.fhir.r4.model.ContactPoint.ContactPointSystem;
@@ -19,8 +25,12 @@ import org.junit.jupiter.api.Test;
 import org.shp.clinical.ClinicalApiTestBase;
 import org.shp.clinical.app.NationalIdRules;
 import org.shp.clinical.infra.PatientRepository;
+import org.shp.data.mongo.MongoResourceStore.Entry;
 import org.shp.fhir.FhirJson;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 
 /**
  * CLN-30 / C4, C5 (US-075; AC-ID.1–AC-ID.3) on real HTTP, real authorization and a real MongoDB:
@@ -190,6 +200,126 @@ class NationalIdApiTest extends ClinicalApiTestBase {
     assertThat(res.statusCode()).isEqualTo(422);
     assertThat(res.body()).contains("duplicate-patient-suspected").doesNotContain(an);
     assertThat(stored(binh)).doesNotContain("nationalIdEnc");
+  }
+
+  /** CLN-31 / AC-ID.2: the refusal suggests a merge and says nothing about the other record. */
+  @Test
+  void theDuplicateAnswerSuggestsMergingWithoutNamingTheOtherRecord() throws Exception {
+    putWith(token(nurse, "nurse"), an, cccd(NUMBER, true, null));
+    String mrn =
+        mongo
+            .findById(an, Document.class, "patients")
+            .get("search", Document.class)
+            .getString("mrn");
+    var res = putWith(token(nurse, "nurse"), binh, cccd(NUMBER, true, "Twin card check (test)"));
+    assertThat(res.statusCode()).isEqualTo(422);
+    assertThat(res.body())
+        .contains("$merge")
+        .doesNotContain(an)
+        .doesNotContain(mrn)
+        .doesNotContain("Van An")
+        .doesNotContain("2345");
+  }
+
+  /**
+   * CLN-31 / AC-ID.2: records saving one number at the same moment store it once. The check before
+   * the write can pass for several of them; the unique partial index refuses all but one, and those
+   * get the same 422 as the check (not a 500).
+   */
+  @Test
+  void concurrentSavesOfOneNumberStoreItOnce() throws Exception {
+    int n = 8;
+    List<String> ids = new ArrayList<>();
+    for (int i = 0; i < n; i++) {
+      ids.add(
+          newPatient(
+              "Pham",
+              "Van Cuong " + i,
+              "+8490100005" + i,
+              "1985-05-05",
+              AdministrativeGender.MALE));
+    }
+    var ready = new CountDownLatch(n);
+    var go = new CountDownLatch(1);
+    var pool = Executors.newFixedThreadPool(n);
+    try {
+      List<Future<Integer>> results = new ArrayList<>();
+      for (String id : ids) {
+        results.add(
+            pool.submit(() -> {
+              var current = get(token(nurse, "nurse"), id, "");
+              Patient p = FhirJson.parse(current.body(), Patient.class);
+              p.addIdentifier(cccd(NUMBER, true, null));
+              p.setMeta(null);
+              String body = FhirJson.serialize(p);
+              String etag = current.headers().firstValue("ETag").orElseThrow();
+              ready.countDown();
+              go.await();
+              return call(
+                      "PUT",
+                      "/fhir/Patient/" + id,
+                      token(nurse, "nurse"),
+                      body,
+                      "Content-Type",
+                      "application/fhir+json",
+                      "If-Match",
+                      etag)
+                  .statusCode();
+            }));
+      }
+      ready.await();
+      go.countDown();
+      List<Integer> statuses = new ArrayList<>();
+      for (Future<Integer> f : results) {
+        statuses.add(f.get(60, TimeUnit.SECONDS));
+      }
+      assertThat(statuses).containsOnly(200, 422);
+      assertThat(statuses).filteredOn(s -> s == 200).hasSize(1);
+    } finally {
+      pool.shutdownNow();
+    }
+    assertThat(
+            mongo.count(
+                Query.query(Criteria.where("search.nationalIdHash").exists(true)), "patients"))
+        .isEqualTo(1);
+  }
+
+  /** CLN-31: the unique partial index is the backstop behind the check (03 §2.2). */
+  @Test
+  void theDatabaseRefusesASecondRecordWithTheSameNumber() throws Exception {
+    putWith(token(nurse, "nurse"), an, cccd(NUMBER, true, null));
+    Document held = mongo.findById(an, Document.class, "patients").get("search", Document.class);
+    Entry b = patients.find(binh).orElseThrow();
+    Document same =
+        new Document("nationalIdEnc", held.getString("nationalIdEnc"))
+            .append("nationalIdLast4", held.getString("nationalIdLast4"))
+            .append("nationalIdHash", held.getString("nationalIdHash"));
+    assertThatThrownBy(() ->
+            patients.update(PatientRepository.toFhir(b), b.versionId(), "User/test", null, same))
+        .isInstanceOf(DuplicateKeyException.class);
+    // a record without a number is not held by the index (partial): several such records coexist
+    assertThat(stored(binh)).doesNotContain("nationalIdHash");
+  }
+
+  /**
+   * CLN-31 / AC-ID.2: no collection of the clinical database holds the clear number after it was
+   * stored, revealed, echoed back, refused for another record and the record edited again.
+   */
+  @Test
+  void noCollectionHoldsTheClearNumber() throws Exception {
+    putWith(token(nurse, "nurse"), an, cccd(NUMBER, true, null));
+    get(token(nurse, "nurse"), an, "?reveal=national-id");
+    putWith(token(nurse, "nurse"), an, null);
+    putWith(token(nurse, "nurse"), binh, cccd(NUMBER, true, "Twin card check (test)"));
+    String spaced =
+        NUMBER.substring(0, 4) + " " + NUMBER.substring(4, 8) + " " + NUMBER.substring(8);
+    List<String> collections = new ArrayList<>(mongo.getCollectionNames());
+    assertThat(collections).contains("patients", "resource_history", "outbox");
+    for (String c : collections) {
+      for (Document d : mongo.findAll(Document.class, c)) {
+        assertThat(d.toJson()).as(c).doesNotContain(NUMBER).doesNotContain(spaced);
+      }
+    }
   }
 
   @Test
