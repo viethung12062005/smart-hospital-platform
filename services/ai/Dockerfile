@@ -10,7 +10,10 @@ RUN useradd --uid 10001 --no-create-home app
 # pip/setuptools are not needed at runtime and their vendored libs (urllib3, msgpack) carry unpatched CVEs: remove them.
 # Pin the version (hadolint DL3008); when the base image changes, refresh it with `apt-cache policy <package>`.
 # zlib1g: patches CVE-2026-76844 and CVE-2026-85091 (HIGH) that the base image does not have yet; the image scan blocks HIGH findings that have a fix.
+# openssl (CVE-2026-107494, CVE-2026-124709) and libzstd1 (CVE-2026-124851): upgraded here because no published
+# python:3.15-slim image carried the fixes on 2026-12-05. Drop these pins once the base image ships them.
 RUN apt-get update && apt-get install -y --no-install-recommends zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 \
+    libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 libzstd1=1.5.7+dfsg-1+deb13u1 \
     && rm -rf /var/lib/apt/lists/*
 RUN pip uninstall -y pip setuptools wheel
 COPY --from=build /install /usr/local
