@@ -1,8 +1,10 @@
 package org.shp.audit.infra;
 
 import com.azure.storage.blob.BlobContainerClient;
+import com.azure.storage.blob.models.BlobErrorCode;
 import com.azure.storage.blob.models.BlobItem;
 import com.azure.storage.blob.models.BlobListDetails;
+import com.azure.storage.blob.models.BlobStorageException;
 import com.azure.storage.blob.models.ListBlobsOptions;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -41,7 +43,15 @@ public class WormChainReader {
 
   /** NDJSON content of a batch, or null when its bytes are not valid UTF-8. */
   public String read(String blobName) {
-    byte[] bytes = container.getBlobClient(blobName).downloadContent().toBytes();
+    byte[] bytes;
+    try {
+      bytes = container.getBlobClient(blobName).downloadContent().toBytes();
+    } catch (BlobStorageException e) {
+      if (BlobErrorCode.BLOB_NOT_FOUND.equals(e.getErrorCode())) {
+        throw new ChainVerifier.MissingBlobException();
+      }
+      throw e;
+    }
     try {
       return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
     } catch (CharacterCodingException e) {

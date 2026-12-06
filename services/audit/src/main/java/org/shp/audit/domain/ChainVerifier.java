@@ -62,6 +62,9 @@ public final class ChainVerifier {
   /** A stored blob as listed: its name, {@code batchHash} metadata (may be null) and age. */
   public record Blob(String name, String batchHash, Instant lastModified) {}
 
+  /** A listed blob disappeared before its content could be read. */
+  public static final class MissingBlobException extends RuntimeException {}
+
   /** A batch an earlier check saw, with its {@code batchHash} metadata (null if it had none). */
   public record Anchor(String blob, String batchHash) {}
 
@@ -155,7 +158,15 @@ public final class ChainVerifier {
       Set<String> referenced = new HashSet<>();
       for (int i = 0; i < chain.size(); i++) {
         Blob blob = chain.get(i);
-        String ndjson = content.apply(blob.name());
+        String ndjson;
+        try {
+          ndjson = content.apply(blob.name());
+        } catch (MissingBlobException e) {
+          byName.remove(blob.name());
+          add(found, new Break(MISSING_BATCH, instance, blob.name(), null));
+          judged.add(blob);
+          continue;
+        }
         boolean complete = AuditBatch.isComplete(ndjson, blob.batchHash());
         if (!complete) {
           boolean beingWritten =
@@ -219,7 +230,7 @@ public final class ChainVerifier {
           && found.values().stream().allMatch(b -> b.type().equals(CONTENT_MISMATCH))) {
         next = head;
       }
-      State kept = new State(next, witnesses(state, next, judged, referenced, byName));
+      State kept = new State(next, witnesses(state, next, judged, referenced));
       if (!kept.equals(state)) {
         changed.put(instance, kept);
       }
@@ -244,23 +255,13 @@ public final class ChainVerifier {
   }
 
   /**
-   * The witnesses to keep: earlier ones that are gone or changed (so they stay reported) and every
-   * judged batch that no complete, matching link points at. A link in an incomplete or altered
-   * batch does not count: its header may become unreadable later. An earlier witness that is intact
-   * and now pointed at is dropped, because the link covers it.
+   * Keep earlier witnesses as evidence even when a successor points at them: that successor's
+   * header may later become unreadable. Also keep judged batches with no complete matching link.
    */
   private static List<Anchor> witnesses(
-      State state,
-      Anchor anchor,
-      List<Blob> judged,
-      Set<String> referenced,
-      Map<String, Blob> byName) {
+      State state, Anchor anchor, List<Blob> judged, Set<String> referenced) {
     Set<Anchor> witnesses = new LinkedHashSet<>();
-    for (Anchor w : state.witnesses()) {
-      if (!unchanged(w, byName.get(w.blob()))) {
-        witnesses.add(w);
-      }
-    }
+    witnesses.addAll(state.witnesses());
     for (Blob blob : judged) {
       if (!referenced.contains(blob.name())) {
         witnesses.add(new Anchor(blob.name(), blob.batchHash()));
