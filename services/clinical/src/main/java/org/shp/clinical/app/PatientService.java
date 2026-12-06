@@ -11,6 +11,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.bson.Document;
 import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.Bundle.BundleType;
@@ -115,37 +116,61 @@ public class PatientService {
       throw new ShpException(
           "validation-failed", "Patient.identifier, active and link are managed by the server.");
     }
+    if (nationalId == null) {
+      return patients.update(incoming, (int) expectedVersion, principal.subject(), null, null);
+    }
+    Document[] fields = {nationalId};
+    return writeNationalId(
+        () ->
+            patients.update(incoming, (int) expectedVersion, principal.subject(), null, fields[0]),
+        () -> {
+          // the other write had time to commit: the number is now held by the other record
+          // (accept → 422), or the record itself changed meanwhile (412)
+          if (read(id).versionId() != expectedVersion) {
+            throw new ShpException("version-conflict");
+          }
+          fields[0] =
+              nationalIds.accept(principal.roles().contains("nurse"), cccd.get(0), incoming, id);
+        });
+  }
+
+  static final int WRITE_CONFLICT_TRIES = 3;
+
+  /**
+   * A write that stores a CCCD, protected against two records saving the same number at once
+   * (AC-ID.2). The check before the write can pass for both; the unique partial index refuses the
+   * second, as a duplicate key, or inside the transaction as a transient WriteConflict (112).
+   *
+   * <ul>
+   *   <li>duplicate key on the CCCD index → 422 {@code duplicate-patient-suspected};
+   *   <li>WriteConflict → pause, {@code recheck} (which throws 422 or 412 once the other write has
+   *       committed), and write again, at most {@link #WRITE_CONFLICT_TRIES} times;
+   *   <li>still conflicting after the last try → 412 {@code version-conflict}, so the client reads
+   *       the record again and retries, never a 500.
+   * </ul>
+   */
+  static <T> T writeNationalId(Supplier<T> write, Runnable recheck) {
     for (int attempt = 1; ; attempt++) {
       try {
-        return patients.update(
-            incoming, (int) expectedVersion, principal.subject(), null, nationalId);
+        return write.get();
       } catch (DuplicateKeyException race) {
-        // Two records saved the same number at once: the check above passed for both and the
-        // unique partial index refused the second (03 §2.2). Same answer as the check (AC-ID.2).
-        if (nationalId != null
-            && String.valueOf(race.getMessage())
-                .contains(SearchIndexes.IX_PATIENTS_NATIONAL_ID_HASH)) {
+        if (String.valueOf(race.getMessage())
+            .contains(SearchIndexes.IX_PATIENTS_NATIONAL_ID_HASH)) {
           throw NationalIdRules.duplicate();
         }
         throw race;
       } catch (DataIntegrityViolationException conflict) {
-        // Inside a transaction the same race is a transient WriteConflict (112) rather than a
-        // duplicate key. Check again once the other write had time to commit: the number is then
-        // held by the other record (422), or the record itself changed meanwhile (412).
-        if (nationalId == null || !isWriteConflict(conflict) || attempt >= WRITE_CONFLICT_TRIES) {
+        if (!isWriteConflict(conflict)) {
           throw conflict;
         }
         pause(attempt);
-        if (read(id).versionId() != expectedVersion) {
+        recheck.run();
+        if (attempt >= WRITE_CONFLICT_TRIES) {
           throw new ShpException("version-conflict");
         }
-        nationalId =
-            nationalIds.accept(principal.roles().contains("nurse"), cccd.get(0), incoming, id);
       }
     }
   }
-
-  static final int WRITE_CONFLICT_TRIES = 3;
 
   /** MongoDB's transient transaction conflict (error 112, label TransientTransactionError). */
   static boolean isWriteConflict(Throwable e) {
