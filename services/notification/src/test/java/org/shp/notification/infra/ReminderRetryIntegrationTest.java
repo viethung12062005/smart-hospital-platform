@@ -83,6 +83,8 @@ class ReminderRetryIntegrationTest {
     Document reminder = reminder("expired-fifth", 5, "sending", Instant.now().minusSeconds(60));
 
     reminder.put("lockedUntil", Date.from(Instant.now().minusSeconds(120)));
+    // The worker stopped during the provider call of the last attempt.
+    reminder.put("sendStartedAt", Date.from(Instant.now().minusSeconds(180)));
 
     mongo.insert(reminder, "reminders");
 
@@ -129,7 +131,8 @@ class ReminderRetryIntegrationTest {
 
     Document secondClaim = queue.claimNext().orElseThrow();
 
-    assertEquals(2, secondClaim.getInteger("attempts"));
+    // Nothing was sent, so the attempt was given back; the new lock still tells the claims apart.
+    assertEquals(1, secondClaim.getInteger("attempts"));
 
     boolean oldWorkerUpdated =
         queue.finishAttempt(firstClaim, List.of(), Instant.now(), true, false);
@@ -140,7 +143,7 @@ class ReminderRetryIntegrationTest {
 
     assertNotNull(finalState);
     assertEquals("sending", finalState.getString("status"));
-    assertEquals(2, finalState.getInteger("attempts"));
+    assertEquals(1, finalState.getInteger("attempts"));
   }
 
   @Test
@@ -211,7 +214,9 @@ class ReminderRetryIntegrationTest {
             int call = sendCalls.incrementAndGet();
 
             if (call <= 2) {
-              return org.shp.notification.app.NotificationResult.failure("provider-timeout");
+              // Explicit rejection: nothing was accepted, so the normal retry budget applies.
+              return org.shp.notification.app.NotificationResult.definiteFailure(
+                  "provider-unavailable");
             }
 
             successCalls.incrementAndGet();
@@ -280,6 +285,7 @@ class ReminderRetryIntegrationTest {
 
     assertEquals(3, sendCalls.get());
     assertEquals(1, successCalls.get());
+    assertNull(stored.get("unknownOutcomes"));
 
     assertTrue(queue.claimNext().isEmpty());
 
@@ -312,7 +318,9 @@ class ReminderRetryIntegrationTest {
             int current = calls.incrementAndGet();
 
             if (current <= 2) {
-              return org.shp.notification.app.NotificationResult.failure("provider-timeout");
+              // Explicit rejection: nothing was accepted, so the normal retry budget applies.
+              return org.shp.notification.app.NotificationResult.definiteFailure(
+                  "provider-unavailable");
             }
 
             return org.shp.notification.app.NotificationResult.success("accepted-" + current);
@@ -368,6 +376,7 @@ class ReminderRetryIntegrationTest {
     assertNotNull(finalReminder);
     assertEquals(3, finalReminder.getList("deliveries", Document.class).size());
     assertEquals(3, calls.get());
+    assertNull(finalReminder.get("unknownOutcomes"));
 
     // A completed reminder must not be dispatched again.
     assertEquals(0, loop.runBatch(claimed -> fail("Already sent reminder must not be dispatched")));
@@ -393,6 +402,9 @@ class ReminderRetryIntegrationTest {
           reminder("gauge-expired-fifth", 5, "sending", Instant.now().minusSeconds(60));
 
       expired.put("lockedUntil", Date.from(Instant.now().minusSeconds(120)));
+
+      // The worker stopped during the provider call of the last attempt.
+      expired.put("sendStartedAt", Date.from(Instant.now().minusSeconds(180)));
 
       mongo.insert(expired, "reminders");
 

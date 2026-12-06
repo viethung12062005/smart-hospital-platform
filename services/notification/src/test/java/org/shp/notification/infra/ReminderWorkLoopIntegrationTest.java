@@ -104,7 +104,8 @@ class ReminderWorkLoopIntegrationTest {
     assertTrue(reclaimed.isPresent());
     assertEquals(id, reclaimed.get().getString("_id"));
     assertEquals("sending", reclaimed.get().getString("status"));
-    assertEquals(2, reclaimed.get().getInteger("attempts"));
+    // Nothing was sent by the stopped worker, so it did not use up an attempt.
+    assertEquals(1, reclaimed.get().getInteger("attempts"));
   }
 
   @Test
