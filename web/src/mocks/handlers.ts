@@ -1,6 +1,8 @@
 import type {
+  AllergyIntolerance,
   Appointment,
   Bundle,
+  Condition,
   Encounter,
   Observation,
   OperationOutcome,
@@ -125,6 +127,10 @@ const MESSAGES: Record<string, [string, string]> = {
   'precondition-required': ['Thiếu If-Match.', 'If-Match is required.'],
   'version-conflict': ['Dữ liệu đã thay đổi, hãy tải lại.', 'The record changed, please reload.'],
   'value-out-of-range': ['Giá trị ngoài khoảng hợp lý.', 'The value is outside the plausible range.'],
+  'diagnosis-required': [
+    'Cần ít nhất một chẩn đoán của lần khám trước khi kết thúc.',
+    'The visit needs at least one diagnosis before it can be finished.',
+  ],
   'business-rule': [
     'Ngoài khung giờ check-in (60 phút trước đến 30 phút sau giờ hẹn).',
     'Outside the check-in window.',
@@ -944,6 +950,109 @@ export const handlers = [
       ];
       e.meta = { versionId: String(Number(e.meta?.versionId ?? '1') + 1) };
       return withEtag(e);
+    }),
+  ),
+
+  // C14 $finish, C15 $addendum, C17 Condition, C18 AllergyIntolerance (09 §3).
+  http.post(
+    '/fhir/Encounter/:id/$finish',
+    authed(({ request, params, me }) => {
+      const e = db.encounters.find((x) => x.id === params['id']);
+      if (!e) return outcome(request, 404, 'not-found');
+      if (!me.roles.includes('doctor')) return outcome(request, 403, 'forbidden');
+      if (e.status === 'finished') return outcome(request, 409, 'invalid-state-transition');
+      const diagnosed = db.conditions.some(
+        (c) =>
+          c.encounter?.reference === `Encounter/${e.id}` &&
+          c.category?.[0]?.coding?.[0]?.code === 'encounter-diagnosis' &&
+          c.verificationStatus?.coding?.[0]?.code !== 'entered-in-error',
+      );
+      if (!diagnosed) return outcome(request, 422, 'diagnosis-required');
+      e.status = 'finished';
+      e.period = { ...e.period, end: new Date().toISOString() };
+      e.meta = { versionId: String(Number(e.meta?.versionId ?? '1') + 1) };
+      return withEtag(e);
+    }),
+  ),
+
+  http.post(
+    '/fhir/Encounter/:id/$addendum',
+    authed(async ({ request, params, me }) => {
+      const e = db.encounters.find((x) => x.id === params['id']);
+      if (!e) return outcome(request, 404, 'not-found');
+      if (!me.roles.includes('doctor')) return outcome(request, 403, 'forbidden');
+      const ifMatch = request.headers.get('If-Match');
+      if (!ifMatch) return outcome(request, 428, 'precondition-required');
+      if (ifMatch !== `W/"${e.meta?.versionId ?? '1'}"`) return outcome(request, 412, 'version-conflict');
+      if (e.status !== 'finished') return outcome(request, 409, 'invalid-state-transition');
+      const { text } = (await request.json()) as { text?: string };
+      if (!text || text.length > 4000) return outcome(request, 400, 'validation-failed');
+      e.extension = [
+        ...(e.extension ?? []),
+        {
+          url: 'https://shp.example.org/fhir/StructureDefinition/addendum',
+          extension: [
+            { url: 'author', valueReference: { reference: me.fhirUser } },
+            { url: 'recordedAt', valueDateTime: new Date().toISOString() },
+            { url: 'text', valueMarkdown: text },
+          ],
+        },
+      ];
+      e.meta = { versionId: String(Number(e.meta?.versionId ?? '1') + 1) };
+      return withEtag(e);
+    }),
+  ),
+
+  http.post(
+    '/fhir/Condition',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('doctor')) return outcome(request, 403, 'forbidden');
+      const c = (await request.json()) as Condition;
+      if (!c.code?.coding?.[0]?.code || !c.subject?.reference) return outcome(request, 400, 'validation-failed');
+      const created: Condition = {
+        ...c,
+        id: `c-new-${db.conditions.length + 1}`,
+        meta: { versionId: '1' },
+        recorder: me.fhirUser ? { reference: me.fhirUser } : undefined,
+        recordedDate: new Date().toISOString(),
+      };
+      db.conditions.push(created);
+      return HttpResponse.json(created, { status: 201 });
+    }),
+  ),
+
+  http.put(
+    '/fhir/Condition/:id',
+    authed(async ({ request, params, me }) => {
+      const c = db.conditions.find((x) => x.id === params['id']);
+      if (!c) return outcome(request, 404, 'not-found');
+      if (!me.roles.includes('doctor')) return outcome(request, 403, 'forbidden');
+      const ifMatch = request.headers.get('If-Match');
+      if (!ifMatch) return outcome(request, 428, 'precondition-required');
+      if (ifMatch !== `W/"${c.meta?.versionId ?? '1'}"`) return outcome(request, 412, 'version-conflict');
+      const body = (await request.json()) as Condition;
+      c.verificationStatus = body.verificationStatus;
+      c.clinicalStatus = body.clinicalStatus;
+      c.meta = { versionId: String(Number(c.meta?.versionId ?? '1') + 1) };
+      return withEtag(c);
+    }),
+  ),
+
+  http.post(
+    '/fhir/AllergyIntolerance',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('doctor') && !me.roles.includes('nurse')) return outcome(request, 403, 'forbidden');
+      const a = (await request.json()) as AllergyIntolerance;
+      if (!a.code?.text || !a.patient?.reference) return outcome(request, 400, 'validation-failed');
+      const created: AllergyIntolerance = {
+        ...a,
+        id: `al-new-${db.allergies.length + 1}`,
+        meta: { versionId: '1' },
+        recorder: me.fhirUser ? { reference: me.fhirUser } : undefined,
+        recordedDate: new Date().toISOString(),
+      };
+      db.allergies.push(created);
+      return HttpResponse.json(created, { status: 201 });
     }),
   ),
 
