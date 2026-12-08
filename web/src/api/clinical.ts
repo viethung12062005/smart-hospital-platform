@@ -239,3 +239,88 @@ export async function searchVitalSigns(patientId: string): Promise<Observation[]
   const { data } = await apiRequest<Bundle>(`/fhir/Observation?${qs}`);
   return bundleEntries<Observation>(data);
 }
+
+// ---------- C14, C15, C17, C18 (WEB-23) ----------
+
+export const CONDITION_CLINICAL = 'http://terminology.hl7.org/CodeSystem/condition-clinical';
+export const CONDITION_VERIFICATION = 'http://terminology.hl7.org/CodeSystem/condition-ver-status';
+export const CONDITION_CATEGORY = 'http://terminology.hl7.org/CodeSystem/condition-category';
+export const ICD10_SYSTEM = 'http://hl7.org/fhir/sid/icd-10';
+export const ALLERGY_CLINICAL = 'http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical';
+export const ADDENDUM_URL = 'https://shp.example.org/fhir/StructureDefinition/addendum';
+
+/** C17 search: the patient's Conditions (search parameters: patient, _count). */
+export async function searchConditions(patientId: string): Promise<Condition[]> {
+  const qs = new URLSearchParams({ patient: `Patient/${patientId}`, _count: '100' });
+  const { data } = await apiRequest<Bundle>(`/fhir/Condition?${qs}`);
+  return bundleEntries<Condition>(data);
+}
+
+/** C17 create: an ICD-10 diagnosis (encounter-diagnosis needs the encounter) or an underlying condition. */
+export async function createCondition(c: Condition): Promise<Condition> {
+  const { data } = await apiRequest<Condition>('/fhir/Condition', { method: 'POST', body: c });
+  return data;
+}
+
+/** C17: a wrong diagnosis is never deleted; it is marked entered-in-error (If-Match = the shown version). */
+export async function markConditionEnteredInError(c: Condition): Promise<Condition> {
+  const body: Condition = {
+    ...c,
+    verificationStatus: { coding: [{ system: CONDITION_VERIFICATION, code: 'entered-in-error' }] },
+  };
+  const { data } = await apiRequest<Condition>(`/fhir/Condition/${c.id}`, {
+    method: 'PUT',
+    body,
+    ifMatch: etagOf(c),
+  });
+  return data;
+}
+
+/** C18 search: the patient's allergies (search parameters: patient, _count). */
+export async function searchAllergies(patientId: string): Promise<AllergyIntolerance[]> {
+  const qs = new URLSearchParams({ patient: `Patient/${patientId}`, _count: '100' });
+  const { data } = await apiRequest<Bundle>(`/fhir/AllergyIntolerance?${qs}`);
+  return bundleEntries<AllergyIntolerance>(data);
+}
+
+/** C18 create: recorder and recordedDate are set by the server. */
+export async function createAllergy(a: AllergyIntolerance): Promise<AllergyIntolerance> {
+  const { data } = await apiRequest<AllergyIntolerance>('/fhir/AllergyIntolerance', { method: 'POST', body: a });
+  return data;
+}
+
+/** C14: end the visit; 422 diagnosis-required without an encounter-diagnosis Condition. */
+export async function finishEncounter(id: string): Promise<Encounter> {
+  const { data } = await apiRequest<Encounter>(`/fhir/Encounter/${id}/$finish`, { method: 'POST' });
+  return data;
+}
+
+/** C15: an addendum to a finished visit (1-4000 characters, If-Match = the shown version). */
+export async function addAddendum(id: string, etag: string | undefined, text: string): Promise<Encounter> {
+  const { data } = await apiRequest<Encounter>(`/fhir/Encounter/${id}/$addendum`, {
+    method: 'POST',
+    body: { text },
+    ifMatch: etag,
+  });
+  return data;
+}
+
+/** The addenda of an Encounter (extension[addendum]: author, recordedAt, text), oldest first. */
+export function addenda(e: Encounter | undefined): { author?: string; recordedAt?: string; text: string }[] {
+  return (e?.extension ?? [])
+    .filter((x) => x.url === ADDENDUM_URL)
+    .map((x) => ({
+      author: x.extension?.find((p) => p.url === 'author')?.valueReference?.reference,
+      recordedAt: x.extension?.find((p) => p.url === 'recordedAt')?.valueDateTime,
+      text: x.extension?.find((p) => p.url === 'text')?.valueMarkdown ?? '',
+    }));
+}
+
+/** True when the Condition counts for C14: an encounter-diagnosis of the visit that is not entered-in-error. */
+export function isVisitDiagnosis(c: Condition, encounterId: string): boolean {
+  return (
+    c.encounter?.reference === `Encounter/${encounterId}` &&
+    c.category?.[0]?.coding?.[0]?.code === 'encounter-diagnosis' &&
+    c.verificationStatus?.coding?.[0]?.code !== 'entered-in-error'
+  );
+}
