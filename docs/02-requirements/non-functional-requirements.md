@@ -25,7 +25,7 @@
 
 | ID | Requirement | Target | Measurement method |
 |---|---|---|---|
-| NFR-S1 | Withstand the 07:00 traffic surge | Auto-scale from the minimum level to sufficient capacity within <= 2 minutes, with no manual intervention | k6 ramp 0 -> 500 RPS in 1 minute on the OCI environment; KEDA cron + HPA; pass: scaled out within <= 2 minutes |
+| NFR-S1 | Withstand the 07:00 traffic surge | Auto-scale from the minimum level to sufficient capacity within <= 2 minutes, with no manual intervention | k6 ramp 0 -> 500 RPS in 1 minute on the OCI environment; automatic scaling (KEDA cron + HPA, or an equivalent automatic mechanism); pass: scaled out within <= 2 minutes with no manual step |
 | NFR-S2 | 5x load | p95 does not exceed 2x the NFR-P1/P2 target | k6 on the OCI environment, 10 minutes; pass: p95 <= 2x the P1/P2 target |
 | NFR-S3 | 10x load | The system degrades gracefully (waiting room, 429) instead of crashing | k6 on the OCI environment; no pod restarts due to OOM; pass: 429/queueing, no outage |
 | NFR-S4 | Independent scaling | AI and documents scale separately and do not affect booking | k6 on the OCI environment running AI and booking load in parallel; pass: P1/P2 stay within their targets |
@@ -37,7 +37,7 @@
 | NFR-A1 | Availability of the booking and records API (SLO) | **99.9%** of the time the environment is scheduled to run, per month; a planned stop is not downtime | Grafana SLI/SLO + error budget dashboard; pass: error budget not exhausted |
 | NFR-A2 | Availability of AI features | 99.0%/month; AI failures do not break the clinical workflow (graceful degradation) | Grafana SLI + failure test with the model disabled; pass: clinical flow still works |
 | NFR-A3 | Withstand a restart of the single node | No loss of committed data; services recover within <= 15 minutes after the VM restarts. Loss of the zone, VM or disk is an accepted risk (see A4, A5) | Restart the VM under load; pass: no committed data lost, recovery <= 15 minutes |
-| NFR-A4 | RPO / RTO for clinical and appointment data | **RPO <= 1 hour, RTO <= 4 hours**, from the backup kept off the VM | Rebuild and restore drill with a written report; pass: restore completes within the RTO |
+| NFR-A4 | RPO / RTO for clinical and appointment data | **RPO <= 1 hour, RTO <= 4 hours**, from the backup kept off the VM | Rebuild and restore drill after a simulated failure at a recorded time, with a written report; pass: the restored data is at most 1 hour older than the failure (RPO) and the restore completes within 4 hours (RTO) |
 | NFR-A5 | RPO for documents and audit | Documents: RPO = 0 for confirmed writes when the VM is lost; audit: RPO <= 15 minutes | Read documents and the audit copy from Object Storage after discarding the VM data; pass: within these limits |
 | NFR-A6 | Dependency failures (SMS provider, LLM, ML) | No data loss; retry + dead-letter; fallback available (see UC-07, UC-11) | Simulate SMS/LLM/ML failures on the OCI environment; pass: no data loss, retry + dead-letter + fallback work |
 | NFR-A7 | Zero-downtime deploy | Rolling/canary, 0 requests failed due to deploy; the node keeps headroom for the extra replica | k6 running during a rolling/canary deployment on the OCI environment; pass: 0 failed requests caused by the deploy |

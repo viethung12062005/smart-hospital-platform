@@ -71,8 +71,8 @@ testcases:
   module: nfr
   level: performance
   priority: P1
-  spec: 'Metric: Auto-scale to meet load within <= 2 minutes, no manual intervention. How to measure: k6 ramp 0 -> 500 RPS in 1 minute; KEDA cron
-    + HPA'
+  spec: 'Metric: Auto-scale to the required load within <= 2 minutes, without manual intervention. How to measure:
+    k6 ramp 0 -> 500 RPS in 1 minute with automatic scaling (KEDA cron + HPA or an equivalent), no manual step'
 - id: TC-NFR-S2
   title: NFR-S2 5x load
   covers:
@@ -131,7 +131,8 @@ testcases:
   level: resilience
   priority: P0
   spec: 'Metric: RPO <= 1 hour; RTO <= 4 hours, from the backup kept off the VM. How to measure: Rebuild and restore
-    drill with a written report'
+    drill after a simulated failure at a recorded time, with a written report: the restored data is compared with
+    the failure time (RPO) and the restore is timed (RTO)'
 - id: TC-NFR-A5
   title: NFR-A5 RPO for documents and audit
   covers:

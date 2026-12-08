@@ -410,7 +410,7 @@ STORIES = [
     ("US-067", "Restore data from a backup", "Administrator", "restore appointments and profiles after an incident",
      "lose at most 1 hour of data and restore within 4 hours", "M", ["UC-16"], [], ["AC-16.1", "AC-16.2"],
      ["Given hourly backups kept for 7 days, When restoring PostgreSQL/MongoDB from one of them, Then the data is correct as of that backup",
-      "Given a drill, When performed, Then record the actual time against the 4-hour RTO"]),
+      "Given a drill, When performed, Then record the restore time against the 4-hour RTO and the age of the restored data against the 1-hour RPO"]),
     ("US-068", "System handles slot-opening load at 07:00", "Project team", "handle 500 RPS of slot searches and 50 RPS of bookings, with controlled degradation at 10x",
      "meet performance and scaling NFRs", "M", ["UC-03"], [], [],
      ["Given k6 at 1x, When running for 10 minutes, Then p95 search <= 300 ms, booking <= 800 ms",

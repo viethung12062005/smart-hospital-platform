@@ -20,7 +20,7 @@ nfr:
         - {id: NFR-P8, title: Send appointment reminders, target: ">= 99% sent within 5 minutes after the scheduled send time", measure: "Notification metric over 1,000 reminders", test: Integration}
     - name: Scalability
       items:
-        - {id: NFR-S1, title: 07:00 load spike, target: "Auto-scale to the required load within <= 2 minutes, without manual intervention", measure: "k6 ramp 0 -> 500 RPS in 1 minute; KEDA cron + HPA", test: Load test}
+        - {id: NFR-S1, title: 07:00 load spike, target: "Auto-scale to the required load within <= 2 minutes, without manual intervention", measure: "k6 ramp 0 -> 500 RPS in 1 minute with automatic scaling (KEDA cron + HPA or an equivalent), no manual step", test: Load test}
         - {id: NFR-S2, title: 5x load, target: "p95 does not exceed 2x the P1/P2 targets", measure: k6, test: Load test}
         - {id: NFR-S3, title: 10x load, target: "Controlled degradation (429, queueing) instead of an outage", measure: "k6; no pod restarts due to OOM", test: Load test}
         - {id: NFR-S4, title: Independent scaling, target: "AI/document load does not push P1/P2 beyond their targets", measure: "k6 running AI and booking load in parallel", test: Load test}
@@ -29,7 +29,7 @@ nfr:
         - {id: NFR-A1, title: API SLO for booking and records, target: "99.9% of the time the environment is scheduled to run, per month; a planned stop is not downtime", measure: "Gateway SLI; error budget dashboard", test: Monitoring}
         - {id: NFR-A2, title: AI feature SLO, target: "99.0%/month; an AI failure does not break the clinical flow", measure: SLI + failure test with the model disabled, test: Failure test}
         - {id: NFR-A3, title: "Restart of the single node", target: "No loss of committed data; recovery <= 15 minutes after the VM restarts; loss of the zone, VM or disk is an accepted risk (NFR-A4, A5)", measure: "Restart the VM under load", test: Failure test}
-        - {id: NFR-A4, title: Clinical and appointment RPO/RTO, target: "RPO <= 1 hour; RTO <= 4 hours, from the backup kept off the VM", measure: "Rebuild and restore drill with a written report", test: DR drill}
+        - {id: NFR-A4, title: Clinical and appointment RPO/RTO, target: "RPO <= 1 hour; RTO <= 4 hours, from the backup kept off the VM", measure: "Rebuild and restore drill after a simulated failure at a recorded time, with a written report: the restored data is compared with the failure time (RPO) and the restore is timed (RTO)", test: DR drill}
         - {id: NFR-A5, title: Document and audit RPO, target: "Documents: RPO = 0 for confirmed writes when the VM is lost; audit: RPO <= 15 minutes", measure: "Read documents and the audit copy from Object Storage after discarding the VM data", test: DR drill}
         - {id: NFR-A6, title: External dependency failure, target: "No data loss; retry + dead-letter; fallback available", measure: "Simulate SMS/LLM/ML failures", test: Failure test}
         - {id: NFR-A7, title: Zero-downtime deployment, target: "0 failed requests caused by deployment, with node headroom kept for the extra replica", measure: "k6 running during rolling/canary deployment", test: Load test}

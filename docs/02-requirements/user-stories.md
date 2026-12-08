@@ -1809,7 +1809,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 **Acceptance criteria**
 
 1. Given hourly backups kept for 7 days, When restoring PostgreSQL/MongoDB from one of them, Then the data is correct as of that backup
-2. Given a drill, When performed, Then record the actual time against the 4-hour RTO
+2. Given a drill, When performed, Then record the restore time against the 4-hour RTO and the age of the restored data against the 1-hour RPO
 
 **Task**
 

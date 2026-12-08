@@ -110,7 +110,7 @@ sections:
         - ["NFR-S2, S3", "5x and 10x load (SCENARIO=x5, x10)", "5x: p95 <= 2x target. 10x: 429 instead of outage", "As above"]
         - ["NFR-S1", "Load surge at 07:00 from the minimum level", "Meets load within <= 2 minutes without intervention", "KEDA cron + HPA"]
         - ["NFR-A3, A6", "Restart of the VM; disabling the SMS, LLM and ML providers", "No data loss; recovery <= 15 minutes after the restart; the encounter flow is not broken", "OCI environment"]
-        - ["NFR-A4, A5", "Rebuild and restore of PostgreSQL and MongoDB from the off-VM backup; read documents and the audit copy from Object Storage", "Databases: RPO <= 1 hour, RTO <= 4 hours; documents: RPO 0; audit: RPO <= 15 minutes", "Timed, documented drill"]
+        - ["NFR-A4, A5", "Rebuild and restore of PostgreSQL and MongoDB from the off-VM backup; read documents and the audit copy from Object Storage", "Databases: restored data at most 1 hour older than the simulated failure (RPO), restore within 4 hours (RTO); documents: RPO 0; audit: RPO <= 15 minutes", "Timed, documented drill"]
         - ["NFR-A7", "Canary deployment under load", "0 requests fail due to the deployment", "Argo Rollouts on the OCI environment"]
   - name: Entry and exit criteria
     table:

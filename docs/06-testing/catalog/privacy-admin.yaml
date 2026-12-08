@@ -155,4 +155,5 @@ testcases:
   module: privacy-admin
   level: resilience
   priority: P1
-  spec: Given a restore drill, Then the report records the actual time and compares it to the RTO of 4 hours.
+  spec: Given a restore drill, Then the report records the restore time and the age of the restored data at the simulated
+    failure, and compares them to the RTO of 4 hours and the RPO of 1 hour.
