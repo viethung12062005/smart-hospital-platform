@@ -1,11 +1,18 @@
 import { Alert, Button, Group, Modal, Paper, Text, Textarea } from '@mantine/core';
 import { IconAlarm, IconShieldExclamation } from '@tabler/icons-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { startBreakGlass } from '@/api/clinical';
+import { useAuth } from '@/auth/useAuth';
 import { ProblemAlert } from '@/components/ui';
-import { formatRemaining, rememberBreakGlass, useBreakGlass } from './breakGlassSessions';
+import {
+  formatRemaining,
+  onBreakGlassExpired,
+  rememberBreakGlass,
+  restoreBreakGlass,
+  useBreakGlass,
+} from './breakGlassSessions';
 
 /** C20 reason length (09 §3): long enough for the DPO to review. */
 export const REASON_MIN = 20;
@@ -66,20 +73,34 @@ export function BreakGlassDialog(props: {
 }
 
 /**
+ * Mounted once for the whole app. After a reload it restores the signed-in user's sessions; when a session expires it
+ * removes every cached read and write result, so each screen needs a fresh authorized read before it shows anything.
+ * Everything is dropped, not a list of keys: encounters, observations and lists are not all keyed by patient.
+ */
+export function BreakGlassGuard() {
+  const sub = useAuth().user?.sub;
+  const queryClient = useQueryClient();
+  useEffect(
+    () =>
+      onBreakGlassExpired(() => {
+        queryClient.getMutationCache().clear();
+        void queryClient.resetQueries();
+      }),
+    [queryClient],
+  );
+  useEffect(() => {
+    if (sub) restoreBreakGlass(sub);
+  }, [sub]);
+  return null;
+}
+
+/**
  * Shown on every screen of the patient while the emergency session lasts (WEB-24 "banner visible for whole session"):
- * read-only access, the time left, and that the access is audited. When the session ends the banner goes and the
- * patient's data is fetched again, so the record closes instead of staying on screen.
+ * read-only access, the time left, and that the access is audited.
  */
 export function BreakGlassBanner(props: { readonly patientId: string }) {
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
   const session = useBreakGlass(props.patientId);
-  const active = session !== undefined;
-  const wasActive = useRef(active);
-  useEffect(() => {
-    if (wasActive.current && !active) void queryClient.invalidateQueries();
-    wasActive.current = active;
-  }, [active, queryClient]);
   if (!session) return null;
   // A labelled region, not an Alert: Mantine's Alert is role="alert" (assertive live region), which would make a
   // screen reader announce the countdown every second.

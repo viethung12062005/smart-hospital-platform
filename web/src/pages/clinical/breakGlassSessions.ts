@@ -2,31 +2,101 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 
 /**
  * Break-glass sessions the doctor opened in this app (C20), by patient id. The server is the authority (it checks the
- * session on every read); this only drives the banner and its countdown so they stay visible for the whole 60 minutes
- * while the doctor moves between screens. Kept in memory only: nothing about the patient goes into browser storage
- * (web/README rule 7), so a full page reload loses the banner (the server still applies the session).
+ * session on every read); this drives the banner, the read-only state and the removal of cached data at expiry.
+ *
+ * 09 has no endpoint to read a session back, so to survive a page reload the patient id and end time (never the reason
+ * or any clinical data) are kept in sessionStorage, tied to the signed-in user and removed at expiry and sign-out.
  */
 type Sessions = Readonly<Record<string, string>>;
 
+const STORAGE_KEY = 'shp.breakGlass';
 const listeners = new Set<() => void>();
+const endListeners = new Set<() => void>();
 let sessions: Sessions = {};
+let owner: string | undefined;
+let timer: ReturnType<typeof setInterval> | undefined;
+
+const isLive = (expiresAt: unknown): expiresAt is string =>
+  typeof expiresAt === 'string' && Date.parse(expiresAt) > Date.now();
+
+function persist(): void {
+  if (owner && Object.keys(sessions).length > 0) {
+    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ sub: owner, sessions }));
+  } else {
+    sessionStorage.removeItem(STORAGE_KEY);
+  }
+}
+
+function stored(sub: string): Sessions {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? 'null') as {
+      sub?: string;
+      sessions?: Sessions;
+    } | null;
+    if (saved?.sub !== sub) return {};
+    return Object.fromEntries(Object.entries(saved.sessions ?? {}).filter(([, expiresAt]) => isLive(expiresAt)));
+  } catch {
+    return {};
+  }
+}
+
+/** Expiry is watched here, not by a screen: a session also ends while no screen of the patient is open. */
+function watch(): void {
+  const needed = Object.keys(sessions).length > 0;
+  if (needed && timer === undefined) timer = setInterval(sweep, 1000);
+  if (!needed && timer !== undefined) {
+    clearInterval(timer);
+    timer = undefined;
+  }
+}
+
+function update(next: Sessions): void {
+  sessions = next;
+  watch();
+  listeners.forEach((l) => l());
+}
 
 function write(next: Sessions): void {
-  sessions = next;
-  listeners.forEach((l) => l());
+  update(next);
+  persist();
+}
+
+function sweep(): void {
+  const live = Object.entries(sessions).filter(([, expiresAt]) => isLive(expiresAt));
+  if (live.length === Object.keys(sessions).length) return;
+  // drop the cached data first, so no render sees "no session" together with data read inside it
+  endListeners.forEach((l) => l());
+  write(Object.fromEntries(live));
+}
+
+/** Called when a session expires. */
+export function onBreakGlassExpired(listener: () => void): () => void {
+  endListeners.add(listener);
+  return () => endListeners.delete(listener);
+}
+
+/** Take over the stored sessions of the signed-in user (after a reload); another user's sessions are discarded. */
+export function restoreBreakGlass(sub: string): void {
+  if (owner === sub) return;
+  const restored = stored(sub);
+  owner = sub;
+  write(restored);
 }
 
 export function rememberBreakGlass(patientId: string, expiresAt: string): void {
   write({ ...sessions, [patientId]: expiresAt });
 }
 
-export function forgetBreakGlass(patientId: string): void {
-  write(Object.fromEntries(Object.entries(sessions).filter(([id]) => id !== patientId)));
+/** Sign-out (and tests): no session stays in memory or in storage. */
+export function clearBreakGlassSessions(): void {
+  owner = undefined;
+  write({});
 }
 
-/** For tests: start from no session. */
-export function clearBreakGlassSessions(): void {
-  write({});
+/** For tests: lose what a page reload loses (memory), keeping sessionStorage. */
+export function dropBreakGlassMemory(): void {
+  owner = undefined;
+  update({});
 }
 
 function subscribe(listener: () => void): () => void {
@@ -46,7 +116,7 @@ export function formatRemaining(ms: number): string {
 
 /**
  * The end of the patient's active session and the milliseconds left, refreshed every second; undefined when there
- * is none or it ended (an ended session is forgotten).
+ * is none or it expired.
  */
 export function useBreakGlass(patientId: string): { expiresAt: string; remainingMs: number } | undefined {
   const current = useSyncExternalStore(subscribe, snapshot);
@@ -54,12 +124,8 @@ export function useBreakGlass(patientId: string): { expiresAt: string; remaining
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!expiresAt) return undefined;
-    const timer = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(timer);
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
   }, [expiresAt]);
-  const remainingMs = expiresAt ? Date.parse(expiresAt) - now : 0;
-  useEffect(() => {
-    if (expiresAt && remainingMs <= 0) forgetBreakGlass(patientId);
-  }, [expiresAt, remainingMs, patientId]);
-  return expiresAt && remainingMs > 0 ? { expiresAt, remainingMs } : undefined;
+  return expiresAt ? { expiresAt, remainingMs: Math.max(0, Date.parse(expiresAt) - now) } : undefined;
 }

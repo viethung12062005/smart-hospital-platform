@@ -12,6 +12,7 @@ import type { Role } from '@/auth/roles';
 import { EmptyState, Loading } from '@/components/ui';
 import { AppShell } from '@/layout/AppShell';
 import { AuthCallbackPage } from '@/pages/AuthCallbackPage';
+import { BreakGlassGuard } from '@/pages/clinical/BreakGlass';
 import { HomePage } from '@/pages/HomePage';
 import { LoginPage } from '@/pages/LoginPage';
 import { createQueryClient } from '@/queryClient';
@@ -118,7 +119,10 @@ export function Providers(props: { readonly children: ReactNode; readonly queryC
       <DatesProvider settings={{ locale: i18n.language, firstDayOfWeek: 1 }}>
         <Notifications position="top-right" />
         <QueryClientProvider client={client}>
-          <AuthProvider>{props.children}</AuthProvider>
+          <AuthProvider>
+            <BreakGlassGuard />
+            {props.children}
+          </AuthProvider>
         </QueryClientProvider>
       </DatesProvider>
     </MantineProvider>

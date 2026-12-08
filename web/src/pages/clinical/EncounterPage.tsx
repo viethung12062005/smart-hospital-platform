@@ -45,7 +45,9 @@ export function EncounterPage() {
 
   const isDoctor = user?.roles.includes('doctor') ?? false;
   const isNurse = user?.roles.includes('nurse') ?? false;
-  const e = encounter.data?.encounter;
+  // a refused refetch (access ended on the server) must not leave the cached visit and its actions on screen
+  const refused = encounter.error instanceof ApiError && [403, 404].includes(encounter.error.status);
+  const e = refused ? undefined : encounter.data?.encounter;
   const attender = e?.participant?.[0]?.individual?.reference;
   const finished = e?.status === 'finished';
   // a break-glass session gives read access only (C20): hide what the server would refuse with 403
