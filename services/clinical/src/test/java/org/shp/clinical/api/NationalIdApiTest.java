@@ -3,6 +3,10 @@ package org.shp.clinical.api;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.mongodb.ClientSessionOptions;
+import com.mongodb.client.ClientSession;
+import com.mongodb.client.model.Filters;
+import com.mongodb.client.model.Updates;
 import java.net.http.HttpResponse;
 import java.util.ArrayList;
 import java.util.List;
@@ -247,13 +251,18 @@ class NationalIdApiTest extends ClinicalApiTestBase {
       for (String id : ids) {
         results.add(
             pool.submit(() -> {
-              var current = get(token(nurse, "nurse"), id, "");
-              Patient p = FhirJson.parse(current.body(), Patient.class);
-              p.addIdentifier(cccd(NUMBER, true, null));
-              p.setMeta(null);
-              String body = FhirJson.serialize(p);
-              String etag = current.headers().firstValue("ETag").orElseThrow();
-              ready.countDown();
+              String body;
+              String etag;
+              try {
+                var current = get(token(nurse, "nurse"), id, "");
+                Patient p = FhirJson.parse(current.body(), Patient.class);
+                p.addIdentifier(cccd(NUMBER, true, null));
+                p.setMeta(null);
+                body = FhirJson.serialize(p);
+                etag = current.headers().firstValue("ETag").orElseThrow();
+              } finally {
+                ready.countDown();
+              }
               go.await();
               return call(
                       "PUT",
@@ -267,7 +276,7 @@ class NationalIdApiTest extends ClinicalApiTestBase {
                   .statusCode();
             }));
       }
-      ready.await();
+      assertThat(ready.await(60, TimeUnit.SECONDS)).as("workers ready").isTrue();
       go.countDown();
       List<Integer> statuses = new ArrayList<>();
       for (Future<Integer> f : results) {
@@ -282,6 +291,35 @@ class NationalIdApiTest extends ClinicalApiTestBase {
             mongo.count(
                 Query.query(Criteria.where("search.nationalIdHash").exists(true)), "patients"))
         .isEqualTo(1);
+  }
+
+  /**
+   * CLN-31 / AC-ID.2: a write conflict that outlasts every retry answers 503 with Retry-After on
+   * C5. An open transaction on the same document makes MongoDB refuse each write of the request.
+   */
+  @Test
+  void aWriteConflictThatNeverClearsIs503WithRetryAfter() throws Exception {
+    var factory = mongo.getMongoDatabaseFactory();
+    try (ClientSession other = factory.getSession(ClientSessionOptions.builder().build())) {
+      other.startTransaction();
+      try {
+        var held =
+            factory
+                .getMongoDatabase()
+                .getCollection("patients")
+                .updateOne(other, Filters.eq("_id", an), Updates.set("heldByTest", true));
+        assertThat(held.getModifiedCount()).isEqualTo(1);
+
+        var res = putWith(token(nurse, "nurse"), an, cccd(NUMBER, true, null));
+
+        assertThat(res.statusCode()).as(res.body()).isEqualTo(503);
+        assertThat(res.headers().firstValue("Retry-After")).contains("1");
+        assertThat(res.body()).contains("dependency-unavailable").doesNotContain(NUMBER);
+      } finally {
+        other.abortTransaction();
+      }
+    }
+    assertThat(stored(an)).doesNotContain("nationalIdEnc");
   }
 
   /** CLN-31: the unique partial index is the backstop behind the check (03 §2.2). */

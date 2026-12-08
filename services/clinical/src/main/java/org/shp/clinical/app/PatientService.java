@@ -2,6 +2,7 @@ package org.shp.clinical.app;
 
 import com.mongodb.MongoException;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
@@ -32,6 +33,7 @@ import org.shp.web.errors.ShpException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionSystemException;
 
 /**
  * Read, update and history of a Patient (C4, C5, C7; 09 §2). Who may call is decided by the
@@ -145,8 +147,8 @@ public class PatientService {
    *   <li>duplicate key on the CCCD index → 422 {@code duplicate-patient-suspected};
    *   <li>WriteConflict → pause, {@code recheck} (which throws 422 or 412 once the other write has
    *       committed), and write again, at most {@link #WRITE_CONFLICT_TRIES} times;
-   *   <li>still conflicting after the last try → 412 {@code version-conflict}, so the client reads
-   *       the record again and retries, never a 500.
+   *   <li>still conflicting after the last try → 503 {@code dependency-unavailable}, so the client
+   *       can retry later.
    * </ul>
    */
   static <T> T writeNationalId(Supplier<T> write, Runnable recheck) {
@@ -159,14 +161,14 @@ public class PatientService {
           throw NationalIdRules.duplicate();
         }
         throw race;
-      } catch (DataIntegrityViolationException conflict) {
+      } catch (DataIntegrityViolationException | TransactionSystemException conflict) {
         if (!isWriteConflict(conflict)) {
           throw conflict;
         }
         pause(attempt);
         recheck.run();
         if (attempt >= WRITE_CONFLICT_TRIES) {
-          throw new ShpException("version-conflict");
+          throw new ShpException("dependency-unavailable", null, Duration.ofSeconds(1));
         }
       }
     }
@@ -189,7 +191,7 @@ public class PatientService {
       Thread.sleep(25L * attempt);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      throw new ShpException("version-conflict");
+      throw new ShpException("dependency-unavailable", null, Duration.ofSeconds(1));
     }
   }
 
