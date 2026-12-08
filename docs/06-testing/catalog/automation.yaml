@@ -115,7 +115,9 @@ automation:
     refs:
       - libs/java/shp-authz/src/test/java/org/shp/authz/MatrixDrivenTest.java::unknownResourceOrActionIsDenied
       - services/scheduling/src/test/java/org/shp/scheduling/api/SchedulingAuthzMatrixTest.java::rolesWithoutARuleAreRefusedOnEveryEndpointWithAnAudit
-    gap: "Scheduling and clinical call every real endpoint per role; the other services are not covered yet. Need tests generated from OpenAPI + the matrix calling every endpoint per role (once services have endpoints)."
+      - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::doctorIsForbiddenAndTheDenialIsAudited
+      - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::nurseAndPatientAreForbidden
+    gap: "Scheduling and clinical call every real endpoint per role; the audit search (A1) refuses and audits doctor, nurse and patient; the other services and audit operations are not covered yet. Need tests generated from OpenAPI + the matrix calling every endpoint per role (once services have endpoints)."
 
   # ---- Audit, events, idempotency, inbox ----
   TC-AC-03.2:
@@ -422,7 +424,9 @@ automation:
       - services/audit/src/test/java/org/shp/audit/app/AuditSinkShipperTest.java::aRecordReachesTheSinkOnTheFirstPollWithoutWaitingForTheBatch
       - services/audit/src/test/java/org/shp/audit/app/AuditSinkShipperTest.java::aSinkErrorKeepsTheRecordsAndTheNextPollSendsThem
       - services/audit/src/test/java/org/shp/audit/app/AuditSinkShipperTest.java::aSinkOutageNeverLetsTheBatchFlusherRemoveRecordsTheSinkHasNotAccepted
-    gap: "Allowed and denied audit is checked in the library; the audit service ships records to the query sink on the first poll and retries on a sink error (against a local Loki stand-in; Log Analytics not exercised). Not yet cross-checked against 100% of operations in each service."
+      - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::dpoCanQueryByPatientAndActor
+      - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::adminPatientFilterIsForbiddenAndAudited
+    gap: "Allowed and denied audit is checked in the library; the audit service ships records to the query sink on the first poll and retries on a sink error (against a local Loki stand-in; Log Analytics not exercised). The query API (A1) audits the lookup and a refused patient filter (fake query backend; the lookup is recorded as action read because the event contract has no audit-query; the 1 minute latency is not measured). Not yet cross-checked against 100% of operations in each service."
   TC-AC-09.2:
     status: planned
     blocked_by: "No WORM audit store and query API yet (AUD-02, AUD-06)."
