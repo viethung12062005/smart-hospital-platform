@@ -90,7 +90,8 @@ automation:
     refs:
       - libs/java/shp-web/src/test/java/org/shp/web/UnitTest.java::linkedProfilesAreCachedForSixtySecondsAndAnExpiredOneIsDropped
       - libs/java/shp-web/src/test/java/org/shp/web/UnitTest.java::staleIdentityDuringOutageDoesNotExtendDelegatedAccess
-    gap: "Only the consumer side is checked (callers hold linkedProfiles for at most 60 seconds, including during a clinical outage, and an expired link is dropped at once); no API test of the revoke endpoint and its audit record yet."
+      - services/clinical/src/test/java/org/shp/clinical/config/ClinicalIdentityLinksTest.java::clinicalsResolverCarriesTheLinkedProfiles
+    gap: "Checked: callers hold linkedProfiles for at most 60 seconds (also during a clinical outage), an expired link is dropped at once, and clinical's own resolver returns no revoked link (CLN-33). No API test of the revoke endpoint (C26) and its audit record yet (CLN-38)."
   TC-SEC-15:
     status: partial
     refs:
@@ -109,7 +110,9 @@ automation:
     refs:
       - services/clinical/src/test/java/org/shp/clinical/api/IdentityApiTest.java::aRevokedLinkDisappearsAtOnceAndALinkThatReachesItsExpiryIsIgnored
       - services/clinical/src/test/java/org/shp/clinical/api/IdentityApiTest.java::meAndTheInternalLookupListOnlyActiveUnexpiredLinks
-    gap: "Only the clinical side is tested: an expired or revoked profile link is dropped from linkedProfiles. Rejection at the booking service and renewal (CLN-35) are not built yet."
+      - services/clinical/src/test/java/org/shp/clinical/config/ClinicalIdentityLinksTest.java::theClientReturnsTheActiveLinksWithScopeAndExpiry
+      - services/clinical/src/test/java/org/shp/clinical/config/ClinicalIdentityLinksTest.java::anExpiredLinkIsDroppedWhereItIsUsed
+    gap: "An expired or revoked profile link is dropped from linkedProfiles in /me, C30 and clinical's own resolver, and an expired one never passes Principal.linkTo (CLN-33). Rejection at the booking service and renewal (CLN-35) are not built yet."
   TC-SEC-02:
     status: partial
     refs:

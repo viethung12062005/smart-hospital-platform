@@ -37,13 +37,26 @@ public class MongoProfileLinks implements ProfileLinks {
                                 Criteria.where("expiresAt").is(null),
                                 Criteria.where("expiresAt").gt(java.util.Date.from(now)))))
             .with(Sort.by("createdAt", "patientId"));
-    return mongo.find(q, Document.class, COLLECTION).stream()
-        .map(d ->
-            new LinkedProfile(
-                d.getString("patientId"),
-                d.getString("relationship"),
-                d.getString("scope"),
-                d.getDate("expiresAt") == null ? null : d.getDate("expiresAt").toInstant()))
-        .toList();
+    return mongo.find(q, Document.class, COLLECTION).stream().map(MongoProfileLinks::of).toList();
+  }
+
+  /**
+   * Links of the account with {@code status=active}, whatever their {@code expiresAt}: for the
+   * identity resolver, which has no clock of its own. The expiry is applied where the link is used,
+   * with the service's clock ({@code IdentityLink.activeAt}, {@code Principal.linkTo}).
+   */
+  public List<LinkedProfile> markedActive(String accountSub) {
+    Query q =
+        Query.query(Criteria.where("accountSub").is(accountSub).and("status").is("active"))
+            .with(Sort.by("createdAt", "patientId"));
+    return mongo.find(q, Document.class, COLLECTION).stream().map(MongoProfileLinks::of).toList();
+  }
+
+  private static LinkedProfile of(Document d) {
+    return new LinkedProfile(
+        d.getString("patientId"),
+        d.getString("relationship"),
+        d.getString("scope"),
+        d.getDate("expiresAt") == null ? null : d.getDate("expiresAt").toInstant());
   }
 }
