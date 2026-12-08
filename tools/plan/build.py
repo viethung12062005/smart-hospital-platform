@@ -16,6 +16,7 @@ from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.dont_write_bytecode = True  # --check writes nothing
 sys.path.insert(0, str(HERE))
 from status import STATUS, SUPERSEDED
 from stories import ALL_API_IDS, ALL_FR_ACS, STORIES
