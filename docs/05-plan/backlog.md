@@ -2,7 +2,7 @@
 
 > Generated automatically by `python3 -I tools/plan/build.py` from `tools/plan/tasks_sa.py`, `tasks_dev.py`, `stories.py`. Do not edit by hand. Import into GitHub Projects with [backlog.csv](backlog.csv). Work per person: [by-person](by-person/).
 
-Total: **403 tasks**, **1462 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.
+Total: **404 tasks**, **1470 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.
 
 Superseded (⊘, kept as history and not part of the load): **10 tasks**.
 
@@ -18,11 +18,11 @@ Superseded (⊘, kept as history and not part of the load): **10 tasks**.
 | W6 | 9 |  | 2 | 16 |
 | W7 | **76** | 7 | 27 | 29 |
 | W8 | **129** | 4 | 13 | 6 |
-| W9 | **82** |  | 4 |  |
+| W9 | **90** |  | 4 |  |
 | W10 | **64** | 4 |  | 3 |
 | W11 | 11 |  |  | 4 |
 | W12 | 9 |  |  |  |
-| **Total** | **420** | **15** | **46** | **73** |
+| **Total** | **428** | **15** | **46** | **73** |
 
 Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 
@@ -130,7 +130,7 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | IAC-23 | US-070 | OCI environment root and host setup | Terraform: network rules (80/443, SSH from admin addresses only), private buckets (documents, quarantine, kb, backups, audit with locked retention), Vault and keys, dynamic group policy, Email Delivery; idempotent install-k3s.sh (Traefik off, NetworkPolicy enforced, secrets encryption) and an uninstall script; plan reviewed | SA | 8 | IAC-22, IAC-24 | S6 | ADR-0021, ADR-0023, ADR-0025 |
 | IAC-25 | US-070 | Disk budget and mitigation | Volume size per component and measured arm64 image-store size; retention and image garbage collection set; disk alert at 80%; total within 80% of the available disk, or a decision to add a volume | SA | 6 | IAC-24, CIT-14 | S6 | ADR-0021 |
 | IAC-26 | ENABLER | Remove the Azure stacks from shp-infra | Azure modules, envs/uat, envs/prod and the Azure bootstrap are deleted; README and AGENTS.md rewritten | SA | 6 | IAC-23 | H1 | ADR-0021 |
-| IAC-27 | US-070 | shp-infra CI for OCI | ci.yml runs fmt, validate, tflint, Trivy config and terraform test with a mocked oci provider; cost-guard, env-provision and env-destroy deleted or rewritten | SA | 4 | IAC-23 | H1 | ADR-0021 |
+| IAC-27 | US-070 | shp-infra CI for OCI | ci.yml runs fmt, validate, tflint, Trivy config and terraform test with a mocked oci provider on every PR; the terraform test job passes locally and in CI and is a required check for PRs in shp-infra (#773); cost-guard, env-provision and env-destroy deleted or rewritten | SA | 4 | IAC-23 | H1 | ADR-0021 |
 
 ## CIT — CI templates (GitHub Actions)
 
@@ -173,6 +173,7 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | GOP-14 | US-070 | Single-node platform values and sizing | 1 replica and no PodDisruptionBudget for apps and add-ons; CPU requests sum within 3.5; memory limits set; Envoy through the k3s service load balancer; ACME production issuer; templates chart pinned to a tag | SA | 6 | GOP-13 | S6 | ADR-0021 |
 | GOP-17 | US-070 | Argo CD bootstrap for k3s | Cilium exclusion and Entra OIDC removed; Keycloak OIDC or local admin; app-of-apps with sync waves data, platform, services; one environment | SA | 4 | GOP-14 | S6 | ADR-0021 |
 | GOP-21 | US-035 | Public TLS routes | web, API and Keycloak routed by Envoy with Let's Encrypt certificates and a stable issuer; the web CSP and bucket CORS allow direct upload to Object Storage; the download path of audit exports (held in the in-cluster audit store) decided and working | SA | 4 | GOP-14, IAM-01 | S6 | ADR-0021, ADR-0023 |
+| GOP-23 | US-070 | In-cluster TLS from a cert-manager internal CA | Internal CA and certificates for workloads and data stores (PostgreSQL, MongoDB, Redis, RabbitMQ, OpenSearch, Keycloak, Ollama, MLflow, audit blob store, observability); clients verify the server and plaintext listeners are off; verified by a TLS scan of every in-cluster port, a refused plaintext connection and a refused untrusted certificate per data store, and a certificate renewal without an outage; results recorded | SA | 8 | GOP-11, GOP-12, GOP-14, OBS-05 | S6 | NFR-SEC3, ADR-0021 |
 | GOP-18 | US-067 | Off-VM backups | CronJobs for pg_dump (both instances), mongodump, RabbitMQ definitions and realm export; encrypted with age and sent to Object Storage often enough for NFR-A4; restore script | SA | 8 | GOP-11, GOP-12, IAC-22 | H1 | ADR-0022, NFR-A4 |
 | GOP-19 | US-048 | Immutable audit copy in Object Storage | Sealed audit batches copied to a bucket with a locked retention rule within 15 minutes; overwrite and delete rejected; the hash chain verifies from the bucket | SA | 4 | GOP-18, ARC-24 | H1 | ADR-0023, NFR-SEC5 |
 | GOP-22 | US-036 | ClamAV deployment, disabled by default | ClamAV arm64 image, signatures on a PVC, port 3310 reachable from document only; off in the first deployment | SA | 3 | ARC-29 | H2 | ADR-0023 |
@@ -247,10 +248,10 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | ID | Story | Task | Done when | Owner | Hours | Depends on | Sprint | Traceability |
 |---|---|---|---|---|---|---|---|---|
 | PRD-10 | US-068 | k6 script: find slot + book (1x/5x/10x scenarios) | 1x/5x/10x scenarios per workload analysis; runs against the OCI environment | SA | 4 | SCH-14 | S5 | NFR-P1, P2 |
-| PRD-11 | US-068 | KEDA cron scale before 07:00 + HPA for scheduling | scheduling scales before the slot-opening window on one node (minimum 1, maximum 2) without the Azure workload identity trigger, or KEDA is dropped with the reason recorded | SA | 1 | SCF-01, GOP-04 | S5 | NFR-S1, ADR-0021 |
+| PRD-11 | US-068 | KEDA cron scale before 07:00 + HPA for scheduling | scheduling scales automatically from the minimum (1) to the maximum (2) before the slot-opening window on one node, without the Azure workload identity trigger, and the NFR-S1 k6 ramp reaches sufficient capacity within 2 minutes with no manual step; KEDA may be dropped only if another automatic mechanism meets the same target in the same test | SA | 1 | SCF-01, GOP-04 | S5 | NFR-S1, ADR-0021 |
 | PRD-01 | US-068 | 1x/5x/10x load test + report | Runs on the OCI environment, labelled as a single A1 VM with demo sizing; compared against NFR-P/S | SA | 6 | PRD-10, ENV-07 | H1 | NFR-P1, P2, S2, S3 |
 | PRD-02 | US-069 | Failure test | Kill pod, database restart (no failover exists), VM reboot, SMS provider failure, LLM failure, consumer crash; record results | SA | 6 | ENV-07 | H1 | NFR-A3, A6 |
-| PRD-03 | US-067 | Backup/restore rehearsal | Restore PostgreSQL and MongoDB from the encrypted off-VM dumps; record actual times vs RPO/RTO | SA | 4 | ENV-07, GOP-18 | H1 | UC-16, NFR-A4 |
+| PRD-03 | US-067 | Backup/restore rehearsal | Simulate a failure at a recorded time and restore PostgreSQL and MongoDB from the encrypted off-VM dumps; the restored data is at most 1 hour older than the failure (RPO) and the restore finishes within 4 hours (RTO); both recorded | SA | 4 | ENV-07, GOP-18 | H1 | UC-16, NFR-A4 |
 | PRD-04 | ENABLER | Final SLO dashboard | Error budget per NFR-A1 | SA | 3 | OBS-02 | H1 | NFR-O2 |
 | PRD-12 | US-068 | Prove the full stack fits on arm64 | 3 days on the VM with LearnGuard stopped: peak working set within 80% of 24 GB, CPU and disk recorded and disk within 80%, no OOM kills or evictions; report; the fit is called proven only with this report | SA | 4 | ENV-07, IAC-25 | H1 | ADR-0021 |
 | PRD-05 | ENABLER | FinOps report | OCI Cost Analysis: Always Free compliance (including whether the 4 OCPU / 24 GB VM is charged), monthly cost, the LearnGuard share, recommendations | SA | 4 | IAC-22 | H2 | NFR-C1..C3 |

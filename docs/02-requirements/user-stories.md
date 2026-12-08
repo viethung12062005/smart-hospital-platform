@@ -87,7 +87,7 @@ Total: **79 stories** — Must 51, Should 25, Could 3.
 | [US-067](#us-067) | Restore data from a backup | Administrator | Must | UC-16 | 6 | 32 |
 | [US-068](#us-068) | System handles slot-opening load at 07:00 | Project team | Must | UC-03 | 6 | 23 |
 | [US-069](#us-069) | System tolerates dependency failures | Project team | Must |  | 5 | 26 |
-| [US-070](#us-070) | Safe, approval-gated deployment | DevOps | Must |  | 59 | 247 |
+| [US-070](#us-070) | Safe, approval-gated deployment | DevOps | Must |  | 60 | 255 |
 
 ## Functional requirement acceptance criteria coverage
 
@@ -1947,6 +1947,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | GOP-13 | Service data wiring in envs/prod | SA | 8 | W9 |
 | GOP-14 | Single-node platform values and sizing | SA | 6 | W9 |
 | GOP-17 | Argo CD bootstrap for k3s | SA | 4 | W9 |
+| GOP-23 | In-cluster TLS from a cert-manager internal CA | SA | 8 | W9 |
 | IAC-22 | OCI bootstrap: compartment, policy, budget alert, Terraform state | SA | 6 | W9 |
 | IAC-23 | OCI environment root and host setup | SA | 8 | W9 |
 | IAC-25 | Disk budget and mitigation | SA | 6 | W9 |
