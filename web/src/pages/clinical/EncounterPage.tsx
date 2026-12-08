@@ -19,6 +19,7 @@ import {
 import { formatDateTime, refId } from '@/api/fhir';
 import { PatientBanner } from '@/components/PatientSummary';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
+import { AddendumCard, AllergyCard, DiagnosisCard, FinishButton } from './EncounterClinical';
 import { fieldOf, VITAL_FIELDS, vitalObservation, vitalValue, type VitalField, type VitalInput } from './vitals';
 
 /**
@@ -65,6 +66,9 @@ export function EncounterPage() {
                   {t('encounterForm.start')}
                 </Button>
               )}
+              {isDoctor && e.status === 'in-progress' && patientId && (
+                <FinishButton encounterId={id} patientId={patientId} />
+              )}
             </Group>
           )
         }
@@ -98,6 +102,21 @@ export function EncounterPage() {
               )}
             </Card>
           </SimpleGrid>
+          {patientId && (
+            <SimpleGrid cols={{ base: 1, lg: 2 }}>
+              <Card title={t('clinical.diagnoses')}>
+                <DiagnosisCard encounterId={id} patientId={patientId} editable={isDoctor && !finished} />
+              </Card>
+              <Card title={t('patient.allergies')}>
+                <AllergyCard patientId={patientId} editable={isNurse || isDoctor} />
+              </Card>
+            </SimpleGrid>
+          )}
+          {finished && (
+            <Card title={t('clinical.addenda')}>
+              <AddendumCard encounter={e} etag={encounter.data?.etag} editable={isDoctor} />
+            </Card>
+          )}
         </Stack>
       )}
     </div>
