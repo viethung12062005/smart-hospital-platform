@@ -144,8 +144,8 @@ testcases:
   module: privacy-admin
   level: resilience
   priority: P1
-  spec: Given data was accidentally deleted at T, When restoring to T - 1 minute, Then appointment and medical record
-    data match the state at that moment.
+  spec: Given data was accidentally deleted at T, When restoring the latest backup taken before T, Then appointment
+    and medical record data match the state at that backup, at most 1 hour before T.
 - id: TC-AC-16.2
   title: 'Backup and restore data: AC-16.2'
   covers:
@@ -155,4 +155,4 @@ testcases:
   module: privacy-admin
   level: resilience
   priority: P1
-  spec: Given a restore drill, Then the report records the actual time and compares it to the RTO of 1 hour.
+  spec: Given a restore drill, Then the report records the actual time and compares it to the RTO of 4 hours.

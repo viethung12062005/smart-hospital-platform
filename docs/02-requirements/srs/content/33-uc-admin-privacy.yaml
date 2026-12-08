@@ -287,7 +287,7 @@ modules:
             name: Back up and restore data
             actors: [admin]
             trace: [UC-16, AC-16.1, AC-16.2, NFR-A4, NFR-A5]
-            objective: Ensure appointment, record and document data can be restored to a point in time within the last 7 days.
+            objective: Ensure appointment, record and document data can be restored from a backup taken within the last 7 days.
             trigger: A data loss/corruption incident, or a scheduled drill.
             pre: ["The restore process is approved by a second person; it runs through the operations pipeline, not by manual actions on the database."]
             post: ["Data is restored; the actual time is recorded against the RTO."]
@@ -302,9 +302,9 @@ modules:
               - step: "(3)"
                 title: Restore rules
                 lines:
-                  - "PostgreSQL and MongoDB restore to a point in time (PITR) within 7 days; document files have versioning and soft delete for 14 days; backups are encrypted and zone-redundant."
-                  - "RPO <= 5 minutes, RTO <= 1 hour for appointments and clinical data (NFR-A4); RPO = 0 for documents and audit whose write is confirmed (NFR-A5)."
-                  - "Audit (WORM) is not overwritten during a restore."
+                  - "PostgreSQL and MongoDB are restored from backups taken at least every hour and kept for 7 days; document files have versioning and soft delete for 14 days; backups are encrypted and kept off the VM."
+                  - "RPO <= 1 hour, RTO <= 4 hours for appointments and clinical data (NFR-A4); RPO = 0 for documents whose write is confirmed and RPO <= 15 minutes for audit (NFR-A5)."
+                  - "The locked audit copy is not overwritten during a restore."
             acceptance:
-              - ["AC-16.1", "Given data was accidentally deleted at time T, When restoring to T - 1 minute, Then appointment and record data match the state at that time."]
-              - ["AC-16.2", "Given a restore drill, Then the report records the actual time and compares it with the 1-hour RTO."]
+              - ["AC-16.1", "Given data was accidentally deleted at time T, When restoring the latest backup taken before T, Then appointment and record data match the state at that backup, which is at most 1 hour before T."]
+              - ["AC-16.2", "Given a restore drill, Then the report records the actual time and compares it with the 4-hour RTO."]

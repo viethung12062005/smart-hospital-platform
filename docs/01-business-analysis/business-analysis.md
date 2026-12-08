@@ -98,8 +98,8 @@ integration, native mobile apps (PWA is used instead).
 
 | Type | Content |
 |---|---|
-| Constraint | 12 weeks, 5-7 people; the team's Azure infrastructure already exists; limited cloud budget (settled in the NFRs); synthetic data only |
+| Constraint | 12 weeks, 5-7 people; one Oracle Cloud (OCI) virtual machine for the cloud environment (ADR-0021); limited cloud budget (settled in the NFRs); synthetic data only |
 | Legal constraint | Health data is sensitive personal data under Vietnamese law on personal data protection -> requires consent, data minimization, access logging (current legal texts need re-verification) |
 | Assumption | The hospital has an employee identity system that is OIDC-compliant; patients have an email or phone number |
-| Risk | Medical data sent to an external AI provider -> mitigated by redacting PII and preferring models within Azure |
+| Risk | Medical data sent to an external AI provider -> mitigated by redacting PII before any call to an external provider and keeping embeddings local |
 | Risk | Scope too broad for 12 weeks -> prioritize with MoSCoW in Phase 2, cut "Could" items if behind |

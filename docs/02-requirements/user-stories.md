@@ -84,10 +84,10 @@ Total: **79 stories** — Must 51, Should 25, Could 3.
 | [US-073](#us-073) | Deploy a new model with automatic canary | DevOps | Should | UC-15 | 3 | 12 |
 | [US-074](#us-074) | Automatic retraining on drift | System | Should | UC-15 | 3 | 12 |
 | [US-066](#us-066) | User signs in and sees a role-based interface | User | Must | UC-08 | 14 | 50 |
-| [US-067](#us-067) | Restore data to a point in time | Administrator | Must | UC-16 | 4 | 16 |
+| [US-067](#us-067) | Restore data from a backup | Administrator | Must | UC-16 | 4 | 16 |
 | [US-068](#us-068) | System handles slot-opening load at 07:00 | Project team | Must | UC-03 | 5 | 19 |
 | [US-069](#us-069) | System tolerates dependency failures | Project team | Must |  | 3 | 12 |
-| [US-070](#us-070) | Safe, approval-gated deployment | DevOps | Must |  | 45 | 162 |
+| [US-070](#us-070) | Safe, approval-gated deployment | DevOps | Must |  | 46 | 168 |
 
 ## Functional requirement acceptance criteria coverage
 
@@ -1435,7 +1435,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 
 **Acceptance criteria**
 
-1. Given the primary model times out/5xx/429, When asking, Then switch to the next model (redact PII when leaving Azure) and record fallbackLevel
+1. Given the primary model times out/5xx/429, When asking, Then switch to the next model (redact PII before calling an external provider) and record fallbackLevel
 2. Given every model fails, When asking, Then mode=retrieval-only returns a list of related items
 3. Given the daily token budget is exhausted, When asking, Then 503 ai-budget-exceeded (with retrieval-only if still available)
 4. Given usage, When viewing, Then see tokens, cost and fallback rate by task/model/day
@@ -1800,16 +1800,16 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | IAM-11 | Enforce target-bound service token issuance | SA | 6 | W8 |
 
 ## US-067
-### Restore data to a point in time — Must
+### Restore data from a backup — Must
 
-**As** Administrator, **I want** restore appointments and profiles after an incident, **so that** lose at most 5 minutes of data and restore within 1 hour.
+**As** Administrator, **I want** restore appointments and profiles after an incident, **so that** lose at most 1 hour of data and restore within 4 hours.
 
 - Use case: UC-16 · API: — · FR ACs: AC-16.1, AC-16.2
 
 **Acceptance criteria**
 
-1. Given 7-day PITR, When restoring PostgreSQL/MongoDB to any point in time, Then the data is correct as of that point
-2. Given a drill, When performed, Then record the actual time against the 1-hour RTO
+1. Given hourly backups kept for 7 days, When restoring PostgreSQL/MongoDB from one of them, Then the data is correct as of that backup
+2. Given a drill, When performed, Then record the actual time against the 4-hour RTO
 
 **Task**
 
@@ -1872,7 +1872,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 **Acceptance criteria**
 
 1. Given a commit to main, When CI runs, Then it passes all checks, the image is signed, and only signed images can run on the cluster
-2. Given a UAT/prod deploy, When performed, Then a GitHub Environment approval and a GitOps PR are required
+2. Given a cloud deploy, When performed, Then a GitHub Environment approval and a GitOps PR are required
 3. Given an incident, When rolling back with a GitOps revert, Then <= 5 minutes
 
 **Task**
@@ -1913,6 +1913,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | IAC-20 | Wire the data and identity modules (IAC-09..IAC-16) into both stacks | SA | 4 | W6 |
 | ARC-22 | ADR-0021: one OCI A1 VM with k3s, everything in-cluster | SA | 4 | W7 |
 | ARC-27 | ADR-0026: arm64 supply chain | SA | 3 | W7 |
+| ARC-28 | NFR change request for the OCI platform | SA | 6 | W7 |
 | CIT-09 | Versioned template releases | SA | 2 | W7 |
 | CIT-10 | Internal Maven packaging for shared libraries | SA | 3 | W7 |
 | CIT-11 | Dependency-Check suppression file support and a dated suppression for dev-only picomatch | SA | 3 | W7 |

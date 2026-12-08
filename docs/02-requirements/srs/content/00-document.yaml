@@ -20,6 +20,7 @@ document:
     - {date: "26/10/2026", version: "0.5", author: "BA", change: "Phase 2 requirements documents (functional-requirements.md, non-functional-requirements.md, user-stories.md) - gate G2"}
     - {date: "30/10/2026", version: "0.9", author: "BA", change: "Moved all requirements into the SRS template: detailed use cases with activity diagrams and business rules, access control matrix, site map, screen list, NFRs with measurement methods, message list and notification templates. Internal review version."}
     - {date: "31/10/2026", version: "0.95", author: "BA", change: "Added Appendix A: threshold rationale and legal basis (Personal Data Protection Law 91/2025/QH15, Medical Examination and Treatment Law 2023, NIST SP 800-63B-4, research on reminders and no-show prediction). Changed emergency access from a hard block to escalation; reset the no-show threshold to 0.30, session duration, audit retention period. Added mockups for 22 screens (7 screenshots from the web interface, 15 wireframes)."}
+    - {date: "08/12/2026", version: "0.96", author: "SA", change: "Change request ARC-28, pending approval: the platform moves from Azure to one OCI virtual machine (ADR-0021). Revised NFR-A1, A3, A4, A5, A7, SEC3, SEC4, SEC5, SEC7, SEC15, D1, D3, D4, C1, I3, the measurement environment, the external interfaces and the data location."}
     - {date: "", version: "1.0", author: "", change: "Official post-review version (baseline). Any later change goes through a change request."}
 
 introduction:
