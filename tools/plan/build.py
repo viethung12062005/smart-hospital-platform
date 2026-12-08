@@ -103,14 +103,15 @@ def schedule(tasks: list[Task]) -> list[str]:
         ready.sort(key=lambda x: (x[1], prio(x[0]), x[0]))
         t, earliest = ready[0]
         w = earliest
-        while t[4] != "SA" and load[(t[4], w)] + t[5] > DEV_CAP and w <= LAST_WEEK:
+        hours = 0 if t[0] in SUPERSEDED else t[5]  # superseded work takes no room in a week
+        while t[4] != "SA" and load[(t[4], w)] + hours > DEV_CAP and w <= LAST_WEEK:
             w += 1
         last = 12 if t[4] == "SA" else LAST_WEEK  # SA may work until W12 (defense week)
         if w > last:
             errs.append(f"{t[0]}: cannot be scheduled by W{last} ({t[4]}, cap {DEV_CAP}h/week for developers)")
             w = last
         SW[t[0]] = w
-        load[(t[4], w)] += 0 if t[0] in SUPERSEDED else t[5]
+        load[(t[4], w)] += hours
         pending.remove(t)
     return errs
 
