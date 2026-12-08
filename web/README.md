@@ -37,7 +37,7 @@ Port 5173 is fixed because that is the redirect URI declared for the `shp-web` c
 4. **UI strings**: always go through `t('...')`, adding the key to `vi.ts` and `en.ts`. Do not hard-code text in JSX.
 5. **Code catalogs** (specialties, cancellation reasons...): use `src/api/terminology.ts` (read from `contracts/terminology`), do not type the list yourself.
 6. **Permissions**: add the route in `src/App.tsx` with `RequireRole`, and the link in `src/layout/menus.tsx`. This is navigation only; the backend still enforces real permissions.
-7. **Data**: mock data only; do not log patient data to the console; do not store patient data in `localStorage`.
+7. **Data**: mock data only; do not log patient data to the console; do not store patient data in `localStorage`. The only exception is `sessionStorage` holding the user id, the random patient id and the expiry time of an active break-glass session, removed at expiry and sign-out; tokens, the break-glass reason and any clinical data stay forbidden.
 8. **Tests**: each screen has a main-flow test in `*.test.tsx` (see `src/pages/screens.test.tsx`, using `renderApp(path, role)`); line coverage ≥ 70%.
 
 ## Environment configuration

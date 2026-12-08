@@ -2,6 +2,7 @@ import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as session from '@/auth/session';
 import { mockDb, resetMockDb } from '@/mocks/handlers';
 import { server } from '@/mocks/server';
 import { renderApp } from '@/test/render';
@@ -32,6 +33,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+  vi.restoreAllMocks();
   clearBreakGlassSessions();
 });
 
@@ -49,6 +51,23 @@ async function startSession(user: ReturnType<typeof userEvent.setup>) {
   // the dialog's closing transition and the refetch of the record can be slow when the whole suite runs in parallel
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument(), { timeout: 10_000 });
   return screen.findByRole('region', { name: 'Truy cập khẩn cấp' }, { timeout: 10_000 });
+}
+
+/** sessionStorage that refuses every read, write and removal (blocked storage, full quota). */
+function breakSessionStorage() {
+  for (const method of ['getItem', 'setItem', 'removeItem'] as const) {
+    const original = Storage.prototype[method] as (this: Storage, ...args: string[]) => unknown;
+    vi.spyOn(Storage.prototype, method).mockImplementation(function (this: Storage, ...args: string[]) {
+      if (this === window.sessionStorage) throw new DOMException('blocked', 'SecurityError');
+      return original.apply(this, args) as never;
+    });
+  }
+}
+
+/** Sign out through the user menu of the app shell. */
+async function signOut(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(document.querySelector('button[aria-haspopup="menu"]') as HTMLElement);
+  await user.click(await screen.findByRole('menuitem', { name: 'Đăng xuất' }));
 }
 
 describe('break-glass flow (WEB-24, C20)', () => {
@@ -162,9 +181,24 @@ describe('break-glass flow (WEB-24, C20)', () => {
   it('forgets the session on sign-out', async () => {
     const user = userEvent.setup();
     await startSession(user);
-    await user.click(document.querySelector('button[aria-haspopup="menu"]') as HTMLElement);
-    await user.click(await screen.findByRole('menuitem', { name: 'Đăng xuất' }));
+    await signOut(user);
     await waitFor(() => expect(sessionStorage.getItem('shp.breakGlass')).toBeNull());
+  });
+
+  it('still starts a granted session when sessionStorage throws', async () => {
+    breakSessionStorage();
+    const user = userEvent.setup();
+    expect(await startSession(user)).toHaveTextContent(/Đang truy cập khẩn cấp: còn/);
+    expect(await screen.findByText(/Hoàng Yến/)).toBeInTheDocument();
+  });
+
+  it('still signs out when sessionStorage throws', async () => {
+    const user = userEvent.setup();
+    await startSession(user);
+    const sessionSignOut = vi.spyOn(session, 'signOut');
+    breakSessionStorage();
+    await signOut(user);
+    await waitFor(() => expect(sessionSignOut).toHaveBeenCalled());
   });
 
   it('on the encounter screen the banner shows and every write action is hidden (read-only session)', async () => {

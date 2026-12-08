@@ -19,11 +19,16 @@ let timer: ReturnType<typeof setInterval> | undefined;
 const isLive = (expiresAt: unknown): expiresAt is string =>
   typeof expiresAt === 'string' && Date.parse(expiresAt) > Date.now();
 
+/** Best-effort: blocked or full storage only loses the restore after a reload, never the session or sign-out. */
 function persist(): void {
-  if (owner && Object.keys(sessions).length > 0) {
-    sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ sub: owner, sessions }));
-  } else {
-    sessionStorage.removeItem(STORAGE_KEY);
+  try {
+    if (owner && Object.keys(sessions).length > 0) {
+      sessionStorage.setItem(STORAGE_KEY, JSON.stringify({ sub: owner, sessions }));
+    } else {
+      sessionStorage.removeItem(STORAGE_KEY);
+    }
+  } catch {
+    // the sessions in memory stay authoritative for this page
   }
 }
 
