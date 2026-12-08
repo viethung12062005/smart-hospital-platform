@@ -4,7 +4,7 @@
 
 **Definition of Done for every task:** unit tests green, lint clean, no secrets, PR reviewed and merged through the pipeline.
 
-Total: **236 tasks, 818 hours**. Done: **166**, partially done: **35**, superseded: **0** (☑ done, ◐ partial, ☐ not started, ⊘ superseded; recorded in `tools/plan/status.py`).
+Total: **242 tasks, 840 hours**. Done: **166**, partially done: **35**, superseded: **0** (☑ done, ◐ partial, ☐ not started, ⊘ superseded; recorded in `tools/plan/status.py`).
 
 ## Week 1 — 42 hours
 
@@ -196,7 +196,7 @@ Total: **236 tasks, 818 hours**. Done: **166**, partially done: **35**, supersed
 | ☑ | ML-25 | Export metrics for canary analysis: error rate, p95, score distribution, agreement, version label **[done, commit d37ed5d: export the candidate-vs-production score PSI for canary analysis (#719)]** | Prometheus has metrics per model_version for AnalysisTemplate | 3 | ML-08 | US-073 |
 | ☑ | WEB-10 | Pipeline + chart for the web app **[done, commit #780: non-root nginx image built and signed by svc-web, uat/prod values in shp-gitops, started under the shared chart security context as UID 10001 and 101 (#780); a real uat deployment is not exercised (no Azure)]** | Non-root nginx container using the shared chart | 2 | WEB-01 | US-066 |
 
-## Week 7 — 97 hours
+## Week 7 — 119 hours
 
 | ✓ | ID | Work | Done when | Hours | Depends on | Story |
 |---|---|---|---|---|---|---|
@@ -208,6 +208,12 @@ Total: **236 tasks, 818 hours**. Done: **166**, partially done: **35**, supersed
 | ☑ | ARC-08 | STRIDE threat model **[done, commit b224fc9: STRIDE threat model per data flow (#603)]** | Threat table per data flow; mitigations trace back to NFR-SEC | 6 | ARC-04 | ENABLER |
 | ☑ | ARC-12 | Test strategy **[done, commit cd8c789: test plan + catalog + traceability gate]** | Test levels, coverage thresholds, load/failure test scenarios mapped to NFRs | 4 | ARC-02 | ENABLER |
 | ☐ | ARC-16 | Sprint review + planning S4 | Demo, update backlog status and risks; short minutes | 2 |  | ENABLER |
+| ☐ | ARC-22 | ADR-0021: one OCI A1 VM with k3s, everything in-cluster | ADR Accepted; 0004 marked Superseded; 0009 and 0011 amended; accepted single failure domain and the alternation with LearnGuard stated; ADR README updated | 4 | ARC-03 | US-070 |
+| ☐ | ARC-23 | ADR-0022: in-cluster data stores and off-VM backup | ADR Accepted; PostgreSQL placement for scheduling and Keycloak, MongoDB, Redis and RabbitMQ decided; backup targets and RPO/RTO stated; 0008, 0014 and 0017 amended | 4 | ARC-22 | US-067 |
+| ☐ | ARC-24 | ADR-0023: documents, knowledge base and audit storage on OCI | ADR Accepted; S3-compatible adapter for documents and the knowledge base; audit path decided (locked bucket copy or direct write) and the storage facts to verify listed | 4 | ARC-22 | US-048 |
+| ☐ | ARC-25 | ADR-0024: RabbitMQ in every environment | ADR Accepted and 0019 marked Superseded; ordering, retry (5 then DLQ), dedupe by inbox and the one-node risk stated | 3 | ARC-22 | US-069 |
+| ☐ | ARC-26 | ADR-0025: secrets and keys without Key Vault | ADR Accepted; tool and identity chosen; rotation without redeploy where possible; national ID key lifecycle; workload identity removed | 4 | ARC-22 | US-066 |
+| ☐ | ARC-27 | ADR-0026: arm64 supply chain | ADR Accepted; GHCR, arm64 builds on GitHub arm runners, cosign keyless, Kyverno registry rule, no self-hosted runner on the VM; 0009 amended | 3 | ARC-22 | US-070 |
 | ◐ | CIT-09 | Versioned template releases **[partially done, commit PR #606, templates #2 #3, v0.1.x tags: versioned releases exist (vX.Y.Z tags on shp-platform-templates, bump-consumers workflow); the charts are NOT pushed to ACR (no ACR yet)]** | vX.Y.Z tags on shp-platform-templates; charts pushed as OCI to ACR; CHANGELOG | 2 | CIT-01, GOP-01 | US-070 |
 | ◐ | CIT-10 | Internal Maven packaging for shared libraries **[partially done, commit d106007: distributionManagement, shp.libs.version and the publish-maven workflow (#614); NOT YET published: no vX.Y.Z tag has been pushed and services still use the reactor version (issue #364 was closed by the PR)]** | Libraries published to GitHub Packages (Maven) with versions; services reference by version | 3 | SHR-01 | US-070 |
 | ◐ | CIT-11 | Dependency-Check suppression file support and a dated suppression for dev-only picomatch **[partially done, commit PR #671, templates #16: dated suppression for dev-only picomatch 4.0.7 and an optional suppression file for the Dependency-Check job; NOT YET the @v0.1.7 pin bumped to the new templates tag, nor a verified green checks / dependency-check; the entry lapses on 2027-01-17 or when a fixed picomatch exists]** | pr-checks passes dependency-check-suppressions.xml to Dependency-Check when it exists (--failOnCVSS 7 kept); the app repo suppresses only npm picomatch 4.0.7 (GHSA-fc5q-39xc-vjpf, no fixed version, dev-only) with notes, review date and an until expiry; policy documented in docs/04-devops; pin bumped to the templates tag that has the feature; checks / dependency-check green | 3 | CIT-07 | US-070 |

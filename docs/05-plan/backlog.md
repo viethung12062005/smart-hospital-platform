@@ -2,7 +2,7 @@
 
 > Generated automatically by `python3 -I tools/plan/build.py` from `tools/plan/tasks_sa.py`, `tasks_dev.py`, `stories.py`. Do not edit by hand. Import into GitHub Projects with [backlog.csv](backlog.csv). Work per person: [by-person](by-person/).
 
-Total: **363 tasks**, **1250 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.
+Total: **369 tasks**, **1272 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.
 
 Superseded (⊘, kept as history and not part of the load): **0 tasks**.
 
@@ -16,13 +16,13 @@ Superseded (⊘, kept as history and not part of the load): **0 tasks**.
 | W4 | 8 |  |  | 4 |
 | W5 | 17 |  |  | 11 |
 | W6 | 21 |  | 2 | 16 |
-| W7 | 30 | 7 | 27 | 30 |
+| W7 | **52** | 7 | 27 | 30 |
 | W8 | **67** | 4 | 17 | 8 |
 | W9 | 28 |  |  |  |
 | W10 | 26 | 4 |  |  |
 | W11 | 8 |  |  |  |
 | W12 | 9 |  |  |  |
-| **Total** | **246** | **15** | **46** | **69** |
+| **Total** | **268** | **15** | **46** | **69** |
 
 Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 
@@ -68,6 +68,12 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | ARC-08 | ENABLER | STRIDE threat model | Threat table per data flow; mitigations trace back to NFR-SEC | SA | 6 | ARC-04 | S4 | P3 |
 | ARC-12 | ENABLER | Test strategy | Test levels, coverage thresholds, load/failure test scenarios mapped to NFRs | SA | 4 | ARC-02 | S4 | P4 |
 | ARC-16 | ENABLER | Sprint review + planning S4 | Demo, update backlog status and risks; short minutes | SA | 2 |  | S4 | PM |
+| ARC-22 | US-070 | ADR-0021: one OCI A1 VM with k3s, everything in-cluster | ADR Accepted; 0004 marked Superseded; 0009 and 0011 amended; accepted single failure domain and the alternation with LearnGuard stated; ADR README updated | SA | 4 | ARC-03 | S4 | ADR-0021 |
+| ARC-23 | US-067 | ADR-0022: in-cluster data stores and off-VM backup | ADR Accepted; PostgreSQL placement for scheduling and Keycloak, MongoDB, Redis and RabbitMQ decided; backup targets and RPO/RTO stated; 0008, 0014 and 0017 amended | SA | 4 | ARC-22 | S4 | ADR-0022 |
+| ARC-24 | US-048 | ADR-0023: documents, knowledge base and audit storage on OCI | ADR Accepted; S3-compatible adapter for documents and the knowledge base; audit path decided (locked bucket copy or direct write) and the storage facts to verify listed | SA | 4 | ARC-22 | S4 | ADR-0023 |
+| ARC-25 | US-069 | ADR-0024: RabbitMQ in every environment | ADR Accepted and 0019 marked Superseded; ordering, retry (5 then DLQ), dedupe by inbox and the one-node risk stated | SA | 3 | ARC-22 | S4 | ADR-0024 |
+| ARC-26 | US-066 | ADR-0025: secrets and keys without Key Vault | ADR Accepted; tool and identity chosen; rotation without redeploy where possible; national ID key lifecycle; workload identity removed | SA | 4 | ARC-22 | S4 | ADR-0025 |
+| ARC-27 | US-070 | ADR-0026: arm64 supply chain | ADR Accepted; GHCR, arm64 builds on GitHub arm runners, cosign keyless, Kyverno registry rule, no self-hosted runner on the VM; 0009 amended | SA | 3 | ARC-22 | S4 | ADR-0026 |
 | ARC-17 | ENABLER | Sprint review + planning S5 | Demo, update backlog status and risks; short minutes | SA | 2 |  | S5 | PM |
 | ARC-18 | ENABLER | Sprint review + planning S6 | Demo, update backlog status and risks; short minutes | SA | 2 |  | S6 | PM |
 

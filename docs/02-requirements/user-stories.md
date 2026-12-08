@@ -61,7 +61,7 @@ Total: **79 stories** — Must 51, Should 25, Could 3.
 | [US-045](#us-045) | Patient is notified of a new result | Patient | Should | UC-07 | 1 | 3 |
 | [US-046](#us-046) | High-risk appointments get an extra reminder | System | Should | UC-15, UC-07 | 3 | 9 |
 | [US-047](#us-047) | Every access to patient data is audited | DPO officer | Must | UC-09 | 5 | 15 |
-| [US-048](#us-048) | Immutable audit | DPO officer | Must | UC-09 | 3 | 11 |
+| [US-048](#us-048) | Immutable audit | DPO officer | Must | UC-09 | 4 | 15 |
 | [US-049](#us-049) | DPO looks up who viewed a profile | DPO officer | Must | UC-09 | 3 | 12 |
 | [US-050](#us-050) | DPO exports an audit report and checks integrity | DPO officer | Should | UC-09 | 3 | 12 |
 | [US-051](#us-051) | DPO reviews break-glass sessions | DPO officer | Should | UC-10 | 2 | 8 |
@@ -83,11 +83,11 @@ Total: **79 stories** — Must 51, Should 25, Could 3.
 | [US-072](#us-072) | Evaluate the model by subgroup and produce a model card | Project team | Should | UC-15 | 2 | 7 |
 | [US-073](#us-073) | Deploy a new model with automatic canary | DevOps | Should | UC-15 | 3 | 12 |
 | [US-074](#us-074) | Automatic retraining on drift | System | Should | UC-15 | 3 | 12 |
-| [US-066](#us-066) | User signs in and sees a role-based interface | User | Must | UC-08 | 13 | 46 |
-| [US-067](#us-067) | Restore data to a point in time | Administrator | Must | UC-16 | 3 | 12 |
+| [US-066](#us-066) | User signs in and sees a role-based interface | User | Must | UC-08 | 14 | 50 |
+| [US-067](#us-067) | Restore data to a point in time | Administrator | Must | UC-16 | 4 | 16 |
 | [US-068](#us-068) | System handles slot-opening load at 07:00 | Project team | Must | UC-03 | 5 | 19 |
-| [US-069](#us-069) | System tolerates dependency failures | Project team | Must |  | 2 | 9 |
-| [US-070](#us-070) | Safe, approval-gated deployment | DevOps | Must |  | 43 | 155 |
+| [US-069](#us-069) | System tolerates dependency failures | Project team | Must |  | 3 | 12 |
+| [US-070](#us-070) | Safe, approval-gated deployment | DevOps | Must |  | 45 | 162 |
 
 ## Functional requirement acceptance criteria coverage
 
@@ -1288,6 +1288,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 |---|---|---|---|---|
 | IAC-12 | Module storage | SA | 4 | W5 |
 | AUD-02 | Append NDJSON blob to WORM container with hash chain (prevHash, batchHash) | D3 | 4 | W6 |
+| ARC-24 | ADR-0023: documents, knowledge base and audit storage on OCI | SA | 4 | W7 |
 | AUD-08 | Immutability test: audit blob edit/delete rejected, broken hash chain detected | D3 | 3 | W7 |
 
 ## US-049
@@ -1790,6 +1791,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | WEB-02 | API client: attach token, Idempotency-Key, If-Match/ETag, map OperationOutcome/Problem Details to messages | SA | 3 | W4 |
 | IAC-16 | Infrastructure for Keycloak (ADR-0017) | SA | 4 | W6 |
 | WEB-10 | Pipeline + chart for the web app | SA | 2 | W6 |
+| ARC-26 | ADR-0025: secrets and keys without Key Vault | SA | 4 | W7 |
 | IAM-01 | Keycloak on the cluster (ADR-0017): chart, GitOps app, shp realm as code | SA | 4 | W7 |
 | IAM-02 | Service accounts: client credentials for /internal per service | SA | 3 | W7 |
 | IAM-06 | Hardened Keycloak: Argon2id, password policy, brute-force lockout, internal admin console, backups | SA | 4 | W7 |
@@ -1815,6 +1817,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 |---|---|---|---|---|
 | IAC-09 | Module postgresql | SA | 4 | W5 |
 | IAC-10 | Module mongodb (Cosmos DB for MongoDB vCore) | SA | 4 | W5 |
+| ARC-23 | ADR-0022: in-cluster data stores and off-VM backup | SA | 4 | W7 |
 | PRD-03 | Backup/restore rehearsal | SA | 4 | W10 |
 
 ## US-068
@@ -1856,6 +1859,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | Task | Work | Owner | Hours | Week |
 |---|---|---|---|---|
 | NTF-15 | Failure tests: provider outage, worker killed midway | D3 | 3 | W5 |
+| ARC-25 | ADR-0024: RabbitMQ in every environment | SA | 3 | W7 |
 | PRD-02 | Failure test | SA | 6 | W10 |
 
 ## US-070
@@ -1907,6 +1911,8 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | ENV-05 | G4 rehearsal | SA | 4 | W6 |
 | GOV-14 | Keep the tracker aligned with merged work | SA | 2 | W6 |
 | IAC-20 | Wire the data and identity modules (IAC-09..IAC-16) into both stacks | SA | 4 | W6 |
+| ARC-22 | ADR-0021: one OCI A1 VM with k3s, everything in-cluster | SA | 4 | W7 |
+| ARC-27 | ADR-0026: arm64 supply chain | SA | 3 | W7 |
 | CIT-09 | Versioned template releases | SA | 2 | W7 |
 | CIT-10 | Internal Maven packaging for shared libraries | SA | 3 | W7 |
 | CIT-11 | Dependency-Check suppression file support and a dated suppression for dev-only picomatch | SA | 3 | W7 |
