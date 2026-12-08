@@ -3,6 +3,8 @@
 ## Status
 **Accepted (2026-10-31)**: SA decision after reviewing the patient registration and login flow. Replaces the "Entra ID in the cloud" part of [ADR-0004](0004-azure-first-portable.md), [ADR-0015](0015-java-for-all-services.md), and [ADR-0016](0016-frontend-web-app.md). Does not change how Entra ID is used to administer Azure (see "Scope").
 
+Proposed amendment (2026-12-08): [ADR-0022](0022-in-cluster-data-stores-and-backup.md) keeps a dedicated Keycloak database, now in the cluster; with [ADR-0021](0021-single-oci-vm-k3s.md) no Entra ID use remains, including operator and web configuration.
+
 ## Context
 The previous design used two identity providers (IdPs): Keycloak locally and Microsoft Entra ID in the cloud. When describing the "new patient registers" flow end to end, there were three problems:
 

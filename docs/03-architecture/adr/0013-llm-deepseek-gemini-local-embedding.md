@@ -3,6 +3,8 @@
 ## Status
 Accepted (2026-10-27) — SA/PM decision. Replaces the model chain part of [ADR-0006](0006-llm-router-fallback.md); the router mechanism, circuit breaker, and token budget remain unchanged.
 
+Proposed note (2026-12-08, [ADR-0021](0021-single-oci-vm-k3s.md)): on the single OCI node Ollama runs the `bge-m3` embeddings only; the `qwen2.5` chat fallback is not deployed there, so chat falls back from DeepSeek to Gemini and then to the non-LLM result.
+
 ## Context
 Cost is the main constraint of the capstone project; do not use paid cloud-hosted models (Azure OpenAI, Claude, Azure Document Intelligence).
 The data is synthetic, but the design must still be correct for a real system (NFR-SEC8).
