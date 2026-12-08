@@ -41,7 +41,7 @@ SPRINT_LABEL = {
 }
 EPICS = {
     "ARC": "Architecture & project governance", "GOV": "Repos, workflow & GitHub governance", "IAC": "Infrastructure with Terraform (Azure history, OCI)",
-    "CIT": "CI templates (GitHub Actions)", "GOP": "Helm & GitOps (Argo CD)", "ENV": "Ephemeral environment lifecycle",
+    "CIT": "CI templates (GitHub Actions)", "GOP": "Helm & GitOps (Argo CD)", "ENV": "Cloud environment lifecycle",
     "OBS": "Platform observability", "LOC": "Local environment & walking skeleton", "SCF": "Scaffold service (SA)", "GW": "API Gateway",
     "MLO": "MLOps pipeline (SA)", "PRD": "Production engineering & defense",
     "SHR": "Shared libraries (Java)", "PY": "Shared libraries (Python, for ai/ml, SA)", "DAT": "Synthetic data",
