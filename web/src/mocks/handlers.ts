@@ -1,6 +1,10 @@
 import type {
+  AllergyIntolerance,
   Appointment,
   Bundle,
+  Condition,
+  Encounter,
+  Observation,
   OperationOutcome,
   Parameters,
   Patient,
@@ -91,6 +95,17 @@ export function mockDb(): MockDb {
 
 /** Patients a mock doctor has no care relationship with (AC-06.2). */
 const NO_CARE_PATIENTS = ['p-003'];
+/** Plausible ranges of the vital signs (SRS BR vital-ranges; 09 C16), as the server checks them. */
+const PLAUSIBLE: Record<string, readonly [number, number]> = {
+  '8310-5': [30, 43],
+  '8867-4': [20, 250],
+  '9279-1': [4, 80],
+  '59408-5': [50, 100],
+  '8480-6': [50, 260],
+  '8462-4': [30, 160],
+  '29463-7': [0.5, 300],
+  '8302-2': [30, 250],
+};
 
 const MESSAGES: Record<string, [string, string]> = {
   'slot-unavailable': ['Giờ khám này không còn trống.', 'This time slot is no longer available.'],
@@ -111,6 +126,11 @@ const MESSAGES: Record<string, [string, string]> = {
   ],
   'precondition-required': ['Thiếu If-Match.', 'If-Match is required.'],
   'version-conflict': ['Dữ liệu đã thay đổi, hãy tải lại.', 'The record changed, please reload.'],
+  'value-out-of-range': ['Giá trị ngoài khoảng hợp lý.', 'The value is outside the plausible range.'],
+  'diagnosis-required': [
+    'Cần ít nhất một chẩn đoán của lần khám trước khi kết thúc.',
+    'The visit needs at least one diagnosis before it can be finished.',
+  ],
   'business-rule': [
     'Ngoài khung giờ check-in (60 phút trước đến 30 phút sau giờ hẹn).',
     'Outside the check-in window.',
@@ -712,25 +732,56 @@ export const handlers = [
       const slot = db.slots.find((s) => s.id === slotId);
       if (!slot || !patient) return outcome(request, 404, 'not-found');
       if (slot.status !== 'free' || dayjs(slot.start).isBefore(dayjs())) {
-        const suggestions = db.slots
+        const slotSpecialty = slot.serviceType?.[0]?.coding?.[0]?.code;
+        const byStart = (a: (typeof db.slots)[number], b: (typeof db.slots)[number]) => a.start.localeCompare(b.start);
+        const sameDoctor = db.slots
           .filter(
             (s) =>
+              s.id !== slot.id &&
               s.schedule.reference === slot.schedule.reference &&
               s.status === 'free' &&
               dayjs(s.start).isAfter(dayjs()),
           )
-          .slice(0, 3);
-        return outcome(request, 409, 'slot-unavailable', {
-          extension: [
-            {
-              url: 'https://shp.example.org/fhir/StructureDefinition/suggested-slots',
-              extension: suggestions.map((s) => ({
-                url: 'slot',
-                valueReference: { reference: `Slot/${s.id}` },
-              })),
-            },
-          ],
-        });
+          .sort(byStart);
+        const sameSpecialty = db.slots
+          .filter(
+            (s) =>
+              s.id !== slot.id &&
+              s.schedule.reference !== slot.schedule.reference &&
+              s.serviceType?.[0]?.coding?.[0]?.code === slotSpecialty &&
+              s.status === 'free' &&
+              dayjs(s.start).isAfter(dayjs()),
+          )
+          .sort(byStart);
+        const suggestions = [...sameDoctor, ...sameSpecialty].slice(0, 3);
+        return outcome(
+          request,
+          409,
+          'slot-unavailable',
+          suggestions.length > 0
+            ? {
+                extension: [
+                  {
+                    url: 'https://shp.example.org/fhir/StructureDefinition/suggested-slots',
+                    extension: suggestions.map((s) => ({
+                      url: 'slot',
+                      extension: [
+                        { url: 'reference', valueReference: { reference: `Slot/${s.id}` } },
+                        {
+                          url: 'practitioner',
+                          valueReference: {
+                            reference: `Practitioner/${s.schedule.reference?.replace('Schedule/sch-', '') ?? ''}`,
+                          },
+                        },
+                        { url: 'start', valueInstant: s.start },
+                        { url: 'end', valueInstant: s.end },
+                      ],
+                    })),
+                  },
+                ],
+              }
+            : {},
+        );
       }
       if (dayjs(slot.start).isAfter(dayjs().add(30, 'day'))) return outcome(request, 422, 'outside-booking-window');
       const future = db.appointments.filter(
@@ -883,6 +934,184 @@ export const handlers = [
         return withEtag(revealed);
       }
       return withEtag(p);
+    }),
+  ),
+
+  // C12 read, C11 $start, C13 PUT (09 §3): the visit as the encounter screen uses it.
+  http.get(
+    '/fhir/Encounter/:id',
+    authed(({ request, params }) => {
+      const e = db.encounters.find((x) => x.id === params['id']);
+      return e ? withEtag(e) : outcome(request, 404, 'not-found');
+    }),
+  ),
+
+  http.post(
+    '/fhir/Encounter/:id/$start',
+    authed(({ request, params, me }) => {
+      const e = db.encounters.find((x) => x.id === params['id']);
+      if (!e) return outcome(request, 404, 'not-found');
+      if (!me.roles.includes('doctor') || e.participant?.[0]?.individual?.reference !== me.fhirUser) {
+        return outcome(request, 403, 'forbidden');
+      }
+      if (e.status !== 'arrived') return outcome(request, 409, 'invalid-state-transition');
+      e.status = 'in-progress';
+      e.meta = { versionId: String(Number(e.meta?.versionId ?? '1') + 1) };
+      return withEtag(e);
+    }),
+  ),
+
+  http.put(
+    '/fhir/Encounter/:id',
+    authed(async ({ request, params, me }) => {
+      const e = db.encounters.find((x) => x.id === params['id']);
+      if (!e) return outcome(request, 404, 'not-found');
+      if (!me.roles.includes('doctor')) return outcome(request, 403, 'forbidden');
+      const ifMatch = request.headers.get('If-Match');
+      if (!ifMatch) return outcome(request, 428, 'precondition-required');
+      if (ifMatch !== `W/"${e.meta?.versionId ?? '1'}"`) return outcome(request, 412, 'version-conflict');
+      if (e.status === 'finished') return outcome(request, 409, 'invalid-state-transition');
+      const body = (await request.json()) as Encounter;
+      // only the reason, the clinical note and the diagnoses are taken (C13)
+      e.reasonCode = body.reasonCode;
+      e.diagnosis = body.diagnosis;
+      e.extension = [
+        ...(e.extension ?? []).filter((x) => !x.url.endsWith('/clinical-note')),
+        ...(body.extension ?? []).filter((x) => x.url.endsWith('/clinical-note')),
+      ];
+      e.meta = { versionId: String(Number(e.meta?.versionId ?? '1') + 1) };
+      return withEtag(e);
+    }),
+  ),
+
+  // C14 $finish, C15 $addendum, C17 Condition, C18 AllergyIntolerance (09 §3).
+  http.post(
+    '/fhir/Encounter/:id/$finish',
+    authed(({ request, params, me }) => {
+      const e = db.encounters.find((x) => x.id === params['id']);
+      if (!e) return outcome(request, 404, 'not-found');
+      if (!me.roles.includes('doctor')) return outcome(request, 403, 'forbidden');
+      if (e.status === 'finished') return outcome(request, 409, 'invalid-state-transition');
+      const diagnosed = db.conditions.some(
+        (c) =>
+          c.encounter?.reference === `Encounter/${e.id}` &&
+          c.category?.[0]?.coding?.[0]?.code === 'encounter-diagnosis' &&
+          c.verificationStatus?.coding?.[0]?.code !== 'entered-in-error',
+      );
+      if (!diagnosed) return outcome(request, 422, 'diagnosis-required');
+      e.status = 'finished';
+      e.period = { ...e.period, end: new Date().toISOString() };
+      e.meta = { versionId: String(Number(e.meta?.versionId ?? '1') + 1) };
+      return withEtag(e);
+    }),
+  ),
+
+  http.post(
+    '/fhir/Encounter/:id/$addendum',
+    authed(async ({ request, params, me }) => {
+      const e = db.encounters.find((x) => x.id === params['id']);
+      if (!e) return outcome(request, 404, 'not-found');
+      if (!me.roles.includes('doctor')) return outcome(request, 403, 'forbidden');
+      const ifMatch = request.headers.get('If-Match');
+      if (!ifMatch) return outcome(request, 428, 'precondition-required');
+      if (ifMatch !== `W/"${e.meta?.versionId ?? '1'}"`) return outcome(request, 412, 'version-conflict');
+      if (e.status !== 'finished') return outcome(request, 409, 'invalid-state-transition');
+      const { text } = (await request.json()) as { text?: string };
+      if (!text || text.length > 4000) return outcome(request, 400, 'validation-failed');
+      e.extension = [
+        ...(e.extension ?? []),
+        {
+          url: 'https://shp.example.org/fhir/StructureDefinition/addendum',
+          extension: [
+            { url: 'author', valueReference: { reference: me.fhirUser } },
+            { url: 'recordedAt', valueDateTime: new Date().toISOString() },
+            { url: 'text', valueMarkdown: text },
+          ],
+        },
+      ];
+      e.meta = { versionId: String(Number(e.meta?.versionId ?? '1') + 1) };
+      return withEtag(e);
+    }),
+  ),
+
+  http.post(
+    '/fhir/Condition',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('doctor')) return outcome(request, 403, 'forbidden');
+      const c = (await request.json()) as Condition;
+      if (!c.code?.coding?.[0]?.code || !c.subject?.reference) return outcome(request, 400, 'validation-failed');
+      const created: Condition = {
+        ...c,
+        id: `c-new-${db.conditions.length + 1}`,
+        meta: { versionId: '1' },
+        recorder: me.fhirUser ? { reference: me.fhirUser } : undefined,
+        recordedDate: new Date().toISOString(),
+      };
+      db.conditions.push(created);
+      return HttpResponse.json(created, { status: 201 });
+    }),
+  ),
+
+  http.put(
+    '/fhir/Condition/:id',
+    authed(async ({ request, params, me }) => {
+      const c = db.conditions.find((x) => x.id === params['id']);
+      if (!c) return outcome(request, 404, 'not-found');
+      if (!me.roles.includes('doctor')) return outcome(request, 403, 'forbidden');
+      const ifMatch = request.headers.get('If-Match');
+      if (!ifMatch) return outcome(request, 428, 'precondition-required');
+      if (ifMatch !== `W/"${c.meta?.versionId ?? '1'}"`) return outcome(request, 412, 'version-conflict');
+      const body = (await request.json()) as Condition;
+      c.verificationStatus = body.verificationStatus;
+      c.clinicalStatus = body.clinicalStatus;
+      c.meta = { versionId: String(Number(c.meta?.versionId ?? '1') + 1) };
+      return withEtag(c);
+    }),
+  ),
+
+  http.post(
+    '/fhir/AllergyIntolerance',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('doctor') && !me.roles.includes('nurse')) return outcome(request, 403, 'forbidden');
+      const a = (await request.json()) as AllergyIntolerance;
+      if (!a.code?.text || !a.patient?.reference) return outcome(request, 400, 'validation-failed');
+      const created: AllergyIntolerance = {
+        ...a,
+        id: `al-new-${db.allergies.length + 1}`,
+        meta: { versionId: '1' },
+        recorder: me.fhirUser ? { reference: me.fhirUser } : undefined,
+        recordedDate: new Date().toISOString(),
+      };
+      db.allergies.push(created);
+      return HttpResponse.json(created, { status: 201 });
+    }),
+  ),
+
+  // C16 create: one vital sign of an unfinished visit; outside the plausible range -> 422 value-out-of-range.
+  http.post(
+    '/fhir/Observation',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('doctor') && !me.roles.includes('nurse')) return outcome(request, 403, 'forbidden');
+      const o = (await request.json()) as Observation;
+      const encounter = db.encounters.find((x) => `Encounter/${x.id}` === o.encounter?.reference);
+      if (!encounter) return outcome(request, 400, 'validation-failed');
+      if (encounter.status === 'finished') return outcome(request, 409, 'invalid-state-transition');
+      const values = o.component?.length
+        ? o.component.map((c) => [c.code?.coding?.[0]?.code, c.valueQuantity?.value] as const)
+        : [[o.code?.coding?.[0]?.code, o.valueQuantity?.value] as const];
+      for (const [code, value] of values) {
+        const range = PLAUSIBLE[code ?? ''];
+        if (!range || value === undefined) return outcome(request, 400, 'validation-failed');
+        if (value < range[0] || value > range[1]) return outcome(request, 422, 'value-out-of-range');
+      }
+      const created: Observation = {
+        ...o,
+        id: `o-new-${db.observations.length + 1}`,
+        meta: { versionId: '1' },
+        performer: me.fhirUser ? [{ reference: me.fhirUser }] : undefined,
+      };
+      db.observations.push(created);
+      return HttpResponse.json(created, { status: 201 });
     }),
   ),
 
