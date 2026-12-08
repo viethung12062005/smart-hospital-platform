@@ -62,6 +62,20 @@ public class AppointmentSearchRepository {
   /** Search appointments using keyset pagination on {@code (start_at, id)}. */
   @Transactional(readOnly = true)
   public List<AppointmentRow> search(AppointmentSearchCriteria criteria) {
+    Query query = build(criteria);
+    return jdbc.sql(query.sql()).params(query.params()).query(APPOINTMENT_MAPPER).list();
+  }
+
+  /** Explain the same query used by search. */
+  public String explain(AppointmentSearchCriteria criteria) {
+    Query query = build(criteria);
+    return String.join(
+        "\n", jdbc.sql("EXPLAIN " + query.sql()).params(query.params()).query(String.class).list());
+  }
+
+  private record Query(String sql, List<Object> params) {}
+
+  private static Query build(AppointmentSearchCriteria criteria) {
     Objects.requireNonNull(criteria, "criteria must not be null");
     StringBuilder sql =
         new StringBuilder(
@@ -121,6 +135,6 @@ public class AppointmentSearchRepository {
     }
     params.add(criteria.limit());
 
-    return jdbc.sql(sql.toString()).params(params).query(APPOINTMENT_MAPPER).list();
+    return new Query(sql.toString(), params);
   }
 }
