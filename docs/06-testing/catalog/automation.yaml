@@ -442,7 +442,13 @@ automation:
     refs:
       - libs/java/shp-data-postgres/src/test/java/org/shp/data/postgres/OutboxTest.java::lastErrorNeverContainsThePayload
       - libs/java/shp-events/src/test/java/org/shp/events/audit/AuditTest.java::longReasonIsRejectedAndLongUserAgentTruncated
-    gap: "Only outbox/audit non-disclosure is checked; need to scan logs, traces and events of the real flow (tools/qa/pii_scan script once a service is running)."
+      - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::successfulOtpDeliveryDoesNotLogTheCode
+      - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::otpVerificationDoesNotLogTheCode
+      - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::incorrectOtpVerificationDoesNotLogTheCode
+      - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::smsFallbackDoesNotLogTheCode
+      - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::providerExceptionDoesNotLeakOtpIntoLogs
+      - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::failedOtpDeliveryDoesNotLogTheCode
+    gap: "Only outbox/audit non-disclosure and the application logs of the OTP send/verify flow (code, phone, client IP) are checked; need to scan logs, traces and events of the other real flows (tools/qa/pii_scan script once a service is running)."
   TC-NFR-O4:
     status: partial
     refs:
