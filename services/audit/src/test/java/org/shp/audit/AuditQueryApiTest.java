@@ -282,7 +282,7 @@ class AuditQueryApiTest {
 
     Document data = payload.get("data", Document.class);
 
-    assertThat(data.getString("action")).isEqualTo("read");
+    assertThat(data.getString("action")).isEqualTo("audit-query");
 
     assertThat(data.getString("outcome")).isEqualTo(outcome);
 
@@ -306,6 +306,15 @@ class AuditQueryApiTest {
 
     assertThat(body.path("nextCursor").isNull()).isTrue();
 
+    assertAudit("synthetic-dpo", "success");
+  }
+
+  @Test
+  void dpoCanFilterByAuditQueryAction() throws Exception {
+    var response = get(token("dpo"), RANGE + "&action=audit-query");
+
+    assertThat(response.statusCode()).isEqualTo(200);
+    assertThat(LAST_QUERY.get().actions()).containsExactly("audit-query");
     assertAudit("synthetic-dpo", "success");
   }
 
@@ -373,7 +382,7 @@ class AuditQueryApiTest {
 
     assertThat(records)
         .allSatisfy(record -> {
-          assertThat(record.getString("action")).isEqualTo("read");
+          assertThat(record.getString("action")).isEqualTo("audit-query");
           assertThat(record.getString("resource")).startsWith("Audit");
           assertThat(record.getString("resource")).doesNotContain(PATIENT);
         });

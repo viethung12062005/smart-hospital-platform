@@ -47,6 +47,7 @@ public record AuditQuery(
           "download-url",
           "ai-query",
           "ai-summary",
+          "audit-query",
           "break-glass-start",
           "export",
           "login");

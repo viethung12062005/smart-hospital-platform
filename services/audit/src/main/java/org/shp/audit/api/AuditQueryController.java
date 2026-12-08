@@ -35,7 +35,7 @@ public class AuditQueryController {
   }
 
   @GetMapping(value = "/api/v1/audit/events", produces = MediaType.APPLICATION_JSON_VALUE)
-  @RequireShpAuthz(resource = "Audit", action = "read")
+  @RequireShpAuthz(resource = "Audit", action = "read", auditAction = "audit-query")
   public ResponseEntity<AuditQueryPage> search(HttpServletRequest request) {
 
     var principal = IdentityInterceptor.principal(request);
@@ -75,7 +75,7 @@ public class AuditQueryController {
               "audit",
               principal,
               AuthzAudit.fhirUserType(principal),
-              "read",
+              "audit-query",
               "Audit?patientId",
               AuthzDecision.deny("patient-filter-not-authorized"),
               null,
