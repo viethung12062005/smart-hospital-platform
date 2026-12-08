@@ -118,7 +118,7 @@ SCHEMAS = {
 
 # Parameter and body schemas of implemented endpoints, merged into the skeleton by (service, operationId).
 AUDIT_ACTIONS = ["read", "search", "create", "update", "delete", "download-url", "ai-query", "ai-summary",
-                 "break-glass-start", "export", "login"]
+                 "break-glass-start", "export", "login", "audit-query"]
 AUDIT_OUTCOMES = ["success", "denied", "error"]
 PURPOSES_OF_USE = ["TREAT", "ETREAT", "HOPERAT", "PATRQT"]
 

@@ -128,6 +128,7 @@ paths:
             - break-glass-start
             - export
             - login
+            - audit-query
         style: form
         explode: false
       - name: outcome
@@ -513,6 +514,7 @@ components:
           - break-glass-start
           - export
           - login
+          - audit-query
         outcome:
           type: string
           enum:
