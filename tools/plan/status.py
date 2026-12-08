@@ -6,7 +6,18 @@ SUPERSEDED holds the third state: a task that will not be finished because other
 stays unchanged as history. A done task cannot be superseded, and open tasks cannot depend on a superseded one."""
 
 # task id -> (ids of the replacing tasks, reason)
-SUPERSEDED: dict[str, tuple[tuple[str, ...], str]] = {}
+SUPERSEDED: dict[str, tuple[tuple[str, ...], str]] = {
+    "IAC-01": (("IAC-22",), "Azure state storage replaced by the OCI bootstrap (ADR-0021)"),
+    "IAC-02": (("CIT-03",), "Azure Container Registry replaced by GHCR (ADR-0026)"),
+    "IAC-03": (("IAC-22",), "CI needs no cloud credentials: Argo CD pulls git and GHCR"),
+    "IAC-16": (("GOP-11",), "Keycloak database runs in the cluster (ADR-0022)"),
+    "IAC-18": (("GOP-22", "DOC-13"), "Defender for Storage is Azure-only; ClamAV replaces it (ADR-0023)"),
+    "IAC-20": (("GOP-13",), "no Azure data modules to wire; services are wired in shp-gitops"),
+    "SHR-31": (("SHR-35",), "RabbitMQ is the broker in every environment (ADR-0024)"),
+    "ENV-01": (("ENV-07",), "one OCI environment, rebuilt by script (ADR-0021)"),
+    "ENV-02": (("ENV-08",), "the environment is stopped and started, not destroyed (ADR-0021)"),
+    "ENV-03": (("IAC-22",), "no ephemeral environments; the budget alert covers cost"),
+}
 
 STATUS = {
     "AI-01": ("done", "2b6a50c", "kb-chunks-v1 index (Azure AI Search, OpenSearch local) created idempotently; ai Mongo has indexes"),

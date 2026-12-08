@@ -2,27 +2,27 @@
 
 > Generated automatically by `python3 -I tools/plan/build.py` from `tools/plan/tasks_sa.py`, `tasks_dev.py`, `stories.py`. Do not edit by hand. Import into GitHub Projects with [backlog.csv](backlog.csv). Work per person: [by-person](by-person/).
 
-Total: **370 tasks**, **1278 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.
+Total: **403 tasks**, **1462 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.
 
-Superseded (⊘, kept as history and not part of the load): **0 tasks**.
+Superseded (⊘, kept as history and not part of the load): **10 tasks**.
 
 ## Remaining load per person and per week (hours; completed and superseded tasks excluded)
 
 | Week | SA | D1 | D2 | D3 |
 |---|---|---|---|---|
 | W1 | 12 |  |  |  |
-| W2 | 14 |  |  |  |
+| W2 | 5 |  |  |  |
 | W3 | 6 |  |  |  |
 | W4 | 8 |  |  | 4 |
-| W5 | 17 |  |  | 11 |
-| W6 | 21 |  | 2 | 16 |
-| W7 | **58** | 7 | 27 | 30 |
-| W8 | **67** | 4 | 17 | 8 |
-| W9 | 28 |  |  |  |
-| W10 | 26 | 4 |  |  |
-| W11 | 8 |  |  |  |
+| W5 | 9 |  |  | 11 |
+| W6 | 9 |  | 2 | 16 |
+| W7 | **76** | 7 | 27 | 29 |
+| W8 | **129** | 4 | 13 | 6 |
+| W9 | **82** |  | 4 |  |
+| W10 | **64** | 4 |  | 3 |
+| W11 | 11 |  |  | 4 |
 | W12 | 9 |  |  |  |
-| **Total** | **274** | **15** | **46** | **69** |
+| **Total** | **420** | **15** | **46** | **73** |
 
 Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 
@@ -75,6 +75,8 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | ARC-26 | US-066 | ADR-0025: secrets and keys without Key Vault | ADR Accepted; tool and identity chosen; rotation without redeploy where possible; national ID key lifecycle; workload identity removed | SA | 4 | ARC-22 | S4 | ADR-0025 |
 | ARC-27 | US-070 | ADR-0026: arm64 supply chain | ADR Accepted; GHCR, arm64 builds on GitHub arm runners, cosign keyless, Kyverno registry rule, no self-hosted runner on the VM; 0009 amended | SA | 3 | ARC-22 | S4 | ADR-0026 |
 | ARC-28 | US-070 | NFR change request for the OCI platform | Change-request issue filed; NFR-A1/A3/A4/A5/A7, SEC3/4/5/7/8/15, D1/D3/D4, C1 and I3 revised in the SRS source, NFR document and test catalog and approved by the owner; tools/srs/build.py --check and tools/qa/trace.py --check green | SA | 6 | ARC-22, ARC-23, ARC-24 | S4 | NFR, ADR-0021 |
+| ARC-29 | US-070 | Threat model for a single public VM | STRIDE redrawn: public VM, host administration and SSH, VM account shared with LearnGuard, in-cluster flows, VM identity and metadata address, Object Storage buckets, GHCR; P0 controls reassessed; residual single-host risk accepted by the owner | SA | 6 | ARC-22, ARC-23, ARC-24, ARC-25, ARC-26 | S4 | ADR-0021, ADR-0025 |
+| ARC-30 | US-070 | Architecture documents for OCI | overview.md, architecture-diagrams.md (C4), detailed design 02, 03, 05, 06, 13, 16 and README no longer describe Azure as current; contracts regenerated if 13 changes; starts after PR #850 is merged | SA | 8 | ARC-22, ARC-23, ARC-24, ARC-25, ARC-26 | S4 | ADR-0021 |
 | ARC-17 | ENABLER | Sprint review + planning S5 | Demo, update backlog status and risks; short minutes | SA | 2 |  | S5 | PM |
 | ARC-18 | ENABLER | Sprint review + planning S6 | Demo, update backlog status and risks; short minutes | SA | 2 |  | S6 | PM |
 
@@ -97,14 +99,15 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | GOV-14 | US-070 | Keep the tracker aligned with merged work | tools/plan/status.py records every SA task whose PR is merged, as done or partial with what is missing; each entry is backed by a merged PR carrying the exact task ID | SA | 2 | GOV-13 | S3 | ARC-10 |
 | GOV-06 | US-070 | Dependabot for actions, maven, pip, docker, terraform | dependabot.yml in every repo; actions pinned by commit SHA | SA | 2 | GOV-01 | S4 | NFR-SEC6 |
 | GOV-18 | US-070 | Tracker supports superseded tasks; IAC epic renamed for the OCI move | status.py records superseded tasks with the replacing task and keeps earlier notes; build.py marks them, leaves them out of the load, rejects a done or unknown target and an open dependency on them; build.py --check fails on a stale document | SA | 3 | GOV-14 | S4 | ARC-10 |
+| GOV-19 | US-070 | Apply the OCI replan to GitHub | Superseded issues closed with a comment naming the new task; reworded titles and bodies match the tracker; new task issues created as sub-issues; board status matches status.py | SA | 4 | GOV-18, ARC-28 | S4 | ADR-0021 |
 
 ## IAC — Infrastructure with Terraform (Azure history, OCI)
 
 | ID | Story | Task | Done when | Owner | Hours | Depends on | Sprint | Traceability |
 |---|---|---|---|---|---|---|---|---|
-| IAC-01 | ENABLER | Bootstrap stack: shared RG, state storage | Storage account with versioning, soft delete, shared key disabled; state accessed via Entra ID | SA | 3 | GOV-01 | P1 | NFR-D3 |
-| IAC-02 | ENABLER | Bootstrap: Azure Container Registry | ACR admin user disabled; retention policy; login server output | SA | 2 | IAC-01 | P1 | ADR-0009 |
-| IAC-03 | ENABLER | Bootstrap: OIDC identity for GitHub | Identity plan (read), apply-<env>, acr-push; federated credentials per repo + environment; least-privilege RBAC | SA | 4 | IAC-01 | P1 | NFR-SEC4 |
+| IAC-01 | ENABLER | ⊘ Bootstrap stack: shared RG, state storage (superseded by IAC-22) | Storage account with versioning, soft delete, shared key disabled; state accessed via Entra ID | SA | 3 | GOV-01 | P1 | NFR-D3 |
+| IAC-02 | ENABLER | ⊘ Bootstrap: Azure Container Registry (superseded by CIT-03) | ACR admin user disabled; retention policy; login server output | SA | 2 | IAC-01 | P1 | ADR-0009 |
+| IAC-03 | ENABLER | ⊘ Bootstrap: OIDC identity for GitHub (superseded by IAC-22) | Identity plan (read), apply-<env>, acr-push; federated credentials per repo + environment; least-privilege RBAC | SA | 4 | IAC-01 | P1 | NFR-SEC4 |
 | IAC-05 | ENABLER | Module network | VNet, AKS/private endpoint/Postgres (delegated) subnets, private DNS zones; validate + tflint clean | SA | 5 | IAC-01 | P2 | NFR-SEC7 |
 | IAC-06 | ENABLER | Module monitoring | Log Analytics, Azure Monitor workspace (Prometheus), Managed Grafana, App Insights | SA | 4 | IAC-05 | P2 | NFR-O1, O2 |
 | IAC-07 | ENABLER | Module aks | Azure CNI overlay + Cilium, Workload Identity, KV CSI, Azure RBAC, local accounts disabled, 3 node pools, 3 zones | SA | 8 | IAC-05, IAC-06 | P2 | ADR-0004 |
@@ -118,27 +121,36 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | IAC-13 | ENABLER | Module service bus | Namespace with local auth disabled; RBAC for services | SA | 2 | IAC-05 | S3 | ADR-0001 |
 | IAC-14 | ENABLER | Module ai-search | API key disabled (RBAC only), SKU from environment variable | SA | 2 | IAC-05 | S3 | ADR-0008 |
 | IAC-15 | ENABLER | Module workload identity for services | One UAMI per service + federated credential (namespace/serviceaccount) + role to the correct data store | SA | 4 | IAC-07 | S3 | NFR-SEC4 |
-| IAC-16 | US-008, US-066 | Infrastructure for Keycloak (ADR-0017) | Dedicated PostgreSQL for IAM, secret in Key Vault, /idp path through the Gateway, NetworkPolicy allows only the gateway and admin IPs | SA | 4 | IAC-01 | S3 | UC-08, NFR-SEC1, ADR-0017 |
-| IAC-20 | US-070 | Wire the data and identity modules (IAC-09..IAC-16) into both stacks | plan runs for both environments; each service has access only to its own data store | SA | 4 | IAC-17, IAC-12, IAC-15 | S3 | NFR-D4 |
-| IAC-18 | US-036 | Module Defender for Storage + Event Grid → queue for scan results | New blobs are scanned; results go to a queue for the document service to process | SA | 3 | IAC-12 | S4 | 05-storage §2 |
+| IAC-16 | US-008, US-066 | ⊘ Infrastructure for Keycloak (ADR-0017) (superseded by GOP-11) | Dedicated PostgreSQL for IAM, secret in Key Vault, /idp path through the Gateway, NetworkPolicy allows only the gateway and admin IPs | SA | 4 | IAC-01 | S3 | UC-08, NFR-SEC1, ADR-0017 |
+| IAC-20 | US-070 | ⊘ Wire the data and identity modules (IAC-09..IAC-16) into both stacks (superseded by GOP-13) | plan runs for both environments; each service has access only to its own data store | SA | 4 | IAC-17, IAC-12, IAC-15 | S3 | NFR-D4 |
+| IAC-18 | US-036 | ⊘ Module Defender for Storage + Event Grid → queue for scan results (superseded by GOP-22, DOC-13) | New blobs are scanned; results go to a queue for the document service to process | SA | 3 | IAC-12 | S4 | 05-storage §2 |
 | IAC-19 | US-055 | ai node pool running Ollama (bge-m3, qwen2.5) + DeepSeek/Gemini API key secret in Key Vault | Ollama has a model cache PVC; keys only in Key Vault, loaded via CSI, never in the repo/values | SA | 4 | IAC-05 | S4 | ADR-0006 |
+| IAC-24 | US-070 | Measure the existing VM and the OCI account | Free RAM, CPU, disk and ports over a few days with LearnGuard running and stopped; account type, Always Free limits and Cost Analysis of the VM; how LearnGuard is started and stopped | SA | 3 |  | S4 | ADR-0021 |
+| IAC-22 | US-070 | OCI bootstrap: compartment, policy, budget alert, Terraform state | Compartment and least-privilege policy; budget alert on any charge; cost check of the 4 OCPU / 24 GB VM recorded; Terraform state location chosen and protected; plan only in CI; README | SA | 6 | ARC-22 | S6 | ADR-0021, NFR-C1 |
+| IAC-23 | US-070 | OCI environment root and host setup | Terraform: network rules (80/443, SSH from admin addresses only), private buckets (documents, quarantine, kb, backups, audit with locked retention), Vault and keys, dynamic group policy, Email Delivery; idempotent install-k3s.sh (Traefik off, NetworkPolicy enforced, secrets encryption) and an uninstall script; plan reviewed | SA | 8 | IAC-22, IAC-24 | S6 | ADR-0021, ADR-0023, ADR-0025 |
+| IAC-25 | US-070 | Disk budget and mitigation | Volume size per component and measured arm64 image-store size; retention and image garbage collection set; disk alert at 80%; total within 80% of the available disk, or a decision to add a volume | SA | 6 | IAC-24, CIT-14 | S6 | ADR-0021 |
+| IAC-26 | ENABLER | Remove the Azure stacks from shp-infra | Azure modules, envs/uat, envs/prod and the Azure bootstrap are deleted; README and AGENTS.md rewritten | SA | 6 | IAC-23 | H1 | ADR-0021 |
+| IAC-27 | US-070 | shp-infra CI for OCI | ci.yml runs fmt, validate, tflint, Trivy config and terraform test with a mocked oci provider; cost-guard, env-provision and env-destroy deleted or rewritten | SA | 4 | IAC-23 | H1 | ADR-0021 |
 
 ## CIT — CI templates (GitHub Actions)
 
 | ID | Story | Task | Done when | Owner | Hours | Depends on | Sprint | Traceability |
 |---|---|---|---|---|---|---|---|---|
 | CIT-01 | US-070 | Reusable workflow Java CI (Maven) | Spotless check, build -Werror, tests + JaCoCo coverage threshold, vulnerable dependency scan; usable from other repos | SA | 4 | GOV-01 | P1 | ADR-0009 |
-| CIT-03 | US-070 | Reusable workflow container | hadolint, buildx build, Trivy blocks High/Critical, SBOM, cosign keyless signing, ACR push only on main, digest output | SA | 5 | IAC-02, IAC-03 | P1 | NFR-SEC6 |
+| CIT-03 | US-070 | Reusable workflow container | hadolint, buildx build of linux/arm64 on a GitHub arm runner, Trivy blocks High/Critical, scan of the pushed image, SBOM, cosign keyless signing and attestation, push to GHCR only on main, digest output; new template tag released | SA | 5 |  | P1 | NFR-SEC6, ADR-0026 |
 | CIT-05 | US-070 | Reusable workflow Terraform checks + plan | fmt, validate, tflint, Trivy config, plan + summary in the job summary; plan via read-only OIDC | SA | 4 | IAC-03 | P2 | NFR-D3 |
-| CIT-06 | US-070 | Reusable workflow GitOps update/promote | Update digest in shp-gitops; uat commits after approval; prod opens a PR after approval | SA | 4 | GOV-05 | P2 | ADR-0009 |
+| CIT-06 | US-070 | Reusable workflow GitOps update/promote | Update the digest in shp-gitops for the single cloud environment (prod on OCI) through a GitOps PR after approval; no uat step | SA | 4 | GOV-05 | P2 | ADR-0009, ADR-0021 |
 | CIT-02 | US-070 | Reusable workflow Python CI | ruff lint+format, mypy, pytest + coverage, pip-audit | SA | 3 | GOV-01 | P3 | ADR-0009 |
 | CIT-04 | US-070 | Reusable workflow Helm validate | helm lint, render per environment, kubeconform strict, Trivy config | SA | 3 | GOP-01 | P3 | ADR-0009 |
 | CIT-07 | US-070 | Shared check workflow for every PR | gitleaks, actionlint, dependency review, CodeQL (java-kotlin, python, actions) | SA | 3 | GOV-01 | P3 | NFR-SEC6 |
 | CIT-08 | US-070 | Sample caller workflow for services + generator script | Script creates svc-<name>.yml from the template with correct path filters | SA | 2 | CIT-01, CIT-02, CIT-03, CIT-06 | P3 | ADR-0009 |
-| CIT-09 | US-070 | Versioned template releases | vX.Y.Z tags on shp-platform-templates; charts pushed as OCI to ACR; CHANGELOG | SA | 2 | CIT-01, GOP-01 | S4 | ADR-0010 |
+| CIT-09 | US-070 | Versioned template releases | vX.Y.Z tags on shp-platform-templates, pinned by shp-gitops; CHANGELOG; pushing charts to GHCR is optional | SA | 2 | CIT-01, GOP-01 | S4 | ADR-0010 |
 | CIT-10 | US-070 | Internal Maven packaging for shared libraries | Libraries published to GitHub Packages (Maven) with versions; services reference by version | SA | 3 | SHR-01 | S4 | ADR-0010 |
 | CIT-11 | US-070 | Dependency-Check suppression file support and a dated suppression for dev-only picomatch | pr-checks passes dependency-check-suppressions.xml to Dependency-Check when it exists (--failOnCVSS 7 kept); the app repo suppresses only npm picomatch 4.0.7 (GHSA-fc5q-39xc-vjpf, no fixed version, dev-only) with notes, review date and an until expiry; policy documented in docs/04-devops; pin bumped to the templates tag that has the feature; checks / dependency-check green | SA | 3 | CIT-07 | S4 | ADR-0009, NFR-SEC6 |
 | CIT-12 | US-070 | Stop intermittent Maven 401 from GitHub Packages in CI and Docker builds | Default Maven builds, with no credentials, never request maven.pkg.github.com (GitHub Packages is declared only in distributionManagement and in a profile active when shp.libs.version is set; the HAPI FHIR github-releases repository is mirrored to Central in .mvn/settings.xml); a clean-repository build of services/scheduling and libs/java/shp-messaging and a Docker build show zero requests to it; ci / verify and container / build green | SA | 2 | CIT-10 | S4 | ADR-0010 |
+| CIT-14 | US-070 | arm64 caller workflows in the app repository | svc-*.yml publish to GHCR with the new template tag; promote-prod.yml removed or retargeted; ml-train builds arm64; every own image is arm64, signed and pushed; image sizes recorded for IAC-25 | SA | 4 | CIT-03 | S5 | ADR-0026 |
+| CIT-15 | US-070 | Pipelines for the shp-keycloak and mlflow images | Both images build for arm64, are signed and pushed to GHCR; the GitOps charts reference them by digest | SA | 4 | CIT-03 | S5 | ADR-0026 |
+| CIT-16 | US-070 | arm64 runtime smoke test of own images | Each image starts on arm64; ml imports LightGBM and scores; ai and ml serving dependencies install on aarch64; results recorded | SA | 4 | CIT-14 | S5 | ADR-0026 |
 
 ## GOP — Helm & GitOps (Argo CD)
 
@@ -148,23 +160,35 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | GOP-03 | US-070 | Argo CD bootstrap chart | AppProject, ApplicationSet for platform + services per environment; app-of-apps | SA | 6 | GOP-01 | P2 | ADR-0009 |
 | GOP-04 | US-070 | Platform add-on: Argo Rollouts, KEDA, cert-manager | Application pins chart versions; values per environment | SA | 3 | GOP-03 | P3 | NFR-A7, S1 |
 | GOP-05 | US-070 | Platform add-on: Envoy Gateway (Gateway API) | GatewayClass/Gateway, TLS via cert-manager | SA | 3 | GOP-04 | P3 | NFR-SEC3 |
-| GOP-06 | US-070 | Platform add-on: OpenTelemetry Collector | Receives OTLP, exports to Azure Monitor; locally exports to the Grafana stack | SA | 3 | GOP-03 | P4 | NFR-O1 |
-| GOP-07 | US-070 | Kyverno + policy | Only signed images from ACR, latest tag banned, resources/probes required, PSS restricted; Enforce | SA | 4 | GOP-03 | P4 | NFR-SEC6 |
+| GOP-06 | US-070 | Platform add-on: OpenTelemetry Collector | Receives OTLP, exports to the in-cluster Prometheus, Loki and trace backend; locally exports to the Grafana stack | SA | 3 | GOP-03 | P4 | NFR-O1, ADR-0021 |
+| GOP-07 | US-070 | Kyverno + policy | Only signed images from ghcr.io/viethung12062005/*, latest tag banned, resources/probes required, PSS restricted; starts in Audit, switched to Enforce at the G4 unsigned-image check | SA | 4 | GOP-03 | P4 | NFR-SEC6, ADR-0026 |
 | GOP-08 | US-070 | NetworkPolicy default-deny + namespace | Namespace labelled PSA restricted; only designed flows opened | SA | 2 | GOP-03 | P4 | NFR-SEC7 |
-| GOP-10 | US-063 | MLflow chart (tracking + registry) for cluster environments | MLflow runs with durable storage backend, accessed via Workload Identity | SA | 3 | GOP-03 | S3 | ADR-0007 |
+| GOP-10 | US-063 | MLflow chart (tracking + registry) for cluster environments | MLflow runs on arm64 with password authentication, an in-cluster PostgreSQL backend and artifacts on a PVC | SA | 3 | GOP-03 | S3 | ADR-0007, ADR-0021 |
 | GOP-02 | US-070 | Unit tests for the chart | helm-unittest for the main values combinations; runs in CI | SA | 3 | GOP-01 | S4 | ADR-0009 |
 | GOP-09 | US-070 | Prod canary with Argo Rollouts | Steps 10%-50%-100%, pauses for manual promotion, automatic rollback on failure | SA | 3 | GOP-04 | S4 | NFR-A7, D2 |
+| GOP-11 | US-067 | In-cluster PostgreSQL and MongoDB in shp-gitops | StatefulSets with PVCs, authentication and no NodePorts; scheduling and Keycloak databases isolated per ADR-0022; MongoDB single-member replica set initialised idempotently; renders, kubeconform and validate.yml green | SA | 8 | ARC-23 | S5 | ADR-0022 |
+| GOP-12 | US-069 | Redis, RabbitMQ, Azurite for audit and SMTP relay in shp-gitops | RabbitMQ with a PVC and definitions; Redis with a password; Azurite with a PVC, no --loose, used by audit only; SMTP relay to OCI Email Delivery; no NodePorts; NetworkPolicy per flow | SA | 6 | ARC-23, ARC-24 | S5 | ADR-0022, ADR-0023, ADR-0024 |
+| GOP-16 | US-066 | External Secrets Operator with OCI Vault | External Secrets Operator reads OCI Vault with the VM instance principal; database, client, LLM, SMTP, object storage, national ID and backup secrets declared as ExternalSecret; NetworkPolicy blocks the metadata address for every other pod; rotation runbook; gitleaks clean | SA | 6 | ARC-26 | S5 | ADR-0025 |
+| GOP-13 | US-070 | Service data wiring in envs/prod | Every service gets its MongoDB, RabbitMQ, Redis, object storage, OTLP and Loki settings through secretEnv; workload identity, CSI and JDBC plugin values removed; egress rules per flow before the broad rule is dropped | SA | 8 | GOP-11, GOP-12, GOP-16 | S6 | ADR-0021, ADR-0025 |
+| GOP-14 | US-070 | Single-node platform values and sizing | 1 replica and no PodDisruptionBudget for apps and add-ons; CPU requests sum within 3.5; memory limits set; Envoy through the k3s service load balancer; ACME production issuer; templates chart pinned to a tag | SA | 6 | GOP-13 | S6 | ADR-0021 |
+| GOP-17 | US-070 | Argo CD bootstrap for k3s | Cilium exclusion and Entra OIDC removed; Keycloak OIDC or local admin; app-of-apps with sync waves data, platform, services; one environment | SA | 4 | GOP-14 | S6 | ADR-0021 |
+| GOP-21 | US-035 | Public TLS routes | web, API and Keycloak routed by Envoy with Let's Encrypt certificates and a stable issuer; the web CSP and bucket CORS allow direct upload to Object Storage; the download path of audit exports (held in the in-cluster audit store) decided and working | SA | 4 | GOP-14, IAM-01 | S6 | ADR-0021, ADR-0023 |
+| GOP-18 | US-067 | Off-VM backups | CronJobs for pg_dump (both instances), mongodump, RabbitMQ definitions and realm export; encrypted with age and sent to Object Storage often enough for NFR-A4; restore script | SA | 8 | GOP-11, GOP-12, IAC-22 | H1 | ADR-0022, NFR-A4 |
+| GOP-19 | US-048 | Immutable audit copy in Object Storage | Sealed audit batches copied to a bucket with a locked retention rule within 15 minutes; overwrite and delete rejected; the hash chain verifies from the bucket | SA | 4 | GOP-18, ARC-24 | H1 | ADR-0023, NFR-SEC5 |
+| GOP-22 | US-036 | ClamAV deployment, disabled by default | ClamAV arm64 image, signatures on a PVC, port 3310 reachable from document only; off in the first deployment | SA | 3 | ARC-29 | H2 | ADR-0023 |
 
-## ENV — Ephemeral environment lifecycle
+## ENV — Cloud environment lifecycle
 
 | ID | Story | Task | Done when | Owner | Hours | Depends on | Sprint | Traceability |
 |---|---|---|---|---|---|---|---|---|
-| ENV-01 | US-070 | Workflow env-provision | plan -> infra-<env> approval -> apply -> install Argo CD + bootstrap -> wait for healthy -> seed synthetic data -> smoke test | SA | 6 | IAC-17, GOP-03 | P4 | ADR-0009 |
-| ENV-02 | US-070 | Workflow env-destroy | Type the environment name correctly + infra-<env>-destroy approval; clean destroy, verify no resources remain | SA | 2 | IAC-17 | P4 | ADR-0009 |
-| ENV-05 | US-070 | G4 rehearsal | Sample service goes local -> uat -> prod (ephemeral) through the pipeline only; GitOps revert rollback < 5 minutes; unsigned image blocked; destroy; evidence captured | SA | 4 | ENV-01, LOC-03, LOC-04, GOP-07 | S3 | Gate G4 |
-| ENV-03 | US-070 | Workflow cost-guard | Runs on a schedule; lists environments exceeding TTL; opens/updates a warning issue (no auto-destroy) | SA | 2 | IAC-04 | S5 | NFR-C1 |
-| ENV-04 | US-070 | Environment lifecycle runbook | Guides provision/test/destroy, expected durations, common troubleshooting | SA | 2 | ENV-01, ENV-02 | S5 | NFR-D3 |
-| ENV-06 | US-070 | First ephemeral prod provisioning rehearsal: measure provision/destroy times, seed data, fallback plan if provisioning is late | Actual timing measurements; fallback assets (video/screenshots/UAT); prod cleanly destroyed after the rehearsal | SA | 4 | ENV-01, ENV-02, ENV-05 | H1 | ADR-0011 |
+| ENV-01 | US-070 | ⊘ Workflow env-provision (superseded by ENV-07) | plan -> infra-<env> approval -> apply -> install Argo CD + bootstrap -> wait for healthy -> seed synthetic data -> smoke test | SA | 6 | IAC-17, GOP-03 | P4 | ADR-0009 |
+| ENV-02 | US-070 | ⊘ Workflow env-destroy (superseded by ENV-08) | Type the environment name correctly + infra-<env>-destroy approval; clean destroy, verify no resources remain | SA | 2 | IAC-17 | P4 | ADR-0009 |
+| ENV-03 | US-070 | ⊘ Workflow cost-guard (superseded by IAC-22) | Runs on a schedule; lists environments exceeding TTL; opens/updates a warning issue (no auto-destroy) | SA | 2 | IAC-04 | S5 | NFR-C1 |
+| ENV-08 | US-070 | SHP / LearnGuard switch | shp-up and shp-down (scale to zero or stop k3s, release ports 80/443); tested both ways with no data loss on either side; switch time recorded; agreed with the LearnGuard owner | SA | 4 | IAC-23 | S6 | ADR-0021 |
+| ENV-04 | US-070 | OCI environment runbook | Runbook for provision, rebuild, the SHP/LearnGuard switch, backup and restore; expected durations and common troubleshooting | SA | 2 | ENV-07, ENV-08, GOP-18 | H1 | NFR-D3 |
+| ENV-05 | US-070 | G4 rehearsal | Sample service goes local -> OCI environment through the pipeline only; GitOps revert rollback < 5 minutes; unsigned image blocked; evidence captured | SA | 4 | ENV-07, LOC-03, LOC-04, GOP-07 | H1 | Gate G4 |
+| ENV-06 | US-070 | Rebuild-from-scratch rehearsal on OCI: measure the times, seed data, fallback plan | Actual timing measurements (NFR-D3); fallback assets (video/screenshots); environment healthy again after the rehearsal | SA | 4 | ENV-07, ENV-05 | H1 | ADR-0021, NFR-D3 |
+| ENV-07 | US-070 | Rebuild the OCI environment from scratch | One documented run: host script, k3s, Argo CD, sync healthy, synthetic data seeded (DAT-03), smoke test; times recorded | SA | 6 | IAC-23, GOP-17 | H1 | ADR-0021, NFR-D3 |
 
 ## OBS — Platform observability
 
@@ -174,6 +198,7 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | OBS-01 | ENABLER | Standard RED dashboard for every service | Grafana dashboard by service label: rate, errors, duration p50/p95/p99 | SA | 3 | GOP-06 | S4 | NFR-O2 |
 | OBS-02 | ENABLER | SLOs + burn-rate alerts | SLOs for NFR-A1, P1, P2; multi-window burn-rate alerts | SA | 3 | OBS-01 | S4 | NFR-O2, O3 |
 | OBS-03 | ENABLER | DLQ and pipeline failure alerts | Alerts when a dead-letter queue has messages, a cert is expiring, or an Argo CD app is degraded | SA | 2 | OBS-01 | S5 | NFR-O3 |
+| OBS-05 | US-070 | In-cluster observability stack | Prometheus with a PVC and 3-day retention, Alertmanager with an email receiver, Grafana with the OBS-01 to OBS-03 dashboards, Loki single binary, a small trace backend; the OTel collector exports to them | SA | 8 | GOP-14 | S6 | NFR-O1, ADR-0021 |
 
 ## LOC — Local environment & walking skeleton
 
@@ -211,8 +236,8 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 
 | ID | Story | Task | Done when | Owner | Hours | Depends on | Sprint | Traceability |
 |---|---|---|---|---|---|---|---|---|
-| MLO-01 | US-063 | ML training pipeline in CI + model canary deploy | Runs when data/code changes; model artifact; canary deploy | SA | 4 | ML-05 | S5 | ADR-0007 |
-| MLO-02 | US-071 | Reproducible training image: pinned library versions, seeds, fixed image, vulnerability scan | Same image + dataset hash + seed produce the same model; image signed | SA | 3 | MLO-01 | S5 | 16-mlops §2 |
+| MLO-01 | US-063 | ML training pipeline in CI + model canary deploy | Runs when data/code changes; trains in an arm64 image and registers against the in-cluster MLflow; model artifact; canary deploy | SA | 4 | ML-05 | S5 | ADR-0007 |
+| MLO-02 | US-071 | Reproducible training image: pinned library versions, seeds, fixed image, vulnerability scan | Same image + dataset hash + seed produce the same model; arm64 image pushed to GHCR with SBOM and cosign signature | SA | 3 | MLO-01 | S5 | 16-mlops §2, ADR-0026 |
 | MLO-03 | US-073 | Argo Rollouts canary for ml-service + AnalysisTemplate (Prometheus), auto-promote or rollback | 10%, 50%, 100% steps with analysis; bad model rolls back automatically; autoPromote configured per environment | SA | 6 | GOP-04, SCF-07, ML-25 | S5 | 16-mlops §6 |
 | MLO-04 | US-074 | Retraining orchestration on the cluster: CronJob/KEDA receives requests from ML-22, runs ML-23, monitors and audits | A simulated drift alert starts exactly one retraining run; no overlapping runs | SA | 5 | ML-23, GOP-10 | S5 | 16-mlops §5 |
 | MLO-05 | US-065 | Drift and actual-AUC alerts (Alertmanager) + MLOps dashboard panels | Alerts reach the right channel; dashboard shows PSI, actual AUC, model version, retraining history | SA | 3 | ML-10, OBS-01 | S5 | NFR-O3 |
@@ -221,16 +246,17 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 
 | ID | Story | Task | Done when | Owner | Hours | Depends on | Sprint | Traceability |
 |---|---|---|---|---|---|---|---|---|
-| PRD-10 | US-068 | k6 script: find slot + book (1x/5x/10x scenarios) | 1x/5x/10x scenarios per workload analysis; runs on UAT (prod-sized) | SA | 4 | SCH-14 | S5 | NFR-P1, P2 |
-| PRD-11 | US-068 | KEDA cron scale before 07:00 + HPA for scheduling | prod/uat values scale before the slot-opening window | SA | 1 | SCF-01, GOP-04 | S5 | NFR-S1 |
-| PRD-01 | US-068 | 1x/5x/10x load test + report | Runs on ephemeral UAT (prod-sized); compared against NFR-P/S | SA | 6 | PRD-10, ENV-01 | H1 | NFR-P1, P2, S2, S3 |
-| PRD-02 | US-069 | Failure test | Kill pod, DB failover, SMS provider failure, LLM failure, consumer crash; record results | SA | 6 | ENV-01 | H1 | NFR-A3, A6 |
-| PRD-03 | US-067 | Backup/restore rehearsal | Postgres PITR + Mongo restore; record actual times vs RTO | SA | 4 | ENV-01 | H1 | UC-16, NFR-A4 |
+| PRD-10 | US-068 | k6 script: find slot + book (1x/5x/10x scenarios) | 1x/5x/10x scenarios per workload analysis; runs against the OCI environment | SA | 4 | SCH-14 | S5 | NFR-P1, P2 |
+| PRD-11 | US-068 | KEDA cron scale before 07:00 + HPA for scheduling | scheduling scales before the slot-opening window on one node (minimum 1, maximum 2) without the Azure workload identity trigger, or KEDA is dropped with the reason recorded | SA | 1 | SCF-01, GOP-04 | S5 | NFR-S1, ADR-0021 |
+| PRD-01 | US-068 | 1x/5x/10x load test + report | Runs on the OCI environment, labelled as a single A1 VM with demo sizing; compared against NFR-P/S | SA | 6 | PRD-10, ENV-07 | H1 | NFR-P1, P2, S2, S3 |
+| PRD-02 | US-069 | Failure test | Kill pod, database restart (no failover exists), VM reboot, SMS provider failure, LLM failure, consumer crash; record results | SA | 6 | ENV-07 | H1 | NFR-A3, A6 |
+| PRD-03 | US-067 | Backup/restore rehearsal | Restore PostgreSQL and MongoDB from the encrypted off-VM dumps; record actual times vs RPO/RTO | SA | 4 | ENV-07, GOP-18 | H1 | UC-16, NFR-A4 |
 | PRD-04 | ENABLER | Final SLO dashboard | Error budget per NFR-A1 | SA | 3 | OBS-02 | H1 | NFR-O2 |
-| PRD-05 | ENABLER | FinOps report | Cost per environment-hour, monthly forecast, recommendations | SA | 4 | ENV-03 | H2 | NFR-C1..C3 |
-| PRD-06 | ENABLER | Security review | Checklist against the threat model; scan results; authorization matrix green | SA | 4 | ARC-08 | H2 | P3 |
+| PRD-12 | US-068 | Prove the full stack fits on arm64 | 3 days on the VM with LearnGuard stopped: peak working set within 80% of 24 GB, CPU and disk recorded and disk within 80%, no OOM kills or evictions; report; the fit is called proven only with this report | SA | 4 | ENV-07, IAC-25 | H1 | ADR-0021 |
+| PRD-05 | ENABLER | FinOps report | OCI Cost Analysis: Always Free compliance (including whether the 4 OCPU / 24 GB VM is charged), monthly cost, the LearnGuard share, recommendations | SA | 4 | IAC-22 | H2 | NFR-C1..C3 |
+| PRD-06 | ENABLER | Security review | Checklist against the revised threat model (ARC-29); scan results; authorization matrix green | SA | 4 | ARC-08, ARC-29 | H2 | P3 |
 | PRD-08 | ENABLER | Demo script + defense slides | Answer the 12 review questions from the assignment; end-to-end demo | SA | 6 | PRD-01..PRD-07 | DEF | Assignment |
-| PRD-09 | ENABLER | Demo rehearsal on ephemeral prod | Provision prod, run the script, destroy; timings captured | SA | 3 | PRD-08 | DEF | Assignment |
+| PRD-09 | ENABLER | Demo rehearsal on the OCI environment | Switch from LearnGuard to SHP, run the script, switch back; timings captured | SA | 3 | PRD-08, ENV-08 | DEF | Assignment |
 
 ## SHR — Shared libraries (Java)
 
@@ -261,7 +287,9 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | SHR-34 | US-034, US-047 | Audit context: a handler can attach a reason and the real outcome to the audit record of its request; reason limit 500 | A handler of a @RequireShpAuthz endpoint can set a reason (up to 500 characters, matching C20) and a success/error outcome that the interceptor records on an allowed decision; a denial keeps its deny reason code; the default 4xx behavior is unchanged; tests in shp-events and shp-web | SA | 3 | SHR-09, SHR-27 | S2 | 05 §1.1, 09 C20, 15 §5 |
 | SHR-32 | US-007 | Service token interceptor for /internal calls: client credentials, cache, wiring in four services | Calls to /internal/* carry a cached Keycloak service token (refreshed before expiry, never logged) in scheduling, notification, audit, document; role-mismatch and already-registered are in ErrorCatalog and 07 §5; tested against real Keycloak | SA | 4 | SHR-21, IAM-02 | S4 | 15 §7, 07 §5 |
 | SHR-33 | US-076, US-077 | Identity resolver: parse linkedProfiles from the internal identity lookup and expose them to the authz facts | HttpIdentityLinkClient and IdentityLink carry linkedProfiles (absent field tolerated, entries past expiresAt dropped); Principal exposes them so linked, linked-records and guardian can be set from them; cached 60 seconds, expired entries dropped; tests | SA | 3 | SHR-21, SHR-30, CLN-33 | S4 | 15 §3, §8, ADR-0018 |
-| SHR-31 | ENABLER | Service Bus binder wiring in shp-messaging: session consumer, broker-owned 5 deliveries, namespace config, binder tests | With SHP_MESSAGING_BINDER=servicebus the context starts and bindings resolve to topic shp-events, session-enabled, 1 in-process attempt; a send/receive/DLQ check on the emulator or a real namespace is recorded | SA | 4 | SHR-08 | S5 | ADR-0019, 13 §1.1 |
+| SHR-31 | ENABLER | ⊘ Service Bus binder wiring in shp-messaging: session consumer, broker-owned 5 deliveries, namespace config, binder tests (superseded by SHR-35) | With SHP_MESSAGING_BINDER=servicebus the context starts and bindings resolve to topic shp-events, session-enabled, 1 in-process attempt; a send/receive/DLQ check on the emulator or a real namespace is recorded | SA | 4 | SHR-08 | S5 | ADR-0019, 13 §1.1 |
+| SHR-35 | US-069 | RabbitMQ qualification, Java and Python | Cross-service delivery, quorum queues, publisher confirms, 5 attempts then DLQ, inbox dedupe, one active consumer per queue with a version check, reconnect after a broker restart; tested in CI with Testcontainers | SA | 8 | ARC-25 | S5 | ADR-0024 |
+| SHR-36 | ENABLER | Remove the Azure SDK coupling from the application | Service Bus binder and spring-cloud-azure, Python servicebus and identity, the scheduling Entra JDBC plugin, LogAnalyticsAuditSink, the Azure AI Search adapter, the Azure Blob stores of document and ai, and the web Entra guidance removed; the Azure Blob SDK stays for the audit writer only; all module checks green | SA | 8 | SHR-35, ARC-26, DOC-14, AI-35 | S5 | ADR-0023, ADR-0024, ADR-0025 |
 
 ## PY — Shared libraries (Python, for ai/ml, SA)
 
@@ -383,11 +411,12 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | CLN-36 | US-078 | API C27, C28: claim existing profile (match name, date of birth, phone hash), neutral response, limits, notify phone on record | AC-CL.1 to AC-CL.4; no profile leak when no match | D2 | 4 | CLN-33, CLN-04, NTF-16 | S5 | C27, C28 |
 | CLN-23 | US-032 | Timeline API (C19): 4 parallel queries + document client with 300 ms timeout, partial | Document error still returns the rest with partial; keyset | D2 | 4 | CLN-17, CLN-18, DOC-10 | S4 | C19 |
 | CLN-28 | US-032 | Timeline optimization: measure p95, index, projection to reach ≤ 500 ms | p95 report on year-1 data (NFR-P3) | D2 | 4 | CLN-23, DAT-03 | S5 | NFR-P3 |
-| CLN-31 | US-075 | AES-256-GCM encryption (Key Vault key) + HMAC-SHA-256 hash, unique partial index, merge suggestion on duplicate | AC-ID.2: duplicate not stored; DB contains no plaintext number | D2 | 4 | CLN-30 | S4 | AC-ID.2, 03 §2 |
+| CLN-31 | US-075 | AES-256-GCM encryption + HMAC-SHA-256 hash, unique partial index, merge suggestion on duplicate | AC-ID.2: duplicate not stored; DB contains no plaintext number | D2 | 4 | CLN-30 | S4 | AC-ID.2, 03 §2 |
 | CLN-35 | US-077 | API C24, C25: link adult relative via OTP, scope, 12-month expiry and renewal reminder | AC-LK.1, AC-LK.4, AC-PX.1 | D2 | 4 | CLN-33, NTF-16 | S5 | C24, C25 |
 | CLN-32 | US-075 | Test no CCCD leakage: logs, events, search, messages, text sent to AI | AC-ID.4: scanning outputs with fake CCCD (prefix 000) finds nothing | D2 | 3 | CLN-31 | S5 | AC-ID.4, NFR-SEC10 |
 | CLN-37 | US-076, US-077, US-078 | Authorization and linked-profile probing tests: linked, guardian, scope, expiry, revoke ≤ 60 seconds | AC-PX.1, AC-LK.2; generate Allow/Deny tests from matrix; 100 probe attempts cannot distinguish match | D2 | 3 | CLN-35, CLN-36, CLN-38, SHR-26 | S6 | AC-PX.1, AC-CL.2 |
 | CLN-38 | US-077 | API C26, C29: revoke link (effective ≤ 60 seconds, notify) and record authorization at front desk | AC-LK.3, AC-RV.1, AC-RV.2 | D2 | 3 | CLN-35 | S5 | C26, C29 |
+| CLN-39 | US-075 | National ID keys delivered from OCI Vault | Encryption and HMAC keys reach the service from OCI Vault (startup already fails without them outside dev/test, CLN-31); key version stored for rotation; test that data stays readable after a restart | SA | 4 | ARC-26, CLN-31 | S5 | ADR-0025, AC-ID.2 |
 
 ## DOC — Document service
 
@@ -397,27 +426,29 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | DOC-02 | US-035, US-037 | IBlobStore on Azure Blob SDK (one code for local Azurite and cloud); choose SAS signing method via configuration (user delegation on cloud, account key on Azurite); write SAS 10 minutes/read 5 minutes | Test with Azurite (Testcontainers); SAS has correct permissions, blob, expiry | D3 | 4 | DOC-01 | S3 | 05 §2 |
 | DOC-03 | US-035 | Upload request API (D1): check type, size, Care, Idempotency-Key | 415/413/403/400 correct; same key same documentId | D3 | 4 | DOC-02, SHR-12, SHR-25 | S3 | D1, AC-05.1 |
 | DOC-04 | US-035 | Complete API (D2): check existence, size, SHA-256, magic bytes | Mismatch → 422 upload-incomplete; 202 scanning | D3 | 4 | DOC-03 | S4 | D2 |
+| DOC-05 | US-036 | Scan result handling: clean → available + emit document-uploaded; infected → quarantine | Infected file emits no event; scan error retries 3 times | D3 | 4 | DOC-04 | S4 | E8(pub) |
 | DOC-06 | US-037, US-039 | Metadata read/search API (D3, D4) with patient rules (released only) | Patient not released → 404; no URL returned | D3 | 3 | DOC-04, SHR-25 | S4 | D3, D4, AC-05.3 |
 | DOC-07 | US-037 | Download link API 5 minutes (D5) + audit every time | After 5 minutes Blob 403; not available 409; Deny also audited | D3 | 3 | DOC-06, SHR-09 | S4 | D5, AC-05.2 |
 | DOC-08 | US-038 | Release API (D6) + emit document-released | Release again 409; Care doctor only | D3 | 2 | DOC-06 | S4 | D6, E9(pub) |
-| DOC-09 | US-040 | entered-in-error API (D7) | Hidden from timeline/patient, record kept | D3 | 2 | DOC-06 | S5 | D7 |
 | DOC-10 | US-032, US-059, US-004 | Internal API (D8, D9) + consumer patient-merged | D9 read SAS 60 seconds only for ai service; merge idempotent | D3 | 3 | DOC-06, SHR-08 | S4 | D8, D9, E7(sub) |
 | DOC-11 | US-035 | Job to clean orphan blobs and pending-upload > 24 hours | Does not delete available files | D3 | 2 | DOC-04 | S5 | 10 §5 |
-| DOC-05 | US-036 | Scan result handling: clean → available + emit document-uploaded; infected → quarantine | Infected file emits no event; scan error retries 3 times | D3 | 4 | DOC-04, IAC-18 | S4 | E8(pub) |
+| DOC-09 | US-040 | entered-in-error API (D7) | Hidden from timeline/patient, record kept | D3 | 2 | DOC-06 | S5 | D7 |
 | DOC-12 | US-035, US-037, US-038 | Authz matrix and event contract tests for document | Green in CI | D3 | 4 | DOC-09, SHR-26 | S5 | NFR-SEC2 |
+| DOC-14 | US-035 | S3-compatible BlobStore for documents | The document BlobStore port has an S3-compatible implementation selected by configuration: presigned upload 10 minutes and download 5 minutes as attachment, private documents and quarantine buckets, credentials from the secret store; tests and local kind use an S3-compatible container; CORS, addressing style and checksum headers checked against OCI Object Storage | SA | 8 | ARC-24 | S5 | ADR-0023, AC-D1 |
+| DOC-13 | US-036 | Malware scan consumer in document | Scans the uploaded object with clamd; publishes clean or infected to the DOC-05 handler; tests with the EICAR string | D3 | 4 | GOP-22, DOC-04, DOC-05 | H2 | ADR-0023 |
 
 ## AUD — Audit service
 
 | ID | Story | Task | Done when | Owner | Hours | Depends on | Sprint | Traceability |
 |---|---|---|---|---|---|---|---|---|
 | AUD-01 | US-047 | Consumer audit.recorded: validate schema, inbox by eventId, batch 60s/5.000 records | Duplicate event not written twice; bus error loses nothing | D3 | 4 | SCF-05, SHR-08 | S2 | E11(sub) |
-| AUD-03 | US-049 | Ship to Log Analytics (Logs Ingestion) / local Loki | Appears within ≤ 1 minute; no loss on sink error (retry) | D3 | 4 | AUD-01 | S3 | 05 §1.3, NFR-SEC5 |
+| AUD-03 | US-049 | Ship audit records to Loki | Appears within ≤ 1 minute; no loss on sink error (retry) | D3 | 4 | AUD-01 | S3 | 05 §1.3, NFR-SEC5 |
 | AUD-02 | US-048 | Append NDJSON blob to WORM container with hash chain (prevHash, batchHash) | Next batch contains previous batch hash; batchHash metadata correct | D3 | 4 | AUD-01, IAC-12 | S3 | 05 §1.2 |
 | AUD-04 | US-049 | Audit query API (A1): filters, range ≤ 90 days, hide reason from Admin, audit the query itself | Missing from/to → 400; DPO sees all fields | D3 | 4 | AUD-03, SHR-25 | S4 | A1 |
 | AUD-07 | US-051 | Break-glass review (A5) + emit DPO alert ≤ 5 minutes via notification | Status new → acknowledged; alert sent by email + push | D3 | 4 | AUD-03, CLN-24 | S4 | A5, AC-10.1 |
 | AUD-05 | US-050 | Audit export API (A2, A3): background CSV export job, SAS link 5 minutes | Range ≤ 366 days; max 3 concurrent exports | D3 | 4 | AUD-04 | S4 | A2, A3 |
 | AUD-06 | US-050 | Hash chain integrity check tool + API (A4) | Detects altered/missing batch and reports location | D3 | 4 | AUD-02 | S4 | A4 |
-| AUD-08 | US-048 | Immutability test: audit blob edit/delete rejected, broken hash chain detected | Broken hash chain detected: green in CI (Azurite); blob edit/delete rejected (WORM): smoke test on UAT | D3 | 3 | AUD-06 | S5 | AC-09.2 |
+| AUD-08 | US-048 | Immutability test: audit blob edit/delete rejected, broken hash chain detected | Broken hash chain detected: green in CI (Azurite); overwrite/delete rejected on the locked Object Storage copy: smoke test on the OCI environment | D3 | 3 | AUD-06, GOP-19 | S5 | AC-09.2 |
 
 ## AI — AI service
 
@@ -431,7 +462,7 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | AI-06 | US-053 | Hybrid retrieval (RRF, optional cross-encoder rerank per eval) + security trimming by role/department; degrade when embedding/reranker fails | Unauthorized users never see chunks; filtering tests | SA | 4 | AI-04 | S2 | 06 §1.2 |
 | AI-07 | US-053 | Versioned prompt template + context assembly within token limit | Prompt version ID recorded in message | SA | 3 | AI-06 | S2 | 06 §4 |
 | AI-08 | US-053 | Answer generation + citation-chunk match check + answered=false rule | No source → do not call LLM to generate content | SA | 4 | AI-07, PY-08 | S2 | AC-11.1 |
-| AI-09 | US-053, US-055 | Assistant question API (AI1) + SSE stream, reset event on model switch | Retrieval-only mode when all models fail; first-token p95 ≤ 3s | SA | 4 | AI-08, PY-09 | S3 | AI1, AC-11.3 |
+| AI-09 | US-053, US-055 | Assistant question API (AI1) + SSE stream, reset event on model switch | Retrieval-only mode when all models fail; first-token p95 ≤ 3s measured on the OCI environment with the external providers (wired by AI-34) | SA | 4 | AI-08, PY-09 | S3 | AI1, AC-11.3 |
 | AI-10 | US-054 | Input guardrail: length, prompt injection patterns, block with audit | Attack patterns blocked; does not wrongly block normal medical questions | SA | 3 | AI-09 | S3 | AC-11.2 |
 | AI-11 | US-054 | Output guardrail: schema, no self-issued diagnosis/orders, quotes match chunks | Violation → try next model then answered=false | SA | 3 | AI-09 | S3 | AC-11.2 |
 | AI-12 | US-056 | Store conversations/messages (TTL 30 days) + feedback and history API (AI2, AI3) | Conversation owner only; duplicate rating 409 | SA | 3 | AI-09 | S3 | AI2, AI3 |
@@ -442,11 +473,13 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | AI-17 | US-054 | Prompt injection attack set 50 samples (in questions and in documents) + runner | 0 bypasses is the CI pass condition | SA | 4 | AI-11 | S4 | NFR-AI3 |
 | AI-19 | US-058 | Gather data for summary via OBO: timeline, comorbidities, allergies, abnormal results; number sources | No permission → 403 before data enters prompt | SA | 4 | PY-02, CLN-23 | S4 | AC-12.1 |
 | AI-20 | US-058 | Prompt + output schema + source validator (reject claims without valid source) | Every claim has sources pointing to real records | SA | 4 | AI-19, PY-08 | S4 | AC-12.2 |
-| AI-18 | US-057, US-055 | Run eval for each model in fallback chain and produce comparison report | Per-model report (NFR-AI7) | SA | 3 | AI-16, IAC-19 | S5 | NFR-AI7 |
+| AI-18 | US-057, US-055 | Run eval for each model in fallback chain and produce comparison report | Per-model report (NFR-AI7); API keys delivered from OCI Vault | SA | 3 | AI-16, GOP-16 | S5 | NFR-AI7 |
 | AI-21 | US-058 | Summary API (AI4): Idempotency-Key, 10-minute cache, AI label, structured-timeline fallback | All models failing still returns timeline; has 'AI-generated' label (AC-12.3) | SA | 4 | AI-20 | S5 | AI4, AC-12.3 |
 | AI-22 | US-059 | Extraction job model + consumer document-uploaded + state machine + retry/DLQ | unique (documentId, version); retry 1/5/15 minutes → failed | SA | 4 | PY-03, DOC-05 | S5 | E8(sub), AC-13.2 |
 | AI-23 | US-059 | OCR step with Tesseract (local); text stored in Blob | Fallback when service fails; test with sample documents | SA | 4 | AI-22, DOC-10 | S5 | D9 |
 | AI-24 | US-059 | Classification + field extraction by LLM per schema + value/unit validator + confidence | overallConfidence = min of required fields; threshold 0,85 | SA | 4 | AI-23, PY-08 | S5 | 06 §3 |
+| AI-34 | US-053 | AI production wiring, fail closed | Outside dev there is no memory or hashing fallback; OpenSearch with security on and a PVC; Ollama runs bge-m3 only; DeepSeek and Gemini keys come from a Secret; egress only to the provider hosts | SA | 6 | GOP-16 | S5 | ADR-0013, ADR-0025 |
+| AI-35 | US-053 | S3-compatible store for the AI knowledge base | The knowledge base file port has an S3-compatible implementation selected by configuration, using the private kb bucket; tests run against an S3-compatible container; checked once against OCI Object Storage | SA | 4 | ARC-24 | S5 | ADR-0023 |
 | AI-25 | US-059, US-060 | Extraction list and detail API (AI5) with field positions to highlight on document | Filter by status/patient; Care/Nurse permission | SA | 3 | AI-24 | S6 | AI5 |
 | AI-26 | US-060 | Approve API (AI6): create Observation via OBO after user confirms; record editedFields | No data enters record before confirmation; clinical error returned verbatim | SA | 4 | AI-25, PY-02, CLN-17 | S6 | AI6, AC-13.1 |
 | AI-27 | US-061 | Labelled synthetic document set for extraction (lab results, prescriptions, referrals) | ≥ 60 documents with field labels | SA | 4 | AI-24 | S6 | NFR-AI4 |
@@ -511,8 +544,8 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | WEB-21 | US-032 | Patient timeline screen: type/range filter, pagination, show partial | Shows warning when document parts missing | D2 | 4 | WEB-20, CLN-23 | S5 | C19 |
 | WEB-22 | US-024, US-025 | Encounter form: start, reason, history, vital signs (Nurse) | Per-field errors (value-out-of-range) | D2 | 4 | WEB-21, CLN-17 | S6 | C11, C13, C16 |
 | WEB-23 | US-026, US-027, US-028, US-029 | Diagnosis/allergy form, finish encounter, add addendum | Block finish when diagnosis missing | D2 | 4 | WEB-22, CLN-21 | S6 | C14, C15, C17, C18 |
-| WEB-25 | US-035, US-037, US-038, US-039, US-040 | Document screen: direct upload via SAS, view via 5-minute link, release | Upload progress, scanning status, handle expired link | D2 | 4 | WEB-21, DOC-07 | S6 | D1, D2, D5, D6 |
 | WEB-31 | US-053, US-052 | Knowledge base management and AI cost UI (Admin) | Upload, approve, remove; usage table | SA | 4 | WEB-30, AI-13 | S5 | AI9, AI10 |
 | WEB-32 | US-058 | Summary panel for record: AI label, clickable sources to records | Shows structured-timeline mode when LLM fails | SA | 3 | WEB-21, AI-21 | S5 | AI4 |
+| WEB-25 | US-035, US-037, US-038, US-039, US-040 | Document screen: direct upload via presigned URL, view via 5-minute link, release | Upload progress, scanning status, handle expired link | D2 | 4 | WEB-21, DOC-07, GOP-21 | S6 | D1, D2, D5, D6 |
 | WEB-33 | US-059, US-060 | Extraction review screen: highlight fields on source document, edit, accept/reject | Low-confidence fields highlighted | SA | 4 | WEB-25, AI-26 | S6 | AI5, AI6 |
 | WEB-34 | US-062 | Booking chatbot widget with confirmation step (Could) | Shows form fallback on 503 | SA | 4 | WEB-04, AI-31 | S6 | AI7, AI8 |

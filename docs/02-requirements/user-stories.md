@@ -13,7 +13,7 @@ Total: **79 stories** — Must 51, Should 25, Could 3.
 | [US-002](#us-002) | Patient views and updates their profile | Patient | Must | UC-01 | 4 | 16 |
 | [US-003](#us-003) | Nurse registers a patient at the front desk | Nurse | Must | UC-01 | 3 | 9 |
 | [US-004](#us-004) | Nurse merges duplicate profiles | Nurse | Should | UC-01 | 4 | 12 |
-| [US-075](#us-075) | Nurse adds the citizen ID number when the patient arrives for a visit | Nurse | Should | UC-01 | 4 | 14 |
+| [US-075](#us-075) | Nurse adds the citizen ID number when the patient arrives for a visit | Nurse | Should | UC-01 | 5 | 18 |
 | [US-076](#us-076) | Parent creates and manages profiles for children under 16 | Patient | Should | UC-01 | 6 | 21 |
 | [US-077](#us-077) | User links and revokes an adult relative's profile | Patient | Should | UC-01 | 7 | 24 |
 | [US-078](#us-078) | Returning patient claims an existing hospital profile | Patient | Must | UC-01 | 4 | 14 |
@@ -21,7 +21,7 @@ Total: **79 stories** — Must 51, Should 25, Could 3.
 | [US-005](#us-005) | Patient chooses notification channels and devices | Patient | Should | UC-07 | 3 | 10 |
 | [US-006](#us-006) | Administrator manages clinical staff | Administrator | Must | UC-08 | 2 | 8 |
 | [US-007](#us-007) | Administrator links and locks accounts | Administrator | Must | UC-08 | 3 | 11 |
-| [US-008](#us-008) | Staff must use MFA | Administrator | Must | UC-08 | 9 | 32 |
+| [US-008](#us-008) | Staff must use MFA | Administrator | Must | UC-08 | 8 | 28 |
 | [US-009](#us-009) | Nurse creates a work schedule for a doctor | Nurse | Must | UC-02 | 6 | 20 |
 | [US-010](#us-010) | Nurse sets weekly schedule templates | Nurse | Must | UC-02 | 2 | 8 |
 | [US-011](#us-011) | System generates slots from weekly templates | System | Must | UC-02 | 5 | 14 |
@@ -48,8 +48,8 @@ Total: **79 stories** — Must 51, Should 25, Could 3.
 | [US-032](#us-032) | Doctor views the patient timeline | Doctor | Must | UC-06 | 4 | 15 |
 | [US-033](#us-033) | System maintains care relationships | System | Must | UC-06, UC-10 | 3 | 11 |
 | [US-034](#us-034) | Doctor emergency access (break-glass) | Doctor | Should | UC-10 | 4 | 13 |
-| [US-035](#us-035) | Staff uploads a clinical document | Nurse | Must | UC-05 | 8 | 26 |
-| [US-036](#us-036) | System scans documents for malware | System | Must | UC-05 | 2 | 7 |
+| [US-035](#us-035) | Staff uploads a clinical document | Nurse | Must | UC-05 | 10 | 38 |
+| [US-036](#us-036) | System scans documents for malware | System | Must | UC-05 | 3 | 11 |
 | [US-037](#us-037) | Authorized user downloads a document via a short-lived link | Doctor | Must | UC-05 | 5 | 18 |
 | [US-038](#us-038) | Doctor releases a document to the patient | Doctor | Must | UC-05 | 3 | 10 |
 | [US-039](#us-039) | Patient views a released document | Patient | Must | UC-05 | 2 | 7 |
@@ -61,12 +61,12 @@ Total: **79 stories** — Must 51, Should 25, Could 3.
 | [US-045](#us-045) | Patient is notified of a new result | Patient | Should | UC-07 | 1 | 3 |
 | [US-046](#us-046) | High-risk appointments get an extra reminder | System | Should | UC-15, UC-07 | 3 | 9 |
 | [US-047](#us-047) | Every access to patient data is audited | DPO officer | Must | UC-09 | 5 | 15 |
-| [US-048](#us-048) | Immutable audit | DPO officer | Must | UC-09 | 4 | 15 |
+| [US-048](#us-048) | Immutable audit | DPO officer | Must | UC-09 | 5 | 19 |
 | [US-049](#us-049) | DPO looks up who viewed a profile | DPO officer | Must | UC-09 | 3 | 12 |
 | [US-050](#us-050) | DPO exports an audit report and checks integrity | DPO officer | Should | UC-09 | 3 | 12 |
 | [US-051](#us-051) | DPO reviews break-glass sessions | DPO officer | Should | UC-10 | 2 | 8 |
 | [US-052](#us-052) | Administrator manages the knowledge base | Administrator | Must | UC-11 | 7 | 26 |
-| [US-053](#us-053) | Doctor/nurse asks the assistant and gets an answer with citations | Doctor | Must | UC-11 | 11 | 42 |
+| [US-053](#us-053) | Doctor/nurse asks the assistant and gets an answer with citations | Doctor | Must | UC-11 | 13 | 52 |
 | [US-054](#us-054) | Assistant resists prompt injection | Doctor | Must | UC-11 | 3 | 10 |
 | [US-055](#us-055) | Assistant keeps working when a model fails | Doctor | Must | UC-11 | 9 | 32 |
 | [US-056](#us-056) | User rates assistant answers | Doctor | Could | UC-11 | 2 | 7 |
@@ -83,11 +83,11 @@ Total: **79 stories** — Must 51, Should 25, Could 3.
 | [US-072](#us-072) | Evaluate the model by subgroup and produce a model card | Project team | Should | UC-15 | 2 | 7 |
 | [US-073](#us-073) | Deploy a new model with automatic canary | DevOps | Should | UC-15 | 3 | 12 |
 | [US-074](#us-074) | Automatic retraining on drift | System | Should | UC-15 | 3 | 12 |
-| [US-066](#us-066) | User signs in and sees a role-based interface | User | Must | UC-08 | 14 | 50 |
-| [US-067](#us-067) | Restore data from a backup | Administrator | Must | UC-16 | 4 | 16 |
-| [US-068](#us-068) | System handles slot-opening load at 07:00 | Project team | Must | UC-03 | 5 | 19 |
-| [US-069](#us-069) | System tolerates dependency failures | Project team | Must |  | 3 | 12 |
-| [US-070](#us-070) | Safe, approval-gated deployment | DevOps | Must |  | 46 | 168 |
+| [US-066](#us-066) | User signs in and sees a role-based interface | User | Must | UC-08 | 14 | 52 |
+| [US-067](#us-067) | Restore data from a backup | Administrator | Must | UC-16 | 6 | 32 |
+| [US-068](#us-068) | System handles slot-opening load at 07:00 | Project team | Must | UC-03 | 6 | 23 |
+| [US-069](#us-069) | System tolerates dependency failures | Project team | Must |  | 5 | 26 |
+| [US-070](#us-070) | Safe, approval-gated deployment | DevOps | Must |  | 59 | 247 |
 
 ## Functional requirement acceptance criteria coverage
 
@@ -252,9 +252,10 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | Task | Work | Owner | Hours | Week |
 |---|---|---|---|---|
 | CLN-30 | CCCD field via C5 (Nurse only): 12 digits, matches gender and birth year, consent record, masked response, ?reveal audited | D2 | 4 | W6 |
-| CLN-31 | AES-256-GCM encryption (Key Vault key) + HMAC-SHA-256 hash, unique partial index, merge suggestion on duplicate | D2 | 4 | W7 |
+| CLN-31 | AES-256-GCM encryption + HMAC-SHA-256 hash, unique partial index, merge suggestion on duplicate | D2 | 4 | W7 |
 | WEB-28 | CCCD supplement box in queue and check-in: input field, consent checkbox, show number with confirmation | D2 | 3 | W7 |
 | CLN-32 | Test no CCCD leakage: logs, events, search, messages, text sent to AI | D2 | 3 | W8 |
+| CLN-39 | National ID keys delivered from OCI Vault | SA | 4 | W8 |
 
 ## US-076
 ### Parent creates and manages profiles for children under 16 — Should
@@ -431,7 +432,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 |---|---|---|---|---|
 | LOC-02 | Local Keycloak realm | SA | 3 | W2 |
 | SHR-20 | JWT bearer from Keycloak (standard OIDC): map roles claim, enforce amr=mfa for staff | SA | 3 | W2 |
-| IAC-16 | Infrastructure for Keycloak (ADR-0017) | SA | 4 | W6 |
+| IAC-16 | ⊘ Infrastructure for Keycloak (ADR-0017) (superseded by GOP-11) | SA | 4 | W6 |
 | IAM-01 | Keycloak on the cluster (ADR-0017): chart, GitOps app, shp realm as code | SA | 4 | W7 |
 | IAM-03 | Keycloak theme vi/en: login, forgot password | SA | 3 | W7 |
 | IAM-06 | Hardened Keycloak: Argon2id, password policy, brute-force lockout, internal admin console, backups | SA | 4 | W7 |
@@ -1004,7 +1005,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 
 **Acceptance criteria**
 
-1. Given a PDF/JPEG/PNG file <= 20 MB, When requesting an upload, Then receive a 10-minute write SAS, upload directly to Blob
+1. Given a PDF/JPEG/PNG file <= 20 MB, When requesting an upload, Then receive a 10-minute write link, upload directly to object storage
 2. Given a wrong-format or oversized (> 20 MB) file, When requesting an upload, Then 415 or 413
 3. Given size/SHA-256/magic bytes do not match on complete, When confirming, Then 422 upload-incomplete
 4. Given requesting upload twice with the same Idempotency-Key, When calling, Then the same documentId
@@ -1020,7 +1021,9 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | DOC-04 | Complete API (D2): check existence, size, SHA-256, magic bytes | D3 | 4 | W7 |
 | DOC-11 | Job to clean orphan blobs and pending-upload > 24 hours | D3 | 2 | W7 |
 | DOC-12 | Authz matrix and event contract tests for document | D3 | 4 | W8 |
-| WEB-25 | Document screen: direct upload via SAS, view via 5-minute link, release | D2 | 4 | W8 |
+| DOC-14 | S3-compatible BlobStore for documents | SA | 8 | W8 |
+| GOP-21 | Public TLS routes | SA | 4 | W9 |
+| WEB-25 | Document screen: direct upload via presigned URL, view via 5-minute link, release | D2 | 4 | W9 |
 
 ## US-036
 ### System scans documents for malware — Must
@@ -1039,8 +1042,10 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 
 | Task | Work | Owner | Hours | Week |
 |---|---|---|---|---|
-| IAC-18 | Module Defender for Storage + Event Grid → queue for scan results | SA | 3 | W7 |
-| DOC-05 | Scan result handling: clean → available + emit document-uploaded; infected → quarantine | D3 | 4 | W8 |
+| DOC-05 | Scan result handling: clean → available + emit document-uploaded; infected → quarantine | D3 | 4 | W7 |
+| IAC-18 | ⊘ Module Defender for Storage + Event Grid → queue for scan results (superseded by GOP-22, DOC-13) | SA | 3 | W7 |
+| DOC-13 | Malware scan consumer in document | D3 | 4 | W11 |
+| GOP-22 | ClamAV deployment, disabled by default | SA | 3 | W11 |
 
 ## US-037
 ### Authorized user downloads a document via a short-lived link — Must
@@ -1051,8 +1056,8 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 
 **Acceptance criteria**
 
-1. Given a person with Care, When requesting a link, Then a 5-minute read SAS for exactly one blob, Content-Disposition attachment
-2. Given after 5 minutes, When using the link, Then Blob returns 403
+1. Given a person with Care, When requesting a link, Then a 5-minute read link for exactly one file, Content-Disposition attachment
+2. Given after 5 minutes, When using the link, Then object storage returns 403
 3. Given the document is not yet available, When requesting a link, Then 409 document-not-available
 4. Given each link request, When granting or denying, Then write an audit download-url
 
@@ -1064,7 +1069,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | DOC-06 | Metadata read/search API (D3, D4) with patient rules (released only) | D3 | 3 | W7 |
 | DOC-07 | Download link API 5 minutes (D5) + audit every time | D3 | 3 | W7 |
 | DOC-12 | Authz matrix and event contract tests for document | D3 | 4 | W8 |
-| WEB-25 | Document screen: direct upload via SAS, view via 5-minute link, release | D2 | 4 | W8 |
+| WEB-25 | Document screen: direct upload via presigned URL, view via 5-minute link, release | D2 | 4 | W9 |
 
 ## US-038
 ### Doctor releases a document to the patient — Must
@@ -1084,7 +1089,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 |---|---|---|---|---|
 | DOC-08 | Release API (D6) + emit document-released | D3 | 2 | W7 |
 | DOC-12 | Authz matrix and event contract tests for document | D3 | 4 | W8 |
-| WEB-25 | Document screen: direct upload via SAS, view via 5-minute link, release | D2 | 4 | W8 |
+| WEB-25 | Document screen: direct upload via presigned URL, view via 5-minute link, release | D2 | 4 | W9 |
 
 ## US-039
 ### Patient views a released document — Must
@@ -1103,7 +1108,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | Task | Work | Owner | Hours | Week |
 |---|---|---|---|---|
 | DOC-06 | Metadata read/search API (D3, D4) with patient rules (released only) | D3 | 3 | W7 |
-| WEB-25 | Document screen: direct upload via SAS, view via 5-minute link, release | D2 | 4 | W8 |
+| WEB-25 | Document screen: direct upload via presigned URL, view via 5-minute link, release | D2 | 4 | W9 |
 
 ## US-040
 ### Doctor marks a document entered in error — Could
@@ -1120,8 +1125,8 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 
 | Task | Work | Owner | Hours | Week |
 |---|---|---|---|---|
-| DOC-09 | entered-in-error API (D7) | D3 | 2 | W7 |
-| WEB-25 | Document screen: direct upload via SAS, view via 5-minute link, release | D2 | 4 | W8 |
+| DOC-09 | entered-in-error API (D7) | D3 | 2 | W8 |
+| WEB-25 | Document screen: direct upload via presigned URL, view via 5-minute link, release | D2 | 4 | W9 |
 
 ## US-041
 ### Patient receives confirmation and reminders — Must
@@ -1289,7 +1294,8 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | IAC-12 | Module storage | SA | 4 | W5 |
 | AUD-02 | Append NDJSON blob to WORM container with hash chain (prevHash, batchHash) | D3 | 4 | W6 |
 | ARC-24 | ADR-0023: documents, knowledge base and audit storage on OCI | SA | 4 | W7 |
-| AUD-08 | Immutability test: audit blob edit/delete rejected, broken hash chain detected | D3 | 3 | W7 |
+| AUD-08 | Immutability test: audit blob edit/delete rejected, broken hash chain detected | D3 | 3 | W10 |
+| GOP-19 | Immutable audit copy in Object Storage | SA | 4 | W10 |
 
 ## US-049
 ### DPO looks up who viewed a profile — Must
@@ -1308,7 +1314,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 
 | Task | Work | Owner | Hours | Week |
 |---|---|---|---|---|
-| AUD-03 | Ship to Log Analytics (Logs Ingestion) / local Loki | D3 | 4 | W5 |
+| AUD-03 | Ship audit records to Loki | D3 | 4 | W5 |
 | AUD-04 | Audit query API (A1): filters, range ≤ 90 days, hide reason from Admin, audit the query itself | D3 | 4 | W6 |
 | WEB-26 | DPO screen: audit query, CSV export, break-glass review | D2 | 4 | W7 |
 
@@ -1321,7 +1327,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 
 **Acceptance criteria**
 
-1. Given a range <= 366 days, When creating an export, Then 202 and a 5-minute SAS download link when done
+1. Given a range <= 366 days, When creating an export, Then 202 and a 5-minute download link when done
 2. Given a broken hash chain, When checking integrity, Then report the position of the broken batch
 
 **Task**
@@ -1402,6 +1408,8 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | IAM-02 | Service accounts: client credentials for /internal per service | SA | 3 | W7 |
 | IAM-07 | RFC 8693 token exchange for ai (on behalf of the user) | SA | 3 | W7 |
 | WEB-30 | Assistant UI: ask, stream, clickable citations, rating | SA | 4 | W7 |
+| AI-34 | AI production wiring, fail closed | SA | 6 | W8 |
+| AI-35 | S3-compatible store for the AI knowledge base | SA | 4 | W8 |
 | IAM-11 | Enforce target-bound service token issuance | SA | 6 | W8 |
 | WEB-31 | Knowledge base management and AI cost UI (Admin) | SA | 4 | W8 |
 | AI-32 | Authz matrix and event contract tests for ai-service | SA | 4 | W9 |
@@ -1789,13 +1797,14 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | SHR-20 | JWT bearer from Keycloak (standard OIDC): map roles claim, enforce amr=mfa for staff | SA | 3 | W2 |
 | WEB-01 | React/Vite web shell: OIDC (Keycloak), role-based router, layout frame, i18n vi/en | SA | 4 | W3 |
 | WEB-02 | API client: attach token, Idempotency-Key, If-Match/ETag, map OperationOutcome/Problem Details to messages | SA | 3 | W4 |
-| IAC-16 | Infrastructure for Keycloak (ADR-0017) | SA | 4 | W6 |
+| IAC-16 | ⊘ Infrastructure for Keycloak (ADR-0017) (superseded by GOP-11) | SA | 4 | W6 |
 | WEB-10 | Pipeline + chart for the web app | SA | 2 | W6 |
 | ARC-26 | ADR-0025: secrets and keys without Key Vault | SA | 4 | W7 |
 | IAM-01 | Keycloak on the cluster (ADR-0017): chart, GitOps app, shp realm as code | SA | 4 | W7 |
 | IAM-02 | Service accounts: client credentials for /internal per service | SA | 3 | W7 |
 | IAM-06 | Hardened Keycloak: Argon2id, password policy, brute-force lockout, internal admin console, backups | SA | 4 | W7 |
 | IAM-07 | RFC 8693 token exchange for ai (on behalf of the user) | SA | 3 | W7 |
+| GOP-16 | External Secrets Operator with OCI Vault | SA | 6 | W8 |
 | IAM-10 | Staff MFA and design fixes for the realm | SA | 4 | W8 |
 | IAM-11 | Enforce target-bound service token issuance | SA | 6 | W8 |
 
@@ -1818,6 +1827,8 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | IAC-09 | Module postgresql | SA | 4 | W5 |
 | IAC-10 | Module mongodb (Cosmos DB for MongoDB vCore) | SA | 4 | W5 |
 | ARC-23 | ADR-0022: in-cluster data stores and off-VM backup | SA | 4 | W7 |
+| GOP-11 | In-cluster PostgreSQL and MongoDB in shp-gitops | SA | 8 | W8 |
+| GOP-18 | Off-VM backups | SA | 8 | W10 |
 | PRD-03 | Backup/restore rehearsal | SA | 4 | W10 |
 
 ## US-068
@@ -1841,6 +1852,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | PRD-10 | k6 script: find slot + book (1x/5x/10x scenarios) | SA | 4 | W8 |
 | PRD-11 | KEDA cron scale before 07:00 + HPA for scheduling | SA | 1 | W8 |
 | PRD-01 | 1x/5x/10x load test + report | SA | 6 | W10 |
+| PRD-12 | Prove the full stack fits on arm64 | SA | 4 | W10 |
 | SCH-32 | Performance tuning from load test results (pool, index, queries) | D1 | 4 | W10 |
 
 ## US-069
@@ -1860,6 +1872,8 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 |---|---|---|---|---|
 | NTF-15 | Failure tests: provider outage, worker killed midway | D3 | 3 | W5 |
 | ARC-25 | ADR-0024: RabbitMQ in every environment | SA | 3 | W7 |
+| GOP-12 | Redis, RabbitMQ, Azurite for audit and SMTP relay in shp-gitops | SA | 6 | W8 |
+| SHR-35 | RabbitMQ qualification, Java and Python | SA | 8 | W8 |
 | PRD-02 | Failure test | SA | 6 | W10 |
 
 ## US-070
@@ -1903,17 +1917,18 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | GOV-11 | Translate the infra, GitOps and templates repositories to English | SA | 4 | W4 |
 | GOV-12 | Definition of Done audit of every completed task | SA | 8 | W4 |
 | GOV-13 | Instructions for AI agents (AGENTS.md, CLAUDE.md) in the four repositories | SA | 4 | W4 |
-| ENV-01 | Workflow env-provision | SA | 6 | W5 |
-| ENV-02 | Workflow env-destroy | SA | 2 | W5 |
+| ENV-01 | ⊘ Workflow env-provision (superseded by ENV-07) | SA | 6 | W5 |
+| ENV-02 | ⊘ Workflow env-destroy (superseded by ENV-08) | SA | 2 | W5 |
 | GOP-06 | Platform add-on: OpenTelemetry Collector | SA | 3 | W5 |
 | GOP-07 | Kyverno + policy | SA | 4 | W5 |
 | GOP-08 | NetworkPolicy default-deny + namespace | SA | 2 | W5 |
-| ENV-05 | G4 rehearsal | SA | 4 | W6 |
 | GOV-14 | Keep the tracker aligned with merged work | SA | 2 | W6 |
-| IAC-20 | Wire the data and identity modules (IAC-09..IAC-16) into both stacks | SA | 4 | W6 |
+| IAC-20 | ⊘ Wire the data and identity modules (IAC-09..IAC-16) into both stacks (superseded by GOP-13) | SA | 4 | W6 |
 | ARC-22 | ADR-0021: one OCI A1 VM with k3s, everything in-cluster | SA | 4 | W7 |
 | ARC-27 | ADR-0026: arm64 supply chain | SA | 3 | W7 |
 | ARC-28 | NFR change request for the OCI platform | SA | 6 | W7 |
+| ARC-29 | Threat model for a single public VM | SA | 6 | W7 |
+| ARC-30 | Architecture documents for OCI | SA | 8 | W7 |
 | CIT-09 | Versioned template releases | SA | 2 | W7 |
 | CIT-10 | Internal Maven packaging for shared libraries | SA | 3 | W7 |
 | CIT-11 | Dependency-Check suppression file support and a dated suppression for dev-only picomatch | SA | 3 | W7 |
@@ -1922,6 +1937,22 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | GOP-09 | Prod canary with Argo Rollouts | SA | 3 | W7 |
 | GOV-06 | Dependabot for actions, maven, pip, docker, terraform | SA | 2 | W7 |
 | GOV-18 | Tracker supports superseded tasks; IAC epic renamed for the OCI move | SA | 3 | W7 |
-| ENV-03 | Workflow cost-guard | SA | 2 | W8 |
-| ENV-04 | Environment lifecycle runbook | SA | 2 | W8 |
-| ENV-06 | First ephemeral prod provisioning rehearsal: measure provision/destroy times, seed data, fallback plan if provisioning is late | SA | 4 | W10 |
+| GOV-19 | Apply the OCI replan to GitHub | SA | 4 | W7 |
+| IAC-24 | Measure the existing VM and the OCI account | SA | 3 | W7 |
+| CIT-14 | arm64 caller workflows in the app repository | SA | 4 | W8 |
+| CIT-15 | Pipelines for the shp-keycloak and mlflow images | SA | 4 | W8 |
+| CIT-16 | arm64 runtime smoke test of own images | SA | 4 | W8 |
+| ENV-03 | ⊘ Workflow cost-guard (superseded by IAC-22) | SA | 2 | W8 |
+| ENV-08 | SHP / LearnGuard switch | SA | 4 | W9 |
+| GOP-13 | Service data wiring in envs/prod | SA | 8 | W9 |
+| GOP-14 | Single-node platform values and sizing | SA | 6 | W9 |
+| GOP-17 | Argo CD bootstrap for k3s | SA | 4 | W9 |
+| IAC-22 | OCI bootstrap: compartment, policy, budget alert, Terraform state | SA | 6 | W9 |
+| IAC-23 | OCI environment root and host setup | SA | 8 | W9 |
+| IAC-25 | Disk budget and mitigation | SA | 6 | W9 |
+| OBS-05 | In-cluster observability stack | SA | 8 | W9 |
+| ENV-04 | OCI environment runbook | SA | 2 | W10 |
+| ENV-05 | G4 rehearsal | SA | 4 | W10 |
+| ENV-06 | Rebuild-from-scratch rehearsal on OCI: measure the times, seed data, fallback plan | SA | 4 | W10 |
+| ENV-07 | Rebuild the OCI environment from scratch | SA | 6 | W10 |
+| IAC-27 | shp-infra CI for OCI | SA | 4 | W10 |
