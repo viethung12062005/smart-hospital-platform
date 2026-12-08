@@ -4,7 +4,7 @@
 
 **Definition of Done for every task:** unit tests green, lint clean, no secrets, PR reviewed and merged through the pipeline.
 
-Total: **235 tasks, 815 hours**. Done: **166**, partially done: **35** (☑ done, ◐ partial, ☐ not started; recorded in `tools/plan/status.py`).
+Total: **236 tasks, 818 hours**. Done: **166**, partially done: **35**, superseded: **0** (☑ done, ◐ partial, ☐ not started, ⊘ superseded; recorded in `tools/plan/status.py`).
 
 ## Week 1 — 42 hours
 
@@ -196,7 +196,7 @@ Total: **235 tasks, 815 hours**. Done: **166**, partially done: **35** (☑ done
 | ☑ | ML-25 | Export metrics for canary analysis: error rate, p95, score distribution, agreement, version label **[done, commit d37ed5d: export the candidate-vs-production score PSI for canary analysis (#719)]** | Prometheus has metrics per model_version for AnalysisTemplate | 3 | ML-08 | US-073 |
 | ☑ | WEB-10 | Pipeline + chart for the web app **[done, commit #780: non-root nginx image built and signed by svc-web, uat/prod values in shp-gitops, started under the shared chart security context as UID 10001 and 101 (#780); a real uat deployment is not exercised (no Azure)]** | Non-root nginx container using the shared chart | 2 | WEB-01 | US-066 |
 
-## Week 7 — 94 hours
+## Week 7 — 97 hours
 
 | ✓ | ID | Work | Done when | Hours | Depends on | Story |
 |---|---|---|---|---|---|---|
@@ -215,6 +215,7 @@ Total: **235 tasks, 815 hours**. Done: **166**, partially done: **35** (☑ done
 | ☑ | GOP-02 | Unit tests for the chart **[done, commit templates 835e824: helm-unittest: 9 suites, 63 tests for the microservice chart, run by helm-validate in CI (templates #15)]** | helm-unittest for the main values combinations; runs in CI | 3 | GOP-01 | US-070 |
 | ☑ | GOP-09 | Prod canary with Argo Rollouts **[done, commit gitops 4bc5d95: prod canary 10% -> 50% with blocking analysis -> manual promotion pause -> 100%; failureLimit 0 rolls back (gitops #16); not exercised on a live cluster]** | Steps 10%-50%-100%, pauses for manual promotion, automatic rollback on failure | 3 | GOP-04 | US-070 |
 | ☑ | GOV-06 | Dependabot for actions, maven, pip, docker, terraform **[done, commit infra/gitops/templates: dependabot.yml in the four repos]** | dependabot.yml in every repo; actions pinned by commit SHA | 2 | GOV-01 | US-070 |
+| ☐ | GOV-18 | Tracker supports superseded tasks; IAC epic renamed for the OCI move | status.py records superseded tasks with the replacing task and keeps earlier notes; build.py marks them, leaves them out of the load, rejects a done or unknown target and an open dependency on them; build.py --check fails on a stale document | 3 | GOV-14 | US-070 |
 | ◐ | IAC-18 | Module Defender for Storage + Event Grid → queue for scan results **[partially done, commit infra bd5d20d: Defender for Storage + Event Grid -> malware-scan-results queue (infra #16), validate + tflint clean; NOT YET applied, so scanning and delivery are unverified]** | New blobs are scanned; results go to a queue for the document service to process | 3 | IAC-12 | US-036 |
 | ☑ | IAC-19 | ai node pool running Ollama (bge-m3, qwen2.5) + DeepSeek/Gemini API key secret in Key Vault **[done, commit infra 9e60ae8: ai node pool, Ollama model-cache PVC, Key Vault CSI reference; secret values only in Key Vault (infra #17); validate + tflint clean, apply not run]** | Ollama has a model cache PVC; keys only in Key Vault, loaded via CSI, never in the repo/values | 4 | IAC-05 | US-055 |
 | ◐ | IAM-01 | Keycloak on the cluster (ADR-0017): chart, GitOps app, shp realm as code **[partially done, commit PR #638, gitops #3: Keycloak image, SHP provider and tests merged; the shp-gitops deployment PR (#21) was closed, not merged, and nothing runs in a cluster yet]** | Chart + GitOps app, 2 replicas in prod; realm has shp-web PKCE client, shp-api audience, roles; rebuilt from code | 4 | IAC-16, GOP-03 | US-001, US-008, US-066 |

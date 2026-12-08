@@ -87,7 +87,7 @@ Total: **79 stories** — Must 51, Should 25, Could 3.
 | [US-067](#us-067) | Restore data to a point in time | Administrator | Must | UC-16 | 3 | 12 |
 | [US-068](#us-068) | System handles slot-opening load at 07:00 | Project team | Must | UC-03 | 5 | 19 |
 | [US-069](#us-069) | System tolerates dependency failures | Project team | Must |  | 2 | 9 |
-| [US-070](#us-070) | Safe, approval-gated deployment | DevOps | Must |  | 42 | 152 |
+| [US-070](#us-070) | Safe, approval-gated deployment | DevOps | Must |  | 43 | 155 |
 
 ## Functional requirement acceptance criteria coverage
 
@@ -1914,6 +1914,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | GOP-02 | Unit tests for the chart | SA | 3 | W7 |
 | GOP-09 | Prod canary with Argo Rollouts | SA | 3 | W7 |
 | GOV-06 | Dependabot for actions, maven, pip, docker, terraform | SA | 2 | W7 |
+| GOV-18 | Tracker supports superseded tasks; IAC epic renamed for the OCI move | SA | 3 | W7 |
 | ENV-03 | Workflow cost-guard | SA | 2 | W8 |
 | ENV-04 | Environment lifecycle runbook | SA | 2 | W8 |
 | ENV-06 | First ephemeral prod provisioning rehearsal: measure provision/destroy times, seed data, fallback plan if provisioning is late | SA | 4 | W10 |
