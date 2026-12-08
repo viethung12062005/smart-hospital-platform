@@ -4,7 +4,7 @@ import { notifications } from '@mantine/notifications';
 import { IconSearch } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { ApiError } from '@/api/client';
@@ -13,8 +13,15 @@ import { appointmentSpecialty, checkIn, participantName, participantRef, searchA
 import { specialtyName } from '@/api/terminology';
 import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, KpiTile, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
+import { CccdSupplementModal } from './CccdSupplementModal';
 
 const STATUSES = ['booked', 'arrived', 'fulfilled', 'noshow', 'cancelled'] as const;
+type CccdTarget = {
+  readonly openId: number;
+  readonly patientId: string;
+  readonly patientName: string;
+  readonly afterCheckIn: boolean;
+};
 
 /** Today's queue (following the previous PoC portal's AppointmentQueue layout): status KPIs as filters, check-in. */
 export function QueuePage() {
@@ -23,6 +30,9 @@ export function QueuePage() {
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<string | undefined>();
   const [text, setText] = useState('');
+  const [cccdDialogs, setCccdDialogs] = useState<{ active?: CccdTarget; pending: CccdTarget[] }>({ pending: [] });
+  const nextCccdOpenId = useRef(0);
+  const cccdTarget = cccdDialogs.active;
   const today = dayjs().startOf('day');
 
   const appts = useQuery({
@@ -35,11 +45,24 @@ export function QueuePage() {
   const checkInMut = useMutation({
     mutationFn: (a: Appointment) => checkIn(a),
     onSuccess: (a) => {
+      const patientName = participantName(a, 'Patient');
       notifications.show({
         color: 'teal',
-        message: t('queue.checkedIn', { name: participantName(a, 'Patient') }),
+        message: t('queue.checkedIn', { name: patientName }),
       });
       void queryClient.invalidateQueries({ queryKey: ['queue'] });
+      const patientId = refId(participantRef(a, 'Patient'));
+      if (patientId) {
+        const target = { openId: ++nextCccdOpenId.current, patientId, patientName, afterCheckIn: true };
+        setCccdDialogs((current) => {
+          if (current.active?.patientId === patientId || current.pending.some((item) => item.patientId === patientId)) {
+            return current;
+          }
+          return current.active
+            ? { ...current, pending: [...current.pending, target] }
+            : { ...current, active: target };
+        });
+      }
     },
     onError: (e) => {
       notifications.show({ color: 'red', message: e instanceof ApiError ? e.message : t('error.title') });
@@ -129,6 +152,27 @@ export function QueuePage() {
                             {t('queue.checkIn')}
                           </Button>
                         )}
+                        {canCheckIn && patientId && (
+                          <Button
+                            size="xs"
+                            variant="subtle"
+                            onClick={() => {
+                              const target = {
+                                openId: ++nextCccdOpenId.current,
+                                patientId,
+                                patientName: participantName(a, 'Patient'),
+                                afterCheckIn: false,
+                              };
+                              setCccdDialogs((current) => ({
+                                ...current,
+                                active: target,
+                                pending: current.pending.filter((item) => item.patientId !== patientId),
+                              }));
+                            }}
+                          >
+                            {t('cccd.button')}
+                          </Button>
+                        )}
                       </Group>
                     </td>
                   </tr>
@@ -138,6 +182,17 @@ export function QueuePage() {
           </table>
         )}
       </Card>
+      {cccdTarget && (
+        <CccdSupplementModal
+          key={cccdTarget.openId}
+          patientId={cccdTarget.patientId}
+          patientName={cccdTarget.patientName}
+          afterCheckIn={cccdTarget.afterCheckIn}
+          onClose={() =>
+            setCccdDialogs((current) => ({ active: current.pending[0], pending: current.pending.slice(1) }))
+          }
+        />
+      )}
     </div>
   );
 }

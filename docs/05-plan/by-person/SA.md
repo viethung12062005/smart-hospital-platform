@@ -4,7 +4,7 @@
 
 **Definition of Done for every task:** unit tests green, lint clean, no secrets, PR reviewed and merged through the pipeline.
 
-Total: **235 tasks, 815 hours**. Done: **163**, partially done: **35** (☑ done, ◐ partial, ☐ not started; recorded in `tools/plan/status.py`).
+Total: **235 tasks, 815 hours**. Done: **166**, partially done: **35** (☑ done, ◐ partial, ☐ not started; recorded in `tools/plan/status.py`).
 
 ## Week 1 — 42 hours
 
@@ -89,8 +89,8 @@ Total: **235 tasks, 815 hours**. Done: **163**, partially done: **35** (☑ done
 | ☑ | SHR-25 | Authz: Spring endpoint filter + 'every endpoint must have a rule' test **[done, commit 5e423ab: shp-web @RequireShpAuthz + AuthzInterceptor + UnprotectedEndpoints.find (test catches missing authorization)]** | Adding an endpoint without a rule fails the CI test; 403/404 follow the convention | 4 | SHR-24 | ENABLER |
 | ☑ | SHR-26 | Authz: test generator from matrix.yaml (role × condition) **[done, commit cc187d3: authz test generator driven by matrix.yaml (#604)]** | Generate Allow/Deny tests for every cell from the matrix; usable in each service's tests | 4 | SHR-24 | ENABLER |
 | ☑ | SHR-28 | Idempotency-Key middleware for PostgreSQL (claim, request hash, replay) **[done, commit 3764d57: shp-data-postgres PostgresIdempotency + shp-web IdempotencyKeys; 28 tests against real PostgreSQL]** | Same key+body → return the previous result; different body → 422; missing key → 428; concurrency tests | 4 | SHR-05 | US-015 |
-| ☑ | SHR-30 | Authz: linked, linked-records, guardian conditions; onBehalfOf in audit; generate tests from the matrix for linked records **[done, commit main: linked/guardian conditions + onBehalfOf audit (#539)]** | Every *-LINKED rule has Allow and Deny tests; audit records the acting account and the accessed record | 3 | SHR-24, SHR-21 | US-076, US-077 |
-| ◐ | WEB-01 | React/Vite web shell: OIDC (Keycloak), role-based router, layout frame, i18n vi/en **[partially done, commit branch WEB-01-frontend-base: web/: React 18 + TS + Vite + Mantine 7, OIDC PKCE (shp-web), role-based routes/menu, vi/en i18n, ErrorBoundary, design system + AppShell ported from the portal PoC (Apache-2.0); 6 sample screens run with MSW; NOT YET real Keycloak login tested in a browser]** | Login, role-based menu, ErrorBoundary; build via pipeline | 4 | LOC-02, SHR-20 | US-066 |
+| ☑ | SHR-30 | Authz: linked, linked-records, guardian conditions; onBehalfOf in audit; generate tests from the matrix for linked records **[done, commit ba35fb0: linked/guardian conditions (#539); onBehalfOf and relationship recorded for linked-profile decisions by the shared interceptor (#822); field-rule refusals in clinical still use the old audit overload]** | Every *-LINKED rule has Allow and Deny tests; audit records the acting account and the accessed record | 3 | SHR-24, SHR-21 | US-076, US-077 |
+| ☑ | WEB-01 | React/Vite web shell: OIDC (Keycloak), role-based router, layout frame, i18n vi/en **[done, commit PR #9, #43, #597: web/: React 18 + TS + Vite + Mantine 7, OIDC PKCE (shp-web), role-based routes/menu, vi/en i18n, ErrorBoundary, design system + AppShell, built by the pipeline (bootstrap PR #9, tests #43, Playwright #597); a real Keycloak login in a browser on a deployed realm is not yet exercised]** | Login, role-based menu, ErrorBoundary; build via pipeline | 4 | LOC-02, SHR-20 | US-066 |
 
 ## Week 4 — 143 hours
 
@@ -180,9 +180,9 @@ Total: **235 tasks, 815 hours**. Done: **163**, partially done: **35** (☑ done
 | ☑ | AI-14 | RAG eval set part 1: 50 questions + reference answers from sample knowledge base **[done, commit 0235093: 50 questions part 1 from the synthetic knowledge base, schema checked]** | JSON file with schema check | 3 | AI-05 | US-057 |
 | ☐ | ARC-15 | Sprint review + planning S3 | Demo, update backlog status and risks; short minutes | 2 |  | ENABLER |
 | ☑ | DAT-03 | Seed CLI calls public APIs: local and cloud environment **[done, commit 7fbb34c: idempotent seed CLI (#611)]** | One command loads sample data; rerun no duplicates | 3 | DAT-02, SCH-14, CLN-05 | ENABLER |
-| ☐ | ENV-05 | G4 rehearsal | Sample service goes local -> uat -> prod (ephemeral) through the pipeline only; GitOps revert rollback < 5 minutes; unsigned image blocked; destroy; evidence captured | 4 | ENV-01, LOC-03, LOC-04, GOP-07 | US-070 |
+| ◐ | ENV-05 | G4 rehearsal **[partially done, commit 5481929: docs/04-devops/g4-rehearsal.md: prerequisites, steps with expected results and an empty evidence sheet (#778); the rehearsal itself (local to uat to prod, rollback under 5 minutes, unsigned image blocked, destroy) is NOT run: it needs a real Azure subscription]** | Sample service goes local -> uat -> prod (ephemeral) through the pipeline only; GitOps revert rollback < 5 minutes; unsigned image blocked; destroy; evidence captured | 4 | ENV-01, LOC-03, LOC-04, GOP-07 | US-070 |
 | ◐ | GOP-10 | MLflow chart (tracking + registry) for cluster environments **[partially done, commit gitops PR #20: MLflow chart with a PostgreSQL backend and Blob artifacts, Workload Identity only, NetworkPolicy; run on kind in throwaway namespaces; the Blob and Workload Identity half is not proven without Azure]** | MLflow runs with durable storage backend, accessed via Workload Identity | 3 | GOP-03 | US-063 |
-| ☐ | GOV-14 | Keep the tracker aligned with merged work | tools/plan/status.py records every SA task whose PR is merged, as done or partial with what is missing; each entry is backed by a merged PR carrying the exact task ID | 2 | GOV-13 | US-070 |
+| ☑ | GOV-14 | Keep the tracker aligned with merged work **[done, commit 80b8a11: status.py records the SA tasks whose PRs were merged (#779); kept current by the GOV-17 alignment]** | tools/plan/status.py records every SA task whose PR is merged, as done or partial with what is missing; each entry is backed by a merged PR carrying the exact task ID | 2 | GOV-13 | US-070 |
 | ☑ | IAC-13 | Module service bus **[done, commit infra: module service bus]** | Namespace with local auth disabled; RBAC for services | 2 | IAC-05 | ENABLER |
 | ☑ | IAC-14 | Module ai-search **[done, commit infra: module ai-search]** | API key disabled (RBAC only), SKU from environment variable | 2 | IAC-05 | ENABLER |
 | ☑ | IAC-15 | Module workload identity for services **[done, commit infra: module workload identity]** | One UAMI per service + federated credential (namespace/serviceaccount) + role to the correct data store | 4 | IAC-07 | ENABLER |
@@ -194,7 +194,7 @@ Total: **235 tasks, 815 hours**. Done: **163**, partially done: **35** (☑ done
 | ☑ | ML-23 | Retraining job: train → data check → quality gate → register candidate alias, never auto-switch production **[done, commit 3a39c95: retrain.run_pending: lock, Parquet snapshot with hash, gated pipeline, candidate only, audit; end-to-end test with shifted data]** | Stops and keeps production when gate fails; every run has links and audit | 4 | ML-22, ML-05, ML-14, ML-17 | US-074 |
 | ☑ | ML-24 | Shadow mode in serving: candidate model scores in parallel, record only, do not use results **[done, commit d5d63c1: Shadow: candidate scores in parallel, shadow predictions stored, agreement metric; E10 always from production]** | No user-side latency increase; agreement metric with running model | 3 | ML-09 | US-073 |
 | ☑ | ML-25 | Export metrics for canary analysis: error rate, p95, score distribution, agreement, version label **[done, commit d37ed5d: export the candidate-vs-production score PSI for canary analysis (#719)]** | Prometheus has metrics per model_version for AnalysisTemplate | 3 | ML-08 | US-073 |
-| ◐ | WEB-10 | Pipeline + chart for the web app **[partially done, commit branch WEB-01-frontend-base; shp-gitops branch WEB-10-web-app; templates v0.1.5: Non-root nginx Dockerfile (Trivy 0 HIGH/CRITICAL), svc-web.yml + node-ci, chart pathPrefixes/configFiles, uat/prod values; NOT YET real pipeline run and not yet deployed to the cluster]** | Non-root nginx container using the shared chart | 2 | WEB-01 | US-066 |
+| ☑ | WEB-10 | Pipeline + chart for the web app **[done, commit #780: non-root nginx image built and signed by svc-web, uat/prod values in shp-gitops, started under the shared chart security context as UID 10001 and 101 (#780); a real uat deployment is not exercised (no Azure)]** | Non-root nginx container using the shared chart | 2 | WEB-01 | US-066 |
 
 ## Week 7 — 94 hours
 
@@ -284,7 +284,7 @@ Total: **235 tasks, 815 hours**. Done: **163**, partially done: **35** (☑ done
 | ☐ | PRD-01 | 1x/5x/10x load test + report | Runs on ephemeral UAT (prod-sized); compared against NFR-P/S | 6 | PRD-10, ENV-01 | US-068 |
 | ☐ | PRD-02 | Failure test | Kill pod, DB failover, SMS provider failure, LLM failure, consumer crash; record results | 6 | ENV-01 | US-069 |
 | ☐ | PRD-03 | Backup/restore rehearsal | Postgres PITR + Mongo restore; record actual times vs RTO | 4 | ENV-01 | US-067 |
-| ☐ | PRD-04 | Final SLO dashboard | Error budget per NFR-A1 | 3 | OBS-02 | ENABLER |
+| ◐ | PRD-04 | Final SLO dashboard **[partially done, commit gitops 68fe8da: error-budget dashboard for NFR-A1, P1, P2 delivered by OBS-02 (shp-gitops #14); its latency panels need the histogram buckets le 0.3 and 0.8 that no service exports yet; no PRD-04 PR]** | Error budget per NFR-A1 | 3 | OBS-02 | ENABLER |
 
 ## Week 11 — 11 hours
 

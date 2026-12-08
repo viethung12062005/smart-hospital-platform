@@ -36,6 +36,11 @@ Common conventions (same as [03](03-db-clinical-document.md)): `_id` is a UUIDv7
   "scheduledAt": ISODate("2026-12-02T01:15:00Z"),   // original send time, set once; NFR-P8 latency is measured from it
   "status": "scheduled",                 // scheduled | sending | sent | cancelled | dead-lettered
   "attempts": 0, "lockedUntil": null,
+  "sendStartedAt": null,                 // set before each provider call, cleared when its result is known
+  "sendChannel": "push",                 // channel of the latest provider call
+  "unknownOutcomes": 0,                  // unknown provider outcomes or claims expired with sendStartedAt set; absent until the first one
+  "unknownChannel": "push",              // set when a push outcome was unknown; absent otherwise
+  "preSendInterruptions": 0,             // claims expired with no provider call in progress; absent until the first one
   "deliveries": [ { "attemptNo": 1, "channel": "push", "provider": "push", "outcome": "accepted",
                     "providerMessageId": "...", "errorCode": null, "latencyMs": 120, "attemptedAt": ISODate("...") } ],
   "createdAt": ISODate("..."), "updatedAt": ISODate("..."), "completedAt": null
@@ -66,10 +71,25 @@ The validator (`$jsonSchema`) requires `subjectRef`, `patientId`, `kind` ∈ lis
 | `appointment-rescheduled` | cancel reminders for the old appointment, create reminders for the new appointment (one event, one combined notification) |
 | `document-released` | add a `result-available` reminder |
 | **Fetch work** (loop, multiple replicas) | `findOneAndUpdate({status:"scheduled", dueAt:{$lte:now}, attempts:{$lt:5}}, {$set:{status:"sending", lockedUntil:now+2m}, $inc:{attempts:1}}, {sort:{dueAt:1}, returnDocument:"after"})`; repeat until no work remains or a batch of 100 is reached. A reminder whose `attempts` already reached 5 is never claimed again |
-| Reclaim stuck reminders (every minute) | Two phases: `updateMany({status:"sending", lockedUntil:{$lt:now}, attempts:{$lt:5}}, {$set:{status:"scheduled", lockedUntil:null}})` puts interrupted attempts back in the queue; `updateMany({status:"sending", lockedUntil:{$lt:now}, attempts:{$gte:5}}, {$set:{status:"dead-lettered", lockedUntil:null, completedAt:now}})` dead-letters a claim whose worker died on the last attempt |
-| Send succeeded | `$push deliveries`, `status:"sent"`, `completedAt:now` (condition `status:"sending"`, same `attempts` and `lockedUntil` so a just-cancelled reminder is not overwritten and a stale worker cannot persist over a reclaim) |
-| Transient failure | try the next channel in `channels`; no channel accepted → `status:"scheduled"`, `dueAt = now + backoff` (`attempts` 1 → 1 min, 2 → 5 min, 3 → 15 min, 4 → 60 min) |
+| Reclaim stuck reminders (every minute) | Expired claims (`status:"sending"`, `lockedUntil < now`), in this order: (1) `sendStartedAt` set and `unknownOutcomes ≥ 1` → `status:"dead-lettered"`, `$inc unknownOutcomes`; (2) `sendStartedAt` set and `attempts ≥ 5` → `dead-lettered`, `$inc unknownOutcomes`; (3) no `sendStartedAt` and `preSendInterruptions ≥ 19` → `dead-lettered`, `$inc preSendInterruptions` (endless-loop guard: the 20th interruption); (4) `sendStartedAt` set → `scheduled`, `$inc unknownOutcomes`, and `unknownChannel:"push"` when `sendChannel` is `push`; (5) no `sendStartedAt` → `scheduled`, `$inc attempts -1` (the attempt is given back), `$inc preSendInterruptions`. Every branch clears `lockedUntil`; (1), (2) and (4) also clear `sendStartedAt`; dead-lettering sets `completedAt` and counts in the pending dead-letter gauge. So an interruption before a send does not use up the 5 attempts, and repeated interruptions after provider acceptance give at most one duplicate (AC-07.2). N7 manual retry resets `attempts` and `preSendInterruptions` |
+| Start / end a provider call | first the adapter does all work that cannot reach the provider (FCM: access token and request; SMTP: MIME message); a failure there is definite and sets no marker. Then, before each call, `$set sendStartedAt:now, sendChannel`; after a definite failure `$set sendStartedAt:null`; both conditional on `status:"sending"`, same `attempts` and unexpired `lockedUntil`. A worker whose condition does not match does not send |
+| Send succeeded | `$push deliveries`, `status:"sent"`, `completedAt:now`, `sendStartedAt:null` (condition `status:"sending"`, same `attempts` and `lockedUntil` so a just-cancelled reminder is not overwritten and a stale worker cannot persist over a reclaim) |
+| Definite transient failure | try the next channel in `channels`; no channel accepted → `status:"scheduled"`, `dueAt = now + backoff` (`attempts` 1 → 1 min, 2 → 5 min, 3 → 15 min, 4 → 60 min) |
 | Exhausted 5 attempts, or a permanent error with no channel left | `status:"dead-lettered"`, `completedAt:now`, metric + alert (OBS-03). Permanent errors are `invalid-number`, `invalid-recipient` and `unregistered-token`; any other error code is retryable |
+
+An unknown provider outcome (including timeout, FCM `UNAVAILABLE` or an unclassified exception) counts in `unknownOutcomes`. At most 2 sends of one reminder may end possibly accepted, so at most one automatic duplicate can occur: the second unknown outcome dead-letters and raises the existing alert. The same counter covers interrupted sends.
+
+After an unknown **push** outcome the one remaining send goes to the **email** fallback when email is usable: allowed by the patient's preferences, an address exists, and no earlier delivery rejected that address permanently. The worker first persists `$inc unknownOutcomes`, `unknownChannel:"push"`, `sendStartedAt:null` (same ownership condition) and then calls email in the same claim; if it stops in between, or email rejects explicitly, the next claim starts at email and does not call push. Channels after email in the preference order still follow an explicit email rejection. A permanently rejected email address makes email unusable, so push is retried. Without a usable email, push is retried with the normal backoff. After an unknown outcome on another channel the reminder is retried with the normal backoff. Explicit rejections and failures known to occur before sending use the normal retry and fallback rules. For SMTP, a failed connection (including a rejected greeting) and a well-formed 4xx or 5xx reply (the code followed by a space, a hyphen or the end of the line; multiline replies complete) to a command or to the message data are definite and retryable (`provider-error`); message data without such a reply and without acceptance is unknown. An unknown outcome that ends the fifth attempt dead-letters. A manual N7 retry is an operator decision outside the automatic bound and retains `unknownOutcomes`.
+
+**Push transport** ([ADR-0020](../adr/0020-fcm-http-v1-without-retries.md)): one push send call makes at most one FCM HTTP v1 `messages:send` request. There is no retry on 503, no redirect is followed and nothing is replayed after a credential refresh, so the bound above also holds per request made by this service. The adapter waits at most 5 s for the connection and 10 s for the whole exchange. The message carries the device token and the notification title and body. Live delivery against real FCM is not yet verified.
+
+| FCM result | Classification | Error code |
+|---|---|---|
+| 200 with a message `name` | accepted | — |
+| 400, 401, 403, 404 or 429 with a readable Google error, FCM code `UNREGISTERED` or `INVALID_ARGUMENT` | definite, permanent | `invalid-recipient` |
+| any other readable Google error with 400, 401, 403, 404 or 429 | definite, retryable | `provider-error` |
+| access token cannot be obtained, or the connection cannot be opened (refused, connect timeout): no request was sent | definite, retryable | `provider-error` |
+| timeout, connection lost after sending, 5xx, any status whose error is `INTERNAL`, `UNAVAILABLE`, `UNKNOWN` or `DEADLINE_EXCEEDED`, redirect or other status, unreadable or unexpected response | unknown | `provider-error` |
 
 ## 2. ML
 

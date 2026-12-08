@@ -110,7 +110,7 @@ D1_TASKS = [
     ("NTF-14", "US-044, US-005", "Authz matrix + event contract tests for notification",
      "Green in CI", "D3", 3, "NTF-10, SHR-26", "S5", "NFR-SEC2"),
     ("NTF-15", "US-043, US-069", "Failure tests: provider outage, worker killed midway",
-     "No loss and no duplicate sends; record results", "D3", 3, "NTF-12", "S5", "NFR-A6"),
+     "No loss; at most 1 duplicate send per reminder (AC-07.2); record results", "D3", 3, "NTF-12", "S5", "NFR-A6"),
 
     # ---------------- web: shell + booking + schedule management ----------------
     ("WEB-01", "US-066", "React/Vite web shell: OIDC (Keycloak), role-based router, layout frame, i18n vi/en",

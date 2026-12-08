@@ -10,17 +10,17 @@ Total: **362 tasks**, **1247 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 ho
 |---|---|---|---|---|
 | W1 | 12 |  |  |  |
 | W2 | 14 |  |  |  |
-| W3 | 10 |  |  |  |
-| W4 | 8 |  | 4 | 9 |
-| W5 | 17 | 4 |  | 18 |
-| W6 | 25 | 24 | 10 | 26 |
-| W7 | 27 | 30 | 30 | 30 |
+| W3 | 6 |  |  |  |
+| W4 | 8 |  |  | 4 |
+| W5 | 17 |  |  | 11 |
+| W6 | 21 |  | 2 | 19 |
+| W7 | 27 | 18 | 30 | 30 |
 | W8 | **67** | 4 | 25 | 8 |
 | W9 | 28 |  |  |  |
 | W10 | 26 | 4 |  |  |
 | W11 | 8 |  |  |  |
 | W12 | 9 |  |  |  |
-| **Total** | **251** | **66** | **69** | **91** |
+| **Total** | **243** | **26** | **57** | **72** |
 
 Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 
@@ -331,7 +331,7 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | NTF-10 | US-044 | Reminder view API by appointment and dead-letter, retry (N5-N7) | No contact info returned; retry after exam time 409 | D3 | 3 | NTF-07, SHR-25 | S4 | N5, N6, N7 |
 | NTF-11 | US-045, US-046, US-004 | Consumer document-released, no-show-scored, patient-merged | t-6h-risk only when highRisk and time remains; result-available generic content | D3 | 3 | NTF-02 | S4 | E9(sub), E10(sub), E7(sub) |
 | NTF-13 | US-041 | Send latency metric to measure NFR-P8 | Histogram from due_at to sent; included in dashboard | D3 | 2 | NTF-07 | S5 | NFR-P8 |
-| NTF-15 | US-043, US-069 | Failure tests: provider outage, worker killed midway | No loss and no duplicate sends; record results | D3 | 3 | NTF-12 | S5 | NFR-A6 |
+| NTF-15 | US-043, US-069 | Failure tests: provider outage, worker killed midway | No loss; at most 1 duplicate send per reminder (AC-07.2); record results | D3 | 3 | NTF-12 | S5 | NFR-A6 |
 | NTF-16 | US-079 | OTP service (N8, N9): otp_challenges (hashed, TTL 5 minutes), single-use, limits per number and IP, 15-minute lock | AC-RG.4; never log code or phone number | D3 | 4 | NTF-06 | S4 | N8, N9, ADR-0018 |
 | NTF-14 | US-044, US-005 | Authz matrix + event contract tests for notification | Green in CI | D3 | 3 | NTF-10, SHR-26 | S5 | NFR-SEC2 |
 | NTF-17 | US-079 | Zalo adapter (verification message) and auto SMS fallback with same code on failure or over 30 seconds; SMS fallback rate and budget metric | AC-RG.3; fake adapter for dev | D3 | 4 | NTF-16, NTF-12 | S5 | AC-RG.3 |
