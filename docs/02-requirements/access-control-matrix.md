@@ -11,6 +11,7 @@
 |---|---|---|---|---|---|
 | Patient: read | Own | Care / BG | Yes | No | No |
 | Patient profiles: list own, add a dependent | Yes | No | No | No | No |
+| Patient timeline (C19) | No | Care / BG | Yes | No | No |
 | Patient: reveal national ID number | No | No | Yes | No | No |
 | Record claim with an OTP (request, verify) | Yes | No | No | No | No |
 | Patient: create / update | Own (administrative information) | No | Yes | No | No |

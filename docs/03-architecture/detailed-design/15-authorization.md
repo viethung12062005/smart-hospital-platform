@@ -89,6 +89,12 @@ Patient, Doctor and DPO have no rule and receive `403` without learning whether 
 decision as its own resource instead of widening `Appointment/read` for admin keeps it deny-by-default, gives it its own
 allow/deny test grid from `AuthzTestGenerator`, and audits it like every other decision.
 
+**Patient timeline (proposal, CLN-23; needs the SA's agreement).** C19 is listed for D (Care/BG) and N only, so it is its own
+resource `Timeline` (`clinical: true`, action `read`) with `TL-READ-DOC` (`care`, `TREAT`), `TL-READ-DOC-BG` (`breakglass`,
+`ETREAT`) and `TL-READ-NUR` (`TREAT`). Gating it on `Patient/read` would also let a patient (`PAT-READ-OWN`,
+`PAT-READ-LINKED`) open the timeline. The three rules already read every item type, so one `Timeline` decision covers the
+items it returns; every call writes one `read` audit record (09 C19).
+
 **Test generation (SHR-26):** `AuthzTestGenerator` in `libs/java/shp-authz` derives the test grid from the matrix itself: every
 declared `(resource, action)` × each of the 5 roles × every combination of conditions that pair's rules use (honouring the
 `care`/`not-care` and encounter-status complements). Each `AuthzTestCase` states the expected outcome — Allow with the matching
