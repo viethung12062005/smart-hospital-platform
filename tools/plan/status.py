@@ -1,6 +1,12 @@
 """Task completion status (SA records it when done; build.py reads it to draw ✓ in docs/05-plan/by-person).
 state: "done" = meets the "Done when" criteria; "partial" = partially done, `note` says what is still missing.
-commit: commit (repo smart-hospital-platform) containing the work, for traceability with `git show --stat <commit>`."""
+commit: commit (repo smart-hospital-platform) containing the work, for traceability with `git show --stat <commit>`.
+
+SUPERSEDED holds the third state: a task that will not be finished because other tasks replace it. Its STATUS entry, if any,
+stays unchanged as history. A done task cannot be superseded, and open tasks cannot depend on a superseded one."""
+
+# task id -> (ids of the replacing tasks, reason)
+SUPERSEDED: dict[str, tuple[tuple[str, ...], str]] = {}
 
 STATUS = {
     "AI-01": ("done", "2b6a50c", "kb-chunks-v1 index (Azure AI Search, OpenSearch local) created idempotently; ai Mongo has indexes"),

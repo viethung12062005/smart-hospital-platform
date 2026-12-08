@@ -1,6 +1,7 @@
 """Validate the plan and render docs.
 
-Run:  python3 -I tools/plan/build.py
+Run:  python3 -I tools/plan/build.py            validate and write the documents
+      python3 -I tools/plan/build.py --check    validate and fail if a generated document is stale; writes nothing
 Reads stories.py, tasks_sa.py, tasks_dev.py, status.py. Writes:
   docs/02-requirements/user-stories.md
   docs/05-plan/backlog.md, docs/05-plan/backlog.csv
@@ -8,6 +9,7 @@ Reads stories.py, tasks_sa.py, tasks_dev.py, status.py. Writes:
 Exit code != 0 if any validation fails.
 """
 import csv
+import io
 import re
 import sys
 from collections import defaultdict
@@ -17,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from stories import ALL_API_IDS, ALL_FR_ACS, STORIES  # noqa: E402
 from tasks_dev import DEV_TASKS  # noqa: E402
-from status import STATUS  # noqa: E402
+from status import STATUS, SUPERSEDED  # noqa: E402
 from tasks_sa import SA_TASKS  # noqa: E402
 
 ROOT = HERE.parents[1]
@@ -37,7 +39,7 @@ SPRINT_LABEL = {
     "H2": "W11 04/01-10/01: eval, FinOps, security", "DEF": "W12 11/01-17/01: defense preparation",
 }
 EPICS = {
-    "ARC": "Architecture & project governance", "GOV": "Repos, workflow & GitHub governance", "IAC": "Azure infrastructure with Terraform",
+    "ARC": "Architecture & project governance", "GOV": "Repos, workflow & GitHub governance", "IAC": "Infrastructure with Terraform (Azure history, OCI)",
     "CIT": "CI templates (GitHub Actions)", "GOP": "Helm & GitOps (Argo CD)", "ENV": "Ephemeral environment lifecycle",
     "OBS": "Platform observability", "LOC": "Local environment & walking skeleton", "SCF": "Scaffold service (SA)", "GW": "API Gateway",
     "MLO": "MLOps pipeline (SA)", "PRD": "Production engineering & defense",
@@ -108,7 +110,7 @@ def schedule(tasks: list[Task]) -> list[str]:
             errs.append(f"{t[0]}: cannot be scheduled by W{last} ({t[4]}, cap {DEV_CAP}h/week for developers)")
             w = last
         SW[t[0]] = w
-        load[(t[4], w)] += t[5]
+        load[(t[4], w)] += 0 if t[0] in SUPERSEDED else t[5]
         pending.remove(t)
     return errs
 
@@ -151,15 +153,18 @@ def validate(tasks: list[Task]) -> list[str]:
             elif SW.get(d, 0) > SW.get(i, 99):
                 errs.append(f"{i} (W{SW.get(i)}) scheduled before dependency {d} (W{SW.get(d)})")
 
-    covered_stories = {s for t in tasks for s in story_ids(t[1])}
+    errs += validate_superseded(tasks)
+    active = [t for t in tasks if t[0] not in SUPERSEDED]  # a superseded task covers nothing
+
+    covered_stories = {s for t in active for s in story_ids(t[1])}
     for s in STORIES:
         if s[0] not in covered_stories:
             errs.append(f"story {s[0]} has no task")
-    dev_refs = set().union(*(tokens(t[8]) for t in tasks))  # SA owns AI/ML from 2026-11-01
+    dev_refs = set().union(*(tokens(t[8]) for t in active))  # SA owns AI/ML from 2026-11-01
     for a in ALL_API_IDS:
         if a not in dev_refs:
             errs.append(f"API {a} is not implemented by any task")
-    all_refs = set().union(*(tokens(t[8]) for t in tasks))
+    all_refs = set().union(*(tokens(t[8]) for t in active))
     for e in EVENTS:
         for role in ("pub", "sub"):
             if f"{e}({role})" not in all_refs:
@@ -168,6 +173,42 @@ def validate(tasks: list[Task]) -> list[str]:
         if not any(ac in s[8] for s in STORIES):
             errs.append(f"FR {ac} not covered by any story")
     return errs
+
+
+def state_of(task_id: str) -> str:
+    if task_id in SUPERSEDED:
+        return "superseded"
+    return STATUS.get(task_id, ("todo",))[0]
+
+
+def validate_superseded(tasks: list[Task]) -> list[str]:
+    errs: list[str] = []
+    ids = {t[0] for t in tasks}
+    for i, (targets, reason) in SUPERSEDED.items():
+        if i not in ids:
+            errs.append(f"SUPERSEDED: task does not exist: {i}")
+        if STATUS.get(i, ("todo",))[0] == "done":
+            errs.append(f"{i}: a done task cannot be superseded")
+        if not targets or not reason.strip():
+            errs.append(f"{i}: superseded needs a replacing task and a reason")
+        for x in targets:
+            if x not in ids:
+                errs.append(f"{i}: superseded by unknown task {x}")
+            elif x in SUPERSEDED:
+                errs.append(f"{i}: superseded by {x}, which is superseded itself")
+    for t in tasks:
+        if state_of(t[0]) in ("done", "superseded"):  # history keeps its old dependencies
+            continue
+        for d in (x.strip() for x in t[6].split(",")):
+            if d in SUPERSEDED:
+                errs.append(f"{t[0]}: depends on superseded task {d}")
+    return errs
+
+
+def title_of(t: Task) -> str:
+    if t[0] not in SUPERSEDED:
+        return t[2]
+    return f"⊘ {t[2]} (superseded by {', '.join(SUPERSEDED[t[0]][0])})"
 
 
 def epic_of(task_id: str) -> str:
@@ -192,7 +233,8 @@ def render_stories(tasks: list[Task]) -> str:
             "| ID | Story | Role | MoSCoW | UC | Task | Hours |", "|---|---|---|---|---|---|---|"]
     for s in STORIES:
         ts = tasks_by_story[s[0]]
-        out.append(f"| [{s[0]}](#{s[0].lower()}) | {s[1]} | {s[2]} | {prio[s[5]]} | {', '.join(s[6])} | {len(ts)} | {sum(t[5] for t in ts)} |")
+        live = [t for t in ts if t[0] not in SUPERSEDED]
+        out.append(f"| [{s[0]}](#{s[0].lower()}) | {s[1]} | {s[2]} | {prio[s[5]]} | {', '.join(s[6])} | {len(live)} | {sum(t[5] for t in live)} |")
     out += ["", "## Functional requirement acceptance criteria coverage", "",
             "Every AC in [functional-requirements.md](functional-requirements.md) must belong to at least one story (checked by the script).", "",
             "| AC | Story |", "|---|---|"]
@@ -207,14 +249,14 @@ def render_stories(tasks: list[Task]) -> str:
         out += [f"{n}. {c}" for n, c in enumerate(crit, 1)]
         ts = sorted(tasks_by_story[sid], key=lambda t: (wk(t), t[0]))
         out += ["", "**Task**", "", "| Task | Work | Owner | Hours | Week |", "|---|---|---|---|---|"]
-        out += [f"| {t[0]} | {t[2]} | {t[4]} | {t[5]} | W{wk(t)} |" for t in ts]
+        out += [f"| {t[0]} | {title_of(t)} | {t[4]} | {t[5]} | W{wk(t)} |" for t in ts]
     return "\n".join(out) + "\n"
 
 
 def load_table(tasks: list[Task]):
     load = defaultdict(lambda: defaultdict(int))
     for t in tasks:
-        if STATUS.get(t[0], ("todo",))[0] != "done":  # completed tasks no longer consume week hours
+        if state_of(t[0]) not in ("done", "superseded"):  # these no longer consume week hours
             load[t[4]][wk(t)] += t[5]
     return load
 
@@ -226,7 +268,8 @@ def render_backlog(tasks: list[Task]) -> str:
            "> Generated automatically by `python3 -I tools/plan/build.py` from `tools/plan/tasks_sa.py`, `tasks_dev.py`, `stories.py`. "
            "Do not edit by hand. Import into GitHub Projects with [backlog.csv](backlog.csv). Work per person: [by-person](by-person/).", "",
            f"Total: **{len(tasks)} tasks**, **{sum(t[5] for t in tasks)} hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.", "",
-           "## Remaining load per person and per week (hours; completed tasks excluded)", "", "| Week | " + " | ".join(owners) + " |", "|---|" + "---|" * len(owners)]
+           f"Superseded (⊘, kept as history and not part of the load): **{len(SUPERSEDED)} tasks**.", "",
+           "## Remaining load per person and per week (hours; completed and superseded tasks excluded)", "", "| Week | " + " | ".join(owners) + " |", "|---|" + "---|" * len(owners)]
     for week in range(1, 13):
         cells = []
         for o in owners:
@@ -243,47 +286,52 @@ def render_backlog(tasks: list[Task]) -> str:
         out += ["", f"## {code} — {name}", "",
                 "| ID | Story | Task | Done when | Owner | Hours | Depends on | Sprint | Traceability |", "|---|---|---|---|---|---|---|---|---|"]
         for t in sorted(rows, key=lambda t: (wk(t), t[0])):
-            out.append(f"| {t[0]} | {t[1]} | {t[2]} | {t[3]} | {t[4]} | {t[5]} | {t[6]} | {t[7]} | {t[8]} |")
+            out.append(f"| {t[0]} | {t[1]} | {title_of(t)} | {t[3]} | {t[4]} | {t[5]} | {t[6]} | {t[7]} | {t[8]} |")
     return "\n".join(out) + "\n"
 
 
 def mark(task_id: str) -> str:
-    state = STATUS.get(task_id, ("todo",))[0]
-    return {"done": "☑", "partial": "◐"}.get(state, "☐")
+    return {"done": "☑", "partial": "◐", "superseded": "⊘"}.get(state_of(task_id), "☐")
 
 
 def status_note(task_id: str) -> str:
-    if task_id not in STATUS:
-        return ""
-    state, commit, note = STATUS[task_id]
-    return f" **[{'done' if state == 'done' else 'partially done'}, commit {commit}: {note}]**"
+    out = ""
+    if task_id in STATUS:
+        state, commit, note = STATUS[task_id]
+        out = f" **[{'done' if state == 'done' else 'partially done'}, commit {commit}: {note}]**"
+    if task_id in SUPERSEDED:
+        targets, reason = SUPERSEDED[task_id]
+        out += f" **[superseded by {', '.join(targets)}: {reason}]**"
+    return out
 
 
 def render_person(owner: str, tasks: list[Task]) -> str:
     mine = [t for t in tasks if t[4] == owner]
-    done_n = sum(1 for t in mine if STATUS.get(t[0], ("todo",))[0] == "done")
-    part_n = sum(1 for t in mine if STATUS.get(t[0], ("todo",))[0] == "partial")
+    done_n = sum(1 for t in mine if state_of(t[0]) == "done")
+    part_n = sum(1 for t in mine if state_of(t[0]) == "partial")
+    gone_n = sum(1 for t in mine if state_of(t[0]) == "superseded")
     out = [f"# Work for {PERSON[owner]}", "",
            "> Generated automatically by `python3 -I tools/plan/build.py`. Each task is one PR (branch name `<ID>-short-description`). "
            "Follow the week order; do not start a task whose dependencies are not done.", "",
            "**Definition of Done for every task:** unit tests green, lint clean, no secrets, PR reviewed and merged through the pipeline.", "",
-           f"Total: **{len(mine)} tasks, {sum(t[5] for t in mine)} hours**. Done: **{done_n}**, partially done: **{part_n}** "
-           "(☑ done, ◐ partial, ☐ not started; recorded in `tools/plan/status.py`).", ""]
+           f"Total: **{len(mine)} tasks, {sum(t[5] for t in mine)} hours**. Done: **{done_n}**, partially done: **{part_n}**, "
+           f"superseded: **{gone_n}** (☑ done, ◐ partial, ☐ not started, ⊘ superseded; recorded in `tools/plan/status.py`).", ""]
     weeks = sorted({wk(t) for t in mine})
     for week in weeks:
         ws = sorted((t for t in mine if wk(t) == week), key=lambda t: t[0])
-        out += [f"## Week {week} — {sum(t[5] for t in ws)} hours", "", "| ✓ | ID | Work | Done when | Hours | Depends on | Story |", "|---|---|---|---|---|---|---|"]
+        out += [f"## Week {week} — {sum(t[5] for t in ws if t[0] not in SUPERSEDED)} hours", "", "| ✓ | ID | Work | Done when | Hours | Depends on | Story |", "|---|---|---|---|---|---|---|"]
         out += [f"| {mark(t[0])} | {t[0]} | {t[2]}{status_note(t[0])} | {t[3]} | {t[5]} | {t[6]} | {t[1]} |" for t in ws]
         out.append("")
     return "\n".join(out)
 
 
-def write_csv(tasks: list[Task]) -> None:
-    with open(DOCS / "05-plan" / "backlog.csv", "w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(["ID", "Epic", "Stories", "Title", "Done when", "Owner", "Estimate (h)", "Depends on", "Sprint", "Week", "Refs"])
-        for t in sorted(tasks, key=lambda t: (wk(t), t[0])):
-            w.writerow([t[0], epic_of(t[0]), t[1], t[2], t[3], t[4], t[5], t[6], t[7], wk(t), t[8]])
+def render_csv(tasks: list[Task]) -> str:
+    f = io.StringIO(newline="")
+    w = csv.writer(f)  # CSV standard CRLF; .gitattributes keeps this file as written
+    w.writerow(["ID", "Epic", "Stories", "Title", "Done when", "Owner", "Estimate (h)", "Depends on", "Sprint", "Week", "Refs"])
+    for t in sorted(tasks, key=lambda t: (wk(t), t[0])):
+        w.writerow([t[0], epic_of(t[0]), t[1], title_of(t), t[3], t[4], t[5], t[6], t[7], wk(t), t[8]])
+    return f.getvalue()
 
 
 def main() -> int:
@@ -295,12 +343,22 @@ def main() -> int:
         for e in errs:
             print("  -", e)
         return 1
-    (DOCS / "05-plan" / "by-person").mkdir(parents=True, exist_ok=True)
-    (DOCS / "02-requirements" / "user-stories.md").write_text(render_stories(tasks), encoding="utf-8")
-    (DOCS / "05-plan" / "backlog.md").write_text(render_backlog(tasks), encoding="utf-8")
-    write_csv(tasks)
+    outputs = {  # bytes, so that --check compares exactly what a write would produce
+        DOCS / "02-requirements" / "user-stories.md": render_stories(tasks).encode("utf-8"),
+        DOCS / "05-plan" / "backlog.md": render_backlog(tasks).encode("utf-8"),
+        DOCS / "05-plan" / "backlog.csv": render_csv(tasks).encode("utf-8"),
+    }
     for o in ("SA", "D1", "D2", "D3"):
-        (DOCS / "05-plan" / "by-person" / f"{o}.md").write_text(render_person(o, tasks), encoding="utf-8")
+        outputs[DOCS / "05-plan" / "by-person" / f"{o}.md"] = render_person(o, tasks).encode("utf-8")
+    if "--check" in sys.argv[1:]:
+        stale = [str(p.relative_to(ROOT)) for p, data in outputs.items() if not p.exists() or p.read_bytes() != data]
+        if stale:
+            print("stale generated documents, run tools/plan/build.py:", ", ".join(stale))
+            return 1
+    else:
+        (DOCS / "05-plan" / "by-person").mkdir(parents=True, exist_ok=True)
+        for p, data in outputs.items():
+            p.write_bytes(data)
     load = load_table(tasks)
     print(f"OK: {len(STORIES)} stories, {len(tasks)} tasks, {sum(t[5] for t in tasks)}h")
     for o in ("SA", "D1", "D2", "D3"):

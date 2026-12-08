@@ -2,9 +2,11 @@
 
 > Generated automatically by `python3 -I tools/plan/build.py` from `tools/plan/tasks_sa.py`, `tasks_dev.py`, `stories.py`. Do not edit by hand. Import into GitHub Projects with [backlog.csv](backlog.csv). Work per person: [by-person](by-person/).
 
-Total: **362 tasks**, **1247 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.
+Total: **363 tasks**, **1250 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.
 
-## Remaining load per person and per week (hours; completed tasks excluded)
+Superseded (⊘, kept as history and not part of the load): **0 tasks**.
+
+## Remaining load per person and per week (hours; completed and superseded tasks excluded)
 
 | Week | SA | D1 | D2 | D3 |
 |---|---|---|---|---|
@@ -14,13 +16,13 @@ Total: **362 tasks**, **1247 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 ho
 | W4 | 8 |  |  | 4 |
 | W5 | 17 |  |  | 11 |
 | W6 | 21 |  | 2 | 16 |
-| W7 | 27 | 7 | 27 | 30 |
+| W7 | 30 | 7 | 27 | 30 |
 | W8 | **67** | 4 | 17 | 8 |
 | W9 | 28 |  |  |  |
 | W10 | 26 | 4 |  |  |
 | W11 | 8 |  |  |  |
 | W12 | 9 |  |  |  |
-| **Total** | **243** | **15** | **46** | **69** |
+| **Total** | **246** | **15** | **46** | **69** |
 
 Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 
@@ -87,8 +89,9 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | GOV-13 | US-070 | Instructions for AI agents (AGENTS.md, CLAUDE.md) in the four repositories | Each repo has an AGENTS.md that states the non-negotiable rules and routes to the convention documents, and a CLAUDE.md that imports it; every path it names exists; conventions stay defined in docs/ | SA | 4 | GOV-12 | S1 | ARC-10 |
 | GOV-14 | US-070 | Keep the tracker aligned with merged work | tools/plan/status.py records every SA task whose PR is merged, as done or partial with what is missing; each entry is backed by a merged PR carrying the exact task ID | SA | 2 | GOV-13 | S3 | ARC-10 |
 | GOV-06 | US-070 | Dependabot for actions, maven, pip, docker, terraform | dependabot.yml in every repo; actions pinned by commit SHA | SA | 2 | GOV-01 | S4 | NFR-SEC6 |
+| GOV-18 | US-070 | Tracker supports superseded tasks; IAC epic renamed for the OCI move | status.py records superseded tasks with the replacing task and keeps earlier notes; build.py marks them, leaves them out of the load, rejects a done or unknown target and an open dependency on them; build.py --check fails on a stale document | SA | 3 | GOV-14 | S4 | ARC-10 |
 
-## IAC — Azure infrastructure with Terraform
+## IAC — Infrastructure with Terraform (Azure history, OCI)
 
 | ID | Story | Task | Done when | Owner | Hours | Depends on | Sprint | Traceability |
 |---|---|---|---|---|---|---|---|---|
