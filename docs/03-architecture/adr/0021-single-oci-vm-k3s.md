@@ -25,6 +25,7 @@ and [ADR-0011](0011-two-environments-local-kubernetes.md). Until then those stay
 | Exception to "everything in-cluster" | **OCI Object Storage** (documents, knowledge base, audit copy, backups), **OCI Vault** (secrets and keys) and **OCI Email Delivery** (outgoing mail) |
 | Delivery | Helm and **Argo CD** (GitOps), Argo Rollouts; **Kyverno** admits only signed images (Audit first, then Enforce) |
 | Ingress and TLS | Envoy Gateway and cert-manager (Let's Encrypt). Hostname `<vm-ip>.sslip.io` until a domain exists |
+| In-cluster TLS (NFR-SEC3) | An **internal CA in cert-manager** issues certificates to workloads and data stores. Every in-cluster connection uses TLS 1.2+ and the client verifies the server: gateway to service, service to service, and connections to PostgreSQL, MongoDB, Redis, RabbitMQ, OpenSearch, Keycloak, Ollama, MLflow, the audit blob store and the observability back ends. Plaintext listeners are turned off |
 | Host and infrastructure | Terraform for the OCI resources SHP owns; an idempotent script installs and removes k3s |
 | Sharing the account | A scripted switch (`shp-up` / `shp-down`) releases CPU, memory and ports 80/443 without data loss (ENV-08) |
 
@@ -39,6 +40,8 @@ and [ADR-0011](0011-two-environments-local-kubernetes.md). Until then those stay
 ## Consequences
 - **One failure domain.** A VM, disk or availability-domain failure stops the whole system. Zone redundancy (NFR-A3) cannot be
   met; the NFR change request (ARC-28) revises A1, A3, A4, A5, A7, SEC3-SEC8, D3, D4 and C1.
+- In-cluster TLS is work to build and operate (GOP-23): trusting the internal CA in every client, renewing certificates and
+  reloading them. A service mesh was not chosen, to keep memory and CPU for the workloads. Nothing of this exists yet.
 - A public VM replaces private endpoints and a managed control plane: the threat model must be redone (ARC-29).
 - The team now operates the host, Kubernetes and the data stores, including patching and restore.
 - If the account is charged for the 4/24 size, the owner must choose between paying and reducing to 2/12, which the
