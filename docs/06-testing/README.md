@@ -10,6 +10,7 @@ Test plan, test case catalog, requirements traceability and automated tests for 
 | `catalog/automation.yaml` | Which test cases already have automated tests, where, what is missing, who writes them |
 | `baseline.json` | Minimum automation level; a PR that lowers this number is blocked |
 | `traceability.md` | Traceability and coverage report (generated, not hand-edited) |
+| `scheduling-query-plans.md` | Year-1 PostgreSQL 16 `EXPLAIN (ANALYZE, BUFFERS)` report for scheduling hot queries (`SCH-31`) |
 | `dist/Test_Cases.xlsx` | Test case list for tracking (generated) |
 
 Automated tests live in: `libs/java/*/src/test`, `services/*/src/test`, `web/src/**/*.test.ts(x)` (unit), `web/e2e` (E2E,
