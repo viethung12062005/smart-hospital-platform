@@ -349,6 +349,10 @@ function cond(id: string, patient: string, code: string, display: string, onset:
     id,
     subject: { reference: `Patient/${patient}` },
     clinicalStatus: { coding: [{ code: 'active' }] },
+    // the seeded conditions are the patient's underlying conditions (problem list), not a visit's diagnosis
+    category: [
+      { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/condition-category', code: 'problem-list-item' }] },
+    ],
     code: { coding: [{ system: 'http://hl7.org/fhir/sid/icd-10', code, display }], text: display },
     onsetDateTime: onset,
   };
