@@ -742,25 +742,56 @@ export const handlers = [
       const slot = db.slots.find((s) => s.id === slotId);
       if (!slot || !patient) return outcome(request, 404, 'not-found');
       if (slot.status !== 'free' || dayjs(slot.start).isBefore(dayjs())) {
-        const suggestions = db.slots
+        const slotSpecialty = slot.serviceType?.[0]?.coding?.[0]?.code;
+        const byStart = (a: (typeof db.slots)[number], b: (typeof db.slots)[number]) => a.start.localeCompare(b.start);
+        const sameDoctor = db.slots
           .filter(
             (s) =>
+              s.id !== slot.id &&
               s.schedule.reference === slot.schedule.reference &&
               s.status === 'free' &&
               dayjs(s.start).isAfter(dayjs()),
           )
-          .slice(0, 3);
-        return outcome(request, 409, 'slot-unavailable', {
-          extension: [
-            {
-              url: 'https://shp.example.org/fhir/StructureDefinition/suggested-slots',
-              extension: suggestions.map((s) => ({
-                url: 'slot',
-                valueReference: { reference: `Slot/${s.id}` },
-              })),
-            },
-          ],
-        });
+          .sort(byStart);
+        const sameSpecialty = db.slots
+          .filter(
+            (s) =>
+              s.id !== slot.id &&
+              s.schedule.reference !== slot.schedule.reference &&
+              s.serviceType?.[0]?.coding?.[0]?.code === slotSpecialty &&
+              s.status === 'free' &&
+              dayjs(s.start).isAfter(dayjs()),
+          )
+          .sort(byStart);
+        const suggestions = [...sameDoctor, ...sameSpecialty].slice(0, 3);
+        return outcome(
+          request,
+          409,
+          'slot-unavailable',
+          suggestions.length > 0
+            ? {
+                extension: [
+                  {
+                    url: 'https://shp.example.org/fhir/StructureDefinition/suggested-slots',
+                    extension: suggestions.map((s) => ({
+                      url: 'slot',
+                      extension: [
+                        { url: 'reference', valueReference: { reference: `Slot/${s.id}` } },
+                        {
+                          url: 'practitioner',
+                          valueReference: {
+                            reference: `Practitioner/${s.schedule.reference?.replace('Schedule/sch-', '') ?? ''}`,
+                          },
+                        },
+                        { url: 'start', valueInstant: s.start },
+                        { url: 'end', valueInstant: s.end },
+                      ],
+                    })),
+                  },
+                ],
+              }
+            : {},
+        );
       }
       if (dayjs(slot.start).isAfter(dayjs().add(30, 'day'))) return outcome(request, 422, 'outside-booking-window');
       const future = db.appointments.filter(

@@ -83,6 +83,55 @@ describe('apiRequest', () => {
     expect(e.suggestedSlots).toEqual(['Slot/s-9']);
   });
 
+  it('reads S11 nested complex suggested-slots extension from 409 OperationOutcome', async () => {
+    server.use(
+      http.post(url('/fhir/Appointment/$book'), () =>
+        HttpResponse.json(
+          {
+            resourceType: 'OperationOutcome',
+            issue: [
+              {
+                severity: 'error',
+                code: 'conflict',
+                diagnostics: 'Giờ khám này không còn trống.',
+                details: { coding: [{ code: 'slot-unavailable' }] },
+              },
+            ],
+            extension: [
+              {
+                url: 'https://shp.example.org/fhir/StructureDefinition/suggested-slots',
+                extension: [
+                  {
+                    url: 'slot',
+                    extension: [
+                      { url: 'reference', valueReference: { reference: 'Slot/s-10' } },
+                      { url: 'practitioner', valueReference: { reference: 'Practitioner/pr-001' } },
+                      { url: 'start', valueInstant: '2026-11-05T02:00:00Z' },
+                      { url: 'end', valueInstant: '2026-11-05T02:30:00Z' },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+          { status: 409 },
+        ),
+      ),
+    );
+    const err = await apiRequest('/fhir/Appointment/$book', { method: 'POST', body: {} }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    const e = err as ApiError;
+    expect(e.suggestedSlots).toEqual(['Slot/s-10']);
+    expect(e.suggestedSlotDetails).toEqual([
+      {
+        reference: 'Slot/s-10',
+        practitioner: 'Practitioner/pr-001',
+        start: '2026-11-05T02:00:00Z',
+        end: '2026-11-05T02:30:00Z',
+      },
+    ]);
+  });
+
   it('reads Problem Details for /api', async () => {
     server.use(
       http.get(url('/api/v1/me'), () =>
