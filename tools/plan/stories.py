@@ -321,7 +321,7 @@ STORIES = [
       "Given a question with an injection pattern, When asking, Then answered=false, guardrail blocked, audited"]),
     ("US-055", "Assistant keeps working when a model fails", "Doctor", "switch to a fallback model and degrade gracefully",
      "lookups are uninterrupted", "M", ["UC-11"], ["AI1", "AI10"], ["AC-11.3"],
-     ["Given the primary model times out/5xx/429, When asking, Then switch to the next model (redact PII when leaving Azure) and record fallbackLevel",
+     ["Given the primary model times out/5xx/429, When asking, Then switch to the next model (redact PII before calling an external provider) and record fallbackLevel",
       "Given every model fails, When asking, Then mode=retrieval-only returns a list of related items",
       "Given the daily token budget is exhausted, When asking, Then 503 ai-budget-exceeded (with retrieval-only if still available)",
       "Given usage, When viewing, Then see tokens, cost and fallback rate by task/model/day"]),
@@ -407,10 +407,10 @@ STORIES = [
       "Given an expired session, When calling the API, Then sign in again automatically; 403/404 errors show a message per Accept-Language"]),
 
     # ------------------------------------------------------------------ Operations (enabler)
-    ("US-067", "Restore data to a point in time", "Administrator", "restore appointments and profiles after an incident",
-     "lose at most 5 minutes of data and restore within 1 hour", "M", ["UC-16"], [], ["AC-16.1", "AC-16.2"],
-     ["Given 7-day PITR, When restoring PostgreSQL/MongoDB to any point in time, Then the data is correct as of that point",
-      "Given a drill, When performed, Then record the actual time against the 1-hour RTO"]),
+    ("US-067", "Restore data from a backup", "Administrator", "restore appointments and profiles after an incident",
+     "lose at most 1 hour of data and restore within 4 hours", "M", ["UC-16"], [], ["AC-16.1", "AC-16.2"],
+     ["Given hourly backups kept for 7 days, When restoring PostgreSQL/MongoDB from one of them, Then the data is correct as of that backup",
+      "Given a drill, When performed, Then record the restore time against the 4-hour RTO and the age of the restored data against the 1-hour RPO"]),
     ("US-068", "System handles slot-opening load at 07:00", "Project team", "handle 500 RPS of slot searches and 50 RPS of bookings, with controlled degradation at 10x",
      "meet performance and scaling NFRs", "M", ["UC-03"], [], [],
      ["Given k6 at 1x, When running for 10 minutes, Then p95 search <= 300 ms, booking <= 800 ms",
@@ -422,7 +422,7 @@ STORIES = [
     ("US-070", "Safe, approval-gated deployment", "DevOps", "put every environment change through an approval-gated, rollback-capable pipeline",
      "deploy without downtime, roll back in <= 5 minutes", "M", [], [], [],
      ["Given a commit to main, When CI runs, Then it passes all checks, the image is signed, and only signed images can run on the cluster",
-      "Given a UAT/prod deploy, When performed, Then a GitHub Environment approval and a GitOps PR are required",
+      "Given a cloud deploy, When performed, Then a GitHub Environment approval and a GitOps PR are required",
       "Given an incident, When rolling back with a GitOps revert, Then <= 5 minutes"]),
 ]
 

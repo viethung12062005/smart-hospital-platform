@@ -2,7 +2,7 @@
 
 > Generated automatically by `python3 -I tools/plan/build.py` from `tools/plan/tasks_sa.py`, `tasks_dev.py`, `stories.py`. Do not edit by hand. Import into GitHub Projects with [backlog.csv](backlog.csv). Work per person: [by-person](by-person/).
 
-Total: **369 tasks**, **1272 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.
+Total: **370 tasks**, **1278 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.
 
 Superseded (⊘, kept as history and not part of the load): **0 tasks**.
 
@@ -16,13 +16,13 @@ Superseded (⊘, kept as history and not part of the load): **0 tasks**.
 | W4 | 8 |  |  | 4 |
 | W5 | 17 |  |  | 11 |
 | W6 | 21 |  | 2 | 16 |
-| W7 | **52** | 7 | 27 | 30 |
+| W7 | **58** | 7 | 27 | 30 |
 | W8 | **67** | 4 | 17 | 8 |
 | W9 | 28 |  |  |  |
 | W10 | 26 | 4 |  |  |
 | W11 | 8 |  |  |  |
 | W12 | 9 |  |  |  |
-| **Total** | **268** | **15** | **46** | **69** |
+| **Total** | **274** | **15** | **46** | **69** |
 
 Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 
@@ -74,6 +74,7 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | ARC-25 | US-069 | ADR-0024: RabbitMQ in every environment | ADR Accepted and 0019 marked Superseded; ordering, retry (5 then DLQ), dedupe by inbox and the one-node risk stated | SA | 3 | ARC-22 | S4 | ADR-0024 |
 | ARC-26 | US-066 | ADR-0025: secrets and keys without Key Vault | ADR Accepted; tool and identity chosen; rotation without redeploy where possible; national ID key lifecycle; workload identity removed | SA | 4 | ARC-22 | S4 | ADR-0025 |
 | ARC-27 | US-070 | ADR-0026: arm64 supply chain | ADR Accepted; GHCR, arm64 builds on GitHub arm runners, cosign keyless, Kyverno registry rule, no self-hosted runner on the VM; 0009 amended | SA | 3 | ARC-22 | S4 | ADR-0026 |
+| ARC-28 | US-070 | NFR change request for the OCI platform | Change-request issue filed; NFR-A1/A3/A4/A5/A7, SEC3/4/5/7/8/15, D1/D3/D4, C1 and I3 revised in the SRS source, NFR document and test catalog and approved by the owner; tools/srs/build.py --check and tools/qa/trace.py --check green | SA | 6 | ARC-22, ARC-23, ARC-24 | S4 | NFR, ADR-0021 |
 | ARC-17 | ENABLER | Sprint review + planning S5 | Demo, update backlog status and risks; short minutes | SA | 2 |  | S5 | PM |
 | ARC-18 | ENABLER | Sprint review + planning S6 | Demo, update backlog status and risks; short minutes | SA | 2 |  | S6 | PM |
 

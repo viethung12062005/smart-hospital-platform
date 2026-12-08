@@ -26,9 +26,9 @@ sections:
       widths: [3.6, 6.8, 6.1]
       rows:
         - ["Functional", "57 SRS use cases (6 modules) and 112 Given/When/Then acceptance criteria", "Payment, inpatient care, prescribing (out of product scope)"]
-        - ["Non-functional", "62 NFRs: performance, scalability, availability, security and privacy, operations, deployment, cost, AI quality, compatibility, accessibility", "Actual cost is only measured when Azure is available"]
+        - ["Non-functional", "62 NFRs: performance, scalability, availability, security and privacy, operations, deployment, cost, AI quality, compatibility, accessibility", "Actual cost is only measured once the OCI environment exists"]
         - ["Security", "28 additional security tests following OWASP ASVS level 2, OWASP API Top 10, OWASP LLM Top 10", "Third-party penetration testing: recommended before using real data"]
-        - ["Components", "8 services, gateway, web, shared libraries, contracts (OpenAPI, events, authorization), infrastructure as code, pipelines", "Provider-managed services (Azure, Entra ID, LLM) are only integration-tested, not tested internally"]
+        - ["Components", "8 services, gateway, web, shared libraries, contracts (OpenAPI, events, authorization), infrastructure as code, pipelines", "Provider-managed services (OCI, LLM) are only integration-tested, not tested internally"]
         - ["Data", "Synthetic data only, generated per docs/00-synthetic-data.md", "Real patient data is never used for testing"]
   - name: Testing strategy
     paragraphs:
@@ -53,8 +53,8 @@ sections:
         - ["API", "Each SRS endpoint: result, error code, authorization, idempotency", "Spring MockMvc/WebTestClient + Testcontainers; tests generated from the authorization matrix and OpenAPI", "Every service PR", "Dev"]
         - ["E2E", "UI user flows: booking, cancellation, screen authorization, accessibility, mobile", "Playwright + axe-core, run with synthetic data (MSW) without a backend", "Every PR that changes web (qa.yml, e2e job)", "SA, Dev"]
         - ["Security", "Authorization, injection, headers, data disclosure, supply chain, AI", "gitleaks, Trivy, OSV-Scanner, OWASP Dependency-Check, OWASP ZAP baseline, custom tests", "Every PR (static) and nightly (dynamic)", "SA"]
-        - ["Performance", "p95, throughput, 1x/5x/10x scaling", "k6 (tests/performance/k6)", "Syntax: every PR. Real runs: on UAT before each milestone", "SA"]
-        - ["Resilience", "Zone loss, dependency failure, backup/restore, rollback", "Documented manual drills; scenarios gradually automated", "H1 (weeks 10-11) on UAT", "SA"]
+        - ["Performance", "p95, throughput, 1x/5x/10x scaling", "k6 (tests/performance/k6)", "Syntax: every PR. Real runs: on the OCI environment before each milestone", "SA"]
+        - ["Resilience", "Node restart, dependency failure, backup/restore, rollback", "Documented manual drills; scenarios gradually automated", "H1 (weeks 10-11) on the OCI environment", "SA"]
         - ["AI evaluation", "Recall@5, MRR, groundedness, citations, prompt injection, extraction F1, no-show AUC", "Dedicated eval set + harness (AI-14..17)", "Every prompt/model change; weekly", "AI Dev"]
         - ["Review", "NFRs measured by review: architecture, cost, documents, legal records", "Checklist in the PR", "Before each gate", "SA"]
   - name: Test environments and data
@@ -64,13 +64,12 @@ sections:
       rows:
         - ["PR / CI", "All automated PR tests", "GitHub runners, Testcontainers, web in synthetic-data mode, web container for ZAP scans", "Fixed synthetic data in the repo; fixed clock for E2E"]
         - ["Dev machine (kind)", "Running real services, trying integrations, reproducing defects", "make quickstart (dev/)", "Synthetic data loaded with the seed CLI"]
-        - ["UAT (Azure)", "Production-sized performance tests, resilience, full DAST, acceptance", "env-provision (provision on demand, destroy when done)", "Synthetic data at first-year scale (50,000 patients)"]
-        - ["Temporary prod", "Demo drill", "env-provision prod", "Demo synthetic data"]
+        - ["OCI environment", "Performance tests, resilience, full DAST, acceptance, demo drill", "Terraform and a host script; one environment, stopped while the account is used by another project", "Synthetic data at first-year scale (50,000 patients); demo data for the drill"]
     paragraphs_after:
       - "Data rules: never use real data in any environment; synthetic data uses recognizable names, phone numbers and emails so log scans and PII-leak scans can find them; each test creates and cleans up its own data."
   - name: Automation in CI/CD
     paragraphs:
-      - "All automated tests run in GitHub Actions without Azure. The results of every workflow are aggregated into the pr-gate status, which is a required check for merging into main."
+      - "All automated tests run in GitHub Actions without a cloud environment. The results of every workflow are aggregated into the pr-gate status, which is a required check for merging into main."
     table:
       header: ["Stage", "Workflow / job", "What it checks", "Blocks merge"]
       widths: [3.0, 5.0, 6.5, 2.0]
@@ -83,7 +82,7 @@ sections:
         - ["PR that changes web, requirements, tests, libs, services", "qa / dast-web", "Web image security headers; OWASP ZAP baseline (FAIL rules block)", "Yes"]
         - ["PR that changes web, requirements, tests, libs, services", "qa / k6-check", "Performance script syntax and thresholds", "Yes"]
         - ["Nightly", "qa (schedule), dependency-check-db", "ZAP scan with the latest rule set; NVD vulnerability database update", "Report a failure"]
-        - ["Before each milestone, on UAT", "qa / k6 (manual run)", "1x, 5x, 10x load tests; failure tests; backup/restore", "Per gate"]
+        - ["Before each milestone, on the OCI environment", "qa / k6 (manual run)", "1x, 5x, 10x load tests; failure tests; backup/restore", "Per gate"]
     paragraphs_after:
       - "Ratchet mechanism: baseline.json stores the number of automated test cases; a PR that decreases this number is blocked. When a new feature has tests, the author raises the baseline with `python -I tools/qa/trace.py --update-baseline` in the same PR so the automation level only increases."
   - name: Security and privacy testing
@@ -106,13 +105,13 @@ sections:
       header: ["NFR", "Scenario", "Pass threshold", "Conditions"]
       widths: [1.8, 6.0, 4.5, 4.2]
       rows:
-        - ["NFR-P1", "Slot search, 500 RPS, 10 minutes (slots-search.js, SCENARIO=load)", "p95 <= 300 ms, errors < 0.1%", "Production-sized UAT, 50,000 synthetic patients, warmed up"]
+        - ["NFR-P1", "Slot search, 500 RPS, 10 minutes (slots-search.js, SCENARIO=load)", "p95 <= 300 ms, errors < 0.1%", "OCI environment (4 OCPU / 24 GB), 50,000 synthetic patients, warmed up"]
         - ["NFR-P2", "Booking, 50 RPS, 20% contending for the same slot (booking.js)", "p95 <= 800 ms, 5xx < 0.1%; exactly one winner per slot", "As above"]
         - ["NFR-S2, S3", "5x and 10x load (SCENARIO=x5, x10)", "5x: p95 <= 2x target. 10x: 429 instead of outage", "As above"]
         - ["NFR-S1", "Load surge at 07:00 from the minimum level", "Meets load within <= 2 minutes without intervention", "KEDA cron + HPA"]
-        - ["NFR-A3, A6", "Loss of one zone; disabling the SMS, LLM and ML providers", "No data loss; recovery <= 5 minutes; the encounter flow is not broken", "UAT"]
-        - ["NFR-A4, A5", "Point-in-time restore of PostgreSQL, MongoDB and documents", "RPO <= 5 minutes, RTO <= 1 hour", "Timed, documented drill"]
-        - ["NFR-A7", "Canary deployment under load", "0 requests fail due to the deployment", "Argo Rollouts on UAT"]
+        - ["NFR-A3, A6", "Restart of the VM; disabling the SMS, LLM and ML providers", "No data loss; recovery <= 15 minutes after the restart; the encounter flow is not broken", "OCI environment"]
+        - ["NFR-A4, A5", "Rebuild and restore of PostgreSQL and MongoDB from the off-VM backup; read documents and the audit copy from Object Storage", "Databases: restored data at most 1 hour older than the simulated failure (RPO), restore within 4 hours (RTO); documents: RPO 0; audit: RPO <= 15 minutes", "Timed, documented drill"]
+        - ["NFR-A7", "Canary deployment under load", "0 requests fail due to the deployment", "Argo Rollouts on the OCI environment"]
   - name: Entry and exit criteria
     table:
       header: ["Stage", "Entry criteria", "Exit criteria"]
@@ -120,7 +119,7 @@ sections:
       rows:
         - ["Sprint (merge PR)", "The PR has a description and new or updated tests for the change; CI can run", "pr-gate green; the feature's test cases have updated automation status; one reviewer"]
         - ["Feature acceptance", "The feature is complete per the task's 'Done when'", "Every use case AC has an automated test or an approved manual test record; 0 open P0 and P1 defects"]
-        - ["Hardening (H1)", "The system runs on production-sized UAT", "NFR-P/S/A met per the table above; ZAP 0 FAIL; test report per NFR"]
+        - ["Hardening (H1)", "The system runs on the OCI environment", "NFR-P/S/A met per the table above; ZAP 0 FAIL; test report per NFR"]
         - ["Demo release / defense", "Test report, remaining defect list and accepted risks", "No failing P0 tests; every NFR-SEC met or accepted in writing by the SA"]
     paragraphs_after:
       - "Automation goals: 100% of P0 test cases at unit/integration/API/E2E level have automated tests before H1; at least 80% of all test cases automated or with a documented record; line coverage of shared libraries >= 80%, services >= 70%, web >= 70%."
@@ -152,7 +151,7 @@ sections:
       widths: [5.8, 5.4, 5.3]
       rows:
         - ["Services have no endpoints yet, so API tests cannot be written yet (currently 0 business endpoints)", "Most P0 tests are still in the 'awaiting implementation' state", "Tests are written alongside the feature; the traceability report lists missing P0 tests per person; ratchet prevents regression"]
-        - ["No Azure yet, so performance, resilience and full DAST cannot be measured", "NFR-P, S and A have no measurements yet", "k6 scripts and scenarios are ready; run as soon as UAT is provisioned; trial measurements on kind"]
+        - ["The OCI environment does not exist yet, so performance, resilience and full DAST cannot be measured", "NFR-P, S and A have no measurements yet", "k6 scripts and scenarios are ready; run as soon as the OCI environment is up; trial measurements on kind"]
         - ["Synthetic data does not yet reflect every real-world situation", "Missed defects", "The data set includes edge cases (duplicate medical records, names with diacritics, times close to the 2-hour deadline); extend it based on defects found"]
         - ["AI quality depends on the model provider and may change", "Eval results fluctuate", "Re-run evals when the model changes; thresholds per NFR-AI; store results by model version"]
         - ["Small team, large test-writing workload", "Schedule slippage", "Prioritize P0 first; test generation from the authorization matrix and OpenAPI; each PR only adds tests for its own scope"]
@@ -164,7 +163,7 @@ sections:
       rows:
         - ["6-7", "Finalize SRS v1.0, functional test cases per module, API test skeleton; E2E, ZAP and k6-check in CI (already present); write API tests alongside the first endpoint"]
         - ["8-9", "API and integration tests for scheduling, medical records and documents; per-endpoint authorization matrix tests; AI eval part 1"]
-        - ["10", "E2E tests on UAT; full ZAP; prompt injection attack suite; AI eval part 2"]
+        - ["10", "E2E tests on the OCI environment; full ZAP; prompt injection attack suite; AI eval part 2"]
         - ["11", "1x, 5x, 10x load tests; failure tests; backup/restore; fix defects"]
         - ["12", "Security review; test results report per NFR; cost report"]
         - ["13", "Demo drill; finalize the remaining defect and risk list"]
