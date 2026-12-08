@@ -26,6 +26,13 @@ class ReminderSenderTest {
         .append("lockedUntil", Date.from(NOW.plusSeconds(120)));
   }
 
+  private static MongoReminderWorkQueue ownedQueue() {
+    MongoReminderWorkQueue queue = mock(MongoReminderWorkQueue.class);
+    when(queue.beginSend(any(), any())).thenReturn(true);
+    when(queue.endSend(any())).thenReturn(true);
+    return queue;
+  }
+
   private static NotificationMessage message(String channel) {
     return new NotificationMessage("fake-recipient", "Reminder", "Appointment reminder");
   }
@@ -48,7 +55,7 @@ class ReminderSenderTest {
 
   @Test
   void primaryFailureFallsBackAndStopsAfterSuccess() {
-    MongoReminderWorkQueue queue = mock(MongoReminderWorkQueue.class);
+    MongoReminderWorkQueue queue = ownedQueue();
     when(queue.finishAttempt(any(), anyList(), any(), eq(true), eq(false))).thenReturn(true);
 
     AtomicInteger pushCalls = new AtomicInteger();
@@ -59,7 +66,7 @@ class ReminderSenderTest {
         new ReminderSender(
             queue,
             List.of(
-                channel("push", NotificationResult.failure("provider-timeout"), pushCalls),
+                channel("push", NotificationResult.definiteFailure("provider-rejected"), pushCalls),
                 channel("email", NotificationResult.success("email-123"), emailCalls),
                 channel("sms", NotificationResult.success("sms-123"), smsCalls)),
             new SimpleMeterRegistry(),
@@ -79,7 +86,7 @@ class ReminderSenderTest {
 
   @Test
   void fifthFailureFinishesAsDeadLetter() {
-    MongoReminderWorkQueue queue = mock(MongoReminderWorkQueue.class);
+    MongoReminderWorkQueue queue = ownedQueue();
     when(queue.finishAttempt(any(), anyList(), any(), eq(false), eq(false))).thenReturn(true);
 
     ReminderSender sender =
@@ -87,7 +94,9 @@ class ReminderSenderTest {
             queue,
             List.of(
                 channel(
-                    "push", NotificationResult.failure("provider-timeout"), new AtomicInteger())),
+                    "push",
+                    NotificationResult.definiteFailure("provider-rejected"),
+                    new AtomicInteger())),
             new SimpleMeterRegistry(),
             Clock.fixed(NOW, ZoneOffset.UTC));
 
@@ -104,7 +113,7 @@ class ReminderSenderTest {
 
   @Test
   void rejectedStaleWorkerDoesNotReportSuccess() {
-    MongoReminderWorkQueue queue = mock(MongoReminderWorkQueue.class);
+    MongoReminderWorkQueue queue = ownedQueue();
 
     ReminderSender sender =
         new ReminderSender(
@@ -117,8 +126,26 @@ class ReminderSenderTest {
   }
 
   @Test
-  void messagePreparationFailureIsNotTreatedAsProviderFailure() {
+  void aWorkerThatLostItsClaimDoesNotCallTheProvider() {
     MongoReminderWorkQueue queue = mock(MongoReminderWorkQueue.class);
+    AtomicInteger providerCalls = new AtomicInteger();
+
+    ReminderSender sender =
+        new ReminderSender(
+            queue,
+            List.of(channel("push", NotificationResult.success(null), providerCalls)),
+            new SimpleMeterRegistry(),
+            Clock.fixed(NOW, ZoneOffset.UTC));
+
+    assertFalse(sender.sendClaimed(claimed(1), List.of("push"), ReminderSenderTest::message));
+
+    assertEquals(0, providerCalls.get());
+    verify(queue, never()).finishAttempt(any(), anyList(), any(), anyBoolean(), anyBoolean());
+  }
+
+  @Test
+  void messagePreparationFailureIsNotTreatedAsProviderFailure() {
+    MongoReminderWorkQueue queue = ownedQueue();
     AtomicInteger providerCalls = new AtomicInteger();
 
     ReminderSender sender =
@@ -144,7 +171,7 @@ class ReminderSenderTest {
 
   @Test
   void recordsLatencyFromDueAtToSentTaggedByChannelAndKind() {
-    MongoReminderWorkQueue queue = mock(MongoReminderWorkQueue.class);
+    MongoReminderWorkQueue queue = ownedQueue();
     when(queue.finishAttempt(any(), anyList(), any(), eq(true), eq(false))).thenReturn(true);
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
 
@@ -181,7 +208,7 @@ class ReminderSenderTest {
 
   @Test
   void doesNotRecordLatencyWhenSendFails() {
-    MongoReminderWorkQueue queue = mock(MongoReminderWorkQueue.class);
+    MongoReminderWorkQueue queue = ownedQueue();
     when(queue.finishAttempt(any(), anyList(), any(), eq(false), anyBoolean())).thenReturn(true);
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
 
@@ -190,7 +217,9 @@ class ReminderSenderTest {
             queue,
             List.of(
                 channel(
-                    "push", NotificationResult.failure("provider-timeout"), new AtomicInteger())),
+                    "push",
+                    NotificationResult.definiteFailure("provider-rejected"),
+                    new AtomicInteger())),
             registry,
             Clock.fixed(NOW, ZoneOffset.UTC));
 
@@ -203,7 +232,7 @@ class ReminderSenderTest {
 
   @Test
   void aRetriedReminderIsMeasuredFromItsOriginalScheduledTime() {
-    MongoReminderWorkQueue queue = mock(MongoReminderWorkQueue.class);
+    MongoReminderWorkQueue queue = ownedQueue();
     when(queue.finishAttempt(any(), anyList(), any(), eq(true), eq(false))).thenReturn(true);
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
 
@@ -234,7 +263,7 @@ class ReminderSenderTest {
 
   @Test
   void aDeadLetteredReminderIsCountedAsAFailedSend() {
-    MongoReminderWorkQueue queue = mock(MongoReminderWorkQueue.class);
+    MongoReminderWorkQueue queue = ownedQueue();
     when(queue.finishAttempt(any(), anyList(), any(), eq(false), anyBoolean())).thenReturn(true);
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
 
@@ -243,7 +272,9 @@ class ReminderSenderTest {
             queue,
             List.of(
                 channel(
-                    "sms", NotificationResult.failure("provider-timeout"), new AtomicInteger())),
+                    "sms",
+                    NotificationResult.definiteFailure("provider-rejected"),
+                    new AtomicInteger())),
             registry,
             Clock.fixed(NOW, ZoneOffset.UTC));
 
@@ -261,7 +292,7 @@ class ReminderSenderTest {
 
   @Test
   void aPermanentErrorIsCountedAsAFailedSendButATransientRetryIsNot() {
-    MongoReminderWorkQueue queue = mock(MongoReminderWorkQueue.class);
+    MongoReminderWorkQueue queue = ownedQueue();
     when(queue.finishAttempt(any(), anyList(), any(), eq(false), anyBoolean())).thenReturn(true);
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
 
@@ -270,7 +301,9 @@ class ReminderSenderTest {
             queue,
             List.of(
                 channel(
-                    "push", NotificationResult.failure("provider-timeout"), new AtomicInteger())),
+                    "push",
+                    NotificationResult.definiteFailure("provider-rejected"),
+                    new AtomicInteger())),
             registry,
             Clock.fixed(NOW, ZoneOffset.UTC));
     transientSender.sendClaimed(
@@ -282,7 +315,9 @@ class ReminderSenderTest {
             queue,
             List.of(
                 channel(
-                    "push", NotificationResult.failure("unregistered-token"), new AtomicInteger())),
+                    "push",
+                    NotificationResult.definiteFailure("unregistered-token"),
+                    new AtomicInteger())),
             registry,
             Clock.fixed(NOW, ZoneOffset.UTC));
     permanentSender.sendClaimed(

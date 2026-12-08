@@ -63,6 +63,7 @@ public class MongoReminderManagementStore {
         new Update()
             .set("status", "scheduled")
             .set("attempts", 0)
+            .set("preSendInterruptions", 0)
             .set("dueAt", Date.from(now))
             .set("lockedUntil", null)
             .set("completedAt", null)
