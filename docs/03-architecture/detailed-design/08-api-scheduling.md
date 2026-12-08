@@ -166,10 +166,10 @@ Header: `Idempotency-Key`, `If-Match`. Body:
 | 422 `cancellation-too-late` | Patient cancels with **< 2 hours** remaining (BR-02, AC-03.5); a Nurse may always cancel |
 
 ### S15 `POST /fhir/Appointment/{id}/$reschedule`
-Header: `Idempotency-Key`, `If-Match`. Body: `{ "slot": Reference(Slot), "comment"? }`.
+Header: `Idempotency-Key`, `If-Match`. Body: `{ "slot": Reference(Slot), "comment"? }` or FHIR `Parameters` (`slot`, optional `comment` ≤ 500 characters).
 Atomic: book the new slot + cancel the old appointment (`cancelationReason = rescheduled`) + the new appointment has `extension[rescheduled-from]`.
 A failure at any step (new slot booked, BR-02 rule with the old appointment, etc.) → **nothing changes**. BR-03 does not count the old appointment being rescheduled.
-Result: 201 returns the **new** appointment; errors as in `$book` and `$cancel`. Emits `appointment-rescheduled.v1`.
+Result: `201` returns the **new** appointment (`ETag`, `Location`), or `200` on an idempotent replay (same `Idempotency-Key` + same body returns the original created appointment, AC-03.2); errors as in `$book` and `$cancel`. Emits `appointment-rescheduled.v1`.
 
 ### S16 `POST /fhir/Appointment/{id}/$check-in`
 Nurse only. `If-Match` required. `booked → arrived` within **60 minutes before** to **30 minutes after** `start`,
