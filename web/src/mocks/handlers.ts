@@ -1,6 +1,8 @@
 import type {
   Appointment,
   Bundle,
+  Encounter,
+  Observation,
   OperationOutcome,
   Parameters,
   Patient,
@@ -91,6 +93,17 @@ export function mockDb(): MockDb {
 
 /** Patients a mock doctor has no care relationship with (AC-06.2). */
 const NO_CARE_PATIENTS = ['p-003'];
+/** Plausible ranges of the vital signs (SRS BR vital-ranges; 09 C16), as the server checks them. */
+const PLAUSIBLE: Record<string, readonly [number, number]> = {
+  '8310-5': [30, 43],
+  '8867-4': [20, 250],
+  '9279-1': [4, 80],
+  '59408-5': [50, 100],
+  '8480-6': [50, 260],
+  '8462-4': [30, 160],
+  '29463-7': [0.5, 300],
+  '8302-2': [30, 250],
+};
 
 const MESSAGES: Record<string, [string, string]> = {
   'slot-unavailable': ['Giờ khám này không còn trống.', 'This time slot is no longer available.'],
@@ -111,6 +124,7 @@ const MESSAGES: Record<string, [string, string]> = {
   ],
   'precondition-required': ['Thiếu If-Match.', 'If-Match is required.'],
   'version-conflict': ['Dữ liệu đã thay đổi, hãy tải lại.', 'The record changed, please reload.'],
+  'value-out-of-range': ['Giá trị ngoài khoảng hợp lý.', 'The value is outside the plausible range.'],
   'business-rule': [
     'Ngoài khung giờ check-in (60 phút trước đến 30 phút sau giờ hẹn).',
     'Outside the check-in window.',
@@ -1057,6 +1071,81 @@ export const handlers = [
         return withEtag(revealed);
       }
       return withEtag(p);
+    }),
+  ),
+
+  // C12 read, C11 $start, C13 PUT (09 §3): the visit as the encounter screen uses it.
+  http.get(
+    '/fhir/Encounter/:id',
+    authed(({ request, params }) => {
+      const e = db.encounters.find((x) => x.id === params['id']);
+      return e ? withEtag(e) : outcome(request, 404, 'not-found');
+    }),
+  ),
+
+  http.post(
+    '/fhir/Encounter/:id/$start',
+    authed(({ request, params, me }) => {
+      const e = db.encounters.find((x) => x.id === params['id']);
+      if (!e) return outcome(request, 404, 'not-found');
+      if (!me.roles.includes('doctor') || e.participant?.[0]?.individual?.reference !== me.fhirUser) {
+        return outcome(request, 403, 'forbidden');
+      }
+      if (e.status !== 'arrived') return outcome(request, 409, 'invalid-state-transition');
+      e.status = 'in-progress';
+      e.meta = { versionId: String(Number(e.meta?.versionId ?? '1') + 1) };
+      return withEtag(e);
+    }),
+  ),
+
+  http.put(
+    '/fhir/Encounter/:id',
+    authed(async ({ request, params, me }) => {
+      const e = db.encounters.find((x) => x.id === params['id']);
+      if (!e) return outcome(request, 404, 'not-found');
+      if (!me.roles.includes('doctor')) return outcome(request, 403, 'forbidden');
+      const ifMatch = request.headers.get('If-Match');
+      if (!ifMatch) return outcome(request, 428, 'precondition-required');
+      if (ifMatch !== `W/"${e.meta?.versionId ?? '1'}"`) return outcome(request, 412, 'version-conflict');
+      if (e.status === 'finished') return outcome(request, 409, 'invalid-state-transition');
+      const body = (await request.json()) as Encounter;
+      // only the reason, the clinical note and the diagnoses are taken (C13)
+      e.reasonCode = body.reasonCode;
+      e.diagnosis = body.diagnosis;
+      e.extension = [
+        ...(e.extension ?? []).filter((x) => !x.url.endsWith('/clinical-note')),
+        ...(body.extension ?? []).filter((x) => x.url.endsWith('/clinical-note')),
+      ];
+      e.meta = { versionId: String(Number(e.meta?.versionId ?? '1') + 1) };
+      return withEtag(e);
+    }),
+  ),
+
+  // C16 create: one vital sign of an unfinished visit; outside the plausible range -> 422 value-out-of-range.
+  http.post(
+    '/fhir/Observation',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('doctor') && !me.roles.includes('nurse')) return outcome(request, 403, 'forbidden');
+      const o = (await request.json()) as Observation;
+      const encounter = db.encounters.find((x) => `Encounter/${x.id}` === o.encounter?.reference);
+      if (!encounter) return outcome(request, 400, 'validation-failed');
+      if (encounter.status === 'finished') return outcome(request, 409, 'invalid-state-transition');
+      const values = o.component?.length
+        ? o.component.map((c) => [c.code?.coding?.[0]?.code, c.valueQuantity?.value] as const)
+        : [[o.code?.coding?.[0]?.code, o.valueQuantity?.value] as const];
+      for (const [code, value] of values) {
+        const range = PLAUSIBLE[code ?? ''];
+        if (!range || value === undefined) return outcome(request, 400, 'validation-failed');
+        if (value < range[0] || value > range[1]) return outcome(request, 422, 'value-out-of-range');
+      }
+      const created: Observation = {
+        ...o,
+        id: `o-new-${db.observations.length + 1}`,
+        meta: { versionId: '1' },
+        performer: me.fhirUser ? [{ reference: me.fhirUser }] : undefined,
+      };
+      db.observations.push(created);
+      return HttpResponse.json(created, { status: 201 });
     }),
   ),
 
