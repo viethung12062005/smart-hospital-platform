@@ -18,6 +18,7 @@ import { createQueryClient } from '@/queryClient';
 import { theme } from '@/theme';
 
 // Split code by screen: users only load the screens for their role.
+const EncounterPage = lazy(() => import('@/pages/clinical/EncounterPage').then((m) => ({ default: m.EncounterPage })));
 const EncountersPage = lazy(() =>
   import('@/pages/clinical/EncountersPage').then((m) => ({ default: m.EncountersPage })),
 );
@@ -95,6 +96,7 @@ export function AppRoutes() {
               <Route path="patients" element={route(['doctor', 'nurse'], <PatientsPage />)} />
               <Route path="patients/:id" element={route(['doctor', 'nurse'], <PatientDetailPage />)} />
               <Route path="encounters" element={route(['doctor', 'nurse'], <EncountersPage />)} />
+              <Route path="encounters/:id" element={route(['doctor', 'nurse'], <EncounterPage />)} />
               <Route path="assistant" element={route(['doctor', 'nurse'], <AssistantPage />)} />
               <Route path="knowledge" element={route(['doctor', 'admin'], <KnowledgeBasePage />)} />
               <Route path="ai-usage" element={route(['admin'], <AiUsagePage />)} />
