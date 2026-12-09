@@ -49,6 +49,14 @@ let scheduleSeq = 0;
 const registrations = new Map<string, string>();
 /** Clear-text CCCD vault in mock memory (patientId -> 12-digit number), never echoed in normal GET/PUT. */
 const nationalIds = new Map<string, string>();
+/** Record claim attempts and open challenges per account subject (C27/C28). */
+const claimAttempts = new Map<string, number>();
+const openClaims = new Map<string, { patientId?: string; failures: number; used: boolean }>();
+
+function normalizePhone(phone: string): string {
+  const digits = phone.replace(/\s+/g, '');
+  return digits.startsWith('+84') ? `0${digits.slice(3)}` : digits;
+}
 
 function duplicateOf(phone: string, birthDate: string): boolean {
   return db.patients.some(
@@ -84,6 +92,8 @@ export function resetMockDb(): void {
   db = createDb();
   registrations.clear();
   nationalIds.clear();
+  claimAttempts.clear();
+  openClaims.clear();
   idempotency.clear();
   scheduleSeq = 0;
   resetAiMock();
@@ -153,6 +163,19 @@ const MESSAGES: Record<string, [string, string]> = {
     'The slot has an appointment; cancel or reschedule it first.',
   ],
   'schedule-inactive': ['Lịch làm việc không còn hoạt động.', 'The schedule is inactive.'],
+  'otp-invalid': ['Mã xác thực không đúng hoặc đã hết hạn.', 'The verification code is incorrect or has expired.'],
+  'otp-locked': [
+    'Bạn đã nhập sai mã quá nhiều lần. Vui lòng thử lại sau 15 phút.',
+    'You have entered the wrong code too many times. Please try again after 15 minutes.',
+  ],
+  'otp-rate-limited': [
+    'Bạn đã yêu cầu gửi mã quá nhiều lần. Vui lòng thử lại sau.',
+    'You have requested a code too many times. Please try again later.',
+  ],
+  'record-already-linked': [
+    'Hồ sơ này đã được liên kết với một tài khoản khác. Vui lòng đến quầy tiếp đón để xác minh.',
+    'This record is already linked to another account. Please go to the counter for verification.',
+  ],
 };
 
 function problemJson(request: Request, status: number, code: string) {
@@ -288,6 +311,67 @@ export const handlers = [
       patient.address = [{ city: body.address?.city, district: body.address?.district }];
       registrations.set(me.sub, `Patient/${patient.id}`);
       return HttpResponse.json({ patientId: patient.id, mrn: patient.identifier?.[0]?.value }, { status: 201 });
+    }),
+  ),
+
+  // C27: claim existing record (non-enumerating: always 200 claim-sent whether matched or not).
+  http.post(
+    '/api/v1/me/claim-record',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('patient')) return problemJson(request, 403, 'forbidden');
+      if (registrations.has(me.sub)) return problemJson(request, 409, 'already-registered');
+      const body = (await request.json()) as {
+        name?: { family?: string; given?: string[] };
+        birthDate?: string;
+        phone?: string;
+      };
+      if (!body.name?.family?.trim() || !body.name?.given?.length || !body.birthDate || !body.phone?.trim()) {
+        return problemJson(request, 400, 'validation-failed');
+      }
+      if (!/^(0|\+84)\d{9}$/.test(body.phone.trim())) return problemJson(request, 400, 'validation-failed');
+      const count = claimAttempts.get(me.sub) ?? 0;
+      if (count >= 5) return problemJson(request, 429, 'otp-rate-limited');
+      claimAttempts.set(me.sub, count + 1);
+
+      const fullName = strip(`${body.name.family.trim()} ${body.name.given.join(' ').trim()}`);
+      const normPhone = normalizePhone(body.phone);
+      const matches = db.patients.filter((p) => {
+        if (p.active === false || p.birthDate !== body.birthDate) return false;
+        const pName = strip([p.name?.[0]?.family, ...(p.name?.[0]?.given ?? [])].filter(Boolean).join(' '));
+        const pPhone = p.telecom?.find((t) => t.system === 'phone')?.value;
+        return pName === fullName && !!pPhone && normalizePhone(pPhone) === normPhone;
+      });
+      openClaims.set(me.sub, {
+        patientId: matches.length === 1 ? matches[0]!.id : undefined,
+        failures: 0,
+        used: false,
+      });
+      return HttpResponse.json({ status: 'claim-sent' });
+    }),
+  ),
+
+  // C28: verify claim OTP (123456 when matched; identical 422 otp-invalid on wrong OTP or unmatched record).
+  http.post(
+    '/api/v1/me/claim-record/verify',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('patient')) return problemJson(request, 403, 'forbidden');
+      if (registrations.has(me.sub)) return problemJson(request, 409, 'already-registered');
+      const body = (await request.json()) as { otp?: string };
+      if (!body.otp || !/^\d{6}$/.test(body.otp.trim())) return problemJson(request, 400, 'validation-failed');
+      const claim = openClaims.get(me.sub);
+      if (!claim || claim.used) return problemJson(request, 422, 'otp-invalid');
+      if (claim.failures >= 5) return problemJson(request, 429, 'otp-locked');
+      if (!claim.patientId || body.otp.trim() !== '123456') {
+        claim.failures += 1;
+        if (claim.failures >= 5) return problemJson(request, 429, 'otp-locked');
+        return problemJson(request, 422, 'otp-invalid');
+      }
+      claim.used = true;
+      const targetRef = `Patient/${claim.patientId}`;
+      const alreadyLinked = claim.patientId === 'p-001' || Array.from(registrations.values()).includes(targetRef);
+      if (alreadyLinked) return problemJson(request, 409, 'record-already-linked');
+      registrations.set(me.sub, targetRef);
+      return HttpResponse.json({ status: 'linked', patientId: claim.patientId });
     }),
   ),
 
