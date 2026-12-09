@@ -2,6 +2,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { specialtyName } from '@/api/terminology';
 import { mockDb, resetMockDb } from '@/mocks/handlers';
 import { server } from '@/mocks/server';
 import { renderApp } from '@/test/render';
@@ -76,6 +77,18 @@ describe('queue (nurse)', () => {
 
     expect(await screen.findByText('Đã check-in Hoàng Thị Mai')).toBeInTheDocument();
     expect(mockDb().appointments.find((a) => a.id === 'a-q3')?.status).toBe('arrived');
+  });
+
+  it('shows the specialty of a rescheduled appointment, which the server sends in specialty', async () => {
+    const appt = mockDb().appointments.find((a) => a.id === 'a-q3')!;
+    appt.specialty = appt.serviceType;
+    delete appt.serviceType;
+    const label = specialtyName(appt.specialty?.[0]?.coding?.[0]?.code);
+    expect(label).toBeTruthy();
+    renderApp('/queue', 'nurse');
+
+    const row = (await screen.findByText('Hoàng Thị Mai')).closest('tr')!;
+    expect(within(row as HTMLElement).getByText(label)).toBeInTheDocument();
   });
 });
 

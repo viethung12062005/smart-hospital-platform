@@ -839,6 +839,19 @@ export const handlers = [
     }),
   ),
 
+  http.get(
+    '/fhir/Appointment/:id',
+    authed(({ request, params, me }) => {
+      const appt = db.appointments.find((a) => a.id === params['id']);
+      if (!appt) return outcome(request, 404, 'not-found');
+      // Like the scheduling service, S12 answers 404 for another patient's appointment so its existence stays hidden.
+      if (me.roles.includes('patient') && !appt.participant?.some((p) => p.actor?.reference === me.fhirUser)) {
+        return outcome(request, 404, 'not-found');
+      }
+      return withEtag(appt);
+    }),
+  ),
+
   http.post(
     '/fhir/Appointment/:id/$cancel',
     authed(async ({ request, params, me }) => {
@@ -862,6 +875,137 @@ export const handlers = [
       const slot = db.slots.find((s) => `Slot/${s.id}` === appt.slot?.[0]?.reference);
       if (slot && dayjs(slot.start).isAfter(dayjs())) slot.status = 'free';
       return withEtag(appt);
+    }),
+  ),
+
+  http.post(
+    '/fhir/Appointment/:id/$reschedule',
+    authed(async ({ request, params, me }) => {
+      const key = request.headers.get('Idempotency-Key');
+      if (!key) return outcome(request, 428, 'idempotency-key-required');
+      const raw = await request.text();
+      const cacheKey = `reschedule:${params['id']}:${key}`;
+      const seen = idempotency.get(cacheKey);
+      if (seen) {
+        if (seen.body !== raw) return outcome(request, 422, 'idempotency-key-reused');
+        return withEtag(
+          db.appointments.find((a) => a.id === seen.appointmentId)!,
+          200,
+        );
+      }
+
+      const appt = db.appointments.find((a) => a.id === params['id']);
+      if (!appt) return outcome(request, 404, 'not-found');
+      const ifMatch = request.headers.get('If-Match');
+      if (!ifMatch) return outcome(request, 428, 'precondition-required');
+      if (ifMatch !== `W/"${appt.meta?.versionId}"`) return outcome(request, 412, 'version-conflict');
+      if (me.roles.includes('patient') && !appt.participant?.some((p) => p.actor?.reference === me.fhirUser)) {
+        return outcome(request, 403, 'forbidden');
+      }
+      if (appt.status !== 'booked') return outcome(request, 409, 'invalid-state-transition');
+      if (me.roles.includes('patient') && dayjs(appt.start).diff(dayjs(), 'minute') < 120) {
+        return outcome(request, 422, 'cancellation-too-late');
+      }
+
+      const body = (raw ? JSON.parse(raw) : {}) as { slot?: { reference?: string }; comment?: string };
+      const slotId = body.slot?.reference?.replace('Slot/', '');
+      if (!slotId) return outcome(request, 400, 'validation-failed');
+      const newSlot = db.slots.find((s) => s.id === slotId);
+      if (!newSlot) return outcome(request, 404, 'not-found');
+
+      if (newSlot.status !== 'free' || dayjs(newSlot.start).isBefore(dayjs())) {
+        const slotSpecialty = newSlot.serviceType?.[0]?.coding?.[0]?.code;
+        const byStart = (a: (typeof db.slots)[number], b: (typeof db.slots)[number]) => a.start.localeCompare(b.start);
+        const sameDoctor = db.slots
+          .filter(
+            (s) =>
+              s.id !== newSlot.id &&
+              s.schedule.reference === newSlot.schedule.reference &&
+              s.status === 'free' &&
+              dayjs(s.start).isAfter(dayjs()),
+          )
+          .sort(byStart);
+        const sameSpecialty = db.slots
+          .filter(
+            (s) =>
+              s.id !== newSlot.id &&
+              s.schedule.reference !== newSlot.schedule.reference &&
+              s.serviceType?.[0]?.coding?.[0]?.code === slotSpecialty &&
+              s.status === 'free' &&
+              dayjs(s.start).isAfter(dayjs()),
+          )
+          .sort(byStart);
+        const suggestions = [...sameDoctor, ...sameSpecialty].slice(0, 3);
+        return outcome(
+          request,
+          409,
+          'slot-unavailable',
+          suggestions.length > 0
+            ? {
+                extension: [
+                  {
+                    url: 'https://shp.example.org/fhir/StructureDefinition/suggested-slots',
+                    extension: suggestions.map((s) => ({
+                      url: 'slot',
+                      extension: [
+                        { url: 'reference', valueReference: { reference: `Slot/${s.id}` } },
+                        {
+                          url: 'practitioner',
+                          valueReference: {
+                            reference: `Practitioner/${s.schedule.reference?.replace('Schedule/sch-', '') ?? ''}`,
+                          },
+                        },
+                        { url: 'start', valueInstant: s.start },
+                        { url: 'end', valueInstant: s.end },
+                      ],
+                    })),
+                  },
+                ],
+              }
+            : {},
+        );
+      }
+
+      if (dayjs(newSlot.start).isAfter(dayjs().add(30, 'day'))) return outcome(request, 422, 'outside-booking-window');
+
+      // Atomic swap: cancel old appointment, release old future slot, book new slot.
+      appt.status = 'cancelled';
+      appt.cancelationReason = { coding: [{ code: 'rescheduled' }] };
+      appt.meta = { versionId: String(Number(appt.meta?.versionId ?? '1') + 1) };
+      const oldSlot = db.slots.find((s) => `Slot/${s.id}` === appt.slot?.[0]?.reference);
+      if (oldSlot && dayjs(oldSlot.start).isAfter(dayjs())) oldSlot.status = 'free';
+
+      newSlot.status = 'busy';
+      const pid = newSlot.schedule.reference?.replace('Schedule/sch-', '') ?? '';
+      const patientParticipant = appt.participant?.find((p) => p.actor?.reference?.startsWith('Patient/'));
+      const newAppt: Appointment = {
+        resourceType: 'Appointment',
+        id: `a-rs-${Date.now().toString(36)}-${db.appointments.length}`,
+        meta: { versionId: '1' },
+        status: 'booked',
+        start: newSlot.start,
+        end: newSlot.end,
+        slot: [{ reference: `Slot/${newSlot.id}` }],
+        serviceType: newSlot.serviceType ?? appt.serviceType,
+        specialty: newSlot.serviceType ?? appt.specialty,
+        // The server keeps the note in `comment` and does not copy it from the old appointment. `description` repeats it
+        // like the appointments created by the mock $book.
+        comment: body.comment?.trim() || undefined,
+        description: body.comment?.trim() || undefined,
+        extension: [
+          {
+            url: 'https://shp.example.org/fhir/StructureDefinition/rescheduled-from',
+            valueReference: { reference: `Appointment/${appt.id}` },
+          },
+        ],
+        participant: [
+          ...(patientParticipant ? [patientParticipant] : []),
+          { actor: { reference: `Practitioner/${pid}`, display: newSlot.schedule.display }, status: 'accepted' },
+        ],
+      };
+      db.appointments.push(newAppt);
+      idempotency.set(cacheKey, { body: raw, appointmentId: newAppt.id! });
+      return withEtag(newAppt, 201);
     }),
   ),
 
