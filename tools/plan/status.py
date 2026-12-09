@@ -1,6 +1,23 @@
 """Task completion status (SA records it when done; build.py reads it to draw ✓ in docs/05-plan/by-person).
 state: "done" = meets the "Done when" criteria; "partial" = partially done, `note` says what is still missing.
-commit: commit (repo smart-hospital-platform) containing the work, for traceability with `git show --stat <commit>`."""
+commit: commit (repo smart-hospital-platform) containing the work, for traceability with `git show --stat <commit>`.
+
+SUPERSEDED holds the third state: a task that will not be finished because other tasks replace it. Its STATUS entry, if any,
+stays unchanged as history. A done task cannot be superseded, and open tasks cannot depend on a superseded one."""
+
+# task id -> (ids of the replacing tasks, reason)
+SUPERSEDED: dict[str, tuple[tuple[str, ...], str]] = {
+    "IAC-01": (("IAC-22",), "Azure state storage replaced by the OCI bootstrap (ADR-0021)"),
+    "IAC-02": (("CIT-03",), "Azure Container Registry replaced by GHCR (ADR-0026)"),
+    "IAC-03": (("IAC-22",), "CI needs no cloud credentials: Argo CD pulls git and GHCR"),
+    "IAC-16": (("GOP-11",), "Keycloak database runs in the cluster (ADR-0022)"),
+    "IAC-18": (("GOP-22", "DOC-13"), "Defender for Storage is Azure-only; ClamAV replaces it (ADR-0023)"),
+    "IAC-20": (("GOP-13",), "no Azure data modules to wire; services are wired in shp-gitops"),
+    "SHR-31": (("SHR-35",), "RabbitMQ is the broker in every environment (ADR-0024)"),
+    "ENV-01": (("ENV-07",), "one OCI environment, rebuilt by script (ADR-0021)"),
+    "ENV-02": (("ENV-08",), "the environment is stopped and started, not destroyed (ADR-0021)"),
+    "ENV-03": (("IAC-22",), "no ephemeral environments; the budget alert covers cost"),
+}
 
 STATUS = {
     "AI-01": ("done", "2b6a50c", "kb-chunks-v1 index (Azure AI Search, OpenSearch local) created idempotently; ai Mongo has indexes"),
@@ -49,7 +66,6 @@ STATUS = {
     "CIT-04": ("done", "gitops", "reusable Helm validate (helm-validate.yml)"),
     "CIT-05": ("done", "infra ad02ece", "read-only terraform plan workflow for envs/uat (#15)"),
     "CIT-07": ("done", "d590d93", "CodeQL on PR/main/weekly (#601)"),
-    "CIT-12": ("done", "7f29134", "remove github packages from default maven repositories (#683)"),
     "CLN-01": ("done", "ce547bb", "add the idempotent clinical database script with validators and indexes (#704)"),
     "CLN-02": ("done", "294c8c3", "add Patient, Practitioner and PractitionerRole profile validators (#640)"),
     "CLN-03": ("done", "2a9854b", "add patient repository with MRN generation and normalization (#657)"),
@@ -120,14 +136,6 @@ STATUS = {
     "IAC-14": ("done", "infra", "module ai-search"),
     "IAC-15": ("done", "infra", "module workload identity"),
     "IAC-17": ("done", "infra", "envs/uat + prod stacks"),
-    "IAM-01": ("partial", "c12d067", "shp realm built from one source for local and cluster, cluster realm without users or test client (#638); NOT YET applied to a running uat; reconcile of an existing database is a documented limitation"),
-    "IAM-02": ("partial", "c14d29d", "service-account clients with ServiceAccount-token (federated JWT) auth and per-service audience (#643); NOT YET the projected token volume in the chart nor per-service OIDC_AUDIENCE in shp-gitops"),
-    "IAM-03": ("done", "8bab8cc", "add the vi/en login theme with forgot password (#720)"),
-    "IAM-06": ("partial", "8b8d9a9", "Argon2id, password policy, lockout and a tested backup restore (#730); NOT YET the Azure restore drill on uat, the large breached-password list, or an unreachable /idp/admin from shp-apps"),
-    "IAM-07": ("partial", "0f804a6", "RFC 8693 exchange for the target audience only (#644); NOT YET amr re-tested with MFA and per-service OIDC_AUDIENCE in shp-gitops"),
-    "IAM-08": ("done", "6131868", "add patient sign-up with phone or email and terms (#723)"),
-    "IAM-10": ("partial", "ad047de", "TOTP required for staff in the cluster realm only (#651); NOT YET applied to a running uat (issue stays open); the staff MFA test helper was made deterministic in #763"),
-    "IAM-11": ("done", "f34389b", "enforce target-bound service tokens (#735)"),
     "LOC-02": ("done", "a4433c2", "realm TOTP policy + fhir_user scope (#593)"),
     "LOC-03": ("done", "c909d5b", "6 Java services: health/info/prometheus, OTel, distroless non-root Dockerfile; run through the real template pipeline on main (e.g. svc-scheduling run 41487094998: verify, build + image scan); image push to ACR pending IAC-02"),
     "LOC-04": ("done", "c909d5b", "Python FastAPI skeleton (ai/ml services)"),
@@ -160,9 +168,6 @@ STATUS = {
     "ML-23": ("done", "3a39c95", "retrain.run_pending: lock, Parquet snapshot with hash, gated pipeline, candidate only, audit; end-to-end test with shifted data"),
     "ML-24": ("done", "d5d63c1", "Shadow: candidate scores in parallel, shadow predictions stored, agreement metric; E10 always from production"),
     "ML-25": ("done", "d37ed5d", "export the candidate-vs-production score PSI for canary analysis (#719)"),
-    "MLO-02": ("partial", "23f5115", "reproducible training image with hash-locked dependencies (#639); NOT YET signed and pushed to ACR"),
-    "MLO-03": ("partial", "391cbf6", "served model version pinned for canaries (#721); NOT YET the SERVING_MODEL_VERSION values in shp-gitops, the AnalysisTemplate wiring or mlflow in the serving image"),
-    "MLO-04": ("partial", "08b537e", "retraining requests and locks safe for cluster scheduling (#642); NOT YET a single scheduled monitor CronJob (MLO-05) nor durable Parquet snapshot storage"),
     "NTF-01": ("done", "3b7390f", "contracts/db/mongo-notification-ml.js: collections, channel validator, unique (subjectRef, kind), 90-day TTL; make -C dev up runs it automatically (c909d5b)"),
     "NTF-02": ("done", "4cea044", "verify appointment-booked consumer and reminder milestones (#684)"),
     "NTF-04": ("done", "bb5517f", "add notification preferences and quiet hours policy (#575)"),
@@ -188,7 +193,6 @@ STATUS = {
     "PY-07": ("done", "932b0e4", "Provider + OpenAI-compatible adapter (DeepSeek/Gemini/Ollama) + FakeProvider; timeout/429/5xx"),
     "PY-08": ("done", "932b0e4", "Router: per-task chain, fallbackLevel, final fallback; providers outside Azure always receive redacted text"),
     "PY-09": ("done", "cf3ed23", "Circuit breaker, shared daily token quota (MongoDB), per-model metrics"),
-    "PY-10": ("done", "d5d0356", "fix the pika consumer loop for mypy 2.4.1 with pika 1.5.0 (#682)"),
     "SCF-01": ("done", "c909d5b", "scheduling: Spring Boot skeleton + Flyway + PostgreSQL outbox/inbox/idempotency, Dockerfile, svc-scheduling.yml, local/uat/prod values; uat/prod log in to PostgreSQL with Workload Identity (azure-identity-extensions, shp-gitops + shp-infra SCF-01); bus wiring done in SHR-08"),
     "SCF-02": ("done", "c909d5b", "notification: skeleton + Mongo outbox/inbox + reminder consumer (#612); local/uat/prod values"),
     "SCF-03": ("done", "c909d5b", "clinical: skeleton + Mongo + MongoIdentityLinkClient + outbox/inbox/relay; local/uat/prod values"),
@@ -211,6 +215,7 @@ STATUS = {
     "SCH-16": ("done", "533e245", "add the 50-request concurrency test for $book (#679)"),
     "SCH-17": ("done", "85ce350", "add appointment read and search API (#731)"),
     "SCH-18": ("done", "a4335116", "$cancel (S14) with BR-02 (under 2 hours 422 for a patient, nurse allowed), 409 when not booked, slot returned, appointment-cancelled through the outbox (#785)"),
+    "SCH-19": ("done", "dd225a00", "$reschedule (S15): atomic swap in one transaction, 409 slot-unavailable with suggestions, one appointment-rescheduled event through the outbox; not run on the local cluster (#829)"),
     "SCH-20": ("done", "adfc9fd", "$check-in (S16): window -60/+30 minutes 422, nurse only, appointment-checked-in through the outbox; matrix action, audit mapping and error code added (#789)"),
     "SCH-21": ("done", "223ab37", "add _history API for Appointment (#686)"),
     "SCH-22": ("done", "5ed1c42", "add internal appointment read API (S18) (#717)"),
@@ -244,8 +249,6 @@ STATUS = {
     "SHR-27": ("done", "5e423ab", "AuthzAudit.fromDecision + interceptor records audit for allow, deny, 5xx errors"),
     "SHR-28": ("done", "3764d57", "shp-data-postgres PostgresIdempotency + shp-web IdempotencyKeys; 28 tests against real PostgreSQL"),
     "SHR-30": ("done", "ba35fb0", "linked/guardian conditions (#539); onBehalfOf and relationship recorded for linked-profile decisions by the shared interceptor (#822); field-rule refusals in clinical still use the old audit overload"),
-    "SHR-32": ("done", "d6c1b52", "add the Java service token interceptor for internal calls (#665)"),
-    "SHR-33": ("done", "db623ff", "parse linkedProfiles in the identity resolver (#747)"),
     "SHR-34": ("done", "568b3f4", "audit context: handler sets a reason (<= 500 chars) and an outcome; denial keeps its reason code; tests in shp-events and shp-web"),
     "WEB-01": ("done", "PR #9, #43, #597", "web/: React 18 + TS + Vite + Mantine 7, OIDC PKCE (shp-web), role-based routes/menu, vi/en i18n, ErrorBoundary, design system + AppShell, built by the pipeline (bootstrap PR #9, tests #43, Playwright #597); a real Keycloak login in a browser on a deployed realm is not yet exercised"),
     "WEB-02": ("done", "branch WEB-01-frontend-base", "web/src/api/client.ts: token, Accept-Language, Idempotency-Key, If-Match/ETag, OperationOutcome/Problem Details + 409 slot suggestions; tests"),
@@ -270,8 +273,6 @@ STATUS = {
     "IAC-19": ("done", "infra 9e60ae8", "ai node pool, Ollama model-cache PVC, Key Vault CSI reference; secret values only in Key Vault (infra #17); validate + tflint clean, apply not run"),
     "IAC-18": ("partial", "infra bd5d20d", "Defender for Storage + Event Grid -> malware-scan-results queue (infra #16), validate + tflint clean; NOT YET applied, so scanning and delivery are unverified"),
     "CIT-10": ("partial", "d106007", "distributionManagement, shp.libs.version and the publish-maven workflow (#614); NOT YET published: no vX.Y.Z tag has been pushed and services still use the reactor version (issue #364 was closed by the PR)"),
-    "WEB-30": ("done", "294f364", "add assistant screen with streamed answers and citations (#634)"),
-    "WEB-31": ("done", "fdcdf6c", "add knowledge base management and AI usage screens (#728)"),
     "CIT-01": ("done", "PR #57, templates #7 #8", "java-ci: Spotless, -Werror, tests, JaCoCo gate; dependency scans run in pr-checks; called by every Java service workflow"),
     "LOC-01": ("partial", "PR #532", "kind toolkit and README exist and run; first `make up` takes 10-15 minutes (README) against the < 10 minutes in the Done-when; no timed run recorded"),
     "GOV-05": ("partial", "PR #540", "setup and key rotation documented; the GitHub App itself is not created (GitHub UI work, SA)"),
@@ -308,4 +309,13 @@ STATUS = {
     "SHR-33": ("done", "PR #747", "identity resolver parses linkedProfiles; Principal exposes them; entries past expiresAt are dropped; tests"),
     "WEB-30": ("done", "PR #634", "assistant UI: ask, stream, clickable citations, rating, retrieval-only mode"),
     "WEB-31": ("done", "PR #728", "knowledge base management and AI cost UI for the admin: upload, approve, remove, usage table"),
+    "CLN-31": ("partial", "3554655", "national ID stored once even when two records save it at once; duplicate refused with a merge suggestion; no clear number in any collection (#824); NOT YET the cloud key source for the two keys, and no local cluster run"),
+    "NTF-15": ("partial", "PR #837", "provider outage and worker recovery integration tests; NOT YET the SA decision on the duplicate window between provider acceptance and delivery persistence (the PR says the no-duplicate criterion is unmet), nor the TC-AC-07.2 and TC-NFR-A6 mappings"),
+    "NTF-17": ("partial", "PR #838", "Zalo-first OTP delivery with automatic SMS fallback of the same code, behind fake adapters; NOT YET the real Zalo and SMS transports, the monthly SMS budget alert or a 30-second check with real providers"),
+    "NTF-18": ("done", "PR #849", "OTP tests for SMS fallback, failures and no code logging; expiry, reuse, attempt and per-number limits reuse the NTF-16 and NTF-17 tests"),
+    "SCH-31": ("done", "PR #841", "EXPLAIN ANALYZE of the hot queries recorded and slot indexes tuned"),
+    "WEB-04": ("done", "PR #842", "booking confirmation, slot-taken suggestions, BR-03/BR-04 errors and double-click guard; tested against MSW mocks only"),
+    "WEB-22": ("done", "PR #827", "encounter screen: start, history and vital signs with per-field errors; not run in a browser against a deployed service"),
+    "WEB-23": ("done", "PR #828", "diagnosis and allergy forms, finish blocked without a diagnosis, addendum; not run in a browser against a deployed service"),
+    "WEB-28": ("done", "PR #845", "national ID box in queue and check-in with consent and masked display; tested against MSW mocks only"),
 }

@@ -2,6 +2,7 @@
 
 ## Status
 Accepted (2026-10-27) — replaces the "3 environments" part of [ADR-0009](0009-cicd-ephemeral-environments.md) §1 and the related approval tables.
+Proposed amendment (2026-12-08): [ADR-0021](0021-single-oci-vm-k3s.md) keeps local `kind` and replaces UAT and prod with one OCI environment.
 
 ## Context
 The team has only 4 people and a limited cloud budget. Three cloud clusters (dev, staging, prod) is too many for this scale: dev can run entirely

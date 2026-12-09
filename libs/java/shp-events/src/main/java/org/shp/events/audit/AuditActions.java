@@ -9,6 +9,7 @@ public final class AuditActions {
   public static final String CREATE = "create";
   public static final String UPDATE = "update";
   public static final String DELETE = "delete";
+  public static final String RESCHEDULE = "reschedule";
   public static final String DOWNLOAD_URL = "download-url";
   public static final String AI_QUERY = "ai-query";
   public static final String AI_SUMMARY = "ai-summary";
@@ -23,6 +24,7 @@ public final class AuditActions {
           CREATE,
           UPDATE,
           DELETE,
+          RESCHEDULE,
           DOWNLOAD_URL,
           AI_QUERY,
           AI_SUMMARY,

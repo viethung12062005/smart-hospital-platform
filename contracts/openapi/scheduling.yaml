@@ -867,7 +867,26 @@ paths:
       x-doc: detailed-design/08-api-scheduling.md
       responses:
         '200':
-          description: Success
+          description: Idempotent replay returns the original appointment
+          headers:
+            ETag:
+              required: true
+              schema:
+                type: string
+            Location:
+              required: true
+              schema:
+                type: string
+          content:
+            application/fhir+json:
+              schema:
+                type: object
+                required:
+                - resourceType
+                properties:
+                  resourceType:
+                    const: Appointment
+                description: FHIR R4 Appointment resource
         '400':
           description: Bad request
           content:
@@ -910,12 +929,129 @@ paths:
             application/fhir+json:
               schema:
                 $ref: '#/components/schemas/OperationOutcome'
+        '201':
+          description: New appointment created
+          headers:
+            ETag:
+              required: true
+              schema:
+                type: string
+            Location:
+              required: true
+              schema:
+                type: string
+          content:
+            application/fhir+json:
+              schema:
+                type: object
+                required:
+                - resourceType
+                properties:
+                  resourceType:
+                    const: Appointment
+                description: FHIR R4 Appointment resource
+        '412':
+          description: If-Match version conflict
+          content:
+            application/fhir+json:
+              schema:
+                $ref: '#/components/schemas/OperationOutcome'
+        '428':
+          description: Required precondition missing
+          content:
+            application/fhir+json:
+              schema:
+                $ref: '#/components/schemas/OperationOutcome'
       parameters:
       - name: id
         in: path
         required: true
         schema:
           type: string
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+      requestBody:
+        required: true
+        content:
+          application/fhir+json:
+            schema:
+              oneOf:
+              - &id002
+                type: object
+                required:
+                - slot
+                properties:
+                  slot: &id001
+                    type: object
+                    required:
+                    - reference
+                    properties:
+                      reference:
+                        type: string
+                        pattern: ^Slot/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$
+                      display:
+                        type: string
+                    additionalProperties: false
+                  comment:
+                    type:
+                    - string
+                    - 'null'
+                    maxLength: 500
+                additionalProperties: false
+              - &id003
+                type: object
+                required:
+                - resourceType
+                - parameter
+                properties:
+                  resourceType:
+                    const: Parameters
+                  parameter:
+                    type: array
+                    minItems: 1
+                    maxItems: 2
+                    contains:
+                      type: object
+                      required:
+                      - name
+                      properties:
+                        name:
+                          const: slot
+                    minContains: 1
+                    maxContains: 1
+                    items:
+                      oneOf:
+                      - type: object
+                        required:
+                        - name
+                        - valueReference
+                        properties:
+                          name:
+                            const: slot
+                          valueReference: *id001
+                      - type: object
+                        required:
+                        - name
+                        - valueString
+                        properties:
+                          name:
+                            const: comment
+                          valueString:
+                            type: string
+                            maxLength: 500
+          application/json:
+            schema:
+              oneOf:
+              - *id002
+              - *id003
   /fhir/Appointment/{id}/$check-in:
     post:
       operationId: S16
