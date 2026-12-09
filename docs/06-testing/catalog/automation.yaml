@@ -152,6 +152,16 @@ automation:
     refs:
       - services/scheduling/src/test/java/org/shp/scheduling/api/CancelApiTest.java::lateCancellation
       - services/scheduling/src/test/java/org/shp/scheduling/api/CancelApiTest.java::patientCancelsEarlyEnough
+  TC-AC-RS.1:
+    status: automated
+    refs:
+      - services/scheduling/src/test/java/org/shp/scheduling/api/RescheduleApiTest.java::unavailableNewSlotKeepsOldAppointment
+      - services/scheduling/src/test/java/org/shp/scheduling/app/RescheduleServiceTest.java::midwayFailureRollsBackEverything
+      - services/scheduling/src/test/java/org/shp/scheduling/app/RescheduleServiceTest.java::concurrentRescheduleOntoSameSlot
+  TC-AC-RS.2:
+    status: automated
+    refs:
+      - services/scheduling/src/test/java/org/shp/scheduling/api/RescheduleApiTest.java::threeFutureAppointmentsCanReschedule
   TC-AC-03.4:
     status: automated
     refs:
@@ -165,6 +175,7 @@ automation:
     refs:
       - services/scheduling/src/test/java/org/shp/scheduling/app/BookingServiceTest.java::commitIncludesTheOutboxEvent
       - services/scheduling/src/test/java/org/shp/scheduling/api/BookingApiTest.java::patientBooksForSelf
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e1BookingEmitsSchemaValidEventAndAgeBandPublisherMatchesExample
   TC-AC-03.6:
     status: automated
     refs:
@@ -395,10 +406,22 @@ automation:
     status: automated
     refs:
       - services/clinical/src/test/java/org/shp/clinical/api/NationalIdApiTest.java::aNumberHeldByAnotherRecordIs422
+      - services/clinical/src/test/java/org/shp/clinical/api/NationalIdApiTest.java::theDuplicateAnswerSuggestsMergingWithoutNamingTheOtherRecord
+      - services/clinical/src/test/java/org/shp/clinical/api/NationalIdApiTest.java::concurrentSavesOfOneNumberStoreItOnce
+      - services/clinical/src/test/java/org/shp/clinical/api/NationalIdApiTest.java::theDatabaseRefusesASecondRecordWithTheSameNumber
+      - services/clinical/src/test/java/org/shp/clinical/api/NationalIdApiTest.java::noCollectionHoldsTheClearNumber
   TC-AC-ID.3:
     status: automated
     refs:
       - services/clinical/src/test/java/org/shp/clinical/api/NationalIdApiTest.java::aMalformedNumberOrNoConsentIsRejected
+  TC-AC-ID.4:
+    status: automated
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/NationalIdLeakTest.java::theNumberAppearsInNoOutputExceptTheAuditedReveal
+      - services/ai/tests/test_national_id_leak.py::test_the_number_in_free_text_never_reaches_an_external_model
+      - services/notification/src/test/java/org/shp/notification/app/NationalIdLeakTest.java::noTemplateCarriesTheNumberWhateverTheEventHolds
+      - services/notification/src/test/java/org/shp/notification/app/NationalIdLeakTest.java::theRescheduleNoticeDoesNotCarryItEither
+      - libs/python/tests/test_pii_llm.py::test_a_national_id_is_redacted_however_it_is_written
   TC-AC-01.3:
     status: automated
     refs:
@@ -446,7 +469,13 @@ automation:
     refs:
       - libs/java/shp-data-postgres/src/test/java/org/shp/data/postgres/OutboxTest.java::lastErrorNeverContainsThePayload
       - libs/java/shp-events/src/test/java/org/shp/events/audit/AuditTest.java::longReasonIsRejectedAndLongUserAgentTruncated
-    gap: "Only outbox/audit non-disclosure is checked; need to scan logs, traces and events of the real flow (tools/qa/pii_scan script once a service is running)."
+      - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::successfulOtpDeliveryDoesNotLogTheCode
+      - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::otpVerificationDoesNotLogTheCode
+      - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::incorrectOtpVerificationDoesNotLogTheCode
+      - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::smsFallbackDoesNotLogTheCode
+      - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::providerExceptionDoesNotLeakOtpIntoLogs
+      - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::failedOtpDeliveryDoesNotLogTheCode
+    gap: "Only outbox/audit non-disclosure and the application logs of the OTP send/verify flow (code, phone, client IP) are checked; need to scan logs, traces and events of the other real flows (tools/qa/pii_scan script once a service is running)."
   TC-NFR-O4:
     status: partial
     refs:
@@ -476,7 +505,14 @@ automation:
       - services/clinical/src/test/java/org/shp/clinical/messaging/ClinicalEventContractTest.java::everyProducerExampleIsValidAndAccepted
       - services/clinical/src/test/java/org/shp/clinical/messaging/ClinicalEventContractTest.java::anUnknownOptionalFieldIsTolerated
       - services/clinical/src/test/java/org/shp/clinical/messaging/ClinicalEventContractTest.java::theE6ClinicalEmitsMatchesTheSchemaAndTheExample
-    gap: "OpenAPI schemas validate; the notification, ml and clinical consumers read the producer examples and clinical's E6 matches its schema; FHIR resources are not yet validated with the FHIR validator, clinical does not produce E7 yet (CLN-09), and the scheduling and ai consumers have no consumer contract test."
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::everyPublishedSchedulingSchemaAndExampleIsValid
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e1BookingEmitsSchemaValidEventAndAgeBandPublisherMatchesExample
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e2CancelEmitsSchemaValidEventMatchingExample
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e3RescheduleEmitsSchemaValidEventMatchingExample
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e4CheckInEmitsSchemaValidEventMatchingExample
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e5FulfilledAndNoshowEmitSchemaValidEventsMatchingExample
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::schedulingConsumerAcceptsClinicalE6AndE7ContractExamplesAndToleratesExtraFields
+    gap: "OpenAPI schemas validate; the notification, ml, clinical and scheduling consumers read the producer examples; clinical E6 and scheduling E1-E5 producers match their schemas. FHIR resources are not yet validated with the FHIR validator, clinical does not produce E7 yet (CLN-09), and the ai consumer has no consumer contract test."
   TC-NFR-SEC9:
     status: automated
     refs:

@@ -1,0 +1,367 @@
+import {
+  Badge,
+  Button,
+  Group,
+  SegmentedControl,
+  Select,
+  Stack,
+  Text,
+  Textarea,
+  TextInput,
+  Tooltip,
+} from '@mantine/core';
+import type { AllergyIntolerance, Condition, Encounter } from '@medplum/fhirtypes';
+import { notifications } from '@mantine/notifications';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  addAddendum,
+  addenda,
+  ALLERGY_CLINICAL,
+  CONDITION_CATEGORY,
+  CONDITION_CLINICAL,
+  CONDITION_VERIFICATION,
+  createAllergy,
+  createCondition,
+  finishEncounter,
+  ICD10_SYSTEM,
+  isVisitDiagnosis,
+  markConditionEnteredInError,
+  searchAllergies,
+  searchConditions,
+} from '@/api/clinical';
+import { formatDateTime } from '@/api/fhir';
+import { ICD10 } from '@/api/terminology';
+import { EmptyState, ProblemAlert } from '@/components/ui';
+
+const ICD10_OPTIONS = ICD10.map((c) => ({ value: c.code, label: `${c.code} · ${c.display}` }));
+const ADDENDUM_MAX = 4000;
+
+/** The visit's Conditions, shared by the diagnosis card and the finish button (one query). */
+function useVisitConditions(patientId: string) {
+  return useQuery({ queryKey: ['conditions', patientId], queryFn: () => searchConditions(patientId) });
+}
+
+/**
+ * C14: end the visit. Disabled until the visit has an encounter-diagnosis that is not entered-in-error (Done when:
+ * block finish when diagnosis missing); the server checks the same rule (422 diagnosis-required).
+ */
+export function FinishButton(props: { readonly encounterId: string; readonly patientId: string }) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const conditions = useVisitConditions(props.patientId);
+  const hasDiagnosis = (conditions.data ?? []).some((c) => isVisitDiagnosis(c, props.encounterId));
+  const finish = useMutation({
+    mutationFn: () => finishEncounter(props.encounterId),
+    onSuccess: async () => {
+      notifications.show({ color: 'teal', message: t('clinical.finished') });
+      await queryClient.invalidateQueries({ queryKey: ['encounter', props.encounterId] });
+    },
+  });
+  return (
+    <Stack gap={4} align="flex-end">
+      <Tooltip label={t('clinical.finishNeedsDiagnosis')} disabled={hasDiagnosis}>
+        <span>
+          <Button color="teal" disabled={!hasDiagnosis} loading={finish.isPending} onClick={() => finish.mutate()}>
+            {t('clinical.finish')}
+          </Button>
+        </span>
+      </Tooltip>
+      {!hasDiagnosis && !conditions.isLoading && (
+        <Text size="xs" c="dimmed">
+          {t('clinical.finishNeedsDiagnosis')}
+        </Text>
+      )}
+      <ProblemAlert error={finish.error} />
+    </Stack>
+  );
+}
+
+/** C17: diagnoses of this visit (ICD-10) and underlying conditions; a wrong one is marked entered-in-error. */
+export function DiagnosisCard(props: {
+  readonly encounterId: string;
+  readonly patientId: string;
+  readonly editable: boolean;
+}) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const conditions = useVisitConditions(props.patientId);
+  const [code, setCode] = useState<string | null>(null);
+  const [category, setCategory] = useState('encounter-diagnosis');
+  const [verification, setVerification] = useState('confirmed');
+  const [note, setNote] = useState('');
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['conditions', props.patientId] });
+
+  const add = useMutation({
+    mutationFn: () => {
+      const concept = ICD10.find((c) => c.code === code);
+      const c: Condition = {
+        resourceType: 'Condition',
+        clinicalStatus: { coding: [{ system: CONDITION_CLINICAL, code: 'active' }] },
+        verificationStatus: { coding: [{ system: CONDITION_VERIFICATION, code: verification }] },
+        category: [{ coding: [{ system: CONDITION_CATEGORY, code: category }] }],
+        code: { coding: [{ system: ICD10_SYSTEM, code: code ?? '', display: concept?.display }] },
+        subject: { reference: `Patient/${props.patientId}` },
+        encounter: category === 'encounter-diagnosis' ? { reference: `Encounter/${props.encounterId}` } : undefined,
+        note: note.trim() ? [{ text: note.trim() }] : undefined,
+      };
+      return createCondition(c);
+    },
+    onSuccess: async () => {
+      setCode(null);
+      setNote('');
+      await refresh();
+    },
+  });
+  const retract = useMutation({ mutationFn: markConditionEnteredInError, onSuccess: refresh });
+
+  // this visit's diagnoses, then the patient's underlying conditions
+  const shown = (conditions.data ?? []).filter(
+    (c) =>
+      c.encounter?.reference === `Encounter/${props.encounterId}` ||
+      c.category?.[0]?.coding?.[0]?.code === 'problem-list-item',
+  );
+
+  return (
+    <Stack gap="sm">
+      {props.editable && (
+        <>
+          <SegmentedControl
+            value={category}
+            onChange={setCategory}
+            data={[
+              { value: 'encounter-diagnosis', label: t('clinical.visitDiagnosis') },
+              { value: 'problem-list-item', label: t('clinical.underlying') },
+            ]}
+          />
+          <Select
+            label={t('clinical.icd10')}
+            placeholder={t('clinical.icd10Pick')}
+            data={ICD10_OPTIONS}
+            value={code}
+            onChange={setCode}
+            searchable
+            limit={30}
+            nothingFoundMessage={t('common.noData')}
+          />
+          <Select
+            label={t('clinical.verification')}
+            data={[
+              { value: 'confirmed', label: t('clinical.confirmed') },
+              { value: 'provisional', label: t('clinical.provisional') },
+            ]}
+            value={verification}
+            onChange={(v) => setVerification(v ?? 'confirmed')}
+            allowDeselect={false}
+          />
+          <TextInput
+            label={t('clinical.conditionNote')}
+            value={note}
+            onChange={(e) => setNote(e.currentTarget.value)}
+            maxLength={2000}
+          />
+          <ProblemAlert error={add.error ?? retract.error} />
+          <Group justify="flex-end">
+            <Button disabled={!code} loading={add.isPending} onClick={() => add.mutate()}>
+              {t('clinical.addDiagnosis')}
+            </Button>
+          </Group>
+        </>
+      )}
+      <ProblemAlert error={conditions.error} />
+      {shown.length === 0 ? (
+        <EmptyState title={t('clinical.noDiagnosis')} />
+      ) : (
+        <ul className="shp-list" aria-label={t('clinical.diagnoses')}>
+          {shown.map((c) => {
+            const wrong = c.verificationStatus?.coding?.[0]?.code === 'entered-in-error';
+            const ofVisit = c.encounter?.reference === `Encounter/${props.encounterId}`;
+            return (
+              <li key={c.id}>
+                <Group justify="space-between" wrap="nowrap">
+                  <div>
+                    <Text td={wrong ? 'line-through' : undefined} fw={600}>
+                      {c.code?.coding?.[0]?.code} · {c.code?.coding?.[0]?.display ?? c.code?.text}
+                    </Text>
+                    <Group gap={6}>
+                      <Badge variant="light" size="sm">
+                        {ofVisit ? t('clinical.visitDiagnosis') : t('clinical.underlying')}
+                      </Badge>
+                      {wrong && (
+                        <Badge color="gray" size="sm">
+                          {t('clinical.enteredInError')}
+                        </Badge>
+                      )}
+                    </Group>
+                  </div>
+                  {props.editable && ofVisit && !wrong && (
+                    <Button
+                      variant="subtle"
+                      color="red"
+                      size="xs"
+                      loading={retract.isPending && retract.variables?.id === c.id}
+                      onClick={() => retract.mutate(c)}
+                    >
+                      {t('clinical.markWrong')}
+                    </Button>
+                  )}
+                </Group>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Stack>
+  );
+}
+
+/** C18: the patient's allergies; a doctor or a nurse adds one (allergen, criticality, reaction). */
+export function AllergyCard(props: { readonly patientId: string; readonly editable: boolean }) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const allergies = useQuery({
+    queryKey: ['allergies', props.patientId],
+    queryFn: () => searchAllergies(props.patientId),
+  });
+  const [substance, setSubstance] = useState('');
+  const [criticality, setCriticality] = useState<string | null>(null);
+  const [reaction, setReaction] = useState('');
+  const add = useMutation({
+    mutationFn: () => {
+      const a: AllergyIntolerance = {
+        resourceType: 'AllergyIntolerance',
+        clinicalStatus: { coding: [{ system: ALLERGY_CLINICAL, code: 'active' }] },
+        code: { text: substance.trim() },
+        patient: { reference: `Patient/${props.patientId}` },
+        criticality: (criticality as AllergyIntolerance['criticality']) ?? undefined,
+        reaction: reaction.trim() ? [{ manifestation: [{ text: reaction.trim() }] }] : undefined,
+      };
+      return createAllergy(a);
+    },
+    onSuccess: async () => {
+      setSubstance('');
+      setCriticality(null);
+      setReaction('');
+      await queryClient.invalidateQueries({ queryKey: ['allergies', props.patientId] });
+    },
+  });
+
+  const list = allergies.data ?? [];
+  return (
+    <Stack gap="sm">
+      {props.editable && (
+        <>
+          <TextInput
+            label={t('clinical.allergen')}
+            value={substance}
+            onChange={(e) => setSubstance(e.currentTarget.value)}
+            maxLength={200}
+          />
+          <Group grow align="flex-start">
+            <Select
+              label={t('clinical.criticality')}
+              data={[
+                { value: 'low', label: t('clinical.critLow') },
+                { value: 'high', label: t('clinical.critHigh') },
+                { value: 'unable-to-assess', label: t('clinical.critUnknown') },
+              ]}
+              value={criticality}
+              onChange={setCriticality}
+              clearable
+            />
+            <TextInput
+              label={t('clinical.reaction')}
+              value={reaction}
+              onChange={(e) => setReaction(e.currentTarget.value)}
+              maxLength={200}
+            />
+          </Group>
+          <ProblemAlert error={add.error} />
+          <Group justify="flex-end">
+            <Button disabled={!substance.trim()} loading={add.isPending} onClick={() => add.mutate()}>
+              {t('clinical.addAllergy')}
+            </Button>
+          </Group>
+        </>
+      )}
+      <ProblemAlert error={allergies.error} />
+      {list.length === 0 ? (
+        <EmptyState title={t('clinical.noAllergy')} />
+      ) : (
+        <ul className="shp-list" aria-label={t('patient.allergies')}>
+          {list.map((a) => (
+            <li key={a.id}>
+              <Text fw={600}>{a.code?.text}</Text>
+              <Text size="sm" c="dimmed">
+                {[
+                  a.criticality ? t(`clinical.crit.${a.criticality}`) : undefined,
+                  a.reaction?.[0]?.manifestation?.[0]?.text,
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </Text>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Stack>
+  );
+}
+
+/** C15: after the visit ends the doctor adds an addendum; the original content stays as it was. */
+export function AddendumCard(props: {
+  readonly encounter: Encounter;
+  readonly etag: string | undefined;
+  readonly editable: boolean;
+}) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const [text, setText] = useState('');
+  const id = props.encounter.id ?? '';
+  const add = useMutation({
+    mutationFn: () => addAddendum(id, props.etag, text.trim()),
+    onSuccess: async () => {
+      setText('');
+      notifications.show({ color: 'teal', message: t('clinical.addendumSaved') });
+      await queryClient.invalidateQueries({ queryKey: ['encounter', id] });
+    },
+  });
+  const list = addenda(props.encounter);
+  return (
+    <Stack gap="sm">
+      {list.length === 0 ? (
+        <EmptyState title={t('clinical.noAddendum')} />
+      ) : (
+        <ul className="shp-list" aria-label={t('clinical.addenda')}>
+          {list.map((a, i) => (
+            <li key={`${a.recordedAt ?? ''}-${i}`}>
+              <Text size="sm" c="dimmed">
+                {formatDateTime(a.recordedAt)}
+              </Text>
+              <Text style={{ whiteSpace: 'pre-wrap' }}>{a.text}</Text>
+            </li>
+          ))}
+        </ul>
+      )}
+      {props.editable && (
+        <>
+          <Textarea
+            label={t('clinical.addendum')}
+            value={text}
+            onChange={(e) => setText(e.currentTarget.value)}
+            autosize
+            minRows={3}
+            maxLength={ADDENDUM_MAX}
+          />
+          <ProblemAlert error={add.error} />
+          <Group justify="flex-end">
+            <Button disabled={!text.trim()} loading={add.isPending} onClick={() => add.mutate()}>
+              {t('clinical.addAddendum')}
+            </Button>
+          </Group>
+        </>
+      )}
+    </Stack>
+  );
+}

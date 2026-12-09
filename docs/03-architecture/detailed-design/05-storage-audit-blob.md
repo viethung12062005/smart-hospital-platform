@@ -12,7 +12,7 @@ a document link, every AI query on patient data, and **every denial (403)**. The
 | `eventId` | uuid | = CloudEvents id (used for deduplication) |
 | `occurredAt` | datetime UTC | |
 | `service` | string | `clinical` |
-| `action` | enum | `read` · `search` · `create` · `update` · `delete` · `download-url` · `ai-query` · `ai-summary` · `audit-query` · `break-glass-start` · `export` · `login` |
+| `action` | enum | `read` · `search` · `create` · `update` · `delete` · `reschedule` · `download-url` · `ai-query` · `ai-summary` · `audit-query` · `break-glass-start` · `export` · `login` |
 | `outcome` | enum | `success` · `denied` · `error` |
 | `actor.subject` | string | OIDC subject |
 | `actor.role` | enum | `patient` · `doctor` · `nurse` · `admin` · `dpo` · `system` |

@@ -144,6 +144,28 @@ class AuditTest {
   }
 
   @Test
+  void rescheduleActionAuditsAsRescheduleAndPassesSchema() {
+    var patient = new Principal("kc-patient", Set.of("patient"), PATIENT.toString());
+    var allow = new AuthzDecision(true, "APPT-RESCHED-PAT", null, List.of(), List.of(), null);
+    var r =
+        AuthzAudit.fromDecision(
+            CLOCK,
+            "scheduling",
+            patient,
+            "Patient",
+            "reschedule",
+            "Appointment/0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e70",
+            allow,
+            PATIENT,
+            null,
+            "10.0.0.5",
+            "ua",
+            null);
+    assertThat(r.action()).isEqualTo("reschedule");
+    assertThat(EventSchemas.validate(r.toCloudEvent(CLOCK))).isEmpty();
+  }
+
+  @Test
   void theActorsFhirUserTypeFollowsThePatientRole() {
     assertThat(AuthzAudit.fhirUserType(new Principal("a", Set.of("patient"), "x")))
         .isEqualTo("Patient");

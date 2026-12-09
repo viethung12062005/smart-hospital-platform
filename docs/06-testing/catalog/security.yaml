@@ -45,7 +45,7 @@ testcases:
      spec: "Given default-deny NetworkPolicy, When attempting a connection from an undeclared pod, Then it fails."}
   - {id: TC-SEC-22, title: "TLS: TLS < 1.2 not accepted, no weak ciphers, valid certificates, including inside the cluster", covers: [NFR-SEC3], module: security, level: security, priority: P0,
      spec: "Given scanning the gateway TLS configuration and internal connections, Then only TLS 1.2+ with strong cipher suites."}
-  - {id: TC-SEC-23, title: "No secrets in source code, images or git history; secrets only in Key Vault", covers: [NFR-SEC4], module: security, level: ci, priority: P0,
+  - {id: TC-SEC-23, title: "No secrets in source code, images or git history; secrets only in OCI Vault and Kubernetes Secrets", covers: [NFR-SEC4], module: security, level: ci, priority: P0,
      spec: "Given gitleaks scanning the entire history and scanning images and configuration, Then no secrets are found."}
   - {id: TC-SEC-24, title: "Supply chain: pinned, scanned, signed libraries, images and workflows, with SBOM", covers: [NFR-SEC6], module: security, level: ci, priority: P0,
      spec: "Given the pipeline on every PR and nightly, Then Trivy, OSV, Dependency-Check and hadolint run; images are signed with cosign; the cluster rejects unsigned images."}

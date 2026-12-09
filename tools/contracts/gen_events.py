@@ -79,8 +79,8 @@ EVENTS = [
         "modelName": "no-show", "modelVersion": "3", "scoredAt": _N}),
     ("audit", "recorded", "E11: audit record (contains no clinical content)", {
         "eventId": (UUID, True), "occurredAt": (DT, True), "service": (NS, True),
-        "action": (enum("read", "search", "create", "update", "delete", "download-url", "ai-query", "ai-summary",
-                         "audit-query", "break-glass-start", "export", "login"), True),
+        "action": (enum("read", "search", "create", "update", "delete", "reschedule", "download-url", "ai-query",
+                        "ai-summary", "audit-query", "break-glass-start", "export", "login"), True),
         "outcome": (enum("success", "denied", "error"), True),
         "actor": ({"type": "object", "additionalProperties": False, "required": ["subject", "role"], "properties": {
             "subject": NS, "role": enum("patient", "doctor", "nurse", "admin", "dpo", "system"), "fhirUser": S}}, True),

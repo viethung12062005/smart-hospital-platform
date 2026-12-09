@@ -8,7 +8,7 @@ nfr:
     release if any single NFR-SEC is not met.
   categories:
     - name: Performance
-      intro: Measured in a production-sized UAT environment, with synthetic data at first-year scale (50,000 patients), after a 5-minute warm-up.
+      intro: Measured on the OCI environment at its deployed size (4 OCPU / 24 GB), with synthetic data at first-year scale (50,000 patients), after a 5-minute warm-up.
       items:
         - {id: NFR-P1, title: Find a free slot, target: "p95 <= 300 ms at 500 RPS", measure: "k6, 10 minutes, at the gateway; error rate < 0.1%", test: Load test}
         - {id: NFR-P2, title: Book an appointment, target: "p95 <= 800 ms at 50 RPS; 5xx errors < 0.1%", measure: "k6, 10 minutes, with 20% of requests contending for the same slot", test: Load test}
@@ -20,19 +20,19 @@ nfr:
         - {id: NFR-P8, title: Send appointment reminders, target: ">= 99% sent within 5 minutes after the scheduled send time", measure: "Notification metric over 1,000 reminders", test: Integration}
     - name: Scalability
       items:
-        - {id: NFR-S1, title: 07:00 load spike, target: "Auto-scale to the required load within <= 2 minutes, without manual intervention", measure: "k6 ramp 0 -> 500 RPS in 1 minute; KEDA cron + HPA", test: Load test}
+        - {id: NFR-S1, title: 07:00 load spike, target: "Auto-scale to the required load within <= 2 minutes, without manual intervention", measure: "k6 ramp 0 -> 500 RPS in 1 minute with automatic scaling (KEDA cron + HPA or an equivalent), no manual step", test: Load test}
         - {id: NFR-S2, title: 5x load, target: "p95 does not exceed 2x the P1/P2 targets", measure: k6, test: Load test}
         - {id: NFR-S3, title: 10x load, target: "Controlled degradation (429, queueing) instead of an outage", measure: "k6; no pod restarts due to OOM", test: Load test}
         - {id: NFR-S4, title: Independent scaling, target: "AI/document load does not push P1/P2 beyond their targets", measure: "k6 running AI and booking load in parallel", test: Load test}
     - name: Availability and recovery
       items:
-        - {id: NFR-A1, title: API SLO for booking and records, target: "99.9%/month (<= 43 minutes)", measure: "Gateway SLI; error budget dashboard", test: Monitoring}
+        - {id: NFR-A1, title: API SLO for booking and records, target: "99.9% of the time the environment is scheduled to run, per month; a planned stop is not downtime", measure: "Gateway SLI; error budget dashboard", test: Monitoring}
         - {id: NFR-A2, title: AI feature SLO, target: "99.0%/month; an AI failure does not break the clinical flow", measure: SLI + failure test with the model disabled, test: Failure test}
-        - {id: NFR-A3, title: Loss of one zone, target: "No loss of committed data; recovery <= 5 minutes", measure: "Cordon every node in one zone", test: Failure test}
-        - {id: NFR-A4, title: Clinical and appointment RPO/RTO, target: "RPO <= 5 minutes; RTO <= 1 hour", measure: Restore drill with a written report, test: DR drill}
-        - {id: NFR-A5, title: Document and audit RPO, target: "RPO = 0 for data whose write is confirmed", measure: "Zone-redundant storage; check after failover", test: DR drill}
+        - {id: NFR-A3, title: "Restart of the single node", target: "No loss of committed data; recovery <= 15 minutes after the VM restarts; loss of the zone, VM or disk is an accepted risk (NFR-A4, A5)", measure: "Restart the VM under load", test: Failure test}
+        - {id: NFR-A4, title: Clinical and appointment RPO/RTO, target: "RPO <= 1 hour; RTO <= 4 hours, from the backup kept off the VM", measure: "Rebuild and restore drill after a simulated failure at a recorded time, with a written report: the restored data is compared with the failure time (RPO) and the restore is timed (RTO)", test: DR drill}
+        - {id: NFR-A5, title: Document and audit RPO, target: "Documents: RPO = 0 for confirmed writes when the VM is lost; audit: RPO <= 15 minutes", measure: "Read documents and the audit copy from Object Storage after discarding the VM data", test: DR drill}
         - {id: NFR-A6, title: External dependency failure, target: "No data loss; retry + dead-letter; fallback available", measure: "Simulate SMS/LLM/ML failures", test: Failure test}
-        - {id: NFR-A7, title: Zero-downtime deployment, target: "0 failed requests caused by deployment", measure: "k6 running during rolling/canary deployment", test: Load test}
+        - {id: NFR-A7, title: Zero-downtime deployment, target: "0 failed requests caused by deployment, with node headroom kept for the extra replica", measure: "k6 running during rolling/canary deployment", test: Load test}
     - name: Security and privacy (health data)
       intro: >-
         Mandatory requirements. Proven by automated tests in CI (authorization, data masking, input validation), automated
@@ -40,11 +40,11 @@ nfr:
       items:
         - {id: NFR-SEC1, title: Authentication, target: "OIDC + PKCE; staff must use MFA (TOTP or WebAuthn, not SMS); access token <= 15 minutes; business services never store passwords, and the identity provider stores only Argon2id hashes", measure: "Integration test with the IdP; check the MFA claim", test: "Integration, Security"}
         - {id: NFR-SEC2, title: Authorization, target: "100% correct against the authorization matrix; deny by default", measure: "Tests generated from contracts/authz/matrix.yaml: allow and deny for every cell; test that every endpoint has a rule", test: "Unit, Contract, API"}
-        - {id: NFR-SEC3, title: Encryption, target: "TLS 1.2+ on every connection including intra-cluster; encryption at rest for every data store and backup", measure: "Scan the TLS configuration; check the Terraform configuration", test: "Security, Config scan"}
-        - {id: NFR-SEC4, title: Secrets, target: "No secrets in code/config/images; Key Vault + workload identity; rotation without redeployment", measure: "gitleaks + push protection; key rotation drill", test: Security}
-        - {id: NFR-SEC5, title: Audit, target: "100% of patient data access is audited (including denials); searchable within <= 1 minute; immutable", measure: "Test that correlates operations with audit entries; attempt to modify/delete the WORM store", test: "Integration, Security"}
+        - {id: NFR-SEC3, title: Encryption, target: "TLS 1.2+ on every connection including intra-cluster; encryption at rest for every data store and backup", measure: "Scan the TLS configuration; check the Terraform, volume and bucket settings", test: "Security, Config scan"}
+        - {id: NFR-SEC4, title: Secrets, target: "No secrets in code/config/images; secrets held in OCI Vault and delivered as Kubernetes Secrets; rotation without redeployment", measure: "gitleaks + push protection; key rotation drill", test: Security}
+        - {id: NFR-SEC5, title: Audit, target: "100% of patient data access is audited (including denials); searchable within <= 1 minute; immutable: copied within <= 15 minutes to a store with a locked retention rule", measure: "Test that correlates operations with audit entries; attempt to modify/delete the locked copy", test: "Integration, Security"}
         - {id: NFR-SEC6, title: Supply chain, target: "Images scanned for vulnerabilities (block High/Critical with a fix), signed, with an SBOM; the cluster runs only signed images", measure: "CI pipeline; Kyverno rejects unsigned images", test: "CI, Security"}
-        - {id: NFR-SEC7, title: Network isolation, target: "Traffic between pods denied by default; databases have no public endpoint", measure: "Check NetworkPolicies; attempt unauthorized connections", test: Security}
+        - {id: NFR-SEC7, title: Network isolation, target: "Traffic between pods denied by default; databases and brokers have no public endpoint and no node port", measure: "Check NetworkPolicies; attempt unauthorized connections", test: Security}
         - {id: NFR-SEC8, title: AI safety, target: "Mask PII before sending to an external model; 0 successful prompt-injection attempts; AI uses only the caller's permissions", measure: "Test that blocks requests containing PII; a set of 50 attack samples (NFR-AI3)", test: "AI eval, Security"}
         - {id: NFR-SEC9, title: Synthetic data, target: "Synthetic data only in every environment", measure: "Synthetic data generator; review", test: Review}
         - {id: NFR-SEC10, title: Data minimization, target: "Collect only the fields needed for the stated purpose; search results and lists mask phone numbers and contain no diagnoses", measure: "Review the API schema; test search results", test: "API, Review"}
@@ -52,7 +52,7 @@ nfr:
         - {id: NFR-SEC12, title: Data subject rights, target: "Patients can view their record access history and request a copy of their data; the DPO processes requests with deadline tracking", measure: End-to-end flow test, test: E2E}
         - {id: NFR-SEC13, title: No data leakage, target: "No PII/PHI in logs, metrics, traces, events, URLs or error messages; errors do not reveal record existence (404)", measure: "Test that scans logs/events in integration tests for PII patterns; test 404 for another person's resources", test: "Integration, Security"}
         - {id: NFR-SEC14, title: Sessions, target: "Staff log out automatically after 15 minutes of inactivity, patients after 30 minutes; login again after at most 12 hours (staff) / 24 hours (patients); tokens are not stored in localStorage", measure: "End-to-end UI test. Stricter than the maximum of NIST SP 800-63B-4 AAL2 (1 hour of inactivity, 24 hours total) because of shared machines at the clinic", test: E2E}
-        - {id: NFR-SEC15, title: Web application protection, target: "Strict CSP, HSTS, clickjacking protection, Secure/HttpOnly/SameSite cookies; no High-severity findings in the OWASP ZAP baseline", measure: "ZAP baseline on UAT in the pipeline", test: DAST}
+        - {id: NFR-SEC15, title: Web application protection, target: "Strict CSP, HSTS, clickjacking protection, Secure/HttpOnly/SameSite cookies; no High-severity findings in the OWASP ZAP baseline", measure: "ZAP baseline on the OCI environment in the pipeline", test: DAST}
         - {id: NFR-SEC16, title: Abuse prevention, target: "Per-user rate limiting; temporary lock after 5 failed logins; patient search never lists all patients", measure: "Test 429; test minimum search conditions", test: "API, Security"}
         - {id: NFR-SEC17, title: Uploaded file safety, target: "Validate the type by content, <= 20 MB, scan for malware before use; infected files are quarantined", measure: "Test with EICAR, a renamed file and an oversized file", test: "Integration, Security"}
         - {id: NFR-SEC18, title: Separation of duties, target: "Administrators/DPOs cannot read clinical data; assigning privileged roles and restoring data require approval by a second person", measure: Authorization test + process review, test: "API, Review"}
@@ -67,13 +67,13 @@ nfr:
         - {id: NFR-O4, title: Logs, target: "Structured logs with a trace-id, containing no PII", measure: Log scanning test (NFR-SEC13), test: Integration}
     - name: Deployability
       items:
-        - {id: NFR-D1, title: Lead time, target: "Commit -> signed image <= 15 minutes; -> UAT <= 30 minutes", measure: Pipeline statistics, test: CI}
+        - {id: NFR-D1, title: Lead time, target: "Commit -> signed image <= 15 minutes; -> running on the cloud environment <= 30 minutes", measure: Pipeline statistics, test: CI}
         - {id: NFR-D2, title: Rollback, target: "<= 5 minutes with one action (GitOps revert)", measure: Rollback drill, test: DR drill}
-        - {id: NFR-D3, title: Infrastructure as code, target: "100% of infrastructure created with IaC; rebuildable from scratch", measure: Create/destroy environments with a workflow, test: DR drill}
-        - {id: NFR-D4, title: Environment isolation, target: "prod has separate clusters and resource groups from uat; dev runs locally", measure: Configuration review, test: Review}
+        - {id: NFR-D3, title: Infrastructure as code, target: "100% of cloud resources created with IaC and the host set up by a script; rebuildable from scratch", measure: "Scripted rebuild drill", test: DR drill}
+        - {id: NFR-D4, title: Environment isolation, target: "One cloud environment; development runs in a separate local cluster with separate credentials", measure: Configuration review, test: Review}
     - name: Cost
       items:
-        - {id: NFR-C1, title: Infrastructure budget, target: "No always-on cluster; always-on resources <= 10 USD/month; environments created when needed", measure: Azure cost report by tag, test: Review}
+        - {id: NFR-C1, title: Infrastructure budget, target: "One always-on VM and storage within the Oracle Always Free allowance; expected cloud spend 0 USD/month; a budget alert on any charge", measure: "OCI cost analysis and budget alerts", test: Review}
         - {id: NFR-C2, title: AI cost, target: "<= 0.005 USD per RAG request; daily token quotas with alerts", measure: Token/cost metrics, test: Monitoring}
         - {id: NFR-C3, title: Cost transparency, target: "Cost tags per environment/service; weekly report", measure: Review, test: Review}
     - name: AI / ML quality
@@ -89,5 +89,5 @@ nfr:
       items:
         - {id: NFR-I1, title: Data standards, target: "FHIR R4 APIs for in-scope resources", measure: FHIR validator in contract tests, test: Contract}
         - {id: NFR-I2, title: Clients, target: "The web app works on desktop and mobile (Chrome, Edge, Safari - the 2 most recent versions), screen width >= 360 px", measure: Multi-browser E2E test, test: E2E}
-        - {id: NFR-I3, title: Infrastructure, target: "Runs on any Kubernetes (AKS is the target) and locally", measure: Run the same chart on kind and AKS, test: CI}
+        - {id: NFR-I3, title: Infrastructure, target: "Runs on any Kubernetes (k3s on OCI is the target) and locally", measure: "Run the same chart on kind and k3s", test: CI}
         - {id: NFR-U1, title: Language and accessibility, target: "Vietnamese and English interfaces; WCAG 2.1 level AA on patient screens", measure: "axe-core in E2E tests", test: E2E}

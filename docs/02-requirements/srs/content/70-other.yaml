@@ -37,14 +37,14 @@ other:
 integration:
   intro: >-
     The system integrates with the following external systems. Every integration uses an encrypted connection, authentication
-    with a managed identity (no passwords stored in code), and sends no more data than necessary.
+    with credentials held in the secret store (no passwords stored in code), and sends no more data than necessary.
   rows:
     - ["Identity provider (Keycloak)", "Inbound", "OIDC, Authorization Code + PKCE; JWT tokens with roles, fhirUser, amr", "Cannot log in: show a message; there is no fallback login mode that bypasses MFA."]
     - ["Messaging provider", "Outbound", "HTTPS API for email/SMS/push; content follows message templates and contains no clinical data", "Retry 5 times, fallback channel, dead-letter queue + alert."]
     - ["Language model providers (DeepSeek, Gemini)", "Outbound", "OpenAI-compatible HTTPS API; text with identifiers masked", "Fallback model chain, local model (Ollama), and finally a response that does not use AI."]
-    - ["Malware scanning (Defender for Storage / ClamAV)", "Outbound/Inbound", "Scan-result events through a queue", "Until a scan result exists, the document is \"pending-scan\" and cannot be used."]
-    - ["Azure Service Bus / RabbitMQ", "Internal", "CloudEvents between services (topic shp-events)", "Outbox/inbox, retry, dead-letter."]
-    - ["Azure Monitor / Application Insights", "Outbound", "OpenTelemetry (traces, metrics, logs without PII)", "A connection loss does not affect business operations."]
+    - ["Malware scanning (ClamAV)", "Outbound/Inbound", "Scan-result events through a queue", "Until a scan result exists, the document is \"pending-scan\" and cannot be used."]
+    - ["RabbitMQ", "Internal", "CloudEvents between services (topic shp-events)", "Outbox/inbox, retry, dead-letter."]
+    - ["Observability stack (Prometheus, Loki, traces, Grafana)", "Internal", "OpenTelemetry (traces, metrics, logs without PII)", "A connection loss does not affect business operations."]
 
 migration:
   intro: >-

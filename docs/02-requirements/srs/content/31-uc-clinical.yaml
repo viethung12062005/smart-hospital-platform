@@ -341,7 +341,7 @@ modules:
                 key: national-id-storage
                 title: National ID storage and display rules
                 lines:
-                  - "Store encrypted (AES-256-GCM, key in Key Vault) together with a keyed HMAC-SHA-256 hash for duplicate checking without storing the clear-text number."
+                  - "Store encrypted (AES-256-GCM, key held in OCI Vault) together with a keyed HMAC-SHA-256 hash for duplicate checking without storing the clear-text number."
                   - "Displayed masked by default, showing only the last 4 digits. Only after a Nurse clicks \"Show number\" is the full number visible, and every such action is audited; patients can view their own number; doctors, DPOs and administrators see only the masked version."
                   - "The national ID number does not appear in logs, events, search results, notification messages or text sent to AI."
             acceptance:
