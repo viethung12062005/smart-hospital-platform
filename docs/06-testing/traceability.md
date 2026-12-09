@@ -7,9 +7,9 @@
 | Metric | Value |
 |---|---|
 | Test case | 204 |
-| Automated or partially automated | 105 (51%) |
-| Fully automated | 68 |
-| P0 (security, patient data, patient safety) | 123, automated at least partially: 61 |
+| Automated or partially automated | 107 (52%) |
+| Fully automated | 70 |
+| P0 (security, patient data, patient safety) | 123, automated at least partially: 62 |
 
 ## By module and status
 
@@ -20,7 +20,7 @@
 | documents | 7 | 0 | 1 | 6 | 0 |
 | nfr | 62 | 7 | 17 | 34 | 4 |
 | privacy-admin | 15 | 4 | 0 | 11 | 0 |
-| scheduling | 21 | 15 | 2 | 4 | 0 |
+| scheduling | 21 | 17 | 2 | 2 | 0 |
 | security | 29 | 8 | 9 | 12 | 0 |
 | system | 10 | 4 | 2 | 4 | 0 |
 
@@ -31,7 +31,7 @@
 | unit | 5 | 2 | 2 | 1 | 0 |
 | contract | 1 | 0 | 1 | 0 | 0 |
 | integration | 29 | 9 | 8 | 12 | 0 |
-| api | 90 | 33 | 12 | 45 | 0 |
+| api | 90 | 35 | 12 | 43 | 0 |
 | e2e | 10 | 1 | 3 | 6 | 0 |
 | security | 12 | 7 | 0 | 5 | 0 |
 | performance | 10 | 0 | 4 | 6 | 0 |
@@ -72,7 +72,6 @@
 | TC-AC-RE.1 | Waiting for the corresponding feature or environment to be implemented. | 24021501-hunglk |
 | TC-AC-RG.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-RG.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
-| TC-AC-RS.1 | Waiting for the corresponding feature or environment to be implemented. | qnt124 |
 | TC-AC-SM.1 | Waiting for the corresponding feature or environment to be implemented. | 24021501-hunglk |
 | TC-AC-SM.2 | Waiting for the corresponding feature or environment to be implemented. | 24021501-hunglk |
 | TC-AC-SP.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
@@ -214,8 +213,8 @@
 | AC-RG.2 | TC-AC-RG.2 (api, P0) | planned |
 | AC-RG.3 | TC-AC-RG.3 (integration, P1) | automated |
 | AC-RG.4 | TC-AC-RG.4 (integration, P0) | automated |
-| AC-RS.1 | TC-AC-RS.1 (api, P0) | planned |
-| AC-RS.2 | TC-AC-RS.2 (api, P1) | planned |
+| AC-RS.1 | TC-AC-RS.1 (api, P0) | automated |
+| AC-RS.2 | TC-AC-RS.2 (api, P1) | automated |
 | AC-RV.1 | TC-AC-RV.1 (api, P0) | partial |
 | AC-RV.2 | TC-AC-RV.2 (api, P1) | planned |
 | AC-SM.1 | TC-AC-SM.1 (ai-eval, P0) | planned |

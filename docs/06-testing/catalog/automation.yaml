@@ -150,6 +150,16 @@ automation:
     refs:
       - services/scheduling/src/test/java/org/shp/scheduling/api/CancelApiTest.java::lateCancellation
       - services/scheduling/src/test/java/org/shp/scheduling/api/CancelApiTest.java::patientCancelsEarlyEnough
+  TC-AC-RS.1:
+    status: automated
+    refs:
+      - services/scheduling/src/test/java/org/shp/scheduling/api/RescheduleApiTest.java::unavailableNewSlotKeepsOldAppointment
+      - services/scheduling/src/test/java/org/shp/scheduling/app/RescheduleServiceTest.java::midwayFailureRollsBackEverything
+      - services/scheduling/src/test/java/org/shp/scheduling/app/RescheduleServiceTest.java::concurrentRescheduleOntoSameSlot
+  TC-AC-RS.2:
+    status: automated
+    refs:
+      - services/scheduling/src/test/java/org/shp/scheduling/api/RescheduleApiTest.java::threeFutureAppointmentsCanReschedule
   TC-AC-03.4:
     status: automated
     refs:

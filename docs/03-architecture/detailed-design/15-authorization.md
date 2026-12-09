@@ -64,6 +64,8 @@ rules:
   - { id: APPT-BOOK-NUR,  resource: Appointment, action: book,   role: nurse,   when: [] }
   - { id: APPT-CANCEL-PAT,resource: Appointment, action: cancel, role: patient, when: [own, before-2h] }
   - { id: APPT-CANCEL-NUR,resource: Appointment, action: cancel, role: nurse,   when: [] }
+  - { id: APPT-RESCHED-PAT, resource: Appointment, action: reschedule, role: patient, when: [own, before-2h] }
+  - { id: APPT-RESCHED-NUR, resource: Appointment, action: reschedule, role: nurse,   when: [] }
   - { id: APPT-READ-DOC,  resource: Appointment, action: read,   role: doctor,  when: [self-practitioner] }
   - { id: APPT-HIST-NUR, resource: AppointmentHistory, action: read, role: nurse, when: [] }
   - { id: APPT-HIST-ADM, resource: AppointmentHistory, action: read, role: admin, when: [] }
@@ -78,7 +80,7 @@ rules:
   - { id: BG-START-DOC,   resource: BreakGlass,  action: start,  role: doctor,  when: [not-care] }
 ```
 Beyond the rows above: **admin has no row for clinical data** (`AppointmentHistory` is declared `clinical: false`, see
-below), `dpo` only has rows for `Audit`.
+below), `dpo` only has rows for `Audit`. `Appointment/reschedule` has its own rules (`APPT-RESCHED-PAT`, `APPT-RESCHED-LINKED`, `APPT-RESCHED-NUR`) and records audit action `reschedule` rather than reusing `cancel`.
 
 **Appointment history and admin (SA decision, SCH-21).** `Appointment` is `clinical: true`, so there is no `admin` rule for
 `Appointment/read`: an admin cannot read an appointment directly. The change history is a **separate resource**,
