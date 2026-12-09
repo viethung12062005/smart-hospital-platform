@@ -2,7 +2,7 @@
 
 > Generated automatically by `python3 -I tools/plan/build.py` from `tools/plan/tasks_sa.py`, `tasks_dev.py`, `stories.py`. Do not edit by hand. Import into GitHub Projects with [backlog.csv](backlog.csv). Work per person: [by-person](by-person/).
 
-Total: **404 tasks**, **1470 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.
+Total: **405 tasks**, **1472 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.
 
 Superseded (⊘, kept as history and not part of the load): **10 tasks**.
 
@@ -16,13 +16,13 @@ Superseded (⊘, kept as history and not part of the load): **10 tasks**.
 | W4 | 8 |  |  | 4 |
 | W5 | 9 |  |  | 11 |
 | W6 | 9 |  | 2 | 16 |
-| W7 | **76** | 7 | 27 | 29 |
+| W7 | **78** | 7 | 27 | 29 |
 | W8 | **129** | 4 | 13 | 6 |
 | W9 | **90** |  | 4 |  |
 | W10 | **64** | 4 |  | 3 |
 | W11 | 11 |  |  | 4 |
 | W12 | 9 |  |  |  |
-| **Total** | **428** | **15** | **46** | **73** |
+| **Total** | **430** | **15** | **46** | **73** |
 
 Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 
@@ -100,6 +100,7 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | GOV-06 | US-070 | Dependabot for actions, maven, pip, docker, terraform | dependabot.yml in every repo; actions pinned by commit SHA | SA | 2 | GOV-01 | S4 | NFR-SEC6 |
 | GOV-18 | US-070 | Tracker supports superseded tasks; IAC epic renamed for the OCI move | status.py records superseded tasks with the replacing task and keeps earlier notes; build.py marks them, leaves them out of the load, rejects a done or unknown target and an open dependency on them; build.py --check fails on a stale document | SA | 3 | GOV-14 | S4 | ARC-10 |
 | GOV-19 | US-070 | Apply the OCI replan to GitHub | Superseded issues closed with a comment naming the new task; reworded titles and bodies match the tracker; new task issues created as sub-issues; board status matches status.py | SA | 4 | GOV-18, ARC-28 | S4 | ADR-0021 |
+| GOV-20 | US-070 | Assign pull request reviewers by author | PRs by others request only the SA; the SA's PRs request one related developer | SA | 2 | GOV-19 | S4 | GOV-19 |
 
 ## IAC — Infrastructure with Terraform (Azure history, OCI)
 
