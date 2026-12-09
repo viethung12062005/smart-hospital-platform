@@ -10,7 +10,7 @@ import type {
 import { apiRequest, bundleEntries, etagOf } from './client';
 import { cccdValueOf, withCccdIdentifier } from './nationalId';
 
-// Endpoints per docs/03-architecture/detailed-design/09-api-clinical.md (C1, C2, C3, C4, C5, C6, C9, C11, C12, C13, C16).
+// Endpoints per docs/03-architecture/detailed-design/09-api-clinical.md (C1, C2, C3, C4, C5, C6, C9, C11, C12, C13, C16, C27, C28).
 
 export interface Me {
   readonly sub: string;
@@ -323,4 +323,47 @@ export function isVisitDiagnosis(c: Condition, encounterId: string): boolean {
     c.category?.[0]?.coding?.[0]?.code === 'encounter-diagnosis' &&
     c.verificationStatus?.coding?.[0]?.code !== 'entered-in-error'
   );
+}
+
+// ---------- C27, C28 (WEB-36) ----------
+
+export interface ClaimRecordInput {
+  readonly family: string;
+  readonly given: string;
+  readonly birthDate: string;
+  readonly phone: string;
+}
+
+export interface ClaimRecordStatus {
+  readonly status: 'claim-sent';
+}
+
+export interface ClaimRecordLinked {
+  readonly status: 'linked';
+  readonly patientId: string;
+}
+
+/** C27: find a matching active hospital record and send an OTP to its phone on file (always 200 claim-sent). */
+export async function claimRecord(input: ClaimRecordInput): Promise<ClaimRecordStatus> {
+  const { data } = await apiRequest<ClaimRecordStatus>('/api/v1/me/claim-record', {
+    method: 'POST',
+    body: {
+      name: {
+        family: input.family.trim(),
+        given: input.given.trim().split(/\s+/).filter(Boolean),
+      },
+      birthDate: input.birthDate,
+      phone: input.phone.trim(),
+    },
+  });
+  return data;
+}
+
+/** C28: verify the 6-digit OTP to link the account to the matched record as "self". */
+export async function verifyClaimRecord(otp: string): Promise<ClaimRecordLinked> {
+  const { data } = await apiRequest<ClaimRecordLinked>('/api/v1/me/claim-record/verify', {
+    method: 'POST',
+    body: { otp: otp.trim() },
+  });
+  return data;
 }
