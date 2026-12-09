@@ -30,6 +30,7 @@ export function RescheduleModal(props: {
   readonly appointment: Appointment;
   /** Page-scoped conflict state shared with cancel: a 412 stays guarded after this dialog is closed. */
   readonly conflict: ConflictReload;
+  readonly staff?: boolean;
   readonly onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -101,6 +102,7 @@ export function RescheduleModal(props: {
       notifications.show({ color: 'teal', message: t('appt.rescheduled') });
       void queryClient.invalidateQueries({ queryKey: ['appointments'] });
       void queryClient.invalidateQueries({ queryKey: ['home-appointments'] });
+      void queryClient.invalidateQueries({ queryKey: ['queue'] });
       void queryClient.invalidateQueries({ queryKey: ['slots'] });
       props.onClose();
     },
@@ -156,13 +158,22 @@ export function RescheduleModal(props: {
             {t('appt.rescheduleCurrent')}
           </Text>
           <Text fw={600}>{vnDateTime(appointment.start)}</Text>
+          {props.staff && participantName(appointment, 'Patient') && (
+            <Text size="sm">
+              {t('appt.patient')}: {participantName(appointment, 'Patient')}
+            </Text>
+          )}
           <Text size="sm" c="dimmed">
             {participantName(appointment, 'Practitioner')}
             {specialty ? ` · ${specialtyName(specialty)}` : ''}
           </Text>
         </div>
 
-        {isWithinTwoHours ? (
+        {props.staff ? (
+          <Alert color="gray" variant="light">
+            {t('queue.rescheduleHint')}
+          </Alert>
+        ) : isWithinTwoHours ? (
           <Alert color="orange" title={t('appt.cancelTooLateWarnTitle')}>
             {t('appt.rescheduleTooLateWarn')}
           </Alert>

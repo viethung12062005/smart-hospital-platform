@@ -1,4 +1,5 @@
-import { Button, Group, TextInput } from '@mantine/core';
+import { Alert, Button, Group, TextInput } from '@mantine/core';
+import { DatePickerInput } from '@mantine/dates';
 import type { Appointment } from '@medplum/fhirtypes';
 import { notifications } from '@mantine/notifications';
 import { IconSearch } from '@tabler/icons-react';
@@ -13,7 +14,10 @@ import { appointmentSpecialty, checkIn, participantName, participantRef, searchA
 import { specialtyName } from '@/api/terminology';
 import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, KpiTile, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
+import { useConflictReload } from '@/pages/patient/appointmentConflict';
+import { RescheduleModal } from '@/pages/patient/RescheduleModal';
 import { CccdSupplementModal } from './CccdSupplementModal';
+import { BookOnBehalfModal, CancelOnBehalfModal } from './FrontDeskModals';
 
 const STATUSES = ['booked', 'arrived', 'fulfilled', 'noshow', 'cancelled'] as const;
 type CccdTarget = {
@@ -23,28 +27,42 @@ type CccdTarget = {
   readonly afterCheckIn: boolean;
 };
 
-/** Today's queue (following the previous PoC portal's AppointmentQueue layout): status KPIs as filters, check-in. */
+/**
+ * Today's queue and front desk operations (WEB-08, WEB-28):
+ * Nurse-only check-in (S16), book on behalf (S11), cancel/reschedule on behalf (S14/S15), and CCCD supplement.
+ */
 export function QueuePage() {
   const { t } = useTranslation();
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<string | undefined>();
   const [text, setText] = useState('');
+  const [selectedDate, setSelectedDate] = useState<Date | null>(() => dayjs().startOf('day').toDate());
+  const [bookingOnBehalf, setBookingOnBehalf] = useState(false);
+  const [cancelling, setCancelling] = useState<Appointment | undefined>();
+  const [rescheduling, setRescheduling] = useState<Appointment | undefined>();
+  const [checkInError, setCheckInError] = useState<{ readonly appointment: Appointment; readonly error: unknown }>();
   const [cccdDialogs, setCccdDialogs] = useState<{ active?: CccdTarget; pending: CccdTarget[] }>({ pending: [] });
   const nextCccdOpenId = useRef(0);
   const cccdTarget = cccdDialogs.active;
+  const conflict = useConflictReload();
   const today = dayjs().startOf('day');
+  const activeDay = selectedDate ? dayjs(selectedDate).startOf('day') : today;
 
   const appts = useQuery({
-    queryKey: ['queue', today.format('YYYY-MM-DD')],
+    queryKey: ['queue', activeDay.format('YYYY-MM-DD')],
     queryFn: () =>
-      searchAppointments({ from: today.format('YYYY-MM-DD'), to: today.add(1, 'day').format('YYYY-MM-DD') }),
+      searchAppointments({ from: activeDay.format('YYYY-MM-DD'), to: activeDay.add(1, 'day').format('YYYY-MM-DD') }),
     refetchInterval: 30_000,
   });
 
   const checkInMut = useMutation({
     mutationFn: (a: Appointment) => checkIn(a),
+    onMutate: () => {
+      setCheckInError(undefined);
+    },
     onSuccess: (a) => {
+      setCheckInError(undefined);
       const patientName = participantName(a, 'Patient');
       notifications.show({
         color: 'teal',
@@ -64,22 +82,33 @@ export function QueuePage() {
         });
       }
     },
-    onError: (e) => {
+    onError: async (e, target) => {
+      setCheckInError({ appointment: target, error: e });
+      await conflict.onError(e, target);
       notifications.show({ color: 'red', message: e instanceof ApiError ? e.message : t('error.title') });
     },
   });
 
-  const all = appts.data ?? [];
+  const all = (appts.data ?? []).map(conflict.current);
   const rows = all.filter(
     (a) =>
       (!status || a.status === status) &&
       participantName(a, 'Patient').toLowerCase().includes(text.trim().toLowerCase()),
   );
-  const canCheckIn = user?.roles.includes('nurse');
+  const isNurse = !!user?.roles.includes('nurse');
+  const isWindowError =
+    checkInError?.error instanceof ApiError &&
+    (checkInError.error.code === 'checkin-out-of-window' || checkInError.error.code === 'business-rule');
 
   return (
     <div className="shp-page">
-      <PageHeader title={t('queue.title')} sub={`${today.format('dddd, DD/MM/YYYY')} · ${t('queue.sub')}`} />
+      <PageHeader
+        title={t('queue.title')}
+        sub={`${activeDay.format('dddd, DD/MM/YYYY')} · ${t('queue.sub')}`}
+        actions={
+          isNurse ? <Button onClick={() => setBookingOnBehalf(true)}>{t('queue.bookOnBehalf')}</Button> : undefined
+        }
+      />
       <div className="shp-kpis">
         <KpiTile value={all.length} label={t('common.all')} active={!status} onClick={() => setStatus(undefined)} />
         {STATUSES.map((s) => (
@@ -93,18 +122,50 @@ export function QueuePage() {
         ))}
       </div>
       <ProblemAlert error={appts.error} />
+      {checkInError &&
+        (isWindowError ? (
+          <Alert
+            color="orange"
+            mb="md"
+            withCloseButton
+            onClose={() => setCheckInError(undefined)}
+            title={t('queue.checkInWindowTitle')}
+          >
+            {t('queue.checkInWindowBody', {
+              name: participantName(checkInError.appointment, 'Patient'),
+              time: formatTime(checkInError.appointment.start),
+            })}
+          </Alert>
+        ) : (
+          <ProblemAlert error={checkInError.error} />
+        ))}
       <Card
         title={t('home.todayAppointments')}
         count={rows.length}
         flush
         actions={
-          <TextInput
-            size="xs"
-            leftSection={<IconSearch size={14} />}
-            placeholder={t('patient.name')}
-            value={text}
-            onChange={(e) => setText(e.currentTarget.value)}
-          />
+          <Group gap="xs" wrap="nowrap">
+            <DatePickerInput
+              size="xs"
+              title={t('queue.date')}
+              value={selectedDate}
+              onChange={setSelectedDate}
+              valueFormat="DD/MM/YYYY"
+              w={130}
+            />
+            {!activeDay.isSame(today, 'day') && (
+              <Button size="xs" variant="subtle" onClick={() => setSelectedDate(today.toDate())}>
+                {t('queue.today')}
+              </Button>
+            )}
+            <TextInput
+              size="xs"
+              leftSection={<IconSearch size={14} />}
+              placeholder={t('patient.name')}
+              value={text}
+              onChange={(e) => setText(e.currentTarget.value)}
+            />
+          </Group>
         }
       >
         {appts.isLoading ? (
@@ -143,16 +204,30 @@ export function QueuePage() {
                     </td>
                     <td className="tight">
                       <Group gap={4} wrap="nowrap">
-                        {canCheckIn && a.status === 'booked' && (
-                          <Button
-                            size="xs"
-                            loading={checkInMut.isPending && checkInMut.variables?.id === a.id}
-                            onClick={() => checkInMut.mutate(a)}
-                          >
-                            {t('queue.checkIn')}
-                          </Button>
+                        {isNurse && a.status === 'booked' && (
+                          <>
+                            <Button
+                              size="xs"
+                              loading={checkInMut.isPending && checkInMut.variables?.id === a.id}
+                              onClick={() => checkInMut.mutate(a)}
+                            >
+                              {t('queue.checkIn')}
+                            </Button>
+                            <Button size="xs" variant="subtle" onClick={() => setRescheduling(a)}>
+                              {t('appt.reschedule')}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="subtle"
+                              color="red"
+                              style={{ color: '#a61e1e' }}
+                              onClick={() => setCancelling(a)}
+                            >
+                              {t('appt.cancel')}
+                            </Button>
+                          </>
                         )}
-                        {canCheckIn && patientId && (
+                        {isNurse && patientId && (
                           <Button
                             size="xs"
                             variant="subtle"
@@ -182,6 +257,22 @@ export function QueuePage() {
           </table>
         )}
       </Card>
+      {bookingOnBehalf && <BookOnBehalfModal onClose={() => setBookingOnBehalf(false)} />}
+      {rescheduling && (
+        <RescheduleModal
+          appointment={conflict.current(rescheduling)}
+          conflict={conflict}
+          staff
+          onClose={() => setRescheduling(undefined)}
+        />
+      )}
+      {cancelling && (
+        <CancelOnBehalfModal
+          appointment={conflict.current(cancelling)}
+          conflict={conflict}
+          onClose={() => setCancelling(undefined)}
+        />
+      )}
       {cccdTarget && (
         <CccdSupplementModal
           key={cccdTarget.openId}
