@@ -53,7 +53,9 @@ export function EncountersPage() {
             <tbody>
               {(encounters.data ?? []).map((e) => (
                 <tr key={e.id}>
-                  <td className="strong">{formatDateTime(e.period?.start)}</td>
+                  <td className="strong">
+                    <Link to={`/encounters/${e.id}`}>{formatDateTime(e.period?.start)}</Link>
+                  </td>
                   <td>
                     <Link to={`/patients/${refId(e.subject)}`}>{e.subject?.display}</Link>
                   </td>

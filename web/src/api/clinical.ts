@@ -8,8 +8,9 @@ import type {
   Practitioner,
 } from '@medplum/fhirtypes';
 import { apiRequest, bundleEntries, etagOf } from './client';
+import { cccdValueOf, withCccdIdentifier } from './nationalId';
 
-// Endpoints per docs/03-architecture/detailed-design/09-api-clinical.md (C1, C2, C3, C4, C5, C6, C9, C12).
+// Endpoints per docs/03-architecture/detailed-design/09-api-clinical.md (C1, C2, C3, C4, C5, C6, C9, C11, C12, C13, C16).
 
 export interface Me {
   readonly sub: string;
@@ -131,6 +132,21 @@ export async function updatePatient(
   return { patient: data, etag: saved ?? etagOf(data) };
 }
 
+/** C4 (?reveal=national-id): Nurse reveals full CCCD number (audited on backend). */
+export async function revealPatientNationalId(id: string): Promise<string | undefined> {
+  const { data } = await apiRequest<Patient>(`/fhir/Patient/${id}?reveal=national-id`);
+  return cccdValueOf(data);
+}
+
+/** C5: Nurse stores/updates the patient's CCCD with consent (and mismatch reason when required). */
+export async function savePatientNationalId(
+  patient: Patient,
+  etag: string | undefined,
+  input: { readonly number: string; readonly consent: boolean; readonly reason?: string },
+): Promise<{ patient: Patient; etag?: string }> {
+  return updatePatient(withCccdIdentifier(patient, input), etag);
+}
+
 export async function searchPractitioners(): Promise<Practitioner[]> {
   const { data } = await apiRequest<Bundle>('/fhir/Practitioner?_count=200');
   return bundleEntries<Practitioner>(data);
@@ -162,4 +178,149 @@ export async function getPatientSummary(patientId: string): Promise<PatientSumma
     allergies: bundleEntries<AllergyIntolerance>(a.data),
     vitals: bundleEntries<Observation>(o.data),
   };
+}
+
+/** C12: one Encounter with its version (ETag) for C13. */
+export async function getEncounter(id: string): Promise<{ encounter: Encounter; etag?: string }> {
+  const { data, etag } = await apiRequest<Encounter>(`/fhir/Encounter/${id}`);
+  return { encounter: data, etag: etag ?? etagOf(data) };
+}
+
+/** C11: the appointment's doctor opens the visit (arrived -> in-progress). */
+export async function startEncounter(id: string): Promise<Encounter> {
+  const { data } = await apiRequest<Encounter>(`/fhir/Encounter/${id}/$start`, { method: 'POST' });
+  return data;
+}
+
+export const CLINICAL_NOTE_URL = 'https://shp.example.org/fhir/StructureDefinition/clinical-note';
+
+/** The visit history / clinical examination text (extension[clinical-note]). */
+export function clinicalNote(e: Encounter | undefined): string {
+  return e?.extension?.find((x) => x.url === CLINICAL_NOTE_URL)?.valueMarkdown ?? '';
+}
+
+/**
+ * C13: record the visit reason and the history before the visit ends. Only `reasonCode[].text`, the clinical note and
+ * `diagnosis` are taken by the server; the stored diagnoses are sent back unchanged. If-Match is the version shown.
+ */
+export async function updateEncounterNote(
+  encounter: Encounter,
+  etag: string | undefined,
+  reason: string,
+  note: string,
+): Promise<{ encounter: Encounter; etag?: string }> {
+  const body: Encounter = {
+    resourceType: 'Encounter',
+    id: encounter.id,
+    status: encounter.status,
+    class: encounter.class,
+    subject: encounter.subject,
+    reasonCode: reason.trim() ? [{ text: reason.trim() }] : [],
+    diagnosis: encounter.diagnosis,
+    extension: note.trim() ? [{ url: CLINICAL_NOTE_URL, valueMarkdown: note }] : [],
+  };
+  const { data, etag: next } = await apiRequest<Encounter>(`/fhir/Encounter/${encounter.id}`, {
+    method: 'PUT',
+    body,
+    ifMatch: etag,
+  });
+  return { encounter: data, etag: next ?? etagOf(data) };
+}
+
+/** C16: record one Observation (vital sign); 422 value-out-of-range names the value that is not plausible. */
+export async function createObservation(o: Observation): Promise<Observation> {
+  const { data } = await apiRequest<Observation>('/fhir/Observation', { method: 'POST', body: o });
+  return data;
+}
+
+/** C16 search: the patient's vital signs, newest first (search parameters: patient, category, code, _count). */
+export async function searchVitalSigns(patientId: string): Promise<Observation[]> {
+  const qs = new URLSearchParams({ patient: `Patient/${patientId}`, category: 'vital-signs', _count: '50' });
+  const { data } = await apiRequest<Bundle>(`/fhir/Observation?${qs}`);
+  return bundleEntries<Observation>(data);
+}
+
+// ---------- C14, C15, C17, C18 (WEB-23) ----------
+
+export const CONDITION_CLINICAL = 'http://terminology.hl7.org/CodeSystem/condition-clinical';
+export const CONDITION_VERIFICATION = 'http://terminology.hl7.org/CodeSystem/condition-ver-status';
+export const CONDITION_CATEGORY = 'http://terminology.hl7.org/CodeSystem/condition-category';
+export const ICD10_SYSTEM = 'http://hl7.org/fhir/sid/icd-10';
+export const ALLERGY_CLINICAL = 'http://terminology.hl7.org/CodeSystem/allergyintolerance-clinical';
+export const ADDENDUM_URL = 'https://shp.example.org/fhir/StructureDefinition/addendum';
+
+/** C17 search: the patient's Conditions (search parameters: patient, _count). */
+export async function searchConditions(patientId: string): Promise<Condition[]> {
+  const qs = new URLSearchParams({ patient: `Patient/${patientId}`, _count: '100' });
+  const { data } = await apiRequest<Bundle>(`/fhir/Condition?${qs}`);
+  return bundleEntries<Condition>(data);
+}
+
+/** C17 create: an ICD-10 diagnosis (encounter-diagnosis needs the encounter) or an underlying condition. */
+export async function createCondition(c: Condition): Promise<Condition> {
+  const { data } = await apiRequest<Condition>('/fhir/Condition', { method: 'POST', body: c });
+  return data;
+}
+
+/** C17: a wrong diagnosis is never deleted; it is marked entered-in-error (If-Match = the shown version). */
+export async function markConditionEnteredInError(c: Condition): Promise<Condition> {
+  const body: Condition = {
+    ...c,
+    verificationStatus: { coding: [{ system: CONDITION_VERIFICATION, code: 'entered-in-error' }] },
+  };
+  const { data } = await apiRequest<Condition>(`/fhir/Condition/${c.id}`, {
+    method: 'PUT',
+    body,
+    ifMatch: etagOf(c),
+  });
+  return data;
+}
+
+/** C18 search: the patient's allergies (search parameters: patient, _count). */
+export async function searchAllergies(patientId: string): Promise<AllergyIntolerance[]> {
+  const qs = new URLSearchParams({ patient: `Patient/${patientId}`, _count: '100' });
+  const { data } = await apiRequest<Bundle>(`/fhir/AllergyIntolerance?${qs}`);
+  return bundleEntries<AllergyIntolerance>(data);
+}
+
+/** C18 create: recorder and recordedDate are set by the server. */
+export async function createAllergy(a: AllergyIntolerance): Promise<AllergyIntolerance> {
+  const { data } = await apiRequest<AllergyIntolerance>('/fhir/AllergyIntolerance', { method: 'POST', body: a });
+  return data;
+}
+
+/** C14: end the visit; 422 diagnosis-required without an encounter-diagnosis Condition. */
+export async function finishEncounter(id: string): Promise<Encounter> {
+  const { data } = await apiRequest<Encounter>(`/fhir/Encounter/${id}/$finish`, { method: 'POST' });
+  return data;
+}
+
+/** C15: an addendum to a finished visit (1-4000 characters, If-Match = the shown version). */
+export async function addAddendum(id: string, etag: string | undefined, text: string): Promise<Encounter> {
+  const { data } = await apiRequest<Encounter>(`/fhir/Encounter/${id}/$addendum`, {
+    method: 'POST',
+    body: { text },
+    ifMatch: etag,
+  });
+  return data;
+}
+
+/** The addenda of an Encounter (extension[addendum]: author, recordedAt, text), oldest first. */
+export function addenda(e: Encounter | undefined): { author?: string; recordedAt?: string; text: string }[] {
+  return (e?.extension ?? [])
+    .filter((x) => x.url === ADDENDUM_URL)
+    .map((x) => ({
+      author: x.extension?.find((p) => p.url === 'author')?.valueReference?.reference,
+      recordedAt: x.extension?.find((p) => p.url === 'recordedAt')?.valueDateTime,
+      text: x.extension?.find((p) => p.url === 'text')?.valueMarkdown ?? '',
+    }));
+}
+
+/** True when the Condition counts for C14: an encounter-diagnosis of the visit that is not entered-in-error. */
+export function isVisitDiagnosis(c: Condition, encounterId: string): boolean {
+  return (
+    c.encounter?.reference === `Encounter/${encounterId}` &&
+    c.category?.[0]?.coding?.[0]?.code === 'encounter-diagnosis' &&
+    c.verificationStatus?.coding?.[0]?.code !== 'entered-in-error'
+  );
 }

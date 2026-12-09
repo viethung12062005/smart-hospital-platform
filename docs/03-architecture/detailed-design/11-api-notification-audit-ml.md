@@ -56,7 +56,7 @@ Notification content (multilingual) comes from versioned templates in the repo `
 
 ### Channel providers (NTF-12)
 Each channel is an adapter behind the `NotificationChannel` port. Providers (decided by the project owner):
-- **push** — Firebase Cloud Messaging through the Firebase Admin SDK, authenticated with a service account JSON.
+- **push** — Firebase Cloud Messaging HTTP v1 (`messages:send`) without automatic retries ([ADR-0020](../adr/0020-fcm-http-v1-without-retries.md)), authenticated with a service account JSON (with `project_id`).
 - **email** — Gmail SMTP with an app password through Spring Mail.
 - **sms** — fake (log only, no content) by default; a Twilio trial can be enabled later by configuration alone.
 
