@@ -41,6 +41,10 @@ Default branch `main`. Enable for all 4 repos: **Secret scanning + Push protecti
 
 PR template (`.github/pull_request_template.md`): task ID, story, API/event contract impact (yes/no), Definition of Done checklist (tests, lint, no secrets, docs).
 
+The `pr-reviewers` workflow requests the owner for PRs by other authors and removes developer requests.
+For owner-authored PRs it selects one developer from base-branch CODEOWNERS by changed-file count (ties and owner-only changes default to `qnt124`), and requests no one once any developer has reviewed.
+Drafts are skipped. Branch protection still applies: where CODEOWNERS names only the owner, a developer's approval does not satisfy the code owner review on the owner's own PR.
+
 ## 4. GitHub Environments (GOV-04)
 
 | Repo | Environment | Reviewer | Wait timer |
