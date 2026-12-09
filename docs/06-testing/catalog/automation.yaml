@@ -173,6 +173,7 @@ automation:
     refs:
       - services/scheduling/src/test/java/org/shp/scheduling/app/BookingServiceTest.java::commitIncludesTheOutboxEvent
       - services/scheduling/src/test/java/org/shp/scheduling/api/BookingApiTest.java::patientBooksForSelf
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e1BookingEmitsSchemaValidEventAndAgeBandPublisherMatchesExample
   TC-AC-03.6:
     status: automated
     refs:
@@ -492,7 +493,14 @@ automation:
       - services/clinical/src/test/java/org/shp/clinical/messaging/ClinicalEventContractTest.java::everyProducerExampleIsValidAndAccepted
       - services/clinical/src/test/java/org/shp/clinical/messaging/ClinicalEventContractTest.java::anUnknownOptionalFieldIsTolerated
       - services/clinical/src/test/java/org/shp/clinical/messaging/ClinicalEventContractTest.java::theE6ClinicalEmitsMatchesTheSchemaAndTheExample
-    gap: "OpenAPI schemas validate; the notification, ml and clinical consumers read the producer examples and clinical's E6 matches its schema; FHIR resources are not yet validated with the FHIR validator, clinical does not produce E7 yet (CLN-09), and the scheduling and ai consumers have no consumer contract test."
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::everyPublishedSchedulingSchemaAndExampleIsValid
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e1BookingEmitsSchemaValidEventAndAgeBandPublisherMatchesExample
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e2CancelEmitsSchemaValidEventMatchingExample
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e3RescheduleEmitsSchemaValidEventMatchingExample
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e4CheckInEmitsSchemaValidEventMatchingExample
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e5FulfilledAndNoshowEmitSchemaValidEventsMatchingExample
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::schedulingConsumerAcceptsClinicalE6AndE7ContractExamplesAndToleratesExtraFields
+    gap: "OpenAPI schemas validate; the notification, ml, clinical and scheduling consumers read the producer examples; clinical E6 and scheduling E1-E5 producers match their schemas. FHIR resources are not yet validated with the FHIR validator, clinical does not produce E7 yet (CLN-09), and the ai consumer has no consumer contract test."
   TC-NFR-SEC9:
     status: automated
     refs:
