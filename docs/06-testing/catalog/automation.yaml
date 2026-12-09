@@ -412,6 +412,14 @@ automation:
     status: automated
     refs:
       - services/clinical/src/test/java/org/shp/clinical/api/NationalIdApiTest.java::aMalformedNumberOrNoConsentIsRejected
+  TC-AC-ID.4:
+    status: automated
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/NationalIdLeakTest.java::theNumberAppearsInNoOutputExceptTheAuditedReveal
+      - services/ai/tests/test_national_id_leak.py::test_the_number_in_free_text_never_reaches_an_external_model
+      - services/notification/src/test/java/org/shp/notification/app/NationalIdLeakTest.java::noTemplateCarriesTheNumberWhateverTheEventHolds
+      - services/notification/src/test/java/org/shp/notification/app/NationalIdLeakTest.java::theRescheduleNoticeDoesNotCarryItEither
+      - libs/python/tests/test_pii_llm.py::test_a_national_id_is_redacted_however_it_is_written
   TC-AC-01.3:
     status: automated
     refs:
