@@ -46,6 +46,8 @@ export function useConflictReload(): ConflictReload {
     void queryClient.invalidateQueries({ queryKey: ['appointments'] });
     void queryClient.invalidateQueries({ queryKey: ['home-appointments'] });
     void queryClient.invalidateQueries({ queryKey: ['slots'] });
+    // Reset, not invalidate: the cached detail is known to be old, so it must not be shown while or if a re-read fails.
+    void queryClient.resetQueries({ queryKey: ['appointment', target.id], exact: true });
     try {
       const fresh = await getAppointment(target.id!);
       if (versionOf(fresh) > (rejected.current[key] ?? versionOf(target))) {

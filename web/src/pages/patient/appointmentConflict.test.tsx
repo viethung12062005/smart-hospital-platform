@@ -27,6 +27,8 @@ it('starts a new read after a conflict and stays stale until a newer version is 
         finishDetail = resolve;
       }),
   });
+  // The conflict resets the detail query, so a read started before it is cancelled.
+  const discarded = expect(detail).rejects.toThrow('CancelledError');
   vi.mocked(getAppointment).mockResolvedValueOnce(old).mockResolvedValueOnce(fresh);
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -48,8 +50,9 @@ it('starts a new read after a conflict and stays stale until a newer version is 
 
   await act(async () => {
     finishDetail(old);
-    await detail;
+    await discarded;
   });
+  expect(client.getQueryData(['appointment', old.id])).toBeUndefined();
   expect(result.current.isStale(old)).toBe(true);
   await act(async () => {
     await result.current.reload(old);

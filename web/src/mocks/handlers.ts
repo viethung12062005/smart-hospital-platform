@@ -844,8 +844,9 @@ export const handlers = [
     authed(({ request, params, me }) => {
       const appt = db.appointments.find((a) => a.id === params['id']);
       if (!appt) return outcome(request, 404, 'not-found');
+      // Like the scheduling service, S12 answers 404 for another patient's appointment so its existence stays hidden.
       if (me.roles.includes('patient') && !appt.participant?.some((p) => p.actor?.reference === me.fhirUser)) {
-        return outcome(request, 403, 'forbidden');
+        return outcome(request, 404, 'not-found');
       }
       return withEtag(appt);
     }),

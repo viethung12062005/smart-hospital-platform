@@ -64,8 +64,10 @@ export function MyAppointmentsPage() {
       idemKey.current ??= newIdempotencyKey();
       return cancelAppointment(target, reason ?? 'patient-request', idemKey.current);
     },
-    onSuccess: () => {
+    onSuccess: (_cancelled, target) => {
       notifications.show({ color: 'teal', message: t('appt.cancelled') });
+      // Drop the cached S12 copy, so the detail dialog never shows the state from before the cancellation.
+      void queryClient.resetQueries({ queryKey: ['appointment', target.id], exact: true });
       setCancelling(undefined);
       idemKey.current = undefined;
       void queryClient.invalidateQueries({ queryKey: ['appointments'] });

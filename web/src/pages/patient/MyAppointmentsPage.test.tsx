@@ -593,4 +593,78 @@ describe('MyAppointmentsPage (WEB-05)', () => {
       await waitFor(() => expect(ifMatch).toEqual(['W/"1"', 'W/"2"']));
     },
   );
+
+  const SEEDED_NOTE = 'Đau ngực khi gắng sức';
+
+  /** Opens the detail dialog from the row showing this note, on whichever tab is selected. */
+  async function openDetail(user: User, note: string): Promise<HTMLElement> {
+    const row = (await screen.findByText(note)).closest('tr') as HTMLElement;
+    await user.click(within(row).getByRole('button', { name: 'Xem' }));
+    return screen.findByRole('dialog', { name: 'Chi tiết lịch hẹn' });
+  }
+
+  /** Reads the detail once, so S12 is cached, then closes the dialog. */
+  async function cacheDetail(user: User): Promise<void> {
+    const detail = await openDetail(user, SEEDED_NOTE);
+    expect(await within(detail).findByText(SEEDED_NOTE)).toBeInTheDocument();
+    await closeDialog(user);
+  }
+
+  /** Holds the following S12 reads, so only a cached copy could fill the detail dialog until `release`. */
+  function holdAppointmentRead(): () => void {
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get('/fhir/Appointment/:id', async () => {
+        await held;
+        return undefined;
+      }),
+    );
+    return () => release();
+  }
+
+  it.each(['cancel', 'reschedule'] as const)(
+    'shows the new state when the detail dialog is reopened after a %s',
+    async (action) => {
+      const user = userEvent.setup();
+      renderApp('/appointments', 'patient');
+      await cacheDetail(user);
+
+      const opened = await openAction(user, action);
+      await user.click(opened.confirm);
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      const release = holdAppointmentRead();
+
+      await user.click(screen.getByRole('tab', { name: /^Đã qua/ }));
+      const detail = await openDetail(user, SEEDED_NOTE);
+      expect(within(detail).queryByText(SEEDED_NOTE)).not.toBeInTheDocument();
+
+      release();
+      expect(await within(detail).findByText('Lý do hủy')).toBeInTheDocument();
+    },
+  );
+
+  it.each(['cancel', 'reschedule'] as const)(
+    'shows the new note when the detail dialog is reopened after a 412 on %s',
+    async (action) => {
+      const user = userEvent.setup();
+      renderApp('/appointments', 'patient');
+      await cacheDetail(user);
+
+      const opened = await openAction(user, action);
+      changeElsewhere({ comment: 'Updated synthetic note', description: 'Updated synthetic note' });
+      await user.click(opened.confirm);
+      expect(await within(opened.dialog).findByText(CONFIRM_AGAIN)).toBeInTheDocument();
+      await closeDialog(user);
+      const release = holdAppointmentRead();
+
+      const detail = await openDetail(user, 'Updated synthetic note');
+      expect(within(detail).queryByText(SEEDED_NOTE)).not.toBeInTheDocument();
+
+      release();
+      expect(await within(detail).findByText('Updated synthetic note')).toBeInTheDocument();
+    },
+  );
 });

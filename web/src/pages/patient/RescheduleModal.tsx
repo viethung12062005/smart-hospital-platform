@@ -94,7 +94,9 @@ export function RescheduleModal(props: {
         idempotencyKey: idemKey.current,
       });
     },
-    onSuccess: () => {
+    onSuccess: (_created, target) => {
+      // The response is the new appointment; the cached S12 copy of the old one (now cancelled) must go.
+      void queryClient.resetQueries({ queryKey: ['appointment', target.id], exact: true });
       idemKey.current = undefined;
       notifications.show({ color: 'teal', message: t('appt.rescheduled') });
       void queryClient.invalidateQueries({ queryKey: ['appointments'] });
