@@ -1,6 +1,7 @@
-import { Alert, Stack } from '@mantine/core';
+import { Alert, Button, Stack } from '@mantine/core';
 import { IconShieldExclamation } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router-dom';
 import { ApiError } from '@/api/client';
@@ -8,11 +9,15 @@ import { getPatient, getPatientSummary, searchEncounters } from '@/api/clinical'
 import { conceptText, formatDateTime } from '@/api/fhir';
 import { PatientBanner, PatientSummary } from '@/components/PatientSummary';
 import { Card, EmptyState, Loading, ProblemAlert, StatusChip } from '@/components/ui';
+import { useAuth } from '@/auth/useAuth';
+import { BreakGlassBanner, BreakGlassDialog } from './BreakGlass';
 
 /** Patient record: banner, summary (allergies, diagnoses, vital signs) and the encounter timeline. */
 export function PatientDetailPage() {
   const { t } = useTranslation();
   const { id = '' } = useParams();
+  const { user } = useAuth();
+  const [breakGlassOpen, setBreakGlassOpen] = useState(false);
   const patient = useQuery({ queryKey: ['patient', id], queryFn: () => getPatient(id) });
   const summary = useQuery({ queryKey: ['patient-summary', id], queryFn: () => getPatientSummary(id) });
   const encounters = useQuery({
@@ -32,11 +37,20 @@ export function PatientDetailPage() {
         <Alert color="orange" icon={<IconShieldExclamation size={18} />} title={t('patient.noCareTitle')} mb="md">
           {t('patient.noCareHint')}
         </Alert>
+        {user?.roles.includes('doctor') && (
+          <>
+            <Button color="orange" onClick={() => setBreakGlassOpen(true)}>
+              {t('breakGlass.open')}
+            </Button>
+            <BreakGlassDialog patientId={id} opened={breakGlassOpen} onClose={() => setBreakGlassOpen(false)} />
+          </>
+        )}
       </div>
     );
   }
   return (
     <div className="shp-page">
+      <BreakGlassBanner patientId={id} />
       <ProblemAlert error={patient.error ?? summary.error} />
       {patient.data && (
         <Stack gap="md">

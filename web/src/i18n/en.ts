@@ -383,6 +383,21 @@ export const en: Messages = {
     openRecord: 'Open the record',
   },
   gender: { male: 'Male', female: 'Female', other: 'Other', unknown: 'Unknown' },
+  breakGlass: {
+    open: 'Emergency access (break-glass)',
+    title: 'Emergency access to the patient record',
+    warning:
+      'Use only in an emergency. The record opens read-only for 60 minutes, every view is audited and the DPO is notified.',
+    reason: 'Reason for emergency access',
+    reasonHint: 'Describe the emergency in {{min}} to {{max}} characters. The DPO reviews this reason.',
+    reasonTooShort: 'The reason needs at least {{min}} characters.',
+    counter: '{{count}}/{{max}} characters',
+    start: 'Open emergency access',
+    bannerLabel: 'Emergency access',
+    bannerTitle: 'Emergency access: {{time}} left',
+    bannerText:
+      'The record is read-only. Every view in this session is audited as emergency treatment and the DPO has been notified.',
+  },
   clinical: {
     diagnoses: 'Diagnoses',
     visitDiagnosis: 'Visit diagnosis',
