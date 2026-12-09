@@ -7,7 +7,7 @@ import dayjs from 'dayjs';
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
-import { getMe } from '@/api/clinical';
+import { getMe, listMyProfiles } from '@/api/clinical';
 import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
 import { formatName } from '@/api/fhir';
 import { bookAppointment, searchDoctors, searchSlots } from '@/api/scheduling';
@@ -33,10 +33,30 @@ export function BookAppointmentPage() {
   const [slot, setSlot] = useState<Slot | undefined>();
   const [comment, setComment] = useState('');
   const [step, setStep] = useState(params.get('specialty') ? 1 : 0);
+  const [selectedPatient, setSelectedPatient] = useState<string | null>(null);
   const idemKey = useRef<string | undefined>(undefined);
   const submitting = useRef(false);
 
   const me = useQuery({ queryKey: ['me'], queryFn: getMe });
+  const profiles = useQuery({
+    queryKey: ['my-profiles'],
+    queryFn: listMyProfiles,
+    enabled: !!me.data?.fhirUser,
+  });
+  const targetPatient = selectedPatient ?? me.data?.fhirUser;
+  const patientOptions = useMemo(() => {
+    const activeIds = me.data?.linkedProfiles ? new Set(me.data.linkedProfiles.map((l) => l.patientId)) : undefined;
+    return (profiles.data ?? [])
+      .filter((p) => p.relationship === 'self' || !activeIds || activeIds.has(p.patientId))
+      .map((p) => {
+        const label = p.displayName ?? p.patientId;
+        return {
+          value: `Patient/${p.patientId}`,
+          label: p.relationship === 'self' ? `${label} (${t('relatives.rel.self')})` : label,
+        };
+      });
+  }, [profiles.data, me.data, t]);
+  const targetPatientLabel = patientOptions.find((p) => p.value === targetPatient)?.label;
   const doctors = useQuery({
     queryKey: ['doctors', specialty],
     queryFn: () => searchDoctors(specialty ?? undefined),
@@ -61,7 +81,7 @@ export function BookAppointmentPage() {
       idemKey.current ??= newIdempotencyKey();
       return bookAppointment({
         slotId: slot!.id!,
-        patient: me.data!.fhirUser!,
+        patient: targetPatient!,
         comment: comment.trim() || undefined,
         idempotencyKey: idemKey.current,
       });
@@ -86,7 +106,7 @@ export function BookAppointmentPage() {
 
   /** Prevent rapid double-click before React re-renders with `book.isPending = true`. */
   function handleConfirm(): void {
-    if (submitting.current || book.isPending || !slot || !me.data?.fhirUser) return;
+    if (submitting.current || book.isPending || !slot || !targetPatient) return;
     submitting.current = true;
     book.mutate();
   }
@@ -242,7 +262,23 @@ export function BookAppointmentPage() {
         {step === 2 && slot && (
           <Stack maw={640}>
             <Text fw={600}>{t('book.summary')}</Text>
+            {patientOptions.length > 1 && (
+              <Select
+                label={t('book.forPatient')}
+                data={patientOptions}
+                value={targetPatient ?? null}
+                onChange={(v) => choose(() => setSelectedPatient(v))}
+                allowDeselect={false}
+                disabled={book.isPending}
+              />
+            )}
             <dl className="shp-kv">
+              {patientOptions.length > 1 && targetPatientLabel && (
+                <>
+                  <dt>{t('book.forPatient')}</dt>
+                  <dd>{targetPatientLabel}</dd>
+                </>
+              )}
               <dt>{t('specialty.label')}</dt>
               <dd>{specialtyName(specialty ?? undefined)}</dd>
               <dt>{t('book.doctor')}</dt>
@@ -356,7 +392,7 @@ export function BookAppointmentPage() {
               <Button variant="default" onClick={() => setStep(1)} disabled={book.isPending}>
                 {t('common.back')}
               </Button>
-              <Button onClick={handleConfirm} loading={book.isPending} disabled={!me.data?.fhirUser || book.isPending}>
+              <Button onClick={handleConfirm} loading={book.isPending} disabled={!targetPatient || book.isPending}>
                 {t('book.submit')}
               </Button>
             </Group>
@@ -368,6 +404,7 @@ export function BookAppointmentPage() {
             <Alert color="teal" icon={<IconCircleCheck />} title={t('book.success')}>
               <Text size="sm">
                 {vnDateTime(book.data.start)} · {doctorLabel}
+                {patientOptions.length > 1 && targetPatientLabel ? ` · ${targetPatientLabel}` : ''}
               </Text>
               <Text size="sm" c="dimmed" mt={4}>
                 {t('book.successSub')}

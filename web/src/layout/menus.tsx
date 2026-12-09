@@ -52,6 +52,7 @@ export const MENU: readonly MenuGroup[] = [
       { href: '/slots', label: 'findSlots', icon: <IconCalendarSearch />, roles: ['patient', 'nurse'] },
       { href: '/book', label: 'book', icon: <IconCalendarPlus />, roles: ['patient'] },
       { href: '/appointments', label: 'myAppointments', icon: <IconListCheck />, roles: ['patient'] },
+      { href: '/relatives', label: 'relatives', icon: <IconUsers />, roles: ['patient'] },
     ],
   },
   {
