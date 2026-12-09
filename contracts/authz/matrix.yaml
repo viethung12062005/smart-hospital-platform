@@ -42,6 +42,7 @@ resources:
   Assistant:       { clinical: true,  actions: [ask] }
   KnowledgeBase:   { clinical: false, actions: [manage] }
   PatientSummary:  { clinical: true,  actions: [read] }
+  Timeline:        { clinical: true,  actions: [read] }
   Extraction:      { clinical: true,  actions: [review] }
   Chatbot:         { clinical: true,  actions: [use] }
   User:            { clinical: false, actions: [manage] }
@@ -176,6 +177,10 @@ rules:
   - { id: AUDIT-EXP-DPO,   resource: Audit, action: export, role: dpo,   when: [], purpose: HOPERAT }
   - { id: AUDIT-READ-ADM,  resource: Audit, action: read,   role: admin, when: [], hide: [reason] }
   - { id: AUDIT-EXP-ADM,   resource: Audit, action: export, role: admin, when: [], hide: [reason] }
+  # Patient timeline (C19): doctor with Care or break-glass, nurse; not the patient (09 §3 C19 lists D, N only)
+  - { id: TL-READ-DOC,     resource: Timeline, action: read, role: doctor, when: [care],       purpose: TREAT }
+  - { id: TL-READ-DOC-BG,  resource: Timeline, action: read, role: doctor, when: [breakglass], purpose: ETREAT }
+  - { id: TL-READ-NUR,     resource: Timeline, action: read, role: nurse,  when: [],           purpose: TREAT }
   - { id: BG-START-DOC,    resource: BreakGlass, action: start, role: doctor, when: [not-care], purpose: ETREAT }
   - { id: BACKUP-RUN-ADM,  resource: Backup, action: run,     role: admin, when: [], note: "via the operations pipeline, with approval" }
   - { id: BACKUP-REST-ADM, resource: Backup, action: restore, role: admin, when: [], note: "via the operations pipeline, with approval" }
