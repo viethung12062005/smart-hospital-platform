@@ -122,13 +122,14 @@ paths:
             - create
             - update
             - delete
+            - reschedule
             - download-url
             - ai-query
             - ai-summary
+            - audit-query
             - break-glass-start
             - export
             - login
-            - audit-query
         style: form
         explode: false
       - name: outcome
@@ -508,13 +509,14 @@ components:
           - create
           - update
           - delete
+          - reschedule
           - download-url
           - ai-query
           - ai-summary
+          - audit-query
           - break-glass-start
           - export
           - login
-          - audit-query
         outcome:
           type: string
           enum:

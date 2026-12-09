@@ -3,10 +3,12 @@ package org.shp.audit.domain;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.json.JsonMapper;
 
 class AuditQueryTest {
 
@@ -131,6 +133,23 @@ class AuditQueryTest {
     assertThat(query.outcomes()).containsExactlyInAnyOrder("success", "denied");
 
     assertThat(query.purposes()).containsExactlyInAnyOrder("TREAT", "ETREAT");
+  }
+
+  @Test
+  void actionFilterMatchesTheRecordedEventActionEnum() throws IOException {
+    try (var schema = getClass().getResourceAsStream("/shp/events/audit/recorded.v1.json")) {
+      var recorded =
+          JsonMapper.builder()
+              .build()
+              .readTree(schema)
+              .at("/properties/action/enum")
+              .valueStream()
+              .map(node -> node.asString())
+              .toList();
+
+      assertThat(recorded).isNotEmpty();
+      assertThat(AuditQuery.ACTIONS).containsExactlyInAnyOrderElementsOf(recorded);
+    }
   }
 
   @Test

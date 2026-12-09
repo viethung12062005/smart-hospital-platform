@@ -37,13 +37,15 @@ public record AuditQuery(
           "limit",
           "cursor");
 
-  private static final Set<String> ACTIONS =
+  /** Must equal the action enum of shp.audit.recorded.v1 (checked by AuditQueryTest). */
+  static final Set<String> ACTIONS =
       Set.of(
           "read",
           "search",
           "create",
           "update",
           "delete",
+          "reschedule",
           "download-url",
           "ai-query",
           "ai-summary",

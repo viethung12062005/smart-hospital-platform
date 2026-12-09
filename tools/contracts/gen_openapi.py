@@ -8,6 +8,7 @@ implementing the endpoint (the YAML files are overwritten); validate_openapi.py 
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -117,8 +118,9 @@ SCHEMAS = {
 
 
 # Parameter and body schemas of implemented endpoints, merged into the skeleton by (service, operationId).
-AUDIT_ACTIONS = ["read", "search", "create", "update", "delete", "download-url", "ai-query", "ai-summary",
-                 "break-glass-start", "export", "login", "audit-query"]
+# The action enum of the recorded audit event (E11), so A1 can filter on every action that can be stored.
+AUDIT_ACTIONS = json.loads((ROOT / "contracts/events/audit/recorded.v1.json").read_text(encoding="utf-8"))[
+    "properties"]["action"]["enum"]
 AUDIT_OUTCOMES = ["success", "denied", "error"]
 PURPOSES_OF_USE = ["TREAT", "ETREAT", "HOPERAT", "PATRQT"]
 

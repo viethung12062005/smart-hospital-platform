@@ -319,6 +319,15 @@ class AuditQueryApiTest {
   }
 
   @Test
+  void dpoCanFilterByRescheduleAction() throws Exception {
+    var response = get(token("dpo"), RANGE + "&action=reschedule");
+
+    assertThat(response.statusCode()).isEqualTo(200);
+    assertThat(LAST_QUERY.get().actions()).containsExactly("reschedule");
+    assertAudit("synthetic-dpo", "success");
+  }
+
+  @Test
   void adminCanReadButNeverReceivesReason() throws Exception {
 
     var response = get(token("admin"), RANGE);
