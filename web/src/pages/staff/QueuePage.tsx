@@ -12,7 +12,6 @@ import { ApiError } from '@/api/client';
 import { formatTime, refId } from '@/api/fhir';
 import { appointmentSpecialty, checkIn, participantName, participantRef, searchAppointments } from '@/api/scheduling';
 import { specialtyName } from '@/api/terminology';
-import { vnTime } from '@/api/vnTime';
 import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, KpiTile, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
 import { useConflictReload } from '@/pages/patient/appointmentConflict';
@@ -134,7 +133,7 @@ export function QueuePage() {
           >
             {t('queue.checkInWindowBody', {
               name: participantName(checkInError.appointment, 'Patient'),
-              time: vnTime(checkInError.appointment.start) || formatTime(checkInError.appointment.start),
+              time: formatTime(checkInError.appointment.start),
             })}
           </Alert>
         ) : (
@@ -148,7 +147,7 @@ export function QueuePage() {
           <Group gap="xs" wrap="nowrap">
             <DatePickerInput
               size="xs"
-              aria-label={t('queue.date')}
+              title={t('queue.date')}
               value={selectedDate}
               onChange={setSelectedDate}
               valueFormat="DD/MM/YYYY"
