@@ -10,6 +10,13 @@ shp:
   clinical:
     url: ${SHP_CLINICAL_URL:http://clinical}
   blob:
+    provider: ${SHP_BLOB_PROVIDER:azure}
+    s3:
+      endpoint: ${SHP_BLOB_S3_ENDPOINT:http://localhost:9000}
+      region: ${SHP_BLOB_S3_REGION:us-east-1}
+      path-style: ${SHP_BLOB_S3_PATH_STYLE:true}
+      request-checksum: ${SHP_BLOB_S3_REQUEST_CHECKSUM:WHEN_REQUIRED}
+      response-checksum: ${SHP_BLOB_S3_RESPONSE_CHECKSUM:WHEN_REQUIRED}
     # Connection string comes from the chart secret in the cloud (dev/chart/app-values-local.yaml
     # for local Azurite). Container names follow 05-storage-audit-blob §2.
     connection-string: ${AZURE_STORAGE_CONNECTION_STRING:}

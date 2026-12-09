@@ -7,6 +7,7 @@ import java.time.Clock;
 import org.shp.document.domain.BlobStore;
 import org.shp.document.infra.AzureBlobStore;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -24,6 +25,7 @@ public class BlobStorageConfig {
 
   @Bean
   @Lazy
+  @ConditionalOnProperty(name = "shp.blob.provider", havingValue = "azure", matchIfMissing = true)
   BlobServiceClient blobServiceClient(BlobStoreProperties props) {
     if (!props.connectionString().isBlank()) {
       return new BlobServiceClientBuilder()
@@ -43,6 +45,7 @@ public class BlobStorageConfig {
 
   @Bean
   @Lazy
+  @ConditionalOnProperty(name = "shp.blob.provider", havingValue = "azure", matchIfMissing = true)
   BlobStore blobStore(
       BlobServiceClient client, BlobStoreProperties props, ObjectProvider<Clock> clock) {
     return new AzureBlobStore(client, props, clock.getIfAvailable(Clock::systemUTC));
