@@ -45,6 +45,7 @@ export function useConflictReload(): ConflictReload {
     setReloading((m) => ({ ...m, [key]: true }));
     void queryClient.invalidateQueries({ queryKey: ['appointments'] });
     void queryClient.invalidateQueries({ queryKey: ['home-appointments'] });
+    void queryClient.invalidateQueries({ queryKey: ['queue'] });
     void queryClient.invalidateQueries({ queryKey: ['slots'] });
     // Reset, not invalidate: the cached detail is known to be old, so it must not be shown while or if a re-read fails.
     void queryClient.resetQueries({ queryKey: ['appointment', target.id], exact: true });

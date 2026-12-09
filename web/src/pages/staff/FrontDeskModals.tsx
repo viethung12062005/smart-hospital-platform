@@ -1,0 +1,472 @@
+import {
+  Alert,
+  Button,
+  Group,
+  Modal,
+  Select,
+  SimpleGrid,
+  Stack,
+  Text,
+  TextInput,
+  Textarea,
+  UnstyledButton,
+} from '@mantine/core';
+import { DatePickerInput } from '@mantine/dates';
+import type { Appointment, Patient, Slot } from '@medplum/fhirtypes';
+import { notifications } from '@mantine/notifications';
+import { IconSearch } from '@tabler/icons-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import dayjs from 'dayjs';
+import { useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
+import { searchPatients } from '@/api/clinical';
+import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
+import { formatBirthDate, formatName } from '@/api/fhir';
+import {
+  appointmentSpecialty,
+  bookAppointment,
+  cancelAppointment,
+  participantName,
+  searchDoctors,
+  searchSlots,
+} from '@/api/scheduling';
+import { CANCEL_REASONS, SPECIALTIES, specialtyName } from '@/api/terminology';
+import { vnDateTime, vnDay, vnTime, vnToday } from '@/api/vnTime';
+import { EmptyState, Loading, ProblemAlert } from '@/components/ui';
+import { type ConflictReload, isRefreshedAfterConflict } from '@/pages/patient/appointmentConflict';
+import { ConflictReloadAlert } from '@/pages/patient/ConflictReloadAlert';
+
+const STAFF_CANCEL_REASONS = CANCEL_REASONS.filter((r) =>
+  ['patient-request', 'practitioner-unavailable', 'duplicate', 'other'].includes(r.code),
+);
+
+function patientMrn(p: Patient): string {
+  return p.identifier?.find((i) => i.system === 'urn:shp:mrn')?.value ?? '';
+}
+
+/** S11 + C6: Nurse books an appointment on behalf of a patient (channel = staff). */
+export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const today = vnToday();
+
+  const [queryInput, setQueryInput] = useState('');
+  const [submittedQuery, setSubmittedQuery] = useState('');
+  const [selectedPatient, setSelectedPatient] = useState<Patient | undefined>();
+  const [specialty, setSpecialty] = useState<string | null>(null);
+  const [practitioner, setPractitioner] = useState<string | null>(null);
+  const [date, setDate] = useState<Date | null>(() => vnToday().add(1, 'day').toDate());
+  const [slot, setSlot] = useState<Slot | undefined>();
+  const [comment, setComment] = useState('');
+  const idemKey = useRef<string | undefined>(undefined);
+  const submitting = useRef(false);
+
+  const patients = useQuery({
+    queryKey: ['front-desk-patients', submittedQuery],
+    queryFn: () => searchPatients(submittedQuery),
+    enabled: submittedQuery.length > 0,
+  });
+
+  const doctors = useQuery({
+    queryKey: ['doctors', specialty],
+    queryFn: () => searchDoctors(specialty ?? undefined),
+    enabled: !!specialty,
+  });
+  const doctorOptions = useMemo(
+    () => (doctors.data ?? []).map((d) => ({ value: d.practitioner.id!, label: formatName(d.practitioner.name) })),
+    [doctors.data],
+  );
+
+  const day = date ? dayjs(date).startOf('day') : undefined;
+  const slots = useQuery({
+    queryKey: ['slots', 'front-desk', specialty, practitioner, day?.format('YYYY-MM-DD')],
+    queryFn: () =>
+      searchSlots({
+        specialty: specialty ?? undefined,
+        practitioner: practitioner ?? undefined,
+        from: day!.format('YYYY-MM-DD'),
+        to: day!.add(1, 'day').format('YYYY-MM-DD'),
+        status: 'free',
+      }),
+    enabled: !!specialty && !!practitioner && !!day,
+  });
+
+  const book = useMutation({
+    mutationFn: () => {
+      idemKey.current ??= newIdempotencyKey();
+      return bookAppointment({
+        slotId: slot!.id!,
+        patient: `Patient/${selectedPatient!.id!}`,
+        comment: comment.trim() || undefined,
+        channel: 'staff',
+        idempotencyKey: idemKey.current,
+      });
+    },
+    onSuccess: () => {
+      idemKey.current = undefined;
+      notifications.show({
+        color: 'teal',
+        message: t('queue.bookedOnBehalf', { name: formatName(selectedPatient?.name) }),
+      });
+      void queryClient.invalidateQueries({ queryKey: ['queue'] });
+      void queryClient.invalidateQueries({ queryKey: ['appointments'] });
+      void queryClient.invalidateQueries({ queryKey: ['home-appointments'] });
+      void queryClient.invalidateQueries({ queryKey: ['slots'] });
+      props.onClose();
+    },
+    onError: (e) => {
+      if (isClientError(e)) idemKey.current = undefined;
+      if (e instanceof ApiError && e.code === 'slot-unavailable') void slots.refetch();
+    },
+    onSettled: () => {
+      submitting.current = false;
+    },
+  });
+
+  function choose(next: () => void): void {
+    next();
+    idemKey.current = undefined;
+    book.reset();
+  }
+
+  function runSearch(): void {
+    const q = queryInput.trim();
+    if (!q) return;
+    setSubmittedQuery(q);
+  }
+
+  function handleConfirm(): void {
+    if (submitting.current || book.isPending || !selectedPatient?.id || !slot?.id) return;
+    submitting.current = true;
+    book.mutate();
+  }
+
+  const bookApiError = book.error instanceof ApiError ? book.error : undefined;
+  const suggestedOptions = useMemo(() => {
+    const list = bookApiError?.code === 'slot-unavailable' ? bookApiError.suggestedSlotDetails : [];
+    return list.flatMap((s) => {
+      if (!s.start) return [];
+      const id = s.reference.replace('Slot/', '');
+      const practitionerId = s.practitioner?.replace('Practitioner/', '');
+      const end = s.end ?? s.start;
+      const doctorName =
+        practitionerId && practitionerId !== practitioner
+          ? doctorOptions.find((d) => d.value === practitionerId)?.label
+          : undefined;
+      return [{ id, practitionerId, start: s.start, end, doctorName }];
+    });
+  }, [bookApiError, practitioner, doctorOptions]);
+
+  return (
+    <Modal opened onClose={props.onClose} title={t('queue.bookTitle')} size="lg">
+      <Stack gap="sm">
+        {selectedPatient ? (
+          <Alert color="teal" variant="light">
+            <Group justify="space-between" wrap="nowrap">
+              <div>
+                <Text fw={600} size="sm">
+                  {formatName(selectedPatient.name)}
+                </Text>
+                <Text size="xs" c="dimmed">
+                  {[patientMrn(selectedPatient), formatBirthDate(selectedPatient.birthDate)]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </Text>
+              </div>
+              <Button
+                size="xs"
+                variant="subtle"
+                onClick={() => choose(() => setSelectedPatient(undefined))}
+                disabled={book.isPending}
+              >
+                {t('queue.changePatient')}
+              </Button>
+            </Group>
+          </Alert>
+        ) : (
+          <Stack gap="xs">
+            <Group align="flex-end" wrap="nowrap">
+              <TextInput
+                flex={1}
+                label={t('queue.searchPatient')}
+                placeholder={t('patient.searchHint')}
+                leftSection={<IconSearch size={14} />}
+                value={queryInput}
+                onChange={(e) => setQueryInput(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    runSearch();
+                  }
+                }}
+              />
+              <Button type="button" onClick={runSearch} loading={patients.isFetching}>
+                {t('common.search')}
+              </Button>
+            </Group>
+            <ProblemAlert error={patients.error} />
+            {patients.isLoading && <Loading />}
+            {submittedQuery && !patients.isLoading && (patients.data ?? []).length === 0 && (
+              <Group justify="space-between">
+                <Text size="sm" c="dimmed">
+                  {t('common.noData')}
+                </Text>
+                <Button component={Link} to="/registration" size="xs" variant="light">
+                  {t('nav.registerPatient')}
+                </Button>
+              </Group>
+            )}
+            {(patients.data ?? []).length > 0 && (
+              <Stack gap={4} mah={160} style={{ overflowY: 'auto' }}>
+                {(patients.data ?? []).map((p) => (
+                  <UnstyledButton
+                    key={p.id}
+                    p="xs"
+                    style={{
+                      border: '1px solid var(--mantine-color-gray-3)',
+                      borderRadius: 'var(--mantine-radius-sm)',
+                    }}
+                    onClick={() => choose(() => setSelectedPatient(p))}
+                  >
+                    <Group justify="space-between">
+                      <Text size="sm" fw={500}>
+                        {formatName(p.name)}
+                      </Text>
+                      <Text size="xs" c="dimmed">
+                        {[patientMrn(p), formatBirthDate(p.birthDate)].filter(Boolean).join(' · ')}
+                      </Text>
+                    </Group>
+                  </UnstyledButton>
+                ))}
+              </Stack>
+            )}
+          </Stack>
+        )}
+
+        <SimpleGrid cols={{ base: 1, sm: 3 }}>
+          <Select
+            label={t('specialty.label')}
+            placeholder={t('specialty.pick')}
+            data={SPECIALTIES.map((s) => ({ value: s.code, label: s.display }))}
+            value={specialty}
+            onChange={(v) => choose(() => (setSpecialty(v), setPractitioner(null), setSlot(undefined)))}
+            searchable
+          />
+          <Select
+            label={t('book.doctor')}
+            placeholder={specialtyName(specialty ?? undefined)}
+            data={doctorOptions}
+            value={practitioner}
+            onChange={(v) => choose(() => (setPractitioner(v), setSlot(undefined)))}
+            disabled={!specialty}
+          />
+          <DatePickerInput
+            label={t('book.date')}
+            value={date}
+            onChange={(v) => choose(() => (setDate(v), setSlot(undefined)))}
+            minDate={today.toDate()}
+            maxDate={today.add(30, 'day').toDate()}
+            valueFormat="DD/MM/YYYY"
+          />
+        </SimpleGrid>
+
+        <Text fw={600} size="sm">
+          {t('book.slots')}
+        </Text>
+        <ProblemAlert error={slots.error} />
+        {!specialty || !practitioner ? (
+          <Text size="sm" c="dimmed">
+            {t('queue.pickDoctorAndDate')}
+          </Text>
+        ) : slots.isLoading ? (
+          <Loading />
+        ) : (slots.data ?? []).length === 0 ? (
+          <EmptyState title={t('book.noSlots')} />
+        ) : (
+          <div className="shp-slots" role="listbox" aria-label={t('book.slots')}>
+            {(slots.data ?? []).map((s) => (
+              <button
+                key={s.id}
+                type="button"
+                role="option"
+                aria-selected={slot?.id === s.id}
+                className={`shp-slot ${slot?.id === s.id ? 'is-on' : ''}`}
+                onClick={() => choose(() => setSlot(s))}
+              >
+                {vnTime(s.start)}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <Textarea
+          label={t('book.comment')}
+          maxLength={500}
+          autosize
+          minRows={2}
+          disabled={book.isPending}
+          value={comment}
+          onChange={(e) => {
+            const v = e.currentTarget.value;
+            choose(() => setComment(v));
+          }}
+        />
+
+        <ProblemAlert error={book.error} />
+
+        {bookApiError?.code === 'slot-unavailable' && suggestedOptions.length > 0 && (
+          <Alert color="orange" title={t('book.suggested')}>
+            <Group gap="xs">
+              {suggestedOptions.map((opt) => (
+                <Button
+                  key={opt.id}
+                  size="xs"
+                  variant="light"
+                  onClick={() =>
+                    choose(() => {
+                      if (opt.practitionerId) setPractitioner(opt.practitionerId);
+                      setDate(dayjs(vnDay(opt.start)).toDate());
+                      setSlot({
+                        resourceType: 'Slot',
+                        id: opt.id,
+                        status: 'free',
+                        start: opt.start,
+                        end: opt.end,
+                        schedule: {
+                          reference: opt.practitionerId
+                            ? `Schedule/sch-${opt.practitionerId}`
+                            : (slot?.schedule?.reference ?? ''),
+                        },
+                      });
+                    })
+                  }
+                >
+                  {vnDateTime(opt.start)}
+                  {opt.doctorName ? ` · ${opt.doctorName}` : ''}
+                </Button>
+              ))}
+            </Group>
+          </Alert>
+        )}
+
+        <Group justify="flex-end" mt="xs">
+          <Button variant="default" onClick={props.onClose} disabled={book.isPending}>
+            {t('common.close')}
+          </Button>
+          <Button
+            onClick={handleConfirm}
+            loading={book.isPending}
+            disabled={!selectedPatient?.id || !slot?.id || book.isPending}
+          >
+            {t('book.submit')}
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
+
+/** S14: Nurse cancels an appointment on behalf of a patient (allowed anytime before check-in). */
+export function CancelOnBehalfModal(props: {
+  readonly appointment: Appointment;
+  readonly conflict: ConflictReload;
+  readonly onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const { appointment, conflict } = props;
+  const [reason, setReason] = useState<string | null>('patient-request');
+  const idemKey = useRef<string | undefined>(undefined);
+  const submitting = useRef(false);
+
+  const mut = useMutation({
+    mutationFn: (target: Appointment) => {
+      idemKey.current ??= newIdempotencyKey();
+      return cancelAppointment(target, reason ?? 'patient-request', idemKey.current);
+    },
+    onSuccess: (_cancelled, target) => {
+      notifications.show({
+        color: 'teal',
+        message: t('queue.cancelledOnBehalf', { name: participantName(target, 'Patient') }),
+      });
+      void queryClient.resetQueries({ queryKey: ['appointment', target.id], exact: true });
+      idemKey.current = undefined;
+      void queryClient.invalidateQueries({ queryKey: ['queue'] });
+      void queryClient.invalidateQueries({ queryKey: ['appointments'] });
+      void queryClient.invalidateQueries({ queryKey: ['home-appointments'] });
+      void queryClient.invalidateQueries({ queryKey: ['slots'] });
+      props.onClose();
+    },
+    onError: async (e, target) => {
+      if (isClientError(e)) idemKey.current = undefined;
+      await conflict.onError(e, target);
+    },
+    onSettled: () => {
+      submitting.current = false;
+    },
+  });
+
+  function handleConfirm(): void {
+    if (submitting.current || mut.isPending || conflict.isStale(appointment) || appointment.status !== 'booked') return;
+    submitting.current = true;
+    mut.mutate(appointment);
+  }
+
+  return (
+    <Modal opened onClose={props.onClose} title={t('appt.cancelTitle')}>
+      <Stack gap="sm">
+        <div>
+          <Text fw={600}>{vnDateTime(appointment.start)}</Text>
+          <Text size="sm">
+            {t('appt.patient')}: {participantName(appointment, 'Patient')}
+          </Text>
+          <Text size="sm" c="dimmed">
+            {participantName(appointment, 'Practitioner')}
+            {appointmentSpecialty(appointment) ? ` · ${specialtyName(appointmentSpecialty(appointment))}` : ''}
+          </Text>
+        </div>
+        <Select
+          label={t('appt.cancelReason')}
+          data={STAFF_CANCEL_REASONS.map((r) => ({ value: r.code, label: r.display }))}
+          value={reason}
+          onChange={(v) => {
+            setReason(v);
+            idemKey.current = undefined;
+            mut.reset();
+          }}
+        />
+        <Alert color="gray" variant="light">
+          {t('queue.cancelHint')}
+        </Alert>
+        <ProblemAlert error={mut.error} />
+        {conflict.isStale(appointment) && (!mut.isPending || conflict.isReloading(appointment)) && (
+          <ConflictReloadAlert
+            loading={conflict.isReloading(appointment)}
+            onRetry={() => void conflict.reload(appointment)}
+          />
+        )}
+        {appointment.status !== 'booked' ? (
+          <Alert color="orange">{t('appt.noLongerChangeable')}</Alert>
+        ) : (
+          isRefreshedAfterConflict(mut.error, mut.variables, appointment) && (
+            <Alert color="orange">{t('appt.confirmAgain')}</Alert>
+          )
+        )}
+        <Group justify="flex-end">
+          <Button variant="default" onClick={props.onClose} disabled={mut.isPending}>
+            {t('common.close')}
+          </Button>
+          <Button
+            color="red.9"
+            loading={mut.isPending}
+            disabled={mut.isPending || conflict.isStale(appointment) || appointment.status !== 'booked'}
+            onClick={handleConfirm}
+          >
+            {t('appt.cancel')}
+          </Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}

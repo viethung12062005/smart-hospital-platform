@@ -135,6 +135,10 @@ const MESSAGES: Record<string, [string, string]> = {
     'Ngoài khung giờ check-in (60 phút trước đến 30 phút sau giờ hẹn).',
     'Outside the check-in window.',
   ],
+  'checkin-out-of-window': [
+    'Ngoài khung giờ check-in (60 phút trước đến 30 phút sau giờ hẹn).',
+    'Outside the check-in window (60 minutes before to 30 minutes after the appointment time).',
+  ],
   'no-care-relationship': [
     'Bạn chưa có quan hệ điều trị với bệnh nhân này.',
     'You have no care relationship with this patient.',
@@ -728,6 +732,7 @@ export const handlers = [
       const get = (n: string) => params.parameter?.find((p) => p.name === n);
       const slotId = get('slot')?.valueReference?.reference?.replace('Slot/', '');
       const patient = get('patient')?.valueReference?.reference;
+      if (!me.roles.includes('patient') && !me.roles.includes('nurse')) return outcome(request, 403, 'forbidden');
       if (me.roles.includes('patient') && patient !== me.fhirUser) return outcome(request, 403, 'forbidden');
       const slot = db.slots.find((s) => s.id === slotId);
       if (!slot || !patient) return outcome(request, 404, 'not-found');
@@ -861,6 +866,7 @@ export const handlers = [
       const ifMatch = request.headers.get('If-Match');
       if (!ifMatch) return outcome(request, 428, 'precondition-required');
       if (ifMatch !== `W/"${appt.meta?.versionId}"`) return outcome(request, 412, 'version-conflict');
+      if (!me.roles.includes('patient') && !me.roles.includes('nurse')) return outcome(request, 403, 'forbidden');
       if (me.roles.includes('patient') && !appt.participant?.some((p) => p.actor?.reference === me.fhirUser)) {
         return outcome(request, 403, 'forbidden');
       }
@@ -899,6 +905,7 @@ export const handlers = [
       const ifMatch = request.headers.get('If-Match');
       if (!ifMatch) return outcome(request, 428, 'precondition-required');
       if (ifMatch !== `W/"${appt.meta?.versionId}"`) return outcome(request, 412, 'version-conflict');
+      if (!me.roles.includes('patient') && !me.roles.includes('nurse')) return outcome(request, 403, 'forbidden');
       if (me.roles.includes('patient') && !appt.participant?.some((p) => p.actor?.reference === me.fhirUser)) {
         return outcome(request, 403, 'forbidden');
       }
@@ -1019,7 +1026,7 @@ export const handlers = [
         return outcome(request, 412, 'version-conflict');
       if (appt.status !== 'booked') return outcome(request, 409, 'invalid-state-transition');
       const minutes = dayjs().diff(dayjs(appt.start), 'minute');
-      if (minutes < -60 || minutes > 30) return outcome(request, 422, 'business-rule');
+      if (minutes < -60 || minutes > 30) return outcome(request, 422, 'checkin-out-of-window');
       appt.status = 'arrived';
       appt.meta = { versionId: String(Number(appt.meta?.versionId ?? '1') + 1) };
       return withEtag(appt);

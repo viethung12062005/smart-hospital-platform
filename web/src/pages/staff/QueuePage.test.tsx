@@ -1,4 +1,4 @@
-import type { Patient } from '@medplum/fhirtypes';
+import type { Parameters, Patient } from '@medplum/fhirtypes';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http } from 'msw';
@@ -284,5 +284,126 @@ describe('QueuePage CCCD supplement & reveal (WEB-28)', () => {
     expect(await screen.findByText('Hoàng Thị Mai')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Check-in' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'CCCD' })).not.toBeInTheDocument();
+  });
+});
+
+describe('Front desk operations (WEB-08)', () => {
+  it('restricts book, cancel, reschedule, and check-in actions to nurses', async () => {
+    renderApp('/queue', 'doctor');
+    expect(await screen.findByText('Hoàng Thị Mai')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Đặt lịch hộ' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Check-in' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Đổi lịch' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Hủy lịch' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'CCCD' })).not.toBeInTheDocument();
+  });
+
+  it('shows a clear error when check-in is attempted outside the -60/+30 minute window', async () => {
+    const user = userEvent.setup();
+    renderApp('/queue', 'nurse');
+
+    // a-q4 (Vũ Minh Khang) is at 10:30 while mock clock is 09:00 (> 60 minutes early).
+    const row = (await screen.findByText('Vũ Minh Khang')).closest('tr')!;
+    await user.click(within(row as HTMLElement).getByRole('button', { name: 'Check-in' }));
+
+    expect(await screen.findByText('Chưa thể check-in ngoài khung giờ quy định')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Lịch hẹn của Vũ Minh Khang lúc 10:30 đang nằm ngoài khung giờ check-in/),
+    ).toBeInTheDocument();
+    expect(mockDb().appointments.find((a) => a.id === 'a-q4')?.status).toBe('booked');
+    expect(screen.queryByRole('dialog', { name: 'Bổ sung số CCCD' })).not.toBeInTheDocument();
+  });
+
+  it('books an appointment on behalf of a patient with channel=staff and handles slot suggestions', async () => {
+    const user = userEvent.setup();
+    let seenBody: Parameters | undefined;
+    let seenKey: string | null = null;
+    server.use(
+      http.post('/fhir/Appointment/$book', async ({ request }) => {
+        seenKey = request.headers.get('Idempotency-Key');
+        seenBody = (await request.clone().json()) as Parameters;
+        return undefined;
+      }),
+    );
+
+    renderApp('/queue', 'nurse');
+    await user.click(await screen.findByRole('button', { name: 'Đặt lịch hộ' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Đặt lịch khám hộ bệnh nhân' });
+
+    await user.type(within(dialog).getByLabelText('Tìm bệnh nhân'), 'Bình');
+    await user.click(within(dialog).getByRole('button', { name: 'Tìm kiếm' }));
+    await user.click(await within(dialog).findByRole('button', { name: /Trần Văn Bình/ }));
+
+    await user.click(within(dialog).getByRole('textbox', { name: 'Chuyên khoa' }));
+    await user.click(await screen.findByRole('option', { name: 'Tim mạch' }));
+    await user.click(within(dialog).getByRole('textbox', { name: 'Bác sĩ' }));
+    await user.click(await screen.findByRole('option', { name: 'BS. Lê Minh Quân' }));
+
+    const slots = await within(dialog).findAllByRole('option');
+    await user.click(slots[0]!);
+    await user.type(within(dialog).getByLabelText('Lý do khám (không bắt buộc)'), 'Đặt hộ tại quầy');
+    await user.click(within(dialog).getByRole('button', { name: 'Đặt lịch' }));
+
+    expect(await screen.findByText('Đã đặt lịch hộ cho Trần Văn Bình')).toBeInTheDocument();
+    expect(seenKey).toBeTruthy();
+    expect(seenBody?.parameter).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'patient', valueReference: { reference: 'Patient/p-002' } }),
+        expect.objectContaining({ name: 'channel', valueCode: 'staff' }),
+        expect.objectContaining({ name: 'comment', valueString: 'Đặt hộ tại quầy' }),
+      ]),
+    );
+  });
+
+  it('cancels an upcoming appointment on behalf of a patient even within 2 hours of start', async () => {
+    const user = userEvent.setup();
+    let seenIfMatch: string | null = null;
+    let seenKey: string | null = null;
+    server.use(
+      http.post('/fhir/Appointment/:id/$cancel', ({ request }) => {
+        seenIfMatch = request.headers.get('If-Match');
+        seenKey = request.headers.get('Idempotency-Key');
+        return undefined;
+      }),
+    );
+
+    renderApp('/queue', 'nurse');
+    // a-q3 (Hoàng Thị Mai) is at 09:30, 30 minutes from mock 09:00 (<2h: allowed for nurse).
+    const row = (await screen.findByText('Hoàng Thị Mai')).closest('tr')!;
+    await user.click(within(row as HTMLElement).getByRole('button', { name: 'Hủy lịch' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Hủy lịch hẹn' });
+    expect(within(dialog).getByText(/Điều dưỡng có thể hủy lịch hẹn hộ bệnh nhân/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('textbox', { name: 'Lý do hủy' }));
+    await user.click(await screen.findByRole('option', { name: 'Bác sĩ không có mặt' }));
+    await user.click(within(dialog).getByRole('button', { name: 'Hủy lịch' }));
+
+    expect(await screen.findByText('Đã hủy lịch hẹn của Hoàng Thị Mai')).toBeInTheDocument();
+    expect(seenIfMatch).toBe('W/"1"');
+    expect(seenKey).toBeTruthy();
+    const cancelled = mockDb().appointments.find((a) => a.id === 'a-q3');
+    expect(cancelled?.status).toBe('cancelled');
+    expect(cancelled?.cancelationReason?.coding?.[0]?.code).toBe('practitioner-unavailable');
+  });
+
+  it('reschedules an appointment on behalf of a patient without the patient <2h block', async () => {
+    const user = userEvent.setup();
+    const beforeCount = mockDb().appointments.length;
+    renderApp('/queue', 'nurse');
+
+    const row = (await screen.findByText('Hoàng Thị Mai')).closest('tr')!;
+    await user.click(within(row as HTMLElement).getByRole('button', { name: 'Đổi lịch' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Đổi lịch hẹn' });
+    expect(within(dialog).getByText(/Điều dưỡng có thể đổi lịch hộ bệnh nhân/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Còn dưới 2 giờ trước giờ khám/)).not.toBeInTheDocument();
+
+    const freeSlots = await within(dialog).findAllByRole('option');
+    await user.click(freeSlots[0]!);
+    await user.click(within(dialog).getByRole('button', { name: 'Xác nhận đổi lịch' }));
+
+    expect(await screen.findByText('Đã đổi lịch hẹn')).toBeInTheDocument();
+    expect(mockDb().appointments.find((a) => a.id === 'a-q3')?.status).toBe('cancelled');
+    expect(mockDb().appointments).toHaveLength(beforeCount + 1);
   });
 });
