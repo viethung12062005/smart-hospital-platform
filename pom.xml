@@ -72,7 +72,7 @@
     <!-- Minimum line coverage threshold for each module that has code (CI blocks below it) -->
     <shp.coverage.minimum>0.70</shp.coverage.minimum>
     <!-- Access tokens for the FCM HTTP v1 push adapter of services/notification (ADR-0020) -->
-    <google-auth-library.version>1.57.0</google-auth-library.version>
+    <google-auth-library.version>1.59.0</google-auth-library.version>
   </properties>
 
   <dependencyManagement>
