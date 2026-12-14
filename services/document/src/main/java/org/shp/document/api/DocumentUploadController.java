@@ -4,14 +4,17 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.shp.authz.Principal;
+import org.shp.document.app.UploadCompleteService;
 import org.shp.document.app.UploadService;
 import org.shp.web.auth.IdentityInterceptor;
 import org.shp.web.authz.RequireShpAuthz;
+import org.shp.web.errors.ShpException;
 import org.shp.web.precondition.PreconditionInterceptor;
 import org.shp.web.precondition.RequireIdempotencyKey;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -19,9 +22,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class DocumentUploadController {
   private final UploadService service;
+  private final UploadCompleteService completeService;
 
-  public DocumentUploadController(UploadService service) {
+  public DocumentUploadController(UploadService service, UploadCompleteService completeService) {
     this.service = service;
+    this.completeService = completeService;
   }
 
   /**
@@ -65,5 +70,33 @@ public class DocumentUploadController {
     return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED)
         .header("Cache-Control", "no-store")
         .body(out);
+  }
+
+  /**
+   * D2: verify the uploaded object and move it to scanning. Only the authenticated upload creator
+   * may complete the session.
+   */
+  @PostMapping(
+      value = "/api/v1/documents/uploads/{uploadId}/complete",
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  public ResponseEntity<Map<String, Object>> complete(
+      @PathVariable("uploadId") String uploadId, HttpServletRequest request) {
+
+    Principal principal = IdentityInterceptor.principal(request);
+
+    if (!uploadId.matches(
+        "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) {
+      throw new ShpException("validation-failed");
+    }
+
+    var result =
+        completeService.complete(uploadId.toLowerCase(java.util.Locale.ROOT), principal.subject());
+
+    return ResponseEntity.status(HttpStatus.ACCEPTED)
+        .header("Cache-Control", "no-store")
+        .body(
+            Map.of(
+                "documentId", result.documentId(),
+                "state", result.state()));
   }
 }
