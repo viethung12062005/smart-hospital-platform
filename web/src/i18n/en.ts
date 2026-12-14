@@ -222,6 +222,35 @@ export const en: Messages = {
     cancelled: 'Appointment cancelled',
     none: 'You have no appointments yet.',
     patient: 'Patient',
+    detailTitle: 'Appointment details',
+    reason: 'Reason for visit',
+    cancelledReason: 'Cancellation reason',
+    rescheduledFrom: 'Rescheduled from previous appointment',
+    cancelTooLateWarnTitle: 'Less than 2 hours before visit',
+    cancelTooLateWarn:
+      'Less than 2 hours remain before the appointment. Self-cancellation is not allowed within this window; please contact the front desk if you need help.',
+    cancelTooLateDetail:
+      'Your appointment was not cancelled because the 2-hour self-cancellation deadline has passed. Please contact the clinic or reception desk if you cannot attend.',
+    reschedule: 'Reschedule',
+    rescheduleTitle: 'Reschedule appointment',
+    rescheduleCurrent: 'Current appointment',
+    rescheduleNewSlot: 'Choose a new time slot',
+    rescheduleConfirm: 'Confirm reschedule',
+    rescheduled: 'Appointment rescheduled',
+    rescheduleTooLateWarn:
+      'Less than 2 hours remain before the appointment. Self-rescheduling is not allowed within this window; please contact the front desk.',
+    rescheduleTooLateDetail:
+      'You cannot self-reschedule with less than 2 hours left. Your existing appointment remains booked.',
+    rescheduleSlotTaken: 'The new slot was just taken. Your existing appointment is unchanged; pick another open slot:',
+    rescheduleNoSuggestions:
+      'The new slot is no longer available. Your existing appointment is unchanged; pick another date or doctor.',
+    confirmAgain:
+      'The appointment was changed in the meantime. Check the latest details, then confirm again if you still want to continue.',
+    noLongerChangeable: 'This appointment can no longer be cancelled or rescheduled.',
+    refreshFailed: 'The latest version of this appointment could not be loaded. Retry before confirming.',
+    refreshing: 'Loading the latest version of this appointment…',
+    rescheduleHint:
+      'Rescheduling cancels your old appointment and books the new slot atomically; if the new slot is unavailable, your old appointment stays unchanged.',
   },
   queue: {
     title: "Today's queue",
