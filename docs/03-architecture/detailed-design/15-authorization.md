@@ -76,11 +76,17 @@ rules:
   - { id: DOC-DL-DOC,     resource: Document,    action: download, role: doctor,  when: [care] }
   - { id: DOC-REL-DOC,    resource: Document,    action: release,  role: doctor,  when: [care] }
   - { id: AUDIT-READ-DPO, resource: Audit,       action: read,   role: dpo,     when: [], purpose: HOPERAT }
+  - { id: AUDIT-READ-PATIENT-DPO, resource: Audit, action: read-patient, role: dpo, when: [], purpose: HOPERAT }
   - { id: AUDIT-READ-ADM, resource: Audit,       action: read,   role: admin,   when: [], hide: [reason] }
   - { id: BG-START-DOC,   resource: BreakGlass,  action: start,  role: doctor,  when: [not-care] }
 ```
 Beyond the rows above: **admin has no row for clinical data** (`AppointmentHistory` is declared `clinical: false`, see
 below), `dpo` only has rows for `Audit`. `Appointment/reschedule` has its own rules (`APPT-RESCHED-PAT`, `APPT-RESCHED-LINKED`, `APPT-RESCHED-NUR`) and records audit action `reschedule` rather than reusing `cancel`.
+
+**Patient-filtered audit queries (GOV-22).** `Audit` is `clinical: false`. A1 queries with a patient filter
+require a separate `Audit/read-patient` decision in addition to `Audit/read`. Only the DPO has a grant.
+Record the allow or deny decision with audit action `audit-query`. The `hide: [reason]` obligation controls
+response redaction.
 
 **Appointment history and admin (SA decision, SCH-21).** `Appointment` is `clinical: true`, so there is no `admin` rule for
 `Appointment/read`: an admin cannot read an appointment directly. The change history is a **separate resource**,
