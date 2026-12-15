@@ -3,10 +3,15 @@ package org.shp.audit.api;
 import io.opentelemetry.api.trace.Span;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Clock;
+import java.util.List;
+import java.util.Set;
 import org.shp.audit.app.AuditQueryService;
 import org.shp.audit.domain.AuditQuery;
 import org.shp.audit.domain.AuditQueryPage;
+import org.shp.authz.AuthorizationEngine;
 import org.shp.authz.AuthzDecision;
+import org.shp.authz.Principal;
+import org.shp.authz.ResourceContext;
 import org.shp.events.audit.AuditActions;
 import org.shp.events.audit.AuditSink;
 import org.shp.events.audit.AuthzAudit;
@@ -24,14 +29,23 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class AuditQueryController {
 
+  static final String RESOURCE = "Audit";
+  static final String ACTION = "read";
+
+  /** Field the matrix hides from a restricted audit view ({@code hide: [reason]}). */
+  static final String REASON_FIELD = "reason";
+
   private final AuditQueryService service;
   private final AuditSink audit;
   private final Clock clock;
+  private final AuthorizationEngine engine;
 
-  public AuditQueryController(AuditQueryService service, AuditSink audit, Clock clock) {
+  public AuditQueryController(
+      AuditQueryService service, AuditSink audit, Clock clock, AuthorizationEngine engine) {
     this.service = service;
     this.audit = audit;
     this.clock = clock;
+    this.engine = engine;
   }
 
   @GetMapping(value = "/api/v1/audit/events", produces = MediaType.APPLICATION_JSON_VALUE)
@@ -40,12 +54,9 @@ public class AuditQueryController {
 
     var principal = IdentityInterceptor.principal(request);
 
-    boolean admin = principal.roles().contains("admin");
-    boolean dpo = principal.roles().contains("dpo");
-
-    // Fail closed for unexpected roles and mixed-role accounts.
-    boolean allowPatientFilter = dpo && !admin;
-    boolean hideReason = admin || !dpo;
+    var view = View.of(engine, principal);
+    boolean allowPatientFilter = view.allowPatientFilter();
+    boolean hideReason = view.hideReason();
 
     AuditQuery query;
 
@@ -96,6 +107,40 @@ public class AuditQueryController {
     } catch (ShpException e) {
       AuditContext.outcome(request, AuditActions.ERROR);
       throw e;
+    }
+  }
+
+  /**
+   * What the caller may see, taken from the authz matrix rules for {@code Audit/read} instead of
+   * role names, so it cannot drift from {@code contracts/authz/matrix.yaml}.
+   *
+   * <p>The engine returns the first matching rule only, so a mixed-role account would get the least
+   * restricted view. Each role is therefore decided on its own and the most restrictive grant wins
+   * (fail closed): the reason is hidden when any granting rule hides it (or nothing grants), and
+   * the patient filter needs every granting rule to be unrestricted (no {@code hide} obligation).
+   */
+  record View(boolean hideReason, boolean allowPatientFilter) {
+
+    static View of(AuthorizationEngine engine, Principal principal) {
+      List<AuthzDecision> grants =
+          principal.roles().stream()
+              .map(role ->
+                  engine.decide(
+                      new Principal(
+                          principal.subject(),
+                          Set.of(role),
+                          principal.fhirUserId(),
+                          principal.linkedProfiles()),
+                      RESOURCE,
+                      ACTION,
+                      ResourceContext.empty()))
+              .filter(AuthzDecision::allowed)
+              .toList();
+      boolean hideReason =
+          grants.isEmpty() || grants.stream().anyMatch(d -> d.hide().contains(REASON_FIELD));
+      boolean allowPatientFilter =
+          !grants.isEmpty() && grants.stream().allMatch(d -> d.hide().isEmpty());
+      return new View(hideReason, allowPatientFilter);
     }
   }
 }

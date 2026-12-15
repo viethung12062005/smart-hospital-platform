@@ -1,6 +1,7 @@
 package org.shp.audit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
@@ -15,6 +16,7 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
 import java.util.LinkedHashMap;
@@ -75,6 +77,11 @@ class AuditQueryApiTest {
   private static final String PATIENT = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02";
 
   private static final String REASON = "Synthetic emergency access";
+
+  /** Bound for the asynchronous audit outbox writes (same budget as the former polling loops). */
+  private static final Duration AUDIT_WAIT = Duration.ofSeconds(5);
+
+  private static final Duration AUDIT_POLL = Duration.ofMillis(25);
 
   private static final String RANGE = "from=2026-11-01T00:00:00Z&to=2026-11-30T00:00:00Z";
 
@@ -244,7 +251,7 @@ class AuditQueryApiTest {
    * Wait for the shared interceptor's afterCompletion audit, which can finish after the HTTP
    * response reaches the client.
    */
-  private List<Document> audits(String subject) throws InterruptedException {
+  private List<Document> audits(String subject) {
 
     Query query =
         Query.query(
@@ -255,19 +262,12 @@ class AuditQueryApiTest {
                 .and("payload.data.actor.subject")
                 .is(subject));
 
-    long deadline = System.nanoTime() + 5_000_000_000L;
-
-    while (System.nanoTime() < deadline) {
-      var docs = mongo.find(query, Document.class, MongoMessaging.OUTBOX);
-
-      if (!docs.isEmpty()) {
-        return docs;
-      }
-
-      Thread.sleep(25);
-    }
-
-    return List.of();
+    return await()
+        .atMost(AUDIT_WAIT)
+        .pollInterval(AUDIT_POLL)
+        .until(
+            () -> mongo.find(query, Document.class, MongoMessaging.OUTBOX),
+            docs -> !docs.isEmpty());
   }
 
   private Document assertAudit(String subject, String outcome) throws Exception {
@@ -363,11 +363,10 @@ class AuditQueryApiTest {
                 .and("payload.data.actor.subject")
                 .is("synthetic-admin"));
 
-    long deadline = System.nanoTime() + 5_000_000_000L;
-
-    while (mongo.count(denialQuery, MongoMessaging.OUTBOX) < 2 && System.nanoTime() < deadline) {
-      Thread.sleep(25);
-    }
+    await()
+        .atMost(AUDIT_WAIT)
+        .pollInterval(AUDIT_POLL)
+        .until(() -> mongo.count(denialQuery, MongoMessaging.OUTBOX) >= 2);
 
     var events = mongo.find(denialQuery, Document.class, MongoMessaging.OUTBOX);
 
@@ -640,8 +639,6 @@ class AuditQueryApiTest {
     assertThat(LAST_POSITION.get().eventId().toString()).isEqualTo(id(2));
 
     // Wait for the audit of the second request as well.
-    long deadline = System.nanoTime() + 5_000_000_000L;
-
     Query auditQuery =
         Query.query(
             Criteria.where("eventType")
@@ -649,9 +646,10 @@ class AuditQueryApiTest {
                 .and("payload.data.actor.subject")
                 .is("synthetic-dpo"));
 
-    while (mongo.count(auditQuery, MongoMessaging.OUTBOX) < 2 && System.nanoTime() < deadline) {
-      Thread.sleep(25);
-    }
+    await()
+        .atMost(AUDIT_WAIT)
+        .pollInterval(AUDIT_POLL)
+        .until(() -> mongo.count(auditQuery, MongoMessaging.OUTBOX) >= 2);
 
     assertThat(mongo.count(auditQuery, MongoMessaging.OUTBOX)).isEqualTo(2);
   }
