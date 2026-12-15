@@ -45,7 +45,7 @@ resources:
   Extraction:      { clinical: true,  actions: [review] }
   Chatbot:         { clinical: true,  actions: [use] }
   User:            { clinical: false, actions: [manage] }
-  Audit:           { clinical: false, actions: [read, export, update, delete] }
+  Audit:           { clinical: false, actions: [read, read-patient, export, update, delete] }
   BreakGlass:      { clinical: false, actions: [start] }
   Backup:          { clinical: false, actions: [run, restore] }
   Device:          { clinical: false, actions: [create, delete] }
@@ -173,6 +173,7 @@ rules:
   # Administration, audit, break-glass, backup
   - { id: USER-MANAGE-ADM, resource: User, action: manage, role: admin, when: [] }
   - { id: AUDIT-READ-DPO,  resource: Audit, action: read,   role: dpo,   when: [], purpose: HOPERAT }
+  - { id: AUDIT-READ-PATIENT-DPO, resource: Audit, action: read-patient, role: dpo, when: [], purpose: HOPERAT }
   - { id: AUDIT-EXP-DPO,   resource: Audit, action: export, role: dpo,   when: [], purpose: HOPERAT }
   - { id: AUDIT-READ-ADM,  resource: Audit, action: read,   role: admin, when: [], hide: [reason] }
   - { id: AUDIT-EXP-ADM,   resource: Audit, action: export, role: admin, when: [], hide: [reason] }
