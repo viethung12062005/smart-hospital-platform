@@ -2,7 +2,7 @@
 
 > Generated automatically by `python3 -I tools/plan/build.py` from `tools/plan/tasks_sa.py`, `tasks_dev.py`, `stories.py`. Do not edit by hand. Import into GitHub Projects with [backlog.csv](backlog.csv). Work per person: [by-person](by-person/).
 
-Total: **406 tasks**, **1473 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.
+Total: **407 tasks**, **1475 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.
 
 Superseded (⊘, kept as history and not part of the load): **10 tasks**.
 
@@ -16,13 +16,13 @@ Superseded (⊘, kept as history and not part of the load): **10 tasks**.
 | W4 | 8 |  |  | 4 |
 | W5 | 9 |  |  | 11 |
 | W6 | 9 |  | 2 | 16 |
-| W7 | **79** | 7 | 27 | 29 |
+| W7 | **81** | 7 | 27 | 29 |
 | W8 | **129** | 4 | 13 | 6 |
 | W9 | **90** |  | 4 |  |
 | W10 | **64** | 4 |  | 3 |
 | W11 | 11 |  |  | 4 |
 | W12 | 9 |  |  |  |
-| **Total** | **431** | **15** | **46** | **73** |
+| **Total** | **433** | **15** | **46** | **73** |
 
 Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 
@@ -102,6 +102,7 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | GOV-19 | US-070 | Apply the OCI replan to GitHub | Superseded issues closed with a comment naming the new task; reworded titles and bodies match the tracker; new task issues created as sub-issues; board status matches status.py | SA | 4 | GOV-18, ARC-28 | S4 | ADR-0021 |
 | GOV-20 | US-070 | Assign pull request reviewers by author | PRs by others request only the SA; the SA's PRs request one related developer | SA | 2 | GOV-19 | S4 | GOV-19 |
 | GOV-21 | US-070 | Pin libc in the ml images to clear the Trivy HIGH finding | container-train and container builds of services/ml pass the Trivy gate; drop the pins once the base image ships libc 2.41-12+deb13u6 | SA | 1 |  | S4 | NFR-SEC6 |
+| GOV-22 | US-070 | Add an Audit/read-patient action to the authz matrix | matrix grants Audit/read-patient to the DPO only; validators, docs and services/audit use it instead of inferring the patient filter | SA | 2 | GOV-21 | S4 | NFR-SEC6 |
 
 ## IAC — Infrastructure with Terraform (Azure history, OCI)
 
