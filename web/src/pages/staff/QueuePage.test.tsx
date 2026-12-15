@@ -1,7 +1,7 @@
 import type { Parameters, Patient } from '@medplum/fhirtypes';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http } from 'msw';
+import { HttpResponse, http } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as clinical from '@/api/clinical';
 import * as scheduling from '@/api/scheduling';
@@ -436,5 +436,66 @@ describe('Front desk operations (WEB-08)', () => {
     renderApp('/queue', 'doctor');
     expect(await screen.findByText('Hoàng Thị Mai')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Hủy lịch' })).not.toBeInTheDocument();
+  });
+
+  async function fillBooking(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(await screen.findByRole('button', { name: 'Đặt lịch hộ' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Đặt lịch khám hộ bệnh nhân' });
+    await user.type(within(dialog).getByLabelText('Tìm bệnh nhân'), 'Bình');
+    await user.click(within(dialog).getByRole('button', { name: 'Tìm kiếm' }));
+    await user.click(await within(dialog).findByRole('button', { name: /Trần Văn Bình/ }));
+    await user.click(within(dialog).getByRole('textbox', { name: 'Chuyên khoa' }));
+    await user.click(await screen.findByRole('option', { name: 'Tim mạch' }));
+    await user.click(within(dialog).getByRole('textbox', { name: 'Bác sĩ' }));
+    await user.click(await screen.findByRole('option', { name: 'BS. Lê Minh Quân' }));
+    await user.click((await within(dialog).findAllByRole('option'))[0]!);
+    return dialog;
+  }
+
+  it('locks booking inputs and dismissal while the request is active', async () => {
+    const user = userEvent.setup();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.post('/fhir/Appointment/$book', async () => {
+        await gate;
+        return undefined;
+      }),
+    );
+    renderApp('/queue', 'nurse');
+    const dialog = await fillBooking(user);
+    await user.click(within(dialog).getByRole('button', { name: 'Đặt lịch' }));
+
+    await waitFor(() => expect(within(dialog).getByRole('textbox', { name: 'Chuyên khoa' })).toBeDisabled());
+    expect(within(dialog).getByRole('textbox', { name: 'Bác sĩ' })).toBeDisabled();
+    expect(within(dialog).getByRole('button', { name: 'Đóng' })).toBeDisabled();
+    await user.keyboard('{Escape}');
+    expect(screen.getByRole('dialog', { name: 'Đặt lịch khám hộ bệnh nhân' })).toBeInTheDocument();
+    release();
+    expect(await screen.findByText('Đã đặt lịch hộ cho Trần Văn Bình')).toBeInTheDocument();
+  });
+
+  it('keeps the error visible and retries the same payload with the same idempotency key', async () => {
+    const user = userEvent.setup();
+    const keys: Array<string | null> = [];
+    server.use(
+      http.post('/fhir/Appointment/$book', ({ request }) => {
+        keys.push(request.headers.get('Idempotency-Key'));
+        if (keys.length === 1) return HttpResponse.json({ resourceType: 'OperationOutcome' }, { status: 503 });
+        return undefined;
+      }),
+    );
+    renderApp('/queue', 'nurse');
+    const dialog = await fillBooking(user);
+    await user.click(within(dialog).getByRole('button', { name: 'Đặt lịch' }));
+    await waitFor(() => expect(keys).toHaveLength(1));
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Đặt lịch' })).toBeEnabled());
+    await user.click(within(dialog).getByRole('button', { name: 'Đặt lịch' }));
+
+    expect(await screen.findByText('Đã đặt lịch hộ cho Trần Văn Bình')).toBeInTheDocument();
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
   });
 });

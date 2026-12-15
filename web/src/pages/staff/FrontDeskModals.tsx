@@ -59,7 +59,8 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
   const [date, setDate] = useState<Date | null>(() => vnToday().add(1, 'day').toDate());
   const [slot, setSlot] = useState<Slot | undefined>();
   const [comment, setComment] = useState('');
-  const idemKey = useRef<string | undefined>(undefined);
+  // The key is bound to the payload, so a retry of the same payload reuses it.
+  const idemKey = useRef<{ readonly payload: string; readonly key: string } | undefined>(undefined);
   const submitting = useRef(false);
 
   const patients = useQuery({
@@ -94,14 +95,14 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
 
   const book = useMutation({
     mutationFn: () => {
-      idemKey.current ??= newIdempotencyKey();
-      return bookAppointment({
+      const input = {
         slotId: slot!.id!,
         patient: `Patient/${selectedPatient!.id!}`,
         comment: comment.trim() || undefined,
-        channel: 'staff',
-        idempotencyKey: idemKey.current,
-      });
+      };
+      const payload = JSON.stringify(input);
+      if (idemKey.current?.payload !== payload) idemKey.current = { payload, key: newIdempotencyKey() };
+      return bookAppointment({ ...input, channel: 'staff', idempotencyKey: idemKey.current.key });
     },
     onSuccess: () => {
       idemKey.current = undefined;
@@ -125,8 +126,9 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
   });
 
   function choose(next: () => void): void {
+    // Inputs are locked while a request is active: its outcome must stay visible and its key intact.
+    if (book.isPending) return;
     next();
-    idemKey.current = undefined;
     book.reset();
   }
 
@@ -159,7 +161,17 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
   }, [bookApiError, practitioner, doctorOptions]);
 
   return (
-    <Modal opened onClose={props.onClose} title={t('queue.bookTitle')} size="lg">
+    <Modal
+      opened
+      onClose={() => {
+        if (!book.isPending) props.onClose();
+      }}
+      closeOnEscape={!book.isPending}
+      closeOnClickOutside={!book.isPending}
+      withCloseButton={!book.isPending}
+      title={t('queue.bookTitle')}
+      size="lg"
+    >
       <Stack gap="sm">
         {selectedPatient ? (
           <Alert color="teal" variant="light">
@@ -223,6 +235,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
                   <UnstyledButton
                     key={p.id}
                     p="xs"
+                    disabled={book.isPending}
                     style={{
                       border: '1px solid var(--mantine-color-gray-3)',
                       borderRadius: 'var(--mantine-radius-sm)',
@@ -252,6 +265,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
             value={specialty}
             onChange={(v) => choose(() => (setSpecialty(v), setPractitioner(null), setSlot(undefined)))}
             searchable
+            disabled={book.isPending}
           />
           <Select
             label={t('book.doctor')}
@@ -259,7 +273,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
             data={doctorOptions}
             value={practitioner}
             onChange={(v) => choose(() => (setPractitioner(v), setSlot(undefined)))}
-            disabled={!specialty}
+            disabled={!specialty || book.isPending}
           />
           <DatePickerInput
             label={t('book.date')}
@@ -268,6 +282,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
             minDate={today.toDate()}
             maxDate={today.add(30, 'day').toDate()}
             valueFormat="DD/MM/YYYY"
+            disabled={book.isPending}
           />
         </SimpleGrid>
 
@@ -291,6 +306,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
                 type="button"
                 role="option"
                 aria-selected={slot?.id === s.id}
+                disabled={book.isPending}
                 className={`shp-slot ${slot?.id === s.id ? 'is-on' : ''}`}
                 onClick={() => choose(() => setSlot(s))}
               >
@@ -323,6 +339,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
                   key={opt.id}
                   size="xs"
                   variant="light"
+                  disabled={book.isPending}
                   onClick={() =>
                     choose(() => {
                       if (opt.practitionerId) setPractitioner(opt.practitionerId);
