@@ -21,7 +21,7 @@ describe('RelativesPage (WEB-35)', () => {
   it('lists self, child, and adult relative with relationship, scope, and expiry', async () => {
     renderApp('/relatives', 'patient');
 
-    expect(await screen.findByText(/Bạn đang quản lý 3 hồ sơ \(tối đa 10\)/)).toBeInTheDocument();
+    expect(await screen.findByText(/Bạn đang quản lý 2 hồ sơ \(tối đa 10\)/)).toBeInTheDocument();
 
     const table = await screen.findByRole('table');
     const selfRow = within(table).getByText('Nguyễn Thị Lan').closest('tr')!;
@@ -117,25 +117,38 @@ describe('RelativesPage (WEB-35)', () => {
 
     expect(await screen.findByText('Đã thu hồi liên kết với Trần Văn Bình')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('Trần Văn Bình')).not.toBeInTheDocument());
-    expect(screen.getByText(/Bạn đang quản lý 2 hồ sơ \(tối đa 10\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Bạn đang quản lý 1 hồ sơ \(tối đa 10\)/)).toBeInTheDocument();
   });
 
-  it('disables add buttons when 10 profiles are managed', async () => {
+  function mockProfiles(linked: number) {
     server.use(
       http.get('/api/v1/me/profiles', () =>
-        HttpResponse.json(
-          Array.from({ length: 10 }, (_, i) => ({
-            profileId: i === 0 ? 'self' : `link-${i}`,
-            patientId: `p-${i}`,
+        HttpResponse.json([
+          { profileId: 'self', patientId: 'p-0', displayName: 'Bệnh nhân 0', relationship: 'self', scope: 'full', expiresAt: null },
+          ...Array.from({ length: linked }, (_, i) => ({
+            profileId: `link-${i + 1}`,
+            patientId: `p-${i + 1}`,
             displayName: `Bệnh nhân ${i + 1}`,
-            relationship: i === 0 ? 'self' : 'guardian',
+            relationship: 'guardian',
             scope: 'full',
             expiresAt: null,
           })),
-        ),
+        ]),
       ),
     );
+  }
 
+  it('still allows adding a tenth dependent when self plus nine linked (C23 counts linked profiles only)', async () => {
+    mockProfiles(9);
+    renderApp('/relatives', 'patient');
+
+    expect(await screen.findByText(/Bạn đang quản lý 9 hồ sơ \(tối đa 10\)/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Thêm trẻ em' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Thêm người thân' })).toBeEnabled();
+  });
+
+  it('disables add buttons when 10 linked profiles are managed', async () => {
+    mockProfiles(10);
     renderApp('/relatives', 'patient');
 
     expect(await screen.findByText(/Bạn đang quản lý 10 hồ sơ \(tối đa 10\)/)).toBeInTheDocument();

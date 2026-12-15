@@ -25,7 +25,9 @@ export function RelativesPage() {
   });
 
   const list = profiles.data ?? [];
-  const atLimit = list.length >= MAX_PROFILES;
+  // C23: the limit counts linked profiles only; the self profile is not part of it.
+  const linkedCount = list.filter((p) => p.relationship !== 'self').length;
+  const atLimit = linkedCount >= MAX_PROFILES;
 
   function scopeLabel(p: ManagedProfile): string {
     if (p.relationship === 'self') return t('relatives.scope.self');
@@ -40,7 +42,7 @@ export function RelativesPage() {
 
   return (
     <div className="shp-page">
-      <PageHeader title={t('relatives.title')} sub={t('relatives.sub', { count: list.length, max: MAX_PROFILES })} />
+      <PageHeader title={t('relatives.title')} sub={t('relatives.sub', { count: linkedCount, max: MAX_PROFILES })} />
       <ProblemAlert error={profiles.error} />
       <Card flush>
         {profiles.isLoading ? (
