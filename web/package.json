@@ -29,7 +29,7 @@
     "@tanstack/react-query": "5.108.4",
     "dayjs": "1.11.23",
     "i18next": "26.7.2",
-    "js-yaml": "5.5.0",
+    "js-yaml": "5.5.1",
     "oidc-client-ts": "3.5.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",
