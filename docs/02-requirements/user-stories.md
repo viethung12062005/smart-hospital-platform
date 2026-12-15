@@ -87,7 +87,7 @@ Total: **79 stories** — Must 51, Should 25, Could 3.
 | [US-067](#us-067) | Restore data from a backup | Administrator | Must | UC-16 | 6 | 32 |
 | [US-068](#us-068) | System handles slot-opening load at 07:00 | Project team | Must | UC-03 | 6 | 23 |
 | [US-069](#us-069) | System tolerates dependency failures | Project team | Must |  | 5 | 26 |
-| [US-070](#us-070) | Safe, approval-gated deployment | DevOps | Must |  | 62 | 258 |
+| [US-070](#us-070) | Safe, approval-gated deployment | DevOps | Must |  | 63 | 260 |
 
 ## Functional requirement acceptance criteria coverage
 
@@ -1940,6 +1940,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | GOV-19 | Apply the OCI replan to GitHub | SA | 4 | W7 |
 | GOV-20 | Assign pull request reviewers by author | SA | 2 | W7 |
 | GOV-21 | Pin libc in the ml images to clear the Trivy HIGH finding | SA | 1 | W7 |
+| GOV-22 | Add an Audit/read-patient action to the authz matrix | SA | 2 | W7 |
 | IAC-24 | Measure the existing VM and the OCI account | SA | 3 | W7 |
 | CIT-14 | arm64 caller workflows in the app repository | SA | 4 | W8 |
 | CIT-15 | Pipelines for the shp-keycloak and mlflow images | SA | 4 | W8 |
