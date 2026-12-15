@@ -227,6 +227,17 @@ export function QueuePage() {
                             </Button>
                           </>
                         )}
+                        {isNurse && a.status === 'arrived' && (
+                          <Button
+                            size="xs"
+                            variant="subtle"
+                            color="red"
+                            style={{ color: '#a61e1e' }}
+                            onClick={() => setCancelling(a)}
+                          >
+                            {t('appt.cancel')}
+                          </Button>
+                        )}
                         {isNurse && patientId && (
                           <Button
                             size="xs"

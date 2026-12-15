@@ -870,11 +870,14 @@ export const handlers = [
       if (me.roles.includes('patient') && !appt.participant?.some((p) => p.actor?.reference === me.fhirUser)) {
         return outcome(request, 403, 'forbidden');
       }
-      if (appt.status !== 'booked') return outcome(request, 409, 'invalid-state-transition');
+      const body = (await request.json()) as Parameters;
+      // S14: a nurse may also cancel an arrived appointment, with reason other only.
+      const arrivedByNurse =
+        me.roles.includes('nurse') && appt.status === 'arrived' && body.parameter?.[0]?.valueCode === 'other';
+      if (appt.status !== 'booked' && !arrivedByNurse) return outcome(request, 409, 'invalid-state-transition');
       if (me.roles.includes('patient') && dayjs(appt.start).diff(dayjs(), 'minute') < 120) {
         return outcome(request, 422, 'cancellation-too-late');
       }
-      const body = (await request.json()) as Parameters;
       appt.status = 'cancelled';
       appt.cancelationReason = { coding: [{ code: body.parameter?.[0]?.valueCode }] };
       appt.meta = { versionId: String(Number(appt.meta?.versionId ?? '1') + 1) };

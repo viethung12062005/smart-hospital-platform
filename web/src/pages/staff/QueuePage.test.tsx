@@ -406,4 +406,35 @@ describe('Front desk operations (WEB-08)', () => {
     expect(mockDb().appointments.find((a) => a.id === 'a-q3')?.status).toBe('cancelled');
     expect(mockDb().appointments).toHaveLength(beforeCount + 1);
   });
+
+  it('lets a nurse cancel an arrived appointment with reason other only (S14)', async () => {
+    const user = userEvent.setup();
+    let seenReason: string | undefined;
+    server.use(
+      http.post('/fhir/Appointment/:id/$cancel', async ({ request }) => {
+        seenReason = ((await request.clone().json()) as Parameters).parameter?.[0]?.valueCode;
+        return undefined;
+      }),
+    );
+    mockDb().appointments.find((a) => a.id === 'a-q3')!.status = 'arrived';
+
+    renderApp('/queue', 'nurse');
+    const row = (await screen.findByText('Hoàng Thị Mai')).closest('tr')!;
+    await user.click(within(row as HTMLElement).getByRole('button', { name: 'Hủy lịch' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Hủy lịch hẹn' });
+    expect(within(dialog).getByRole('textbox', { name: 'Lý do hủy' })).toBeDisabled();
+    await user.click(within(dialog).getByRole('button', { name: 'Hủy lịch' }));
+
+    expect(await screen.findByText('Đã hủy lịch hẹn của Hoàng Thị Mai')).toBeInTheDocument();
+    expect(seenReason).toBe('other');
+    expect(mockDb().appointments.find((a) => a.id === 'a-q3')?.status).toBe('cancelled');
+  });
+
+  it('does not offer cancel on an arrived appointment to a doctor', async () => {
+    mockDb().appointments.find((a) => a.id === 'a-q3')!.status = 'arrived';
+    renderApp('/queue', 'doctor');
+    expect(await screen.findByText('Hoàng Thị Mai')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Hủy lịch' })).not.toBeInTheDocument();
+  });
 });

@@ -379,11 +379,15 @@ export function CancelOnBehalfModal(props: {
   const [reason, setReason] = useState<string | null>('patient-request');
   const idemKey = useRef<string | undefined>(undefined);
   const submitting = useRef(false);
+  // S14: an arrived appointment can only be cancelled by a nurse with reason other.
+  const arrived = appointment.status === 'arrived';
+  const effectiveReason = arrived ? 'other' : (reason ?? 'patient-request');
+  const cancellable = appointment.status === 'booked' || arrived;
 
   const mut = useMutation({
     mutationFn: (target: Appointment) => {
       idemKey.current ??= newIdempotencyKey();
-      return cancelAppointment(target, reason ?? 'patient-request', idemKey.current);
+      return cancelAppointment(target, target.status === 'arrived' ? 'other' : effectiveReason, idemKey.current);
     },
     onSuccess: (_cancelled, target) => {
       notifications.show({
@@ -408,7 +412,7 @@ export function CancelOnBehalfModal(props: {
   });
 
   function handleConfirm(): void {
-    if (submitting.current || mut.isPending || conflict.isStale(appointment) || appointment.status !== 'booked') return;
+    if (submitting.current || mut.isPending || conflict.isStale(appointment) || !cancellable) return;
     submitting.current = true;
     mut.mutate(appointment);
   }
@@ -428,8 +432,12 @@ export function CancelOnBehalfModal(props: {
         </div>
         <Select
           label={t('appt.cancelReason')}
-          data={STAFF_CANCEL_REASONS.map((r) => ({ value: r.code, label: r.display }))}
-          value={reason}
+          data={(arrived ? STAFF_CANCEL_REASONS.filter((r) => r.code === 'other') : STAFF_CANCEL_REASONS).map((r) => ({
+            value: r.code,
+            label: r.display,
+          }))}
+          value={effectiveReason}
+          disabled={arrived}
           onChange={(v) => {
             setReason(v);
             idemKey.current = undefined;
@@ -446,7 +454,7 @@ export function CancelOnBehalfModal(props: {
             onRetry={() => void conflict.reload(appointment)}
           />
         )}
-        {appointment.status !== 'booked' ? (
+        {!cancellable ? (
           <Alert color="orange">{t('appt.noLongerChangeable')}</Alert>
         ) : (
           isRefreshedAfterConflict(mut.error, mut.variables, appointment) && (
@@ -460,7 +468,7 @@ export function CancelOnBehalfModal(props: {
           <Button
             color="red.9"
             loading={mut.isPending}
-            disabled={mut.isPending || conflict.isStale(appointment) || appointment.status !== 'booked'}
+            disabled={mut.isPending || conflict.isStale(appointment) || !cancellable}
             onClick={handleConfirm}
           >
             {t('appt.cancel')}
