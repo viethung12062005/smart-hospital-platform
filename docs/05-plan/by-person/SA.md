@@ -4,7 +4,7 @@
 
 **Definition of Done for every task:** unit tests green, lint clean, no secrets, PR reviewed and merged through the pipeline.
 
-Total: **277 tasks, 1035 hours**. Done: **166**, partially done: **26**, superseded: **10** (☑ done, ◐ partial, ☐ not started, ⊘ superseded; recorded in `tools/plan/status.py`).
+Total: **278 tasks, 1037 hours**. Done: **166**, partially done: **26**, superseded: **10** (☑ done, ◐ partial, ☐ not started, ⊘ superseded; recorded in `tools/plan/status.py`).
 
 ## Week 1 — 42 hours
 
@@ -195,7 +195,7 @@ Total: **277 tasks, 1035 hours**. Done: **166**, partially done: **26**, superse
 | ☑ | ML-25 | Export metrics for canary analysis: error rate, p95, score distribution, agreement, version label **[done, commit d37ed5d: export the candidate-vs-production score PSI for canary analysis (#719)]** | Prometheus has metrics per model_version for AnalysisTemplate | 3 | ML-08 | US-073 |
 | ☑ | WEB-10 | Pipeline + chart for the web app **[done, commit #780: non-root nginx image built and signed by svc-web, uat/prod values in shp-gitops, started under the shared chart security context as UID 10001 and 101 (#780); a real uat deployment is not exercised (no Azure)]** | Non-root nginx container using the shared chart | 2 | WEB-01 | US-066 |
 
-## Week 7 — 144 hours
+## Week 7 — 146 hours
 
 | ✓ | ID | Work | Done when | Hours | Depends on | Story |
 |---|---|---|---|---|---|---|
@@ -225,6 +225,7 @@ Total: **277 tasks, 1035 hours**. Done: **166**, partially done: **26**, superse
 | ☑ | GOV-06 | Dependabot for actions, maven, pip, docker, terraform **[done, commit infra/gitops/templates: dependabot.yml in the four repos]** | dependabot.yml in every repo; actions pinned by commit SHA | 2 | GOV-01 | US-070 |
 | ☐ | GOV-18 | Tracker supports superseded tasks; IAC epic renamed for the OCI move | status.py records superseded tasks with the replacing task and keeps earlier notes; build.py marks them, leaves them out of the load, rejects a done or unknown target and an open dependency on them; build.py --check fails on a stale document | 3 | GOV-14 | US-070 |
 | ☐ | GOV-19 | Apply the OCI replan to GitHub | Superseded issues closed with a comment naming the new task; reworded titles and bodies match the tracker; new task issues created as sub-issues; board status matches status.py | 4 | GOV-18, ARC-28 | US-070 |
+| ☐ | GOV-20 | Assign pull request reviewers by author | PRs by others request only the SA; the SA's PRs request one related developer | 2 | GOV-19 | US-070 |
 | ☐ | GOV-21 | Pin libc in the ml images to clear the Trivy HIGH finding | container-train and container builds of services/ml pass the Trivy gate; drop the pins once the base image ships libc 2.41-12+deb13u6 | 1 |  | US-070 |
 | ⊘ | IAC-18 | Module Defender for Storage + Event Grid → queue for scan results **[partially done, commit infra bd5d20d: Defender for Storage + Event Grid -> malware-scan-results queue (infra #16), validate + tflint clean; NOT YET applied, so scanning and delivery are unverified]** **[superseded by GOP-22, DOC-13: Defender for Storage is Azure-only; ClamAV replaces it (ADR-0023)]** | New blobs are scanned; results go to a queue for the document service to process | 3 | IAC-12 | US-036 |
 | ☑ | IAC-19 | ai node pool running Ollama (bge-m3, qwen2.5) + DeepSeek/Gemini API key secret in Key Vault **[done, commit infra 9e60ae8: ai node pool, Ollama model-cache PVC, Key Vault CSI reference; secret values only in Key Vault (infra #17); validate + tflint clean, apply not run]** | Ollama has a model cache PVC; keys only in Key Vault, loaded via CSI, never in the repo/values | 4 | IAC-05 | US-055 |
