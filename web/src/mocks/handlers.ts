@@ -13,8 +13,10 @@ import type {
 } from '@medplum/fhirtypes';
 import dayjs from 'dayjs';
 import { http, HttpResponse, type HttpResponseResolver } from 'msw';
+import type { ManagedProfile, ProfileRelationship, ProfileScope } from '@/api/clinical';
 import type { ScheduleTemplateInput } from '@/api/scheduling';
 import { SPECIALTIES } from '@/api/terminology';
+import { vnToday } from '@/api/vnTime';
 import { decodeJwtPayload, rolesFromClaims, type Role } from '@/auth/roles';
 import { MOCK_USERS } from '@/auth/session';
 import {
@@ -50,6 +52,51 @@ const registrations = new Map<string, string>();
 /** Clear-text CCCD vault in mock memory (patientId -> 12-digit number), never echoed in normal GET/PUT. */
 const nationalIds = new Map<string, string>();
 
+interface MockProfileLink {
+  profileId: string;
+  accountSub: string;
+  patientId: string;
+  relationship: Exclude<ProfileRelationship, 'self'>;
+  scope: ProfileScope;
+  status: 'active' | 'pending' | 'revoked';
+  expiresAt: string | null;
+}
+
+interface MockPendingLink {
+  requestId: string;
+  accountSub: string;
+  patientId?: string;
+  scope: 'booking' | 'records';
+  attempts: number;
+}
+
+function defaultProfileLinks(): MockProfileLink[] {
+  return [
+    {
+      profileId: 'link-default-child-1',
+      accountSub: 'mock-patient',
+      patientId: 'p-003',
+      relationship: 'guardian',
+      scope: 'full',
+      status: 'active',
+      expiresAt: null,
+    },
+    {
+      profileId: 'link-proxy-1',
+      accountSub: 'mock-patient',
+      patientId: 'p-002',
+      relationship: 'proxy',
+      scope: 'booking',
+      status: 'active',
+      expiresAt: dayjs().add(12, 'month').toISOString(),
+    },
+  ];
+}
+
+let profileLinks: MockProfileLink[] = defaultProfileLinks();
+const pendingLinks = new Map<string, MockPendingLink>();
+let linkSeq = 0;
+
 function duplicateOf(phone: string, birthDate: string): boolean {
   return db.patients.some(
     (p) => p.birthDate === birthDate && p.telecom?.some((t) => t.system === 'phone' && t.value === phone),
@@ -84,6 +131,9 @@ export function resetMockDb(): void {
   db = createDb();
   registrations.clear();
   nationalIds.clear();
+  profileLinks = defaultProfileLinks();
+  pendingLinks.clear();
+  linkSeq = 0;
   idempotency.clear();
   scheduleSeq = 0;
   resetAiMock();
@@ -119,6 +169,14 @@ const MESSAGES: Record<string, [string, string]> = {
     'Lịch hẹn không còn ở trạng thái cho phép thao tác này.',
     'The appointment state does not allow this.',
   ],
+  'not-a-dependent': [
+    'Chỉ tạo được hồ sơ trẻ em cho người dưới 16 tuổi.',
+    'Dependent profiles are only allowed for children under 16.',
+  ],
+  'profile-limit': ['Mỗi tài khoản chỉ quản lý tối đa 10 hồ sơ.', 'Each account can manage at most 10 profiles.'],
+  'otp-invalid': ['Mã OTP không đúng hoặc đã hết hạn.', 'Invalid or expired OTP code.'],
+  'otp-locked': ['Nhập sai OTP quá số lần cho phép, hãy thử lại sau.', 'Too many wrong OTP attempts.'],
+  'otp-rate-limited': ['Bạn đã gửi quá nhiều yêu cầu OTP.', 'Too many OTP requests.'],
   'idempotency-key-required': ['Thiếu Idempotency-Key.', 'Idempotency-Key is required.'],
   'idempotency-key-reused': [
     'Idempotency-Key đã dùng cho yêu cầu khác.',
@@ -247,6 +305,34 @@ function inRange(value: string | undefined, filters: string[]): boolean {
 
 const strip = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/gi, 'd').toLowerCase();
 
+function patientFullName(p: Patient): string {
+  const n = p.name?.[0];
+  return [n?.family, ...(n?.given ?? [])].filter(Boolean).join(' ');
+}
+
+function shortenDisplayName(name: string): string {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length <= 1) return name;
+  return [...parts.slice(0, -1).map((p) => `${p[0]}.`), parts[parts.length - 1]].join(' ');
+}
+
+function activeLinksFor(sub: string): MockProfileLink[] {
+  const now = dayjs();
+  return profileLinks.filter(
+    (l) => l.accountSub === sub && l.status === 'active' && (!l.expiresAt || dayjs(l.expiresAt).isAfter(now)),
+  );
+}
+
+function countedLinksFor(sub: string): MockProfileLink[] {
+  const now = dayjs();
+  return profileLinks.filter(
+    (l) =>
+      l.accountSub === sub &&
+      (l.status === 'active' || l.status === 'pending') &&
+      (!l.expiresAt || dayjs(l.expiresAt).isAfter(now)),
+  );
+}
+
 function isFutureBooked(a: Appointment): boolean {
   return a.status === 'booked' && dayjs(a.start).isAfter(dayjs());
 }
@@ -257,8 +343,210 @@ export const handlers = [
   http.get(
     '/api/v1/me',
     authed(({ me }) =>
-      HttpResponse.json({ sub: me.sub, roles: me.roles, fhirUser: me.fhirUser ?? registrations.get(me.sub) }),
+      HttpResponse.json({
+        sub: me.sub,
+        roles: me.roles,
+        fhirUser: me.fhirUser ?? registrations.get(me.sub),
+        linkedProfiles: activeLinksFor(me.sub).map((l) => ({
+          patientId: l.patientId,
+          relationship: l.relationship,
+          scope: l.scope,
+          expiresAt: l.expiresAt,
+        })),
+      }),
     ),
+  ),
+
+  // C22: list self and managed child/relative profiles
+  http.get(
+    '/api/v1/me/profiles',
+    authed(({ request, me }) => {
+      if (!me.roles.includes('patient')) return problemJson(request, 403, 'forbidden');
+      const ownRef = me.fhirUser ?? registrations.get(me.sub);
+      const ownId = ownRef?.startsWith('Patient/') ? ownRef.slice('Patient/'.length) : undefined;
+      const own = ownId ? db.patients.find((p) => p.id === ownId) : undefined;
+      const out: ManagedProfile[] = own
+        ? [
+            {
+              profileId: 'self',
+              patientId: own.id!,
+              displayName: patientFullName(own),
+              relationship: 'self',
+              scope: 'full',
+              expiresAt: null,
+            },
+          ]
+        : [];
+      for (const l of countedLinksFor(me.sub)) {
+        const pt = db.patients.find((p) => p.id === l.patientId);
+        if (!pt) continue;
+        const full = patientFullName(pt);
+        out.push({
+          profileId: l.profileId,
+          patientId: l.patientId,
+          displayName: l.status === 'active' ? full : shortenDisplayName(full),
+          relationship: l.relationship,
+          scope: l.scope,
+          expiresAt: l.expiresAt,
+        });
+      }
+      return HttpResponse.json(out);
+    }),
+  ),
+
+  // C23: create a profile for a dependent child under 16
+  http.post(
+    '/api/v1/me/profiles/dependents',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('patient')) return problemJson(request, 403, 'forbidden');
+      const body = (await request.json()) as {
+        name?: { family?: string; given?: string[] };
+        birthDate?: string;
+        gender?: Patient['gender'];
+        declaration?: boolean;
+      };
+      if (
+        !body.declaration ||
+        !body.name?.family?.trim() ||
+        !body.name?.given?.length ||
+        !body.birthDate ||
+        !body.gender
+      ) {
+        return problemJson(request, 400, 'validation-failed');
+      }
+      const birth = dayjs(body.birthDate);
+      const today = vnToday();
+      if (!birth.isValid() || birth.isAfter(today) || today.diff(birth, 'year') >= 16) {
+        return problemJson(request, 422, 'not-a-dependent');
+      }
+      if (countedLinksFor(me.sub).length >= 10) {
+        return problemJson(request, 422, 'profile-limit');
+      }
+      const fullName = `${body.name.family.trim()} ${body.name.given.join(' ').trim()}`;
+      if (db.patients.some((p) => p.birthDate === body.birthDate && strip(patientFullName(p)) === strip(fullName))) {
+        return problemJson(request, 422, 'duplicate-patient-suspected');
+      }
+      const ownRef = me.fhirUser ?? registrations.get(me.sub);
+      const ownId = ownRef?.startsWith('Patient/') ? ownRef.slice('Patient/'.length) : undefined;
+      const guardian = ownId ? db.patients.find((p) => p.id === ownId) : undefined;
+      const guardianPhone = guardian?.telecom?.find((t) => t.system === 'phone')?.value ?? '0900010001';
+      const child = newPatient(body.name.family.trim(), body.name.given, body.gender, body.birthDate, guardianPhone);
+      const link: MockProfileLink = {
+        profileId: `link-child-${++linkSeq}`,
+        accountSub: me.sub,
+        patientId: child.id!,
+        relationship: 'guardian',
+        scope: 'full',
+        status: 'active',
+        expiresAt: null,
+      };
+      profileLinks.push(link);
+      return HttpResponse.json(
+        {
+          profileId: link.profileId,
+          patientId: child.id!,
+          displayName: fullName,
+          relationship: link.relationship,
+          scope: link.scope,
+          expiresAt: null,
+        },
+        { status: 201 },
+      );
+    }),
+  ),
+
+  // C24: request OTP link to adult relative (never discloses whether record exists)
+  http.post(
+    '/api/v1/me/profile-links',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('patient')) return problemJson(request, 403, 'forbidden');
+      const body = (await request.json()) as {
+        name?: string;
+        birthDate?: string;
+        phone?: string;
+        scope?: 'booking' | 'records';
+      };
+      if (
+        !body.name?.trim() ||
+        !body.birthDate ||
+        !body.phone?.trim() ||
+        (body.scope !== 'booking' && body.scope !== 'records')
+      ) {
+        return problemJson(request, 400, 'validation-failed');
+      }
+      if (countedLinksFor(me.sub).length >= 10) {
+        return problemJson(request, 422, 'profile-limit');
+      }
+      const today = vnToday();
+      const match = db.patients.find(
+        (p) =>
+          p.birthDate === body.birthDate &&
+          strip(patientFullName(p)) === strip(body.name!) &&
+          p.telecom?.some((t) => t.value === body.phone!.trim()) &&
+          today.diff(dayjs(p.birthDate), 'year') >= 16,
+      );
+      const requestId = `req-link-${++linkSeq}`;
+      pendingLinks.set(requestId, {
+        requestId,
+        accountSub: me.sub,
+        patientId: match?.id,
+        scope: body.scope,
+        attempts: 0,
+      });
+      return HttpResponse.json({ requestId });
+    }),
+  ),
+
+  // C25: confirm relative link with 6-digit OTP (mock accepts 123456 when matched)
+  http.post(
+    '/api/v1/me/profile-links/:id/confirm',
+    authed(async ({ request, params, me }) => {
+      if (!me.roles.includes('patient')) return problemJson(request, 403, 'forbidden');
+      const pending = pendingLinks.get(params['id'] ?? '');
+      if (!pending || pending.accountSub !== me.sub) {
+        return problemJson(request, 422, 'otp-invalid');
+      }
+      const body = (await request.json()) as { otp?: string };
+      if (pending.attempts >= 5) return problemJson(request, 429, 'otp-locked');
+      if (body.otp?.trim() !== '123456' || !pending.patientId) {
+        pending.attempts++;
+        if (pending.attempts >= 5) return problemJson(request, 429, 'otp-locked');
+        return problemJson(request, 422, 'otp-invalid');
+      }
+      pendingLinks.delete(pending.requestId);
+      const patient = db.patients.find((p) => p.id === pending.patientId)!;
+      const link: MockProfileLink = {
+        profileId: `link-proxy-${++linkSeq}`,
+        accountSub: me.sub,
+        patientId: pending.patientId,
+        relationship: 'proxy',
+        scope: pending.scope,
+        status: 'active',
+        expiresAt: dayjs().add(12, 'month').toISOString(),
+      };
+      profileLinks.push(link);
+      return HttpResponse.json({
+        profileId: link.profileId,
+        patientId: link.patientId,
+        displayName: patientFullName(patient),
+        relationship: link.relationship,
+        scope: link.scope,
+        expiresAt: link.expiresAt,
+      });
+    }),
+  ),
+
+  // C26: revoke profile link
+  http.delete(
+    '/api/v1/me/profile-links/:id',
+    authed(({ request, params, me }) => {
+      const idx = profileLinks.findIndex(
+        (l) => l.profileId === params['id'] && (me.roles.includes('nurse') || l.accountSub === me.sub),
+      );
+      if (idx < 0) return problemJson(request, 404, 'not-found');
+      profileLinks[idx]!.status = 'revoked';
+      return new HttpResponse(null, { status: 204 });
+    }),
   ),
 
   // C1: self-registration of an account that has no record yet (see 09-api-clinical §2).
@@ -728,7 +1016,10 @@ export const handlers = [
       const get = (n: string) => params.parameter?.find((p) => p.name === n);
       const slotId = get('slot')?.valueReference?.reference?.replace('Slot/', '');
       const patient = get('patient')?.valueReference?.reference;
-      if (me.roles.includes('patient') && patient !== me.fhirUser) return outcome(request, 403, 'forbidden');
+      const allowedLinked = activeLinksFor(me.sub).some((l) => `Patient/${l.patientId}` === patient);
+      if (me.roles.includes('patient') && patient !== me.fhirUser && !allowedLinked) {
+        return outcome(request, 403, 'forbidden');
+      }
       const slot = db.slots.find((s) => s.id === slotId);
       if (!slot || !patient) return outcome(request, 404, 'not-found');
       if (slot.status !== 'free' || dayjs(slot.start).isBefore(dayjs())) {
