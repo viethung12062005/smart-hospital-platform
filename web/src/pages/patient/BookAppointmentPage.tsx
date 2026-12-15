@@ -43,7 +43,6 @@ export function BookAppointmentPage() {
     queryFn: listMyProfiles,
     enabled: !!me.data?.fhirUser,
   });
-  const targetPatient = selectedPatient ?? me.data?.fhirUser;
   const patientOptions = useMemo(() => {
     const activeIds = me.data?.linkedProfiles ? new Set(me.data.linkedProfiles.map((l) => l.patientId)) : undefined;
     return (profiles.data ?? [])
@@ -56,6 +55,9 @@ export function BookAppointmentPage() {
         };
       });
   }, [profiles.data, me.data, t]);
+  // A refresh may remove the selected relative (link expired/revoked): fall back to self instead of a stale target.
+  const selectedStillListed = !!selectedPatient && patientOptions.some((p) => p.value === selectedPatient);
+  const targetPatient = selectedStillListed ? selectedPatient : me.data?.fhirUser;
   const targetPatientLabel = patientOptions.find((p) => p.value === targetPatient)?.label;
   const doctors = useQuery({
     queryKey: ['doctors', specialty],

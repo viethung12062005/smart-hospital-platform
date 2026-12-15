@@ -124,7 +124,14 @@ describe('RelativesPage (WEB-35)', () => {
     server.use(
       http.get('/api/v1/me/profiles', () =>
         HttpResponse.json([
-          { profileId: 'self', patientId: 'p-0', displayName: 'Bệnh nhân 0', relationship: 'self', scope: 'full', expiresAt: null },
+          {
+            profileId: 'self',
+            patientId: 'p-0',
+            displayName: 'Bệnh nhân 0',
+            relationship: 'self',
+            scope: 'full',
+            expiresAt: null,
+          },
           ...Array.from({ length: linked }, (_, i) => ({
             profileId: `link-${i + 1}`,
             patientId: `p-${i + 1}`,
@@ -194,6 +201,48 @@ describe('RelativesPage (WEB-35)', () => {
     expect(bookedPatientRef).toBe('Patient/p-003');
     expect(seenKeys).toHaveLength(2);
     expect(seenKeys[1]).not.toBe(seenKeys[0]);
+  });
+
+  it('falls back to self when a refresh removes the selected relative, and never books the stale target', async () => {
+    const user = userEvent.setup();
+    let bookedPatientRef: string | undefined;
+    server.use(
+      http.post('/fhir/Appointment/$book', async ({ request }) => {
+        const body = (await request.clone().json()) as Parameters;
+        bookedPatientRef = body.parameter?.find((p) => p.name === 'patient')?.valueReference?.reference;
+        return undefined;
+      }),
+    );
+
+    renderApp('/book?specialty=cardiology&practitioner=pr-001', 'patient');
+    const slots = await screen.findAllByRole('option');
+    await user.click(slots[0]!);
+    await user.click(screen.getByRole('button', { name: 'Tiếp tục' }));
+    await user.click(await screen.findByRole('textbox', { name: 'Đặt lịch cho' }));
+    await user.click(await screen.findByRole('option', { name: 'Lê Hoàng Yến' }));
+
+    // The relative's link is revoked/expired: the next refresh returns only the self profile.
+    server.use(
+      http.get('/api/v1/me/profiles', () =>
+        HttpResponse.json([
+          {
+            profileId: 'self',
+            patientId: 'p-001',
+            displayName: 'Nguyễn Thị Lan',
+            relationship: 'self',
+            scope: 'full',
+            expiresAt: null,
+          },
+        ]),
+      ),
+    );
+    window.dispatchEvent(new Event('visibilitychange'));
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'Đặt lịch cho' })).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: 'Đặt lịch' }));
+    expect(await screen.findByText('Đặt lịch thành công')).toBeInTheDocument();
+    expect(bookedPatientRef).not.toBe('Patient/p-003');
+    expect(bookedPatientRef).toBe(`Patient/${mockDb().patients.find((p) => p.id === 'p-001')!.id}`);
   });
 
   it('blocks non-patient roles from /relatives', async () => {
