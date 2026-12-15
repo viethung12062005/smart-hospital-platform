@@ -498,4 +498,11 @@ describe('Front desk operations (WEB-08)', () => {
     expect(keys).toHaveLength(2);
     expect(keys[1]).toBe(keys[0]);
   });
+
+  it('defaults the queue date to the Vietnam calendar day, not the browser day', async () => {
+    // 20:00 UTC on 03/11 is already 04/11 03:00 in Vietnam.
+    vi.setSystemTime(new Date('2026-11-03T20:00:00Z'));
+    renderApp('/queue', 'nurse');
+    expect(await screen.findByText(/^thứ tư, 04\/11\/2026/i)).toBeInTheDocument();
+  });
 });

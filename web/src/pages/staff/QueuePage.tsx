@@ -14,6 +14,7 @@ import { appointmentSpecialty, checkIn, participantName, participantRef, searchA
 import { specialtyName } from '@/api/terminology';
 import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, KpiTile, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
+import { vnToday } from '@/api/vnTime';
 import { useConflictReload } from '@/pages/patient/appointmentConflict';
 import { RescheduleModal } from '@/pages/patient/RescheduleModal';
 import { CccdSupplementModal } from './CccdSupplementModal';
@@ -37,7 +38,7 @@ export function QueuePage() {
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<string | undefined>();
   const [text, setText] = useState('');
-  const [selectedDate, setSelectedDate] = useState<Date | null>(() => dayjs().startOf('day').toDate());
+  const [selectedDate, setSelectedDate] = useState<Date | null>(() => vnToday().toDate());
   const [bookingOnBehalf, setBookingOnBehalf] = useState(false);
   const [cancelling, setCancelling] = useState<Appointment | undefined>();
   const [rescheduling, setRescheduling] = useState<Appointment | undefined>();
@@ -46,7 +47,7 @@ export function QueuePage() {
   const nextCccdOpenId = useRef(0);
   const cccdTarget = cccdDialogs.active;
   const conflict = useConflictReload();
-  const today = dayjs().startOf('day');
+  const today = vnToday();
   const activeDay = selectedDate ? dayjs(selectedDate).startOf('day') : today;
 
   const appts = useQuery({
