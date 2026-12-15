@@ -102,6 +102,7 @@ export async function bookAppointment(input: {
   slotId: string;
   patient: string;
   comment?: string;
+  channel?: 'web' | 'staff';
   idempotencyKey: string;
 }): Promise<Appointment> {
   const body: Parameters = {
@@ -110,7 +111,7 @@ export async function bookAppointment(input: {
       { name: 'slot', valueReference: { reference: `Slot/${input.slotId}` } },
       { name: 'patient', valueReference: { reference: input.patient } },
       ...(input.comment ? [{ name: 'comment', valueString: input.comment }] : []),
-      { name: 'channel', valueCode: 'web' },
+      { name: 'channel', valueCode: input.channel ?? 'web' },
     ],
   };
   const { data } = await apiRequest<Appointment>('/fhir/Appointment/$book', {
