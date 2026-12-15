@@ -26,6 +26,10 @@ paths:
       responses:
         '200':
           description: Success
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditEventPage'
         '400':
           description: Bad request
           content:
@@ -68,6 +72,112 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '503':
+          description: Audit query backend unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: from
+        in: query
+        required: true
+        description: Start of the range (inclusive)
+        schema:
+          type: string
+          format: date-time
+      - name: to
+        in: query
+        required: true
+        description: End of the range (inclusive), at most 90 days after from
+        schema:
+          type: string
+          format: date-time
+      - name: patientId
+        in: query
+        required: false
+        description: Allowed for dpo only; 403 for admin
+        schema:
+          type: string
+          format: uuid
+      - name: actor
+        in: query
+        required: false
+        description: Actor subject or fhirUser
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 256
+      - name: action
+        in: query
+        required: false
+        description: Comma-separated
+        schema:
+          type: array
+          items:
+            type: string
+            enum:
+            - read
+            - search
+            - create
+            - update
+            - delete
+            - reschedule
+            - download-url
+            - ai-query
+            - ai-summary
+            - audit-query
+            - break-glass-start
+            - export
+            - login
+        style: form
+        explode: false
+      - name: outcome
+        in: query
+        required: false
+        description: Comma-separated
+        schema:
+          type: array
+          items:
+            type: string
+            enum:
+            - success
+            - denied
+            - error
+        style: form
+        explode: false
+      - name: purposeOfUse
+        in: query
+        required: false
+        description: Comma-separated
+        schema:
+          type: array
+          items:
+            type: string
+            enum:
+            - TREAT
+            - ETREAT
+            - HOPERAT
+            - PATRQT
+        style: form
+        explode: false
+      - name: limit
+        in: query
+        required: false
+        description: Page size
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+      - name: cursor
+        in: query
+        required: false
+        description: nextCursor of the previous page, same filters
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 2048
   /api/v1/audit/exports:
     post:
       operationId: A2
@@ -371,6 +481,110 @@ components:
         traceId:
           type: string
           description: Trace id for log correlation
+    AuditRecord:
+      type: object
+      required:
+      - eventId
+      - occurredAt
+      - service
+      - action
+      - outcome
+      - actor
+      - patientId
+      - resource
+      properties:
+        eventId:
+          type: string
+          format: uuid
+        occurredAt:
+          type: string
+          format: date-time
+        service:
+          type: string
+        action:
+          type: string
+          enum:
+          - read
+          - search
+          - create
+          - update
+          - delete
+          - reschedule
+          - download-url
+          - ai-query
+          - ai-summary
+          - audit-query
+          - break-glass-start
+          - export
+          - login
+        outcome:
+          type: string
+          enum:
+          - success
+          - denied
+          - error
+        actor:
+          type: object
+          required:
+          - subject
+          - role
+          properties:
+            subject:
+              type: string
+            role:
+              type: string
+              enum:
+              - patient
+              - doctor
+              - nurse
+              - admin
+              - dpo
+              - system
+            fhirUser:
+              type: string
+        patientId:
+          type:
+          - string
+          - 'null'
+          format: uuid
+        resource:
+          type: string
+        purposeOfUse:
+          type: string
+          enum:
+          - TREAT
+          - ETREAT
+          - HOPERAT
+          - PATRQT
+        reason:
+          type:
+          - string
+          - 'null'
+          description: Returned to dpo only; omitted for admin
+        traceId:
+          type: string
+        client:
+          type: object
+          properties:
+            ip:
+              type: string
+              description: Last octet masked
+    AuditEventPage:
+      type: object
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          maxItems: 200
+          items:
+            $ref: '#/components/schemas/AuditRecord'
+        nextCursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque; null on the last page
   securitySchemes:
     oidc:
       type: openIdConnect
