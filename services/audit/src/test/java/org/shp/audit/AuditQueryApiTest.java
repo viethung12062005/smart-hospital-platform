@@ -354,6 +354,25 @@ class AuditQueryApiTest {
 
     assertThat(CALLS.get()).isZero();
 
+    assertPatientFilterDenied("synthetic-admin");
+  }
+
+  @Test
+  void adminAndDpoPatientFilterIsForbiddenBeforeBackendAccess() throws Exception {
+
+    var response = get(token("admin", "dpo"), RANGE + "&patientId=" + PATIENT);
+
+    assertThat(response.statusCode()).isEqualTo(403);
+
+    assertThat(json(response).path("code").asString()).isEqualTo("forbidden");
+
+    assertThat(CALLS.get()).isZero();
+
+    assertPatientFilterDenied("synthetic-admin");
+  }
+
+  private void assertPatientFilterDenied(String subject) throws Exception {
+
     Query denialQuery =
         Query.query(
             Criteria.where("eventType")
@@ -361,7 +380,7 @@ class AuditQueryApiTest {
                 .and("payload.data.service")
                 .is("audit")
                 .and("payload.data.actor.subject")
-                .is("synthetic-admin"));
+                .is(subject));
 
     await()
         .atMost(AUDIT_WAIT)
@@ -395,15 +414,17 @@ class AuditQueryApiTest {
           assertThat(record.getString("resource")).doesNotContain(PATIENT);
         });
 
-    var audit =
+    var denied =
         records.stream()
             .filter(record -> "denied".equals(record.getString("outcome")))
             .findFirst()
             .orElseThrow();
 
-    assertThat(audit.getString("reason")).isEqualTo("patient-filter-not-authorized");
+    assertThat(denied.getString("reason")).isEqualTo("role-not-allowed");
 
-    assertThat(audit.getString("resource")).doesNotContain(PATIENT);
+    assertThat(denied.getString("resource")).isEqualTo("Audit?patientId");
+
+    assertThat(denied.get("patientId")).isNull();
   }
 
   @Test
@@ -417,11 +438,54 @@ class AuditQueryApiTest {
 
     assertThat(LAST_QUERY.get().actor()).isEqualTo("synthetic-doctor");
 
-    var audit = assertAudit("synthetic-dpo", "success");
+    Query query =
+        Query.query(
+            Criteria.where("eventType")
+                .is("shp.audit.recorded.v1")
+                .and("payload.data.service")
+                .is("audit")
+                .and("payload.data.actor.subject")
+                .is("synthetic-dpo"));
 
-    assertThat(audit.getString("resource"))
-        .contains("patientId", "actor")
-        .doesNotContain(PATIENT, "synthetic-doctor");
+    await()
+        .atMost(AUDIT_WAIT)
+        .pollInterval(AUDIT_POLL)
+        .until(() -> mongo.count(query, MongoMessaging.OUTBOX) >= 2);
+
+    var events = mongo.find(query, Document.class, MongoMessaging.OUTBOX);
+
+    assertThat(events).hasSize(2);
+
+    for (var event : events) {
+      assertThat(
+              EventSchemas.validate(
+                  CloudEvents.parse(event.get("payload", Document.class).toJson())))
+          .isEmpty();
+    }
+
+    var records =
+        events.stream()
+            .map(event -> event.get("payload", Document.class).get("data", Document.class))
+            .toList();
+
+    assertThat(records)
+        .allSatisfy(record -> {
+          assertThat(record.getString("action")).isEqualTo("audit-query");
+          assertThat(record.getString("outcome")).isEqualTo("success");
+          assertThat(record.getString("resource")).doesNotContain(PATIENT, "synthetic-doctor");
+        });
+
+    var filterDecisionAudit =
+        records.stream()
+            .filter(record -> "Audit?patientId".equals(record.getString("resource")))
+            .findFirst()
+            .orElseThrow();
+
+    assertThat(filterDecisionAudit.get("patientId")).isNull();
+
+    assertThat(records)
+        .anySatisfy(
+            record -> assertThat(record.getString("resource")).contains("patientId", "actor"));
   }
 
   @Test

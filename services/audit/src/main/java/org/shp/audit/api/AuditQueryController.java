@@ -31,6 +31,7 @@ public class AuditQueryController {
 
   static final String RESOURCE = "Audit";
   static final String ACTION = "read";
+  static final String READ_PATIENT_ACTION = "read-patient";
 
   /** Field the matrix hides from a restricted audit view ({@code hide: [reason]}). */
   static final String REASON_FIELD = "reason";
@@ -55,7 +56,6 @@ public class AuditQueryController {
     var principal = IdentityInterceptor.principal(request);
 
     var view = View.of(engine, principal);
-    boolean allowPatientFilter = view.allowPatientFilter();
     boolean hideReason = view.hideReason();
 
     AuditQuery query;
@@ -74,9 +74,9 @@ public class AuditQueryController {
       throw new ShpException("validation-failed", e.getMessage());
     }
 
-    if (!allowPatientFilter && query.patientId() != null) {
-      AuditContext.outcome(request, AuditActions.ERROR);
-      AuditContext.reason(request, "patient-filter-not-authorized");
+    boolean patientFilter = query.patientId() != null;
+    if (patientFilter) {
+      AuthzDecision decision = decidePatientFilter(engine, principal);
 
       var span = Span.current().getSpanContext();
 
@@ -86,21 +86,26 @@ public class AuditQueryController {
               "audit",
               principal,
               AuthzAudit.fhirUserType(principal),
-              "audit-query",
+              READ_PATIENT_ACTION,
               "Audit?patientId",
-              AuthzDecision.deny("patient-filter-not-authorized"),
+              decision,
               null,
               span.isValid() ? span.getTraceId() : null,
               request.getRemoteAddr(),
               request.getHeader("User-Agent"),
               null));
 
-      throw new ShpException(
-          "forbidden", "Patient-specific audit queries require additional permission");
+      if (!decision.allowed()) {
+        AuditContext.outcome(request, AuditActions.ERROR);
+        AuditContext.reason(request, decision.denyReason());
+
+        throw new ShpException(
+            "forbidden", "Patient-specific audit queries require additional permission");
+      }
     }
 
     try {
-      AuditQueryPage page = service.search(query, allowPatientFilter, hideReason);
+      AuditQueryPage page = service.search(query, patientFilter, hideReason);
 
       return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(page);
 
@@ -110,37 +115,52 @@ public class AuditQueryController {
     }
   }
 
+  private static AuthzDecision decidePatientFilter(
+      AuthorizationEngine engine, Principal principal) {
+    AuthzDecision decision =
+        engine.decide(principal, RESOURCE, READ_PATIENT_ACTION, ResourceContext.empty());
+    if (!decision.allowed()) {
+      return decision;
+    }
+    for (String role : principal.roles()) {
+      Principal single = singleRole(principal, role);
+      if (engine.decide(single, RESOURCE, ACTION, ResourceContext.empty()).allowed()) {
+        AuthzDecision roleDecision =
+            engine.decide(single, RESOURCE, READ_PATIENT_ACTION, ResourceContext.empty());
+        if (!roleDecision.allowed()) {
+          return roleDecision;
+        }
+      }
+    }
+    return decision;
+  }
+
+  private static Principal singleRole(Principal principal, String role) {
+    return new Principal(
+        principal.subject(), Set.of(role), principal.fhirUserId(), principal.linkedProfiles());
+  }
+
   /**
    * What the caller may see, taken from the authz matrix rules for {@code Audit/read} instead of
    * role names, so it cannot drift from {@code contracts/authz/matrix.yaml}.
    *
    * <p>The engine returns the first matching rule only, so a mixed-role account would get the least
    * restricted view. Each role is therefore decided on its own and the most restrictive grant wins
-   * (fail closed): the reason is hidden when any granting rule hides it (or nothing grants), and
-   * the patient filter needs every granting rule to be unrestricted (no {@code hide} obligation).
+   * (fail closed): the reason is hidden when any granting rule hides it (or nothing grants).
    */
-  record View(boolean hideReason, boolean allowPatientFilter) {
+  record View(boolean hideReason) {
 
     static View of(AuthorizationEngine engine, Principal principal) {
       List<AuthzDecision> grants =
           principal.roles().stream()
               .map(role ->
                   engine.decide(
-                      new Principal(
-                          principal.subject(),
-                          Set.of(role),
-                          principal.fhirUserId(),
-                          principal.linkedProfiles()),
-                      RESOURCE,
-                      ACTION,
-                      ResourceContext.empty()))
+                      singleRole(principal, role), RESOURCE, ACTION, ResourceContext.empty()))
               .filter(AuthzDecision::allowed)
               .toList();
       boolean hideReason =
           grants.isEmpty() || grants.stream().anyMatch(d -> d.hide().contains(REASON_FIELD));
-      boolean allowPatientFilter =
-          !grants.isEmpty() && grants.stream().allMatch(d -> d.hide().isEmpty());
-      return new View(hideReason, allowPatientFilter);
+      return new View(hideReason);
     }
   }
 }

@@ -28,24 +28,24 @@ class AuditQueryViewTest {
   }
 
   @Test
-  void theUnrestrictedRuleShowsTheReasonAndAllowsThePatientFilter() {
-    assertThat(view("dpo")).isEqualTo(new AuditQueryController.View(false, true));
+  void theUnrestrictedRuleShowsTheReason() {
+    assertThat(view("dpo")).isEqualTo(new AuditQueryController.View(false));
   }
 
   @Test
-  void aRuleThatHidesTheReasonAlsoRefusesThePatientFilter() {
-    assertThat(view("admin")).isEqualTo(new AuditQueryController.View(true, false));
+  void aRuleThatHidesTheReasonRedactsIt() {
+    assertThat(view("admin")).isEqualTo(new AuditQueryController.View(true));
   }
 
   @Test
   void aMixedRoleAccountGetsTheMostRestrictiveView() {
-    assertThat(view("admin", "dpo")).isEqualTo(new AuditQueryController.View(true, false));
+    assertThat(view("admin", "dpo")).isEqualTo(new AuditQueryController.View(true));
   }
 
   @Test
   void rolesWithoutAnAuditReadRuleDoNotWidenTheView() {
-    assertThat(view("nurse")).isEqualTo(new AuditQueryController.View(true, false));
-    assertThat(view("nurse", "dpo")).isEqualTo(new AuditQueryController.View(false, true));
-    assertThat(view("nurse", "admin")).isEqualTo(new AuditQueryController.View(true, false));
+    assertThat(view("nurse")).isEqualTo(new AuditQueryController.View(true));
+    assertThat(view("nurse", "dpo")).isEqualTo(new AuditQueryController.View(false));
+    assertThat(view("nurse", "admin")).isEqualTo(new AuditQueryController.View(true));
   }
 }
