@@ -30,6 +30,7 @@ const ProfilePage = lazy(() => import('@/pages/patient/ProfilePage').then((m) =>
 const ClaimRecordPage = lazy(() =>
   import('@/pages/patient/ClaimRecordPage').then((m) => ({ default: m.ClaimRecordPage })),
 );
+const RelativesPage = lazy(() => import('@/pages/patient/RelativesPage').then((m) => ({ default: m.RelativesPage })));
 const RegisterPatientPage = lazy(() =>
   import('@/pages/staff/RegisterPatientPage').then((m) => ({ default: m.RegisterPatientPage })),
 );
@@ -95,6 +96,7 @@ export function AppRoutes() {
               <Route path="slots" element={route(['patient', 'nurse'], <SlotSearchPage />)} />
               <Route path="book" element={route(['patient'], <BookAppointmentPage />)} />
               <Route path="appointments" element={route(['patient'], <MyAppointmentsPage />)} />
+              <Route path="relatives" element={route(['patient'], <RelativesPage />)} />
               <Route path="queue" element={route(['nurse', 'doctor'], <QueuePage />)} />
               <Route path="schedule" element={route(['doctor', 'nurse', 'admin'], <SchedulePage />)} />
               <Route path="patients" element={route(['doctor', 'nurse'], <PatientsPage />)} />

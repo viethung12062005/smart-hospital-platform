@@ -5,19 +5,21 @@
 #   - every Python dependency is pinned with hashes (requirements-train.lock) and installed with --require-hashes;
 #   - one thread (OMP/OpenBLAS/MKL), fixed hash seed, UTC, no bytecode: nothing depends on the host's CPU count or clock.
 # Usage and the reproducibility experiment: README.md, "Training image".
-FROM mirror.gcr.io/library/python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e AS build
+FROM mirror.gcr.io/library/python:3.15-slim@sha256:41ffdbb4535cfbbf0217721cee1e491b961b3e72f2bd53b5504317a11f3ad381 AS build
 WORKDIR /src
 COPY requirements-train.lock ./
 RUN pip install --no-cache-dir --require-hashes --no-deps --prefix=/install -r requirements-train.lock
 
-FROM mirror.gcr.io/library/python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
+FROM mirror.gcr.io/library/python:3.15-slim@sha256:41ffdbb4535cfbbf0217721cee1e491b961b3e72f2bd53b5504317a11f3ad381
 RUN useradd --uid 10001 --create-home trainer
 # lightgbm's wheel links libgomp dynamically; python:*-slim does not ship it. Same pinned packages as the serving image
 # (hadolint DL3008); zlib1g carries the fixes for the HIGH findings the base image does not have yet.
 # openssl (CVE-2026-107494, CVE-2026-124709) and libzstd1 (CVE-2026-124851): upgraded here because no published
 # python:3.15-slim image carried the fixes on 2026-12-05. Drop these pins once the base image ships them.
+# libc-bin and libc6 fix CVE-2026-136270; drop these pins when the base image ships the fix.
 RUN apt-get update && apt-get install -y --no-install-recommends libgomp1=14.2.0-19 zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 \
     libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 libzstd1=1.5.7+dfsg-1+deb13u1 \
+    libc-bin=2.41-12+deb13u6 libc6=2.41-12+deb13u6 \
     && rm -rf /var/lib/apt/lists/*
 # pip/setuptools are not needed at runtime and their vendored libs carry unpatched CVEs: remove them.
 RUN pip uninstall -y pip setuptools wheel

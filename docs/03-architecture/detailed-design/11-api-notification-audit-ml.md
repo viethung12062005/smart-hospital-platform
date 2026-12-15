@@ -68,8 +68,8 @@ failed `NotificationResult` with a stable error code (`provider-error`, `invalid
 
 ## 2. Audit (`/api/v1/audit`)
 
-Permissions: **DPO** (read, export), **A** (read, **does not** see the break-glass `reason` field and does not query by patient when
-there is no valid request — operational note). There is no write/edit/delete endpoint (AC-09.2); writing happens only through events.
+Permissions: **DPO** (read, read-patient, export), **A** (general read with the break-glass `reason` field hidden).
+There is no write/edit/delete endpoint (AC-09.2); writing happens only through events.
 
 | # | Method + path | Purpose |
 |---|---|---|
@@ -82,14 +82,15 @@ there is no valid request — operational note). There is no write/edit/delete e
 ### A1 `GET /api/v1/audit/events`
 | Parameter | Note |
 |---|---|
-| `patientId` | optional |
+| `patientId` | optional; requires an additional `Audit/read-patient` decision (DPO only) |
 | `actor` | `Practitioner/...` or subject |
 | `action`, `outcome`, `purposeOfUse` | enum (multiple values comma-separated) |
 | `from`, `to` | **required**, range ≤ 90 days |
 | `limit` ≤ 200, `cursor` | |
 
 Response `{ "items": [ <record per 05 §1.1> ], "nextCursor" }`. The query is performed on Log Analytics (KQL) or Loki; the
-lookup **is also audited** (`action = audit-query`). Data latency ≤ 1 minute (NFR-SEC5).
+lookup and the allow or deny decision for a patient filter are audited (`action = audit-query`).
+Record the filter name only in the decision record. Data latency ≤ 1 minute (NFR-SEC5).
 
 ### A2 `POST /api/v1/audit/exports`
 `{ "from": "...", "to": "...", "patientId"?: "...", "format": "csv" }` → 202 `{ "exportId" }`. A background job writes the file to the
