@@ -72,6 +72,8 @@ export function ClaimRecordPage() {
   const otpValid = /^\d{6}$/.test(otp.trim());
 
   function editField(apply: () => void): void {
+    // The form stays locked while C27 is in flight, so a late response can never open the OTP step for edited details.
+    if (claimMut.isPending) return;
     apply();
     if (sent) {
       setSent(false);
@@ -101,6 +103,14 @@ export function ClaimRecordPage() {
     if (!otpValid || verifyMut.isPending) return;
     verifyMut.mutate();
   }
+
+  // The clinical API sends English `detail`; show localized copy for the claim error codes.
+  const errorCopy = {
+    'otp-invalid': t('claim.err.otp-invalid'),
+    'otp-locked': t('claim.err.otp-locked'),
+    'otp-rate-limited': t('claim.err.otp-rate-limited'),
+    'record-already-linked': t('claim.err.record-already-linked'),
+  };
 
   const alreadyLinkedErr = verifyMut.error instanceof ApiError && verifyMut.error.code === 'record-already-linked';
 
@@ -138,6 +148,7 @@ export function ClaimRecordPage() {
                 <SimpleGrid cols={{ base: 1, sm: 2 }}>
                   <TextInput
                     required
+                    disabled={claimMut.isPending}
                     label={t('profile.family')}
                     value={family}
                     onChange={(e) => {
@@ -148,6 +159,7 @@ export function ClaimRecordPage() {
                   />
                   <TextInput
                     required
+                    disabled={claimMut.isPending}
                     label={t('profile.given')}
                     value={given}
                     onChange={(e) => {
@@ -158,6 +170,7 @@ export function ClaimRecordPage() {
                   />
                   <TextInput
                     required
+                    disabled={claimMut.isPending}
                     type="date"
                     label={t('patient.birthDate')}
                     value={birthDate}
@@ -175,6 +188,7 @@ export function ClaimRecordPage() {
                   />
                   <TextInput
                     required
+                    disabled={claimMut.isPending}
                     type="tel"
                     label={t('claim.phoneLabel')}
                     placeholder="0901234567"
@@ -193,7 +207,7 @@ export function ClaimRecordPage() {
                   />
                 </SimpleGrid>
 
-                <ProblemAlert error={claimMut.error} />
+                <ProblemAlert error={claimMut.error} messages={errorCopy} />
 
                 <Group>
                   {!sent && (
@@ -227,7 +241,7 @@ export function ClaimRecordPage() {
                       error={submittedOtp && !otpValid ? t('claim.errOtp') : undefined}
                       maw={280}
                     />
-                    <ProblemAlert error={verifyMut.error} />
+                    <ProblemAlert error={verifyMut.error} messages={errorCopy} />
                     {alreadyLinkedErr && (
                       <Alert color="orange" icon={<IconInfoCircle size={18} />} title={t('claim.counterTitle')}>
                         {t('claim.counterBody')}

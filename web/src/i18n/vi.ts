@@ -434,6 +434,13 @@ export const vi = {
     toBook: 'Đặt lịch khám',
     alreadyLinkedTitle: 'Tài khoản đã có hồ sơ',
     alreadyLinkedBody: 'Tài khoản này đã được liên kết với một hồ sơ bệnh nhân.',
+    err: {
+      'otp-invalid': 'Mã xác thực không đúng hoặc đã hết hạn.',
+      'otp-locked': 'Bạn đã nhập sai mã quá nhiều lần. Vui lòng thử lại sau 15 phút.',
+      'otp-rate-limited': 'Bạn đã yêu cầu gửi mã quá nhiều lần. Vui lòng thử lại sau.',
+      'record-already-linked':
+        'Hồ sơ này đã được liên kết với một tài khoản khác. Vui lòng đến quầy tiếp đón để xác minh.',
+    },
   },
   gender: { male: 'Nam', female: 'Nữ', other: 'Khác', unknown: 'Không rõ' },
   clinical: {

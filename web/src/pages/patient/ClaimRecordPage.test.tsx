@@ -217,6 +217,69 @@ describe('ClaimRecordPage (WEB-36)', () => {
     expect(await screen.findByText(/yêu cầu gửi mã quá nhiều lần/i)).toBeInTheDocument();
   });
 
+  it('keeps the form locked while C27 is in flight so a late response cannot open the OTP step for edited details', async () => {
+    unregistered();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let claimCalls = 0;
+    server.use(
+      http.post('/api/v1/me/claim-record', async () => {
+        claimCalls++;
+        await gate;
+        return HttpResponse.json({ status: 'claim-sent' });
+      }),
+    );
+
+    const user = userEvent.setup();
+    renderApp('/claim-record', 'patient');
+    await fillClaimForm(user, { family: 'Trần', given: 'Văn Bình', birthDate: '1956-09-03', phone: '0900010102' });
+    await user.click(screen.getByRole('button', { name: 'Gửi yêu cầu' }));
+
+    const familyBox = screen.getByLabelText(/^Họ/);
+    await waitFor(() => expect(familyBox).toBeDisabled());
+    await user.type(familyBox, 'X');
+    expect(familyBox).toHaveValue('Trần');
+    expect(claimCalls).toBe(1);
+
+    release();
+    expect(await screen.findByLabelText(/^Mã xác thực/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText(/^Họ/)).toBeEnabled());
+    expect(screen.getByLabelText(/^Họ/)).toHaveValue('Trần');
+  });
+
+  it('shows localized OTP errors even when the clinical API returns English detail', async () => {
+    unregistered();
+    const problem = (status: number, code: string) =>
+      HttpResponse.json(
+        {
+          type: `https://shp.example.org/problems/${code}`,
+          title: 'Unprocessable',
+          status,
+          code,
+          detail: 'English server detail',
+        },
+        { status, headers: { 'Content-Type': 'application/problem+json', 'X-Request-Id': 'trace-1' } },
+      );
+    server.use(http.post('/api/v1/me/claim-record/verify', () => problem(422, 'otp-invalid')));
+
+    const user = userEvent.setup();
+    renderApp('/claim-record', 'patient');
+    await fillClaimForm(user, { family: 'Trần', given: 'Văn Bình', birthDate: '1956-09-03', phone: '0900010102' });
+    await user.click(screen.getByRole('button', { name: 'Gửi yêu cầu' }));
+    await user.type(await screen.findByLabelText(/^Mã xác thực/), '000000');
+    await user.click(screen.getByRole('button', { name: 'Xác nhận liên kết' }));
+
+    expect(await screen.findByText('Mã xác thực không đúng hoặc đã hết hạn.')).toBeInTheDocument();
+    expect(screen.queryByText('English server detail')).not.toBeInTheDocument();
+
+    server.use(http.post('/api/v1/me/claim-record/verify', () => problem(429, 'otp-locked')));
+    await user.click(screen.getByRole('button', { name: 'Xác nhận liên kết' }));
+    expect(await screen.findByText(/nhập sai mã quá nhiều lần/i)).toBeInTheDocument();
+    expect(screen.queryByText('English server detail')).not.toBeInTheDocument();
+  });
+
   it('directs the user to the reception desk when the record is already linked to another account (AC-CL.4)', async () => {
     unregistered();
     const user = userEvent.setup();

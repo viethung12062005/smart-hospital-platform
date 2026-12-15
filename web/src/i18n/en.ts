@@ -437,6 +437,13 @@ export const en: Messages = {
     toBook: 'Book an appointment',
     alreadyLinkedTitle: 'Account already has a record',
     alreadyLinkedBody: 'This account is already linked to a patient record.',
+    err: {
+      'otp-invalid': 'The verification code is incorrect or has expired.',
+      'otp-locked': 'You have entered the wrong code too many times. Please try again after 15 minutes.',
+      'otp-rate-limited': 'You have requested a code too many times. Please try again later.',
+      'record-already-linked':
+        'This record is already linked to another account. Please go to the counter for verification.',
+    },
   },
   gender: { male: 'Male', female: 'Female', other: 'Other', unknown: 'Unknown' },
   clinical: {
