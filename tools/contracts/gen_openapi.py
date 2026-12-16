@@ -141,7 +141,7 @@ def query_param(name: str, schema: dict, description: str, required: bool = Fals
 
 
 SERVICE_SCHEMAS = {"audit": {
-    # 05-storage-audit-blob §1.1, limited to the fields A1 returns (no onBehalfOf, relationship or client.userAgent).
+    # 05-storage-audit-blob §1.1.
     "AuditRecord": {
         "type": "object",
         "required": ["eventId", "occurredAt", "service", "action", "outcome", "actor", "patientId", "resource"],
@@ -157,12 +157,16 @@ SERVICE_SCHEMAS = {"audit": {
                 "properties": {"subject": string(), "role": enum(["patient", "doctor", "nurse", "admin", "dpo", "system"]),
                                "fhirUser": string()},
             },
+            "onBehalfOf": string(pattern="^(Patient|Practitioner)/[A-Za-z0-9-]+$",
+                                 description="Person the actor acted for; omitted without delegation"),
+            "relationship": enum(["guardian", "proxy"]),
             "patientId": {"type": ["string", "null"], "format": "uuid"},
             "resource": string(),
             "purposeOfUse": enum(PURPOSES_OF_USE),
             "reason": {"type": ["string", "null"], "description": "Returned to dpo only; omitted for admin"},
             "traceId": string(),
-            "client": {"type": "object", "properties": {"ip": string(description="Last octet masked")}},
+            "client": {"type": "object", "properties": {"ip": string(description="Last octet masked"),
+                                                        "userAgent": string(description="Shortened")}},
         },
     },
     "AuditEventPage": {
