@@ -70,6 +70,10 @@ The server checks that the blob actually exists, that **`size` and SHA-256 match
 
 When the scanner returns a result: clean → `available`, `docStatus = final`, emits `shp.document.document-uploaded.v1`;
 infected → move the blob to the `quarantine` container, `quarantined`, emit audit and an alert (does not emit `document-uploaded`).
+A scanner error or timeout is retried 3 times (pause `shp.scan.retry-delay`); if it still fails, or the object no longer has the
+declared SHA-256, the document stays `scanning`. The handling is `DocumentScanService`; the ClamAV adapter and the consumer
+that calls it are task DOC-13 (ADR-0023), so until then no document leaves `scanning`.
+The alert is an error log and the counter `shp.document.scan` (`outcome` = `clean`, `infected`, `failed`).
 The client polls with `GET /fhir/DocumentReference/{id}` (no `content` is returned until `available`).
 
 ## 3. Read and search

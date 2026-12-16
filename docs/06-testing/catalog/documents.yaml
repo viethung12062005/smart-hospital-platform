@@ -42,6 +42,26 @@ testcases:
   priority: P0
   spec: Given a file containing the EICAR pattern, When uploading, Then the document is "quarantined" and no event is
     emitted.
+- id: TC-DOC-SCAN-clean
+  title: 'Malware scan result: clean file is released (US-036)'
+  covers:
+  - NFR-SEC17
+  srs_uc: upload-document
+  srs_ref: UC 28
+  module: documents
+  level: integration
+  priority: P0
+  spec: Given a clean file, When scanning completes, Then the document is "available" and document-uploaded is emitted once.
+- id: TC-DOC-SCAN-error
+  title: 'Malware scan result: scan error keeps the document scanning (US-036)'
+  covers:
+  - NFR-SEC17
+  srs_uc: upload-document
+  srs_ref: UC 28
+  module: documents
+  level: integration
+  priority: P0
+  spec: Given a scan error or timeout, When 3 retries still fail, Then the document stays "scanning" and no event is emitted.
 - id: TC-AC-05.3
   title: 'Release document to the patient: AC-05.3'
   covers:
