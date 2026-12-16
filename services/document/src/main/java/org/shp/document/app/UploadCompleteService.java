@@ -63,8 +63,7 @@ public class UploadCompleteService {
 
     String sha1 = verifyBlob(container, path, expectedSize, expectedHash, expectedType);
 
-    return MongoMessaging.inTransaction(
-        tx, () -> transition(uploadId, subject, documentId, sha1));
+    return MongoMessaging.inTransaction(tx, () -> transition(uploadId, subject, documentId, sha1));
   }
 
   private Document requireOpenSession(String uploadId, String subject) {
@@ -142,8 +141,7 @@ public class UploadCompleteService {
 
   private static String sha1(byte[] content) {
     try {
-      return Base64.getEncoder()
-          .encodeToString(MessageDigest.getInstance("SHA-1").digest(content));
+      return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1").digest(content));
     } catch (NoSuchAlgorithmException e) {
       throw new IllegalStateException(e);
     }

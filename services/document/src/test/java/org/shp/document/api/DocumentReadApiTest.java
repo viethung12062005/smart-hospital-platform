@@ -254,8 +254,7 @@ class DocumentReadApiTest {
   @Test
   void staffMustNameThePatientAndUnknownParametersAreRejected() throws Exception {
     assertThat(get("nurse", "nurse-1", "/fhir/DocumentReference").statusCode()).isEqualTo(400);
-    var r =
-        get("nurse", "nurse-1", "/fhir/DocumentReference?patient=" + PATIENT_A + "&author=x");
+    var r = get("nurse", "nurse-1", "/fhir/DocumentReference?patient=" + PATIENT_A + "&author=x");
     assertThat(r.statusCode()).isEqualTo(400);
     var tooMany =
         get("nurse", "nurse-1", "/fhir/DocumentReference?patient=" + PATIENT_A + "&_count=101");

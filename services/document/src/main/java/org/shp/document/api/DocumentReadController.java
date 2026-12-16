@@ -87,10 +87,7 @@ public class DocumentReadController {
     }
     var page =
         documents.search(
-            query,
-            afterId(query),
-            principal.roles().contains("patient"),
-            principal.subject());
+            query, afterId(query), principal.roles().contains("patient"), principal.subject());
     String next =
         page.nextAfterId() == null
             ? null
@@ -99,10 +96,7 @@ public class DocumentReadController {
         ServletUriComponentsBuilder.fromRequestUri(request).replaceQuery(null).toUriString();
     var bundle =
         SearchBundles.searchset(
-            base,
-            params,
-            page.items().stream().map(DocumentResources::toResource).toList(),
-            next);
+            base, params, page.items().stream().map(DocumentResources::toResource).toList(), next);
     return ResponseEntity.ok()
         .contentType(FHIR)
         .header(HttpHeaders.CACHE_CONTROL, "no-store")

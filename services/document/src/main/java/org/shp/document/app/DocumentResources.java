@@ -24,11 +24,9 @@ public final class DocumentResources {
 
   public static DocumentReference toResource(Document stored) {
     DocumentReference out =
-        FhirJson.parse(
-            stored.get("resource", Document.class).toJson(), DocumentReference.class);
+        FhirJson.parse(stored.get("resource", Document.class).toJson(), DocumentReference.class);
     out.setId(stored.getString("_id"));
-    out.getMeta()
-        .setVersionId(String.valueOf(stored.get("versionId", Number.class).longValue()));
+    out.getMeta().setVersionId(String.valueOf(stored.get("versionId", Number.class).longValue()));
     out.getMeta().setLastUpdatedElement(instant(stored.getDate("lastUpdated")));
     Document search = stored.get("search", Document.class);
     out.setDateElement(instant(search.getDate("date")));

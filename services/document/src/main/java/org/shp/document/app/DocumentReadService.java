@@ -15,8 +15,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class DocumentReadService {
   /** States only the uploader may see (10 §D3); the Security Admin has no matrix rule. */
-  private static final List<String> UPLOADER_ONLY_STATES =
-      List.of("pending-upload", "quarantined");
+  private static final List<String> UPLOADER_ONLY_STATES = List.of("pending-upload", "quarantined");
 
   /** One page; {@code nextAfterId} is null on the last page. */
   public record Page(List<Document> items, String nextAfterId) {}
@@ -44,8 +43,7 @@ public class DocumentReadService {
    * @param subject the caller, who also sees their own documents that are not yet visible to others
    */
   public Page search(SearchQuery query, String afterId, boolean releasedOnly, String subject) {
-    SearchPlan plan =
-        executor.plan(query, afterId == null ? null : new SearchCursor(afterId));
+    SearchPlan plan = executor.plan(query, afterId == null ? null : new SearchCursor(afterId));
     var compiled = plan.query();
     if (releasedOnly) {
       compiled.addCriteria(Criteria.where("releasedToPatient").is(true));

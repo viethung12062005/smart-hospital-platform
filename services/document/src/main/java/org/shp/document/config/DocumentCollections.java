@@ -10,7 +10,8 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.index.Index;
 
 /**
- * Collections and indexes of the upload and read flows (03-db-clinical-document §3), created idempotently.
+ * Collections and indexes of the upload and read flows (03-db-clinical-document §3), created
+ * idempotently.
  */
 @Configuration
 class DocumentCollections {
