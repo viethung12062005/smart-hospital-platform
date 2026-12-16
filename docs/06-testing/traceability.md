@@ -7,9 +7,9 @@
 | Metric | Value |
 |---|---|
 | Test case | 204 |
-| Automated or partially automated | 107 (52%) |
-| Fully automated | 70 |
-| P0 (security, patient data, patient safety) | 123, automated at least partially: 62 |
+| Automated or partially automated | 108 (52%) |
+| Fully automated | 71 |
+| P0 (security, patient data, patient safety) | 123, automated at least partially: 63 |
 
 ## By module and status
 
@@ -19,7 +19,7 @@
 | clinical | 44 | 21 | 6 | 17 | 0 |
 | documents | 7 | 0 | 1 | 6 | 0 |
 | nfr | 62 | 7 | 17 | 34 | 4 |
-| privacy-admin | 15 | 4 | 0 | 11 | 0 |
+| privacy-admin | 15 | 5 | 0 | 10 | 0 |
 | scheduling | 21 | 17 | 2 | 2 | 0 |
 | security | 29 | 8 | 9 | 12 | 0 |
 | system | 10 | 4 | 2 | 4 | 0 |
@@ -31,7 +31,7 @@
 | unit | 5 | 2 | 2 | 1 | 0 |
 | contract | 1 | 0 | 1 | 0 | 0 |
 | integration | 29 | 9 | 8 | 12 | 0 |
-| api | 90 | 35 | 12 | 43 | 0 |
+| api | 90 | 36 | 12 | 42 | 0 |
 | e2e | 10 | 1 | 3 | 6 | 0 |
 | security | 12 | 7 | 0 | 5 | 0 |
 | performance | 10 | 0 | 4 | 6 | 0 |
@@ -61,7 +61,6 @@
 | TC-AC-BG.3 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-CP.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-CS.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
-| TC-AC-EA.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-FB.1 | Waiting for the corresponding feature or environment to be implemented. | 24021501-hunglk |
 | TC-AC-IS.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-LK.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
@@ -184,7 +183,7 @@
 | AC-DP.3 | TC-AC-DP.3 (api, P1) | automated |
 | AC-DR.1 | TC-AC-DR.1 (api, P1) | planned |
 | AC-DX.1 | TC-AC-DX.1 (api, P1) | planned |
-| AC-EA.1 | TC-AC-EA.1 (api, P0) | planned |
+| AC-EA.1 | TC-AC-EA.1 (api, P0) | automated |
 | AC-EX.1 | TC-AC-EX.1 (api, P1) | planned |
 | AC-FB.1 | TC-AC-FB.1 (api, P0) | planned |
 | AC-FS.1 | TC-AC-FS.1 (api, P1) | automated |
