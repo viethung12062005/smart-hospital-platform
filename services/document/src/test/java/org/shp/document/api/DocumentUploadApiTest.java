@@ -25,6 +25,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.shp.document.domain.BlobStore;
 import org.shp.document.domain.CareLookup;
+import org.shp.document.domain.DocumentFileValidator;
 import org.shp.document.domain.SignedUrl;
 import org.shp.security.ShpAuthProperties;
 import org.shp.security.ShpJwt;
@@ -74,6 +75,10 @@ class DocumentUploadApiTest {
   static final Map<String, IdentityLink> LINKS = new ConcurrentHashMap<>();
   static final Set<String> CARE = ConcurrentHashMap.newKeySet();
 
+  record FakeBlob(byte[] content, String contentType) {}
+
+  static final Map<String, FakeBlob> BLOBS = new ConcurrentHashMap<>();
+
   @TestConfiguration
   static class Fakes {
     @Bean
@@ -92,18 +97,25 @@ class DocumentUploadApiTest {
     @Primary
     BlobStore testBlobs() {
       return new BlobStore() {
-        public void put(String c, String p, byte[] d, String t) {}
+        public void put(String c, String p, byte[] d, String t) {
+          BLOBS.put(c + "/" + p, new FakeBlob(d.clone(), t));
+        }
 
         public byte[] get(String c, String p) {
-          throw new BlobNotFoundException(c, p);
+          FakeBlob blob = BLOBS.get(c + "/" + p);
+          if (blob == null) {
+            throw new BlobNotFoundException(c, p);
+          }
+          return blob.content().clone();
         }
 
         public Optional<BlobInfo> stat(String c, String p) {
-          return Optional.empty();
+          return Optional.ofNullable(BLOBS.get(c + "/" + p))
+              .map(b -> new BlobInfo(b.content().length, b.contentType()));
         }
 
         public boolean delete(String c, String p) {
-          return false;
+          return BLOBS.remove(c + "/" + p) != null;
         }
 
         public SignedUrl uploadUrl(String c, String p) {
@@ -133,6 +145,7 @@ class DocumentUploadApiTest {
 
   @BeforeEach
   void reset() {
+    BLOBS.clear();
     LINKS.clear();
     CARE.clear();
     LINKS.put("doc", new IdentityLink("Practitioner", DOCTOR, false));
@@ -272,5 +285,307 @@ class DocumentUploadApiTest {
         .isEqualTo(403);
     assertThat(post(null, "key-0000010", body("application/pdf", "10")).statusCode())
         .isEqualTo(401);
+  }
+
+  private static final byte[] COMPLETE_PDF =
+      "%PDF-1.7\nSynthetic document\n%%EOF".getBytes(StandardCharsets.US_ASCII);
+
+  private record StartedUpload(String uploadId, String documentId, String blobKey) {}
+
+  private StartedUpload startForComplete(byte[] declaredContent) throws Exception {
+
+    String requestBody =
+        body("application/pdf", String.valueOf(declaredContent.length))
+            .replace(HASH, DocumentFileValidator.sha256(declaredContent));
+
+    var response = post(token("nurse", "nurse-1"), "complete-test-key", requestBody);
+
+    assertThat(response.statusCode()).isEqualTo(201);
+
+    String uploadId = json(response).get("uploadId").asString();
+    String documentId = json(response).get("documentId").asString();
+
+    var doc = storedDocument(documentId);
+    var blob = doc.get("blob", org.bson.Document.class);
+
+    return new StartedUpload(
+        uploadId, documentId, blob.getString("container") + "/" + blob.getString("path"));
+  }
+
+  private HttpResponse<String> complete(String uploadId, String bearer) throws Exception {
+
+    var request =
+        HttpRequest.newBuilder(
+                URI.create(
+                    "http://localhost:"
+                        + env.getProperty("local.server.port")
+                        + "/api/v1/documents/uploads/"
+                        + uploadId
+                        + "/complete"))
+            .POST(HttpRequest.BodyPublishers.noBody());
+
+    if (bearer != null) {
+      request.header("Authorization", "Bearer " + bearer);
+    }
+
+    try (var client = HttpClient.newHttpClient()) {
+      return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+  }
+
+  private org.bson.Document storedDocument(String id) {
+    return mongo.findById(id, org.bson.Document.class, "document_references");
+  }
+
+  private String processingState(String id) {
+    return storedDocument(id).get("processing", org.bson.Document.class).getString("state");
+  }
+
+  private String sessionState(String id) {
+    return mongo.findById(id, org.bson.Document.class, "upload_sessions").getString("state");
+  }
+
+  @Test
+  void validUploadCompletesWith202() throws Exception {
+    var upload = startForComplete(COMPLETE_PDF);
+
+    BLOBS.put(upload.blobKey(), new FakeBlob(COMPLETE_PDF, "application/pdf"));
+
+    var response = complete(upload.uploadId(), token("nurse", "nurse-1"));
+
+    assertThat(response.statusCode()).isEqualTo(202);
+    assertThat(json(response).get("documentId").asString()).isEqualTo(upload.documentId());
+    assertThat(json(response).get("state").asString()).isEqualTo("scanning");
+
+    assertThat(processingState(upload.documentId())).isEqualTo("scanning");
+    assertThat(sessionState(upload.uploadId())).isEqualTo("completed");
+    assertThat(BLOBS).containsKey(upload.blobKey());
+
+    assertThat(
+            storedDocument(upload.documentId())
+                .get("resource", org.bson.Document.class)
+                .getString("docStatus"))
+        .isEqualTo("preliminary");
+  }
+
+  @Test
+  void missingBlobReturns422() throws Exception {
+    var upload = startForComplete(COMPLETE_PDF);
+
+    var response = complete(upload.uploadId(), token("nurse", "nurse-1"));
+
+    assertThat(response.statusCode()).isEqualTo(422);
+    assertThat(json(response).get("code").asString()).isEqualTo("upload-incomplete");
+
+    assertThat(processingState(upload.documentId())).isEqualTo("pending-upload");
+    assertThat(sessionState(upload.uploadId())).isEqualTo("open");
+  }
+
+  @Test
+  void wrongSizeReturns422AndDeletesBlob() throws Exception {
+    var upload = startForComplete(COMPLETE_PDF);
+
+    BLOBS.put(upload.blobKey(), new FakeBlob(new byte[] {1, 2, 3}, "application/pdf"));
+
+    var response = complete(upload.uploadId(), token("nurse", "nurse-1"));
+
+    assertRejectedUpload(upload, response);
+  }
+
+  @Test
+  void wrongHashReturns422AndDeletesBlob() throws Exception {
+    var upload = startForComplete(COMPLETE_PDF);
+
+    byte[] changed = COMPLETE_PDF.clone();
+    changed[changed.length - 1] ^= 1;
+
+    BLOBS.put(upload.blobKey(), new FakeBlob(changed, "application/pdf"));
+
+    var response = complete(upload.uploadId(), token("nurse", "nurse-1"));
+
+    assertRejectedUpload(upload, response);
+  }
+
+  @Test
+  void executableRenamedToPdfIsRejectedAfterSignatureCheck() throws Exception {
+
+    byte[] executable = {0x4D, 0x5A, 0x00, 0x00};
+
+    // The declared size and hash both match.
+    // Only the actual file signature is invalid.
+    var upload = startForComplete(executable);
+
+    BLOBS.put(upload.blobKey(), new FakeBlob(executable, "application/pdf"));
+
+    var response = complete(upload.uploadId(), token("nurse", "nurse-1"));
+
+    assertRejectedUpload(upload, response);
+  }
+
+  private void assertRejectedUpload(StartedUpload upload, HttpResponse<String> response) {
+
+    assertThat(response.statusCode()).isEqualTo(422);
+    assertThat(json(response).get("code").asString()).isEqualTo("upload-incomplete");
+    assertThat(BLOBS).doesNotContainKey(upload.blobKey());
+    assertThat(processingState(upload.documentId())).isEqualTo("pending-upload");
+    assertThat(sessionState(upload.uploadId())).isEqualTo("open");
+  }
+
+  @Test
+  void completingTwiceReturns409() throws Exception {
+    var upload = startForComplete(COMPLETE_PDF);
+
+    BLOBS.put(upload.blobKey(), new FakeBlob(COMPLETE_PDF, "application/pdf"));
+
+    String bearer = token("nurse", "nurse-1");
+
+    assertThat(complete(upload.uploadId(), bearer).statusCode()).isEqualTo(202);
+    assertThat(complete(upload.uploadId(), bearer).statusCode()).isEqualTo(409);
+  }
+
+  @Test
+  void anotherUserCannotCompleteUpload() throws Exception {
+    var upload = startForComplete(COMPLETE_PDF);
+
+    BLOBS.put(upload.blobKey(), new FakeBlob(COMPLETE_PDF, "application/pdf"));
+
+    CARE.add(DOCTOR + "|" + PATIENT);
+
+    var response = complete(upload.uploadId(), token("doctor", "doc"));
+
+    assertThat(response.statusCode()).isEqualTo(403);
+    assertThat(processingState(upload.documentId())).isEqualTo("pending-upload");
+    assertThat(BLOBS).containsKey(upload.blobKey());
+  }
+
+  @Test
+  void aDoctorWhoLostCareCannotCompleteTheirUpload() throws Exception {
+    CARE.add(DOCTOR + "|" + PATIENT);
+    var started = post(token("doctor", "doc"), "complete-care-key", body("application/pdf", "10"));
+    assertThat(started.statusCode()).isEqualTo(201);
+    String uploadId = json(started).get("uploadId").asString();
+    CARE.clear();
+
+    var response = complete(uploadId, token("doctor", "doc"));
+
+    assertThat(response.statusCode()).isEqualTo(403);
+    assertThat(json(response).get("code").asString()).isEqualTo("no-care-relationship");
+    assertThat(sessionState(uploadId)).isEqualTo("open");
+  }
+
+  @Test
+  void anonymousCompleteReturns401() throws Exception {
+    var upload = startForComplete(COMPLETE_PDF);
+
+    assertThat(complete(upload.uploadId(), null).statusCode()).isEqualTo(401);
+  }
+
+  @Test
+  void expiredSessionReturns409() throws Exception {
+    var upload = startForComplete(COMPLETE_PDF);
+
+    mongo.updateFirst(
+        org.springframework.data.mongodb.core.query.Query.query(
+            org.springframework.data.mongodb.core.query.Criteria.where("_id")
+                .is(upload.uploadId())),
+        new org.springframework.data.mongodb.core.query.Update().set("state", "expired"),
+        "upload_sessions");
+
+    var response = complete(upload.uploadId(), token("nurse", "nurse-1"));
+
+    assertThat(response.statusCode()).isEqualTo(409);
+  }
+
+  @Test
+  void unknownUploadReturns404() throws Exception {
+    var response = complete("0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5eff", token("nurse", "nurse-1"));
+
+    assertThat(response.statusCode()).isEqualTo(404);
+  }
+
+  @Test
+  void concurrentCompleteAllowsOnlyOneSuccess() throws Exception {
+    var upload = startForComplete(COMPLETE_PDF);
+
+    BLOBS.put(upload.blobKey(), new FakeBlob(COMPLETE_PDF, "application/pdf"));
+
+    String bearer = token("nurse", "nurse-1");
+
+    var ready = new java.util.concurrent.CountDownLatch(2);
+    var start = new java.util.concurrent.CountDownLatch(1);
+
+    try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+
+      java.util.concurrent.Callable<Integer> task =
+          () -> {
+            ready.countDown();
+            if (!start.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+              throw new IllegalStateException("Start timeout");
+            }
+
+            return complete(upload.uploadId(), bearer).statusCode();
+          };
+
+      var first = executor.submit(task);
+      var second = executor.submit(task);
+
+      assertThat(ready.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+
+      start.countDown();
+
+      int firstStatus = first.get(30, java.util.concurrent.TimeUnit.SECONDS);
+
+      int secondStatus = second.get(30, java.util.concurrent.TimeUnit.SECONDS);
+
+      assertThat(List.of(firstStatus, secondStatus)).containsExactlyInAnyOrder(202, 409);
+    }
+
+    assertThat(processingState(upload.documentId())).isEqualTo("scanning");
+
+    assertThat(sessionState(upload.uploadId())).isEqualTo("completed");
+
+    assertThat(BLOBS).containsKey(upload.blobKey());
+  }
+
+  @Test
+  void sessionPastExpiryTimestampReturns409() throws Exception {
+    var upload = startForComplete(COMPLETE_PDF);
+
+    BLOBS.put(upload.blobKey(), new FakeBlob(COMPLETE_PDF, "application/pdf"));
+
+    // Disable the TTL index for this test so MongoDB
+    // cannot delete the expired session before the API reads it.
+    mongo.indexOps("upload_sessions").getIndexInfo().stream()
+        .filter(index -> index.getExpireAfter().isPresent())
+        .forEach(index -> mongo.indexOps("upload_sessions").dropIndex(index.getName()));
+
+    mongo.updateFirst(
+        org.springframework.data.mongodb.core.query.Query.query(
+            org.springframework.data.mongodb.core.query.Criteria.where("_id")
+                .is(upload.uploadId())),
+        new org.springframework.data.mongodb.core.query.Update()
+            .set("expiresAt", Date.from(Instant.now().minusSeconds(60))),
+        "upload_sessions");
+
+    assertThat(sessionState(upload.uploadId())).isEqualTo("open");
+
+    var response = complete(upload.uploadId(), token("nurse", "nurse-1"));
+
+    assertThat(response.statusCode()).isEqualTo(409);
+
+    assertThat(json(response).get("code").asString()).isEqualTo("invalid-state-transition");
+
+    assertThat(processingState(upload.documentId())).isEqualTo("pending-upload");
+
+    assertThat(BLOBS).containsKey(upload.blobKey());
+  }
+
+  @Test
+  void malformedUploadIdReturns400() throws Exception {
+    var response = complete("invalid-upload-id", token("nurse", "nurse-1"));
+
+    assertThat(response.statusCode()).isEqualTo(400);
+
+    assertThat(json(response).get("code").asString()).isEqualTo("validation-failed");
   }
 }

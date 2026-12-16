@@ -43,12 +43,20 @@ public class AppointmentRepository {
    * surfaces as {@link org.springframework.dao.DuplicateKeyException}.
    */
   public String insertWithHistory(AppointmentRecord a) {
+    return insertWithHistory(a, null);
+  }
+
+  /**
+   * Insert a new appointment (optionally linked to {@code rescheduledFrom}) and its first {@code
+   * resource_history} row.
+   */
+  public String insertWithHistory(AppointmentRecord a, UUID rescheduledFrom) {
     jdbc.sql(
             """
             INSERT INTO scheduling.appointment (
                 id, version_id, last_updated, status, slot_id, patient_id, practitioner_id,
-                specialty, start_at, end_at, channel, booked_by, content
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+                specialty, start_at, end_at, channel, booked_by, rescheduled_from, content
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
             """)
         .params(
             a.id(),
@@ -63,6 +71,7 @@ public class AppointmentRepository {
             Timestamp.from(a.end()),
             a.channel(),
             a.bookedBy(),
+            rescheduledFrom,
             a.content())
         .update();
     return jdbc.sql(

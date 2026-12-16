@@ -1,6 +1,7 @@
 package org.shp.clinical.config;
 
 import java.util.Optional;
+import java.util.Set;
 import org.bson.Document;
 import org.shp.authz.LinkedProfile;
 import org.shp.clinical.infra.MongoProfileLinks;
@@ -23,9 +24,22 @@ final class MongoIdentityLinkClient implements IdentityLinkClient {
   private final MongoTemplate mongo;
   private final MongoProfileLinks profileLinks;
 
+  private static final Set<String> RELATIONSHIPS = Set.of("guardian", "proxy");
+  private static final Set<String> SCOPES = Set.of("booking", "records", "full");
+
   MongoIdentityLinkClient(MongoTemplate mongo) {
     this.mongo = mongo;
     this.profileLinks = new MongoProfileLinks(mongo);
+  }
+
+  /** As {@code HttpIdentityLinkClient}: an incomplete or unknown entry is never granted. */
+  private static boolean grantable(org.shp.clinical.domain.LinkedProfile l) {
+    return l.patientId() != null
+        && !l.patientId().isEmpty()
+        && l.relationship() != null
+        && RELATIONSHIPS.contains(l.relationship())
+        && l.scope() != null
+        && SCOPES.contains(l.scope());
   }
 
   @Override
@@ -37,6 +51,7 @@ final class MongoIdentityLinkClient implements IdentityLinkClient {
     String[] parts = d.getString("fhirUser").split("/", 2);
     var linked =
         profileLinks.markedActive(subject).stream()
+            .filter(MongoIdentityLinkClient::grantable)
             .map(l -> new LinkedProfile(l.patientId(), l.relationship(), l.scope(), l.expiresAt()))
             .toList();
     return Optional.of(

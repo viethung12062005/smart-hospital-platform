@@ -117,7 +117,8 @@ class AuditBatchFlusherTest {
             }
           }
         };
-    var intake = new AuditIntake(spool, instance);
+    var intake =
+        new AuditIntake(spool, instance, org.mockito.Mockito.mock(BreakGlassReviewService.class));
     UUID id = UUID.randomUUID();
 
     assertThatThrownBy(
@@ -137,8 +138,10 @@ class AuditBatchFlusherTest {
     var spool = new AuditSpool(mongo, at(T0));
     UUID a = UUID.randomUUID();
     UUID b = UUID.randomUUID();
-    new AuditIntake(spool, instance).onRecorded(event(a));
-    new AuditIntake(spool, instance).onRecorded(event(b));
+    new AuditIntake(spool, instance, org.mockito.Mockito.mock(BreakGlassReviewService.class))
+        .onRecorded(event(a));
+    new AuditIntake(spool, instance, org.mockito.Mockito.mock(BreakGlassReviewService.class))
+        .onRecorded(event(b));
     AtomicBoolean down = new AtomicBoolean(true);
     var worm =
         new WormAuditLog(blobs, instance, at(T0)) {
@@ -174,7 +177,8 @@ class AuditBatchFlusherTest {
     String instance = newInstance();
     var spool = new AuditSpool(mongo, at(T0));
     UUID a = UUID.randomUUID();
-    new AuditIntake(spool, instance).onRecorded(event(a));
+    new AuditIntake(spool, instance, org.mockito.Mockito.mock(BreakGlassReviewService.class))
+        .onRecorded(event(a));
     var crashing =
         new WormAuditLog(blobs, instance, at(T0)) {
           @Override
@@ -207,7 +211,8 @@ class AuditBatchFlusherTest {
     String instance = newInstance();
     var spool = new AuditSpool(mongo, at(T0));
     UUID a = UUID.randomUUID();
-    new AuditIntake(spool, instance).onRecorded(event(a));
+    new AuditIntake(spool, instance, org.mockito.Mockito.mock(BreakGlassReviewService.class))
+        .onRecorded(event(a));
     String line = spool.next(instance, 10).get(0).getString("line");
     // The flush plan was saved and the blob was created, then the process died before any block
     // was written: the blob exists with its batchHash metadata but no content.
@@ -254,7 +259,8 @@ class AuditBatchFlusherTest {
           }
         };
     UUID a = UUID.randomUUID();
-    new AuditIntake(spool, instance).onRecorded(event(a));
+    new AuditIntake(spool, instance, org.mockito.Mockito.mock(BreakGlassReviewService.class))
+        .onRecorded(event(a));
     var flusher =
         new AuditBatchFlusher(
             spool,
@@ -281,7 +287,8 @@ class AuditBatchFlusherTest {
   void aBatchIsNotDueBeforeTheMaximumAgeOrCount() {
     String instance = newInstance();
     var spool = new AuditSpool(mongo, at(T0));
-    new AuditIntake(spool, instance).onRecorded(event(UUID.randomUUID()));
+    new AuditIntake(spool, instance, org.mockito.Mockito.mock(BreakGlassReviewService.class))
+        .onRecorded(event(UUID.randomUUID()));
     var worm = new WormAuditLog(blobs, instance, at(T0));
     var flusher =
         new AuditBatchFlusher(
@@ -291,9 +298,12 @@ class AuditBatchFlusherTest {
     assertThat(spool.count(instance)).isEqualTo(1);
 
     // The count limit makes it due at once, and a batch never holds more than the limit.
-    new AuditIntake(spool, instance).onRecorded(event(UUID.randomUUID()));
-    new AuditIntake(spool, instance).onRecorded(event(UUID.randomUUID()));
-    new AuditIntake(spool, instance).onRecorded(event(UUID.randomUUID()));
+    new AuditIntake(spool, instance, org.mockito.Mockito.mock(BreakGlassReviewService.class))
+        .onRecorded(event(UUID.randomUUID()));
+    new AuditIntake(spool, instance, org.mockito.Mockito.mock(BreakGlassReviewService.class))
+        .onRecorded(event(UUID.randomUUID()));
+    new AuditIntake(spool, instance, org.mockito.Mockito.mock(BreakGlassReviewService.class))
+        .onRecorded(event(UUID.randomUUID()));
     var receipt = flusher.flushIfDue();
     assertThat(receipt).isPresent();
     assertThat(receipt.get().count()).isEqualTo(3);
@@ -317,7 +327,10 @@ class AuditBatchFlusherTest {
             e.dataSchema(),
             e.traceParent(),
             e.data());
-    assertThatThrownBy(() -> new AuditIntake(spool, instance).onRecorded(wrong))
+    assertThatThrownBy(() ->
+            new AuditIntake(
+                    spool, instance, org.mockito.Mockito.mock(BreakGlassReviewService.class))
+                .onRecorded(wrong))
         .hasMessageContaining("/eventId");
     assertThat(spool.count(instance)).isZero();
   }

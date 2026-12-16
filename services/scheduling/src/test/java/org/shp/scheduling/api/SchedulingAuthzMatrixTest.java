@@ -409,6 +409,30 @@ class SchedulingAuthzMatrixTest {
                         1),
                 null),
             new ConditionalCase(
+                "POST /fhir/Appointment/{id}/$reschedule",
+                "patient",
+                "own: rescheduling another patient's appointment",
+                403,
+                () ->
+                    rescheduleRequest(
+                        appointmentOfA, tokenFor("patient", patientB.toString(), List.of()), 1),
+                // The control meets the condition, so it passes the guard and stops at the
+                // version check (412) without changing the appointment.
+                () ->
+                    rescheduleRequest(
+                        appointmentOfA, tokenFor("patient", patientA.toString(), List.of()), 9)),
+            new ConditionalCase(
+                "POST /fhir/Appointment/{id}/$reschedule",
+                "patient",
+                "linked: the token's linked profile is someone else",
+                403,
+                () ->
+                    rescheduleRequest(
+                        appointmentOfA,
+                        tokenFor("patient", patientB.toString(), linkedToSomeoneElse),
+                        1),
+                null),
+            new ConditionalCase(
                 "GET /fhir/Schedule/{id}",
                 "doctor",
                 "self-practitioner: a schedule the doctor does not own",
@@ -536,6 +560,19 @@ class SchedulingAuthzMatrixTest {
         .POST(
             HttpRequest.BodyPublishers.ofString(
                 "{\"resourceType\":\"Parameters\",\"parameter\":[{\"name\":\"reason\",\"valueCode\":\"patient-request\"}]}"))
+        .build();
+  }
+
+  /** {@code $reschedule} of {@code appointment} at {@code If-Match} version {@code version}. */
+  HttpRequest rescheduleRequest(UUID appointment, String token, int version) {
+    return HttpRequest.newBuilder(url("/fhir/Appointment/" + appointment + "/$reschedule"))
+        .header(HttpHeaders.AUTHORIZATION, "Bearer " + token)
+        .header(HttpHeaders.CONTENT_TYPE, "application/json")
+        .header(HttpHeaders.IF_MATCH, "W/\"" + version + "\"")
+        .header("Idempotency-Key", UUID.randomUUID().toString())
+        .POST(
+            HttpRequest.BodyPublishers.ofString(
+                "{\"slot\":{\"reference\":\"Slot/" + UUID.randomUUID() + "\"}}"))
         .build();
   }
 

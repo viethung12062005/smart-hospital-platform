@@ -60,6 +60,30 @@ public class BookingGuard {
     return claim;
   }
 
+  /**
+   * Lock the patient and check BR-03 for {@code $reschedule}, excluding the appointment being
+   * rescheduled ({@code excludedAppointmentId}) because it will be cancelled in the same
+   * transaction (AC-RS.2).
+   */
+  public void checkRescheduleLimit(UUID patientId, UUID excludedAppointmentId) {
+    Objects.requireNonNull(patientId, "patientId must not be null");
+    Objects.requireNonNull(excludedAppointmentId, "excludedAppointmentId must not be null");
+    if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new IllegalStateException(
+          "BookingGuard.checkRescheduleLimit must run in the reschedule transaction");
+    }
+    lockPatient(patientId);
+    int future =
+        jdbc.sql(
+                "SELECT count(*) FROM scheduling.appointment WHERE patient_id = ? AND status = 'booked' AND start_at > ? AND id <> ?")
+            .params(patientId, Timestamp.from(clock.instant()), excludedAppointmentId)
+            .query(Integer.class)
+            .single();
+    if (future >= MAX_FUTURE_APPOINTMENTS) {
+      throw new ShpException("max-future-appointments");
+    }
+  }
+
   /** Step 2: bookings of one patient wait for each other; other patients are not affected. */
   private void lockPatient(UUID patientId) {
     jdbc.sql("SELECT pg_advisory_xact_lock(hashtextextended('appt-patient:' || ?, 0))")

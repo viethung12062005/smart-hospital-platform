@@ -1826,8 +1826,77 @@ paths:
       - doctor
       x-doc: detailed-design/09-api-clinical.md
       responses:
+        '400':
+          description: Bad request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Not authenticated
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Insufficient permission (audited)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Conflict (version/idempotency)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Invalid data
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '201':
+          description: Break-glass session started
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - expiresAt
+                properties:
+                  expiresAt:
+                    type: string
+                    format: date-time
+                additionalProperties: false
+    get:
+      operationId: C31
+      summary: Own live break-glass sessions
+      tags:
+      - clinical
+      x-permission: D
+      x-roles:
+      - doctor
+      x-doc: detailed-design/09-api-clinical.md
+      responses:
         '200':
-          description: Success
+          description: The caller's live break-glass sessions, soonest expiry first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BreakGlassSessionList'
         '400':
           description: Bad request
           content:
@@ -2635,6 +2704,25 @@ components:
         traceId:
           type: string
           description: Trace id for log correlation
+    BreakGlassSessionList:
+      type: object
+      required:
+      - items
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required:
+            - patientId
+            - expiresAt
+            properties:
+              patientId:
+                type: string
+              expiresAt:
+                type: string
+                format: date-time
+            additionalProperties: false
   securitySchemes:
     oidc:
       type: openIdConnect

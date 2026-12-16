@@ -64,6 +64,8 @@ rules:
   - { id: APPT-BOOK-NUR,  resource: Appointment, action: book,   role: nurse,   when: [] }
   - { id: APPT-CANCEL-PAT,resource: Appointment, action: cancel, role: patient, when: [own, before-2h] }
   - { id: APPT-CANCEL-NUR,resource: Appointment, action: cancel, role: nurse,   when: [] }
+  - { id: APPT-RESCHED-PAT, resource: Appointment, action: reschedule, role: patient, when: [own, before-2h] }
+  - { id: APPT-RESCHED-NUR, resource: Appointment, action: reschedule, role: nurse,   when: [] }
   - { id: APPT-READ-DOC,  resource: Appointment, action: read,   role: doctor,  when: [self-practitioner] }
   - { id: APPT-HIST-NUR, resource: AppointmentHistory, action: read, role: nurse, when: [] }
   - { id: APPT-HIST-ADM, resource: AppointmentHistory, action: read, role: admin, when: [] }
@@ -74,11 +76,17 @@ rules:
   - { id: DOC-DL-DOC,     resource: Document,    action: download, role: doctor,  when: [care] }
   - { id: DOC-REL-DOC,    resource: Document,    action: release,  role: doctor,  when: [care] }
   - { id: AUDIT-READ-DPO, resource: Audit,       action: read,   role: dpo,     when: [], purpose: HOPERAT }
+  - { id: AUDIT-READ-PATIENT-DPO, resource: Audit, action: read-patient, role: dpo, when: [], purpose: HOPERAT }
   - { id: AUDIT-READ-ADM, resource: Audit,       action: read,   role: admin,   when: [], hide: [reason] }
   - { id: BG-START-DOC,   resource: BreakGlass,  action: start,  role: doctor,  when: [not-care] }
 ```
 Beyond the rows above: **admin has no row for clinical data** (`AppointmentHistory` is declared `clinical: false`, see
-below), `dpo` only has rows for `Audit`.
+below), `dpo` only has rows for `Audit`. `Appointment/reschedule` has its own rules (`APPT-RESCHED-PAT`, `APPT-RESCHED-LINKED`, `APPT-RESCHED-NUR`) and records audit action `reschedule` rather than reusing `cancel`.
+
+**Patient-filtered audit queries (GOV-22).** `Audit` is `clinical: false`. A1 queries with a patient filter
+require a separate `Audit/read-patient` decision in addition to `Audit/read`. Only the DPO has a grant.
+Record the allow or deny decision with audit action `audit-query`. The `hide: [reason]` obligation controls
+response redaction.
 
 **Appointment history and admin (SA decision, SCH-21).** `Appointment` is `clinical: true`, so there is no `admin` rule for
 `Appointment/read`: an admin cannot read an appointment directly. The change history is a **separate resource**,
@@ -124,6 +132,8 @@ A doctor has `care` with a patient when **a valid source** exists in `care_relat
 4. Every read is audited with `purposeOfUse = ETREAT` and `reason`; the audit service notifies the DPO within ≤ 5 minutes (AC-10.1); the DPO marks
    it justified/unjustified (A5). The `unjustified` rate is a monitored indicator.
 5. No automatic extension; after expiry it must be started again with a new reason.
+6. A doctor may list their **own** live sessions (`BG-READ-DOC`, 09 C31: patient id and expiry, never the reason), so a
+   client need not store them. The other roles have no rule.
 
 ## 6. Patients accessing their own data
 

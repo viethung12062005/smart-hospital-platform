@@ -3,6 +3,8 @@
 ## Status
 **Accepted (2026-10-28)** — PM approved ("approve all designs you proposed"). Replaces the `notification` and `ml` rows of [ADR-0008](0008-polyglot-persistence.md). Implemented in Java per [ADR-0015](0015-java-for-all-services.md).
 
+Amended (2026-12-17, accepted by the AI agent under delegation from the repository owner): [ADR-0022](0022-in-cluster-data-stores-and-backup.md) (self-run data stores and their backups). The engine choices stay.
+
 ## Context
 The PM commented: "always PostgreSQL, must optimize the DB". Currently PostgreSQL serves 3 services (scheduling, notification, ml) and the shared libraries just written (outbox, inbox, idempotency) also only have PostgreSQL versions.
 The ADR-0008 principle remains: **do not add a new engine unless it is proven to do substantially better what the current engine cannot do**, because every engine adds operational cost, backup, monitoring, Azure spend, and another base library for devs.

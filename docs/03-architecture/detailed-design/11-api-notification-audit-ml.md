@@ -68,36 +68,56 @@ failed `NotificationResult` with a stable error code (`provider-error`, `invalid
 
 ## 2. Audit (`/api/v1/audit`)
 
-Permissions: **DPO** (read, export), **A** (read, **does not** see the break-glass `reason` field and does not query by patient when
-there is no valid request — operational note). There is no write/edit/delete endpoint (AC-09.2); writing happens only through events.
+Permissions: **DPO** (read, read-patient, export, review), **A** (general read with the break-glass `reason` field hidden).
+There is no write/edit/delete endpoint (AC-09.2); writing happens only through events.
 
-| # | Method + path | Purpose |
-|---|---|---|
-| A1 | `GET /api/v1/audit/events` | Search |
-| A2 | `POST /api/v1/audit/exports` | Create an export report |
-| A3 | `GET /api/v1/audit/exports/{id}` | Status / download link (5-minute SAS) |
-| A4 | `GET /api/v1/audit/integrity` | Result of the most recent hash chain check |
-| A5 | `GET /api/v1/audit/break-glass` | List of break-glass sessions awaiting DPO review |
+| # | Method + path | Purpose | Permission |
+|---|---|---|---|
+| A1 | `GET /api/v1/audit/events` | Search | DPO, A |
+| A2 | `POST /api/v1/audit/exports` | Create an export report | DPO, A |
+| A3 | `GET /api/v1/audit/exports/{id}` | Status / download link (5-minute SAS) | DPO, A |
+| A4 | `GET /api/v1/audit/integrity` | Result of the most recent hash chain check | DPO, A |
+| A5 | `GET /api/v1/audit/break-glass` | List of break-glass sessions awaiting DPO review | DPO, A |
+| A6 | `PUT /api/v1/audit/break-glass/{id}` | Record the DPO review of a break-glass session | DPO (`Audit:review`) |
 
 ### A1 `GET /api/v1/audit/events`
 | Parameter | Note |
 |---|---|
-| `patientId` | optional |
+| `patientId` | optional; requires an additional `Audit/read-patient` decision (DPO only) |
 | `actor` | `Practitioner/...` or subject |
 | `action`, `outcome`, `purposeOfUse` | enum (multiple values comma-separated) |
 | `from`, `to` | **required**, range ≤ 90 days |
 | `limit` ≤ 200, `cursor` | |
 
 Response `{ "items": [ <record per 05 §1.1> ], "nextCursor" }`. The query is performed on Log Analytics (KQL) or Loki; the
-lookup **is also audited** (`action = audit-query`). Data latency ≤ 1 minute (NFR-SEC5).
+lookup and the allow or deny decision for a patient filter are audited (`action = audit-query`).
+Record the filter name only in the decision record. Data latency ≤ 1 minute (NFR-SEC5).
 
 ### A2 `POST /api/v1/audit/exports`
 `{ "from": "...", "to": "...", "patientId"?: "...", "format": "csv" }` → 202 `{ "exportId" }`. A background job writes the file to the
 `audit-exports` container (retention 7 days) and writes an `export` audit record. At most 3 concurrent exports/user; range ≤ 366 days.
 
+### A4 `GET /api/v1/audit/integrity`
+Returns the stored result of the latest check (rules in [05](05-storage-audit-blob.md) §1.2); the call does not walk the chain.
+404 until the first check has completed.
+```json
+{ "status": "broken", "checkedAt": "2026-11-18T02:00:00Z", "chains": 1, "batches": 1440, "pending": 0, "breakCount": 1,
+  "breaks": [ { "type": "missing-batch", "instance": "audit-0",
+    "blob": "v1/2026/11/17/09/audit-0-812.ndjson", "relatedBlob": "v1/2026/11/17/09/audit-0-813.ndjson" } ] }
+```
+`status` is `ok` or `broken`. `blob` is the location of the broken or missing batch and `relatedBlob` the batch that revealed it
+(`null` when there is none). `breaks` holds at most 100 entries; `breakCount` counts all. `pending` counts newest batches still
+being written. The response carries no record content (and therefore no `reason`), so DPO and A see the same fields.
+
 ### A5 `GET /api/v1/audit/break-glass`
-Status `new` → `acknowledged` (`PUT .../{id}` with `{ "decision": "justified|unjustified", "note" }`, DPO only). Each new
-break-glass sends a notification to the DPO within ≤ 5 minutes (AC-10.1) via notification (email + push channels).
+Sessions with status `new`, newest first; `limit` 1 to 200 (default 100). Each item carries `version` for A6. `reason` is
+returned to a DPO only; a caller who also holds `admin` does not see it. Each new break-glass sends a notification to the DPO
+within ≤ 5 minutes (AC-10.1) via notification (email + push channels).
+
+### A6 `PUT /api/v1/audit/break-glass/{id}`
+Status `new` → `acknowledged`, permission `Audit:review` (DPO only). Body `{ "decision": "justified|unjustified", "note" }`
+(`note` 1 to 1000 characters). `If-Match` with the item's version is required (428 if missing, 412 if stale). The transition is
+irreversible; the review is stored in `break_glass_reviews`, separately from the immutable audit records.
 
 ## 3. ML (`/api/v1/ml` + internal)
 

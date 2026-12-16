@@ -17,6 +17,8 @@ public final class AuthzAudit {
   public static final Map<String, String> ACTION_MAP =
       Map.ofEntries(
           Map.entry("read", AuditActions.READ),
+          Map.entry("audit-query", AuditActions.AUDIT_QUERY),
+          Map.entry("read-patient", AuditActions.AUDIT_QUERY),
           Map.entry("search", AuditActions.SEARCH),
           Map.entry("create", AuditActions.CREATE),
           Map.entry("update", AuditActions.UPDATE),
@@ -26,6 +28,7 @@ public final class AuthzAudit {
           Map.entry("release", AuditActions.UPDATE),
           Map.entry("book", AuditActions.CREATE),
           Map.entry("cancel", AuditActions.UPDATE),
+          Map.entry("reschedule", AuditActions.RESCHEDULE),
           Map.entry("check-in", AuditActions.UPDATE),
           Map.entry("block", AuditActions.UPDATE),
           Map.entry("merge", AuditActions.UPDATE),

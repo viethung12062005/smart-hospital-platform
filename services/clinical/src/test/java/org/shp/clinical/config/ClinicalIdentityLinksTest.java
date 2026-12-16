@@ -108,6 +108,21 @@ class ClinicalIdentityLinksTest extends ClinicalApiTestBase {
   }
 
   @Test
+  void anIncompleteOrUnknownLinkIsNeverGranted() {
+    String sub = account("cln33-e-" + System.nanoTime());
+    profileLink(sub, "bad-scope", "proxy", "everything", "active", null, 1);
+    profileLink(sub, "bad-relationship", "friend", "full", "active", null, 2);
+    profileLink(sub, "no-scope", "proxy", null, "active", null, 3);
+    profileLink(sub, "no-relationship", null, "full", "active", null, 4);
+    profileLink(sub, "", "proxy", "full", "active", null, 5);
+    profileLink(sub, "child-1", "guardian", "full", "active", null, 6);
+
+    assertThat(new MongoIdentityLinkClient(mongo).find(sub).orElseThrow().linkedProfiles())
+        .extracting(LinkedProfile::patientId)
+        .containsExactly("child-1");
+  }
+
+  @Test
   void anAccountWithoutLinksHasNone() {
     String sub = account("cln33-d-" + System.nanoTime());
     assertThat(new MongoIdentityLinkClient(mongo).find(sub).orElseThrow().linkedProfiles())

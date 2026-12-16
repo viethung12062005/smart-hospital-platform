@@ -6,6 +6,15 @@
 # `refs`: "path/to/file::name" (name is a string present in the file). The traceability tool checks that the file and the name exist.
 # E2E tests carry the TC-... code in the title so they are detected automatically; no need to list them here.
 automation:
+  # ---- Documents: uploaded file signature validation (DOC-04) ----
+  TC-AC-05.1:
+    status: automated
+    refs:
+      - services/document/src/test/java/org/shp/document/api/DocumentUploadApiTest.java::executableRenamedToPdfIsRejectedAfterSignatureCheck
+  TC-AC-05.1-complete-upload:
+    status: automated
+    refs:
+      - services/document/src/test/java/org/shp/document/api/DocumentUploadApiTest.java::validUploadCompletesWith202
   # ---- Authorization, identity ----
   TC-NFR-SEC2:
     status: partial
@@ -118,7 +127,9 @@ automation:
     refs:
       - libs/java/shp-authz/src/test/java/org/shp/authz/MatrixDrivenTest.java::unknownResourceOrActionIsDenied
       - services/scheduling/src/test/java/org/shp/scheduling/api/SchedulingAuthzMatrixTest.java::rolesWithoutARuleAreRefusedOnEveryEndpointWithAnAudit
-    gap: "Scheduling and clinical call every real endpoint per role; the other services are not covered yet. Need tests generated from OpenAPI + the matrix calling every endpoint per role (once services have endpoints)."
+      - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::doctorIsForbiddenAndTheDenialIsAudited
+      - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::nurseAndPatientAreForbidden
+    gap: "Scheduling and clinical call every real endpoint per role; the audit search (A1) refuses and audits doctor, nurse and patient; the other services and audit operations are not covered yet. Need tests generated from OpenAPI + the matrix calling every endpoint per role (once services have endpoints)."
 
   # ---- Audit, events, idempotency, inbox ----
   TC-AC-03.2:
@@ -153,6 +164,17 @@ automation:
     refs:
       - services/scheduling/src/test/java/org/shp/scheduling/api/CancelApiTest.java::lateCancellation
       - services/scheduling/src/test/java/org/shp/scheduling/api/CancelApiTest.java::patientCancelsEarlyEnough
+      - web/src/pages/patient/MyAppointmentsPage.test.tsx::shows proactive < 2h warning and clear message on 422 cancellation-too-late
+  TC-AC-RS.1:
+    status: automated
+    refs:
+      - services/scheduling/src/test/java/org/shp/scheduling/api/RescheduleApiTest.java::unavailableNewSlotKeepsOldAppointment
+      - services/scheduling/src/test/java/org/shp/scheduling/app/RescheduleServiceTest.java::midwayFailureRollsBackEverything
+      - services/scheduling/src/test/java/org/shp/scheduling/app/RescheduleServiceTest.java::concurrentRescheduleOntoSameSlot
+  TC-AC-RS.2:
+    status: automated
+    refs:
+      - services/scheduling/src/test/java/org/shp/scheduling/api/RescheduleApiTest.java::threeFutureAppointmentsCanReschedule
   TC-AC-03.4:
     status: automated
     refs:
@@ -166,6 +188,7 @@ automation:
     refs:
       - services/scheduling/src/test/java/org/shp/scheduling/app/BookingServiceTest.java::commitIncludesTheOutboxEvent
       - services/scheduling/src/test/java/org/shp/scheduling/api/BookingApiTest.java::patientBooksForSelf
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e1BookingEmitsSchemaValidEventAndAgeBandPublisherMatchesExample
   TC-AC-03.6:
     status: automated
     refs:
@@ -404,6 +427,14 @@ automation:
     status: automated
     refs:
       - services/clinical/src/test/java/org/shp/clinical/api/NationalIdApiTest.java::aMalformedNumberOrNoConsentIsRejected
+  TC-AC-ID.4:
+    status: automated
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/NationalIdLeakTest.java::theNumberAppearsInNoOutputExceptTheAuditedReveal
+      - services/ai/tests/test_national_id_leak.py::test_the_number_in_free_text_never_reaches_an_external_model
+      - services/notification/src/test/java/org/shp/notification/app/NationalIdLeakTest.java::noTemplateCarriesTheNumberWhateverTheEventHolds
+      - services/notification/src/test/java/org/shp/notification/app/NationalIdLeakTest.java::theRescheduleNoticeDoesNotCarryItEither
+      - libs/python/tests/test_pii_llm.py::test_a_national_id_is_redacted_however_it_is_written
   TC-AC-01.3:
     status: automated
     refs:
@@ -435,14 +466,26 @@ automation:
       - services/audit/src/test/java/org/shp/audit/app/AuditSinkShipperTest.java::aRecordReachesTheSinkOnTheFirstPollWithoutWaitingForTheBatch
       - services/audit/src/test/java/org/shp/audit/app/AuditSinkShipperTest.java::aSinkErrorKeepsTheRecordsAndTheNextPollSendsThem
       - services/audit/src/test/java/org/shp/audit/app/AuditSinkShipperTest.java::aSinkOutageNeverLetsTheBatchFlusherRemoveRecordsTheSinkHasNotAccepted
-    gap: "Allowed and denied audit is checked in the library; the audit service ships records to the query sink on the first poll and retries on a sink error (against a local Loki stand-in; Log Analytics not exercised). Not yet cross-checked against 100% of operations in each service."
+      - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::dpoCanQueryByPatientAndActor
+      - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::adminPatientFilterIsForbiddenAndAudited
+    gap: "Allowed and denied audit is checked in the library; the audit service ships records to the query sink on the first poll and retries on a sink error (against a local Loki stand-in; Log Analytics not exercised). The query API (A1) audits the lookup and a refused patient filter (fake query backend; the lookup is recorded as action read because the event contract has no audit-query; the 1 minute latency is not measured). Not yet cross-checked against 100% of operations in each service."
+  TC-AC-EA.1:
+    status: automated
+    refs:
+      - services/audit/src/test/java/org/shp/audit/AuditExportApiTest.java::exportIsAuditedWithEnteredPurpose
   TC-AC-09.2:
     status: planned
     blocked_by: "No WORM audit store and query API yet (AUD-02, AUD-06)."
     owner: D2
   TC-SEC-26:
-    status: planned
-    blocked_by: "Requires audit-verify and Blob WORM (AUD-02, AUD-06, IAC-12)."
+    status: partial
+    refs:
+      - services/audit/src/test/java/org/shp/audit/app/AuditIntegrityCheckTest.java::anAlteredRecordIsReportedAtItsBatch
+      - services/audit/src/test/java/org/shp/audit/app/AuditIntegrityCheckTest.java::aMissingBatchInTheMiddleIsReportedWithTheBatchThatPointsToIt
+      - services/audit/src/test/java/org/shp/audit/app/AuditIntegrityCheckTest.java::removedNewestBatchesAreReportedFromTheAnchorAndStayReported
+      - services/audit/src/test/java/org/shp/audit/api/AuditIntegrityApiTest.java::dpoAndAdminReadWhereTheChainBroke
+      - services/audit/src/test/java/org/shp/audit/AuditVerifyToolTest.java::exitsZeroForAnIntactChainAndOneWithTheLocationOfABreak
+    gap: "Detection of altered and missing batches is checked on Azurite. Rejection of delete/overwrite by the immutability policy is not (IAC-12, AUD-08)."
     owner: D2
   TC-SEC-11:
     status: partial
@@ -485,7 +528,14 @@ automation:
       - services/clinical/src/test/java/org/shp/clinical/messaging/ClinicalEventContractTest.java::everyProducerExampleIsValidAndAccepted
       - services/clinical/src/test/java/org/shp/clinical/messaging/ClinicalEventContractTest.java::anUnknownOptionalFieldIsTolerated
       - services/clinical/src/test/java/org/shp/clinical/messaging/ClinicalEventContractTest.java::theE6ClinicalEmitsMatchesTheSchemaAndTheExample
-    gap: "OpenAPI schemas validate; the notification, ml and clinical consumers read the producer examples and clinical's E6 matches its schema; FHIR resources are not yet validated with the FHIR validator, clinical does not produce E7 yet (CLN-09), and the scheduling and ai consumers have no consumer contract test."
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::everyPublishedSchedulingSchemaAndExampleIsValid
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e1BookingEmitsSchemaValidEventAndAgeBandPublisherMatchesExample
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e2CancelEmitsSchemaValidEventMatchingExample
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e3RescheduleEmitsSchemaValidEventMatchingExample
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e4CheckInEmitsSchemaValidEventMatchingExample
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::e5FulfilledAndNoshowEmitSchemaValidEventsMatchingExample
+      - services/scheduling/src/test/java/org/shp/scheduling/messaging/SchedulingEventContractTest.java::schedulingConsumerAcceptsClinicalE6AndE7ContractExamplesAndToleratesExtraFields
+    gap: "OpenAPI schemas validate; the notification, ml, clinical and scheduling consumers read the producer examples; clinical E6 and scheduling E1-E5 producers match their schemas. FHIR resources are not yet validated with the FHIR validator, clinical does not produce E7 yet (CLN-09), and the ai consumer has no consumer contract test."
   TC-NFR-SEC9:
     status: automated
     refs:

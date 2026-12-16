@@ -19,6 +19,9 @@ public @interface RequireShpAuthz {
   /** Action in matrix.yaml. */
   String action();
 
+  /** Optional audit action mapping; authorization still uses {@link #action()}. */
+  String auditAction() default "";
+
   /**
    * Name of the {@link ResourceContextResolver} bean that looks up resource facts; empty = no
    * facts.

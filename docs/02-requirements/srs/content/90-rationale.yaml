@@ -13,7 +13,7 @@ rationale:
   thresholds:
     - ["Data breach notification", "No later than 72 hours after discovery", "Article 23(1) of the Personal Data Protection Law 91/2025/QH15 (official text): breaches that may harm security, public order, life, health, honor or property must be reported to the competent authority within 72 hours.", "Supported"]
     - ["Data processing impact assessment", "Submitted within 60 days of the first processing; updated every 6 months or immediately when there is a change", "Articles 21 and 22 of Law 91/2025/QH15.", "Supported"]
-    - ["Cross-border data transfer", "A transfer impact assessment is required before real data is used", "Article 20(2) of Law 91/2025/QH15: covers storing data on servers outside Vietnam and using foreign platforms to process data collected in Vietnam. Applies to the Azure Southeast Asia region and foreign LLM providers.", "Supported"]
+    - ["Cross-border data transfer", "A transfer impact assessment is required before real data is used", "Article 20(2) of Law 91/2025/QH15: covers storing data on servers outside Vietnam and using foreign platforms to process data collected in Vietnam. Applies to the OCI Singapore region and foreign LLM providers.", "Supported"]
     - ["Consent to health data processing", "Consent is mandatory; withdrawal takes effect immediately", "Articles 9, 10 and 26 of Law 91/2025/QH15 (health information), Article 30 (AI, cloud computing).", "Supported"]
     - ["Medical record retention period", "Never deleted automatically; default minimum of 10 years; some record types 15-20 years; configurable per type", "Article 69 of the Law on Medical Examination and Treatment 2023 (checked): paper and electronic records have equal value and are retained under archival law. The 10/15/20-year figures by record type come from legal summaries, and those summaries disagree on which record types get 20 years.", "Needs verification"]
     - ["Audit retention period", "90 days of fast search + immutable archive matching the medical record retention period", "Design decision: audit proves who accessed a record, so it should not be shorter-lived than that record. Version v0.9 set 2 years; raised for consistency.", "Design decision"]
@@ -39,7 +39,7 @@ rationale:
     - "Verify the medical record retention period by record type (10, 15 or 20 years) against official Ministry of Health texts and the Law on Archives before configuring the retention policy."
     - "Verify the force status of Decree 13/2023/ND-CP after Law 91/2025/QH15 took effect, and read Decree 356/2025/ND-CP."
     - "Calibrate the no-show risk threshold of 0.30 and the two emergency access thresholds (3 uses/24 hours, 10 uses/30 days) after 4 weeks of operational data."
-    - "Consult the Data Protection Officer / legal team on using a foreign LLM provider and an Azure region outside Vietnam for real data."
+    - "Consult the Data Protection Officer / legal team on using a foreign LLM provider and an OCI region outside Vietnam for real data."
     - "Check the original studies on appointment reminders and no-show thresholds cited from search results before using the figures in a scientific report."
   sources:
     - ["Personal Data Protection Law 91/2025/QH15 (full text)", "https://hethongphapluat.com/luat-bao-ve-du-lieu-ca-nhan-2025"]

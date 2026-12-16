@@ -10,7 +10,41 @@ import type {
 import { apiRequest, bundleEntries, etagOf } from './client';
 import { cccdValueOf, withCccdIdentifier } from './nationalId';
 
-// Endpoints per docs/03-architecture/detailed-design/09-api-clinical.md (C1, C2, C3, C4, C5, C6, C9, C11, C12, C13, C16).
+// Endpoints per docs/03-architecture/detailed-design/09-api-clinical.md (C1, C2, C3, C4, C5, C6, C9, C11, C12, C13, C16, C20, C22-C28, C31).
+
+export type ProfileRelationship = 'self' | 'guardian' | 'proxy';
+export type ProfileScope = 'full' | 'booking' | 'records';
+
+export interface LinkedProfileSummary {
+  readonly patientId: string;
+  readonly relationship: Exclude<ProfileRelationship, 'self'>;
+  readonly scope: ProfileScope;
+  readonly expiresAt: string | null;
+}
+
+export interface ManagedProfile {
+  readonly profileId: string;
+  readonly patientId: string;
+  readonly displayName: string | null;
+  readonly relationship: ProfileRelationship;
+  readonly scope: ProfileScope;
+  readonly expiresAt: string | null;
+}
+
+export interface CreateDependentInput {
+  readonly family: string;
+  readonly given: string;
+  readonly birthDate: string;
+  readonly gender: 'male' | 'female' | 'other';
+  readonly declaration: boolean;
+}
+
+export interface RequestRelativeLinkInput {
+  readonly name: string;
+  readonly birthDate: string;
+  readonly phone: string;
+  readonly scope: 'booking' | 'records';
+}
 
 export interface Me {
   readonly sub: string;
@@ -18,6 +52,7 @@ export interface Me {
   /** For example Patient/p-001 or Practitioner/pr-001. */
   readonly fhirUser?: string;
   readonly name?: string;
+  readonly linkedProfiles?: LinkedProfileSummary[];
 }
 
 /** C2: the current user; the canonical source of fhirUser (used when booking for yourself). */
@@ -38,6 +73,34 @@ export async function searchPatients(text: string): Promise<Patient[]> {
   else form.set('name', q);
   const { data } = await apiRequest<Bundle>('/fhir/Patient/_search', { method: 'POST', form });
   return bundleEntries<Patient>(data);
+}
+
+export interface BreakGlassSession {
+  /** End of the read-only emergency session (60 minutes after it started). */
+  readonly expiresAt: string;
+}
+
+export interface LiveBreakGlassSession {
+  readonly patientId: string;
+  readonly expiresAt: string;
+}
+
+/**
+ * C20: a doctor without a care relationship opens a 60-minute read-only emergency session for one patient.
+ * `reason` is 20-500 characters; the DPO is notified and every read in the session is audited (ETREAT).
+ */
+export async function startBreakGlass(patientId: string, reason: string): Promise<BreakGlassSession> {
+  const { data } = await apiRequest<BreakGlassSession>('/api/v1/clinical/break-glass', {
+    method: 'POST',
+    body: { patientId, reason },
+  });
+  return data;
+}
+
+/** C31: the doctor's own live break-glass sessions, soonest expiry first. */
+export async function listBreakGlassSessions(): Promise<LiveBreakGlassSession[]> {
+  const { data } = await apiRequest<{ items: LiveBreakGlassSession[] }>('/api/v1/clinical/break-glass');
+  return data.items;
 }
 
 export async function getPatient(id: string): Promise<Patient> {
@@ -152,12 +215,31 @@ export async function searchPractitioners(): Promise<Practitioner[]> {
   return bundleEntries<Practitioner>(data);
 }
 
+/**
+ * The clinical service has no `_sort` (09-api-clinical.md): it answers 400. Lists are ordered here, newest first;
+ * items without a date go last.
+ */
+function newestFirst<T>(items: T[], timeOf: (item: T) => string | undefined): T[] {
+  const ms = (item: T) => {
+    const t = Date.parse(timeOf(item) ?? '');
+    return Number.isNaN(t) ? Number.NEGATIVE_INFINITY : t;
+  };
+  return [...items].sort((a, b) => {
+    const x = ms(a);
+    const y = ms(b);
+    return x === y ? 0 : y > x ? 1 : -1;
+  });
+}
+
+const encounterTime = (e: Encounter) => e.period?.start;
+const observationTime = (o: Observation) => o.effectiveDateTime ?? o.effectivePeriod?.start ?? o.issued;
+
 export async function searchEncounters(q: { patient?: string; status?: string }): Promise<Encounter[]> {
-  const qs = new URLSearchParams({ _sort: '-date', _count: '100' });
+  const qs = new URLSearchParams({ _count: '100' });
   if (q.patient) qs.set('patient', q.patient);
   if (q.status) qs.set('status', q.status);
   const { data } = await apiRequest<Bundle>(`/fhir/Encounter?${qs}`);
-  return bundleEntries<Encounter>(data);
+  return newestFirst(bundleEntries<Encounter>(data), encounterTime);
 }
 
 export interface PatientSummary {
@@ -171,12 +253,12 @@ export async function getPatientSummary(patientId: string): Promise<PatientSumma
   const [c, a, o] = await Promise.all([
     apiRequest<Bundle>(`/fhir/Condition?${p}`),
     apiRequest<Bundle>(`/fhir/AllergyIntolerance?${p}`),
-    apiRequest<Bundle>(`/fhir/Observation?${p}&category=vital-signs&_sort=-date&_count=20`),
+    apiRequest<Bundle>(`/fhir/Observation?${p}&category=vital-signs&_count=20`),
   ]);
   return {
     conditions: bundleEntries<Condition>(c.data),
     allergies: bundleEntries<AllergyIntolerance>(a.data),
-    vitals: bundleEntries<Observation>(o.data),
+    vitals: newestFirst(bundleEntries<Observation>(o.data), observationTime),
   };
 }
 
@@ -237,7 +319,7 @@ export async function createObservation(o: Observation): Promise<Observation> {
 export async function searchVitalSigns(patientId: string): Promise<Observation[]> {
   const qs = new URLSearchParams({ patient: `Patient/${patientId}`, category: 'vital-signs', _count: '50' });
   const { data } = await apiRequest<Bundle>(`/fhir/Observation?${qs}`);
-  return bundleEntries<Observation>(data);
+  return newestFirst(bundleEntries<Observation>(data), observationTime);
 }
 
 // ---------- C14, C15, C17, C18 (WEB-23) ----------
@@ -323,4 +405,100 @@ export function isVisitDiagnosis(c: Condition, encounterId: string): boolean {
     c.category?.[0]?.coding?.[0]?.code === 'encounter-diagnosis' &&
     c.verificationStatus?.coding?.[0]?.code !== 'entered-in-error'
   );
+}
+
+// ---------- C22 - C26 (WEB-35) ----------
+
+/** C22: list self and managed child/relative profiles. */
+export async function listMyProfiles(): Promise<ManagedProfile[]> {
+  const { data } = await apiRequest<ManagedProfile[]>('/api/v1/me/profiles');
+  return data;
+}
+
+/** C23: create a profile for a dependent child under 16 (guardian declaration required). */
+export async function createDependentProfile(input: CreateDependentInput): Promise<ManagedProfile> {
+  const { data } = await apiRequest<ManagedProfile>('/api/v1/me/profiles/dependents', {
+    method: 'POST',
+    body: {
+      name: {
+        family: input.family.trim(),
+        given: input.given.trim().split(/\s+/).filter(Boolean),
+      },
+      birthDate: input.birthDate,
+      gender: input.gender,
+      declaration: input.declaration,
+    },
+  });
+  return data;
+}
+
+/** C24: request an OTP link to an adult relative's record. Response is non-enumerating. */
+export async function requestRelativeLink(input: RequestRelativeLinkInput): Promise<{ requestId: string }> {
+  const { data } = await apiRequest<{ requestId: string }>('/api/v1/me/profile-links', {
+    method: 'POST',
+    body: {
+      name: input.name.trim(),
+      birthDate: input.birthDate,
+      phone: input.phone.trim(),
+      scope: input.scope,
+    },
+  });
+  return data;
+}
+
+/** C25: confirm a pending adult relative link with the 6-digit OTP. */
+export async function confirmRelativeLink(requestId: string, otp: string): Promise<ManagedProfile> {
+  const { data } = await apiRequest<ManagedProfile>(`/api/v1/me/profile-links/${requestId}/confirm`, {
+    method: 'POST',
+    body: { otp: otp.trim() },
+  });
+  return data;
+}
+
+/** C26: revoke a managed or authorized relative link. */
+export async function revokeProfileLink(profileId: string): Promise<void> {
+  await apiRequest<void>(`/api/v1/me/profile-links/${profileId}`, { method: 'DELETE' });
+}
+
+// ---------- C27, C28 (WEB-36) ----------
+
+export interface ClaimRecordInput {
+  readonly family: string;
+  readonly given: string;
+  readonly birthDate: string;
+  readonly phone: string;
+}
+
+export interface ClaimRecordStatus {
+  readonly status: 'claim-sent';
+}
+
+export interface ClaimRecordLinked {
+  readonly status: 'linked';
+  readonly patientId: string;
+}
+
+/** C27: find a matching active hospital record and send an OTP to its phone on file (always 200 claim-sent). */
+export async function claimRecord(input: ClaimRecordInput): Promise<ClaimRecordStatus> {
+  const { data } = await apiRequest<ClaimRecordStatus>('/api/v1/me/claim-record', {
+    method: 'POST',
+    body: {
+      name: {
+        family: input.family.trim(),
+        given: input.given.trim().split(/\s+/).filter(Boolean),
+      },
+      birthDate: input.birthDate,
+      phone: input.phone.trim(),
+    },
+  });
+  return data;
+}
+
+/** C28: verify the 6-digit OTP to link the account to the matched record as "self". */
+export async function verifyClaimRecord(otp: string): Promise<ClaimRecordLinked> {
+  const { data } = await apiRequest<ClaimRecordLinked>('/api/v1/me/claim-record/verify', {
+    method: 'POST',
+    body: { otp: otp.trim() },
+  });
+  return data;
 }

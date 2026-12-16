@@ -9,9 +9,11 @@ public final class AuditActions {
   public static final String CREATE = "create";
   public static final String UPDATE = "update";
   public static final String DELETE = "delete";
+  public static final String RESCHEDULE = "reschedule";
   public static final String DOWNLOAD_URL = "download-url";
   public static final String AI_QUERY = "ai-query";
   public static final String AI_SUMMARY = "ai-summary";
+  public static final String AUDIT_QUERY = "audit-query";
   public static final String BREAK_GLASS_START = "break-glass-start";
   public static final String EXPORT = "export";
   public static final String LOGIN = "login";
@@ -23,9 +25,11 @@ public final class AuditActions {
           CREATE,
           UPDATE,
           DELETE,
+          RESCHEDULE,
           DOWNLOAD_URL,
           AI_QUERY,
           AI_SUMMARY,
+          AUDIT_QUERY,
           BREAK_GLASS_START,
           EXPORT,
           LOGIN);
