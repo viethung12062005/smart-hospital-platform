@@ -941,7 +941,7 @@ paths:
       summary: Read/find visits
       tags:
       - clinical
-      x-permission: P (own, `finished`), D (Care/BG), N
+      x-permission: P (own or linked with records, `finished`), D (Care/BG), N
       x-roles:
       - patient
       - doctor
@@ -1064,7 +1064,7 @@ paths:
       summary: Read/find visits
       tags:
       - clinical
-      x-permission: P (own, `finished`), D (Care/BG), N
+      x-permission: P (own or linked with records, `finished`), D (Care/BG), N
       x-roles:
       - patient
       - doctor
@@ -1243,7 +1243,7 @@ paths:
       summary: Vital signs / results
       tags:
       - clinical
-      x-permission: 'write: D (Care), N; read: P (own), D (Care/BG), N'
+      x-permission: 'write: D (Care), N; read: P (own or linked with records), D (Care/BG), N'
       x-roles:
       - nurse
       - doctor
@@ -1298,7 +1298,7 @@ paths:
       summary: Vital signs / results
       tags:
       - clinical
-      x-permission: 'write: D (Care), N; read: P (own), D (Care/BG), N'
+      x-permission: 'write: D (Care), N; read: P (own or linked with records), D (Care/BG), N'
       x-roles:
       - nurse
       - doctor
@@ -1354,7 +1354,7 @@ paths:
       summary: Vital signs / results
       tags:
       - clinical
-      x-permission: 'write: D (Care), N; read: P (own), D (Care/BG), N'
+      x-permission: 'write: D (Care), N; read: P (own or linked with records), D (Care/BG), N'
       x-roles:
       - nurse
       - doctor
@@ -1416,7 +1416,7 @@ paths:
       summary: Diagnosis / underlying conditions
       tags:
       - clinical
-      x-permission: 'write: D (Care); read: P (own), D (Care/BG), N'
+      x-permission: 'write: D (Care); read: P (own or linked with records), D (Care/BG), N'
       x-roles:
       - doctor
       - nurse
@@ -1471,7 +1471,7 @@ paths:
       summary: Diagnosis / underlying conditions
       tags:
       - clinical
-      x-permission: 'write: D (Care); read: P (own), D (Care/BG), N'
+      x-permission: 'write: D (Care); read: P (own or linked with records), D (Care/BG), N'
       x-roles:
       - doctor
       - nurse
@@ -1527,7 +1527,7 @@ paths:
       summary: Diagnosis / underlying conditions
       tags:
       - clinical
-      x-permission: 'write: D (Care); read: P (own), D (Care/BG), N'
+      x-permission: 'write: D (Care); read: P (own or linked with records), D (Care/BG), N'
       x-roles:
       - doctor
       - nurse
