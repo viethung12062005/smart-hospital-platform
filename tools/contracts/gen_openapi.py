@@ -173,9 +173,35 @@ SERVICE_SCHEMAS = {"audit": {
             "nextCursor": {"type": ["string", "null"], "description": "Opaque; null on the last page"},
         },
     },
+}, "clinical": {
+    "BreakGlassSessionList": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {"items": {"type": "array", "items": {
+            "type": "object",
+            "required": ["patientId", "expiresAt"],
+            "properties": {"patientId": string(), "expiresAt": string(format="date-time")},
+            "additionalProperties": False,
+        }}},
+    },
 }}
 
 OPERATIONS = {
+    ("clinical", "C20"): {
+        "drop_responses": ["200"],  # a session is created: 201, never 200
+        "responses": {
+            "201": {"description": "Break-glass session started",
+                    "content": {"application/json": {"schema": {
+                        "type": "object", "required": ["expiresAt"],
+                        "properties": {"expiresAt": string(format="date-time")}, "additionalProperties": False}}}},
+        },
+    },
+    ("clinical", "C31"): {
+        "responses": {
+            "200": {"description": "The caller's live break-glass sessions, soonest expiry first",
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BreakGlassSessionList"}}}},
+        },
+    },
     ("audit", "A1"): {
         "parameters": [
             query_param("from", string(format="date-time"), "Start of the range (inclusive)", required=True),
@@ -196,12 +222,126 @@ OPERATIONS = {
                     "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}},
         },
     },
+
     ("document", "D2"): {
+        "success_status": "202",
         "responses": {
             "202": {"description": "Upload verified; the document is being scanned",
                     "content": {"application/json": {"schema": {
                         "type": "object", "required": ["documentId", "state"],
                         "properties": {"documentId": string(format="uuid"), "state": enum(["scanning"])}}}}},
+        },
+    },
+    ("audit", "A2"): {
+        "description": (
+            "Creates an asynchronous CSV export for a range of at most 366 days. "
+            "At most three pending or running exports per user are allowed. "
+            "A patientId filter requires Audit/read-patient permission. "
+            "The export purpose is required and audited."
+        ),
+        "success_status": "202",
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["from", "to", "format", "purpose"],
+                        "properties": {
+                            "from": string(format="date-time"),
+                            "to": string(format="date-time"),
+                            "patientId": {
+                                "type": ["string", "null"],
+                                "format": "uuid",
+                            },
+                            "format": enum(["csv"]),
+                            "purpose": string(minLength=1, maxLength=500),
+                        },
+                    },
+                },
+            },
+        },
+        "responses": {
+            "202": {
+                "description": "Export accepted for background processing",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "required": ["exportId"],
+                            "properties": {
+                                "exportId": string(format="uuid"),
+                            },
+                        },
+                    },
+                },
+            },
+            "503": {
+                "description": "Audit dependency unavailable",
+                "content": {
+                    "application/problem+json": {
+                        "schema": {"$ref": "#/components/schemas/Problem"},
+                    },
+                },
+            },
+        },
+    },
+    ("audit", "A3"): {
+        "description": (
+            "Returns an export owned by the authenticated caller. "
+            "A completed, unexpired export receives a read-only SAS link "
+            "valid for at most five minutes. Current permissions are checked "
+            "again before a link is issued."
+        ),
+        "responses": {
+            "200": {
+                "description": "Export status and download link when available",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "required": ["exportId", "status"],
+                            "properties": {
+                                "exportId": string(format="uuid"),
+                                "status": enum([
+                                    "PENDING", "RUNNING", "COMPLETED",
+                                    "FAILED", "EXPIRED",
+                                ]),
+                                "downloadUrl": {
+                                    "type": ["string", "null"],
+                                    "format": "uri",
+                                },
+                                "downloadExpiresAt": {
+                                    "type": ["string", "null"],
+                                    "format": "date-time",
+                                },
+                                "expiresAt": {
+                                    "type": ["string", "null"],
+                                    "format": "date-time",
+                                },
+                                "rowCount": {
+                                    "type": ["integer", "null"],
+                                    "format": "int64",
+                                    "minimum": 0,
+                                    "maximum": 100000,
+                                },
+                                "errorCode": {
+                                    "type": ["string", "null"],
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+            "503": {
+                "description": "Audit dependency unavailable",
+                "content": {
+                    "application/problem+json": {
+                        "schema": {"$ref": "#/components/schemas/Problem"},
+                    },
+                },
+            },
         },
     },
 }
@@ -224,10 +364,19 @@ def build(service: str, ops: list[dict]) -> dict:
                 for code, d in STD_ERRORS.items()},
         }
         extra = OPERATIONS.get((service, o["id"]), {})
-        responses = extra.get("responses", {})
-        if "200" not in responses and any(code.startswith("2") for code in responses):
-            del entry["responses"]["200"]  # the endpoint declares its own success status
-        entry["responses"] |= responses
+        for field in ("description", "requestBody"):
+            if field in extra:
+                entry[field] = extra[field]
+        success_status = extra.get("success_status", "200")
+        if success_status != "200":
+            entry["responses"].pop("200", None)
+            entry["responses"] = {
+                success_status: {"description": "Success"},
+                **entry["responses"],
+            }
+        entry["responses"] |= extra.get("responses", {})
+        for code in extra.get("drop_responses", []):
+            entry["responses"].pop(code, None)
         params += extra.get("parameters", [])
         if params:
             entry["parameters"] = params

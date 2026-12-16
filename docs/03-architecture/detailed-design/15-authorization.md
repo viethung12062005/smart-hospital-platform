@@ -132,6 +132,8 @@ A doctor has `care` with a patient when **a valid source** exists in `care_relat
 4. Every read is audited with `purposeOfUse = ETREAT` and `reason`; the audit service notifies the DPO within ≤ 5 minutes (AC-10.1); the DPO marks
    it justified/unjustified (A5). The `unjustified` rate is a monitored indicator.
 5. No automatic extension; after expiry it must be started again with a new reason.
+6. A doctor may list their **own** live sessions (`BG-READ-DOC`, 09 C31: patient id and expiry, never the reason), so a
+   client need not store them. The other roles have no rule.
 
 ## 6. Patients accessing their own data
 

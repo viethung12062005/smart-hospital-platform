@@ -78,6 +78,23 @@ paths:
       x-roles: []
       x-doc: detailed-design/10-api-document.md
       responses:
+        '202':
+          description: Upload verified; the document is being scanned
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - documentId
+                - state
+                properties:
+                  documentId:
+                    type: string
+                    format: uuid
+                  state:
+                    type: string
+                    enum:
+                    - scanning
         '400':
           description: Bad request
           content:
@@ -120,23 +137,6 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-        '202':
-          description: Upload verified; the document is being scanned
-          content:
-            application/json:
-              schema:
-                type: object
-                required:
-                - documentId
-                - state
-                properties:
-                  documentId:
-                    type: string
-                    format: uuid
-                  state:
-                    type: string
-                    enum:
-                    - scanning
       parameters:
       - name: uploadId
         in: path
