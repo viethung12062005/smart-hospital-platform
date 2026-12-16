@@ -6,10 +6,10 @@
 
 | Metric | Value |
 |---|---|
-| Test case | 204 |
-| Automated or partially automated | 108 (52%) |
-| Fully automated | 71 |
-| P0 (security, patient data, patient safety) | 123, automated at least partially: 63 |
+| Test case | 205 |
+| Automated or partially automated | 111 (54%) |
+| Fully automated | 73 |
+| P0 (security, patient data, patient safety) | 124, automated at least partially: 66 |
 
 ## By module and status
 
@@ -17,11 +17,11 @@
 |---|---|---|---|---|---|
 | ai | 16 | 9 | 0 | 7 | 0 |
 | clinical | 44 | 21 | 6 | 17 | 0 |
-| documents | 7 | 0 | 1 | 6 | 0 |
+| documents | 8 | 2 | 1 | 5 | 0 |
 | nfr | 62 | 7 | 17 | 34 | 4 |
 | privacy-admin | 15 | 5 | 0 | 10 | 0 |
 | scheduling | 21 | 17 | 2 | 2 | 0 |
-| security | 29 | 8 | 9 | 12 | 0 |
+| security | 29 | 8 | 10 | 11 | 0 |
 | system | 10 | 4 | 2 | 4 | 0 |
 
 ## By test level
@@ -30,8 +30,8 @@
 |---|---|---|---|---|---|
 | unit | 5 | 2 | 2 | 1 | 0 |
 | contract | 1 | 0 | 1 | 0 | 0 |
-| integration | 29 | 9 | 8 | 12 | 0 |
-| api | 90 | 36 | 12 | 42 | 0 |
+| integration | 29 | 9 | 9 | 11 | 0 |
+| api | 91 | 38 | 12 | 41 | 0 |
 | e2e | 10 | 1 | 3 | 6 | 0 |
 | security | 12 | 7 | 0 | 5 | 0 |
 | performance | 10 | 0 | 4 | 6 | 0 |
@@ -48,7 +48,6 @@
 | TC-AC-03.7 | Waiting for the corresponding feature or environment to be implemented. | qnt124 |
 | TC-AC-04.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-04.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
-| TC-AC-05.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-05.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-05.3 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-05.3-download-document | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
@@ -102,7 +101,6 @@
 | TC-SEC-21 | UAT AKS with NetworkPolicy enabled | viethung12062005 |
 | TC-SEC-22 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
 | TC-SEC-25 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
-| TC-SEC-26 | Requires audit-verify and Blob WORM (AUD-02, AUD-06, IAC-12). | D2 |
 | TC-SEC-27 | The UI has no logout that clears data and blocks Back (WEB-xx). | SA |
 
 ## Requirement → test case matrix
@@ -124,7 +122,8 @@
 | AC-03.7 | TC-AC-03.7 (api, P0) | planned |
 | AC-04.1 | TC-AC-04.1 (api, P0) | planned |
 | AC-04.2 | TC-AC-04.2 (api, P0) | planned |
-| AC-05.1 | TC-AC-05.1 (api, P0) | planned |
+| AC-05.1 | TC-AC-05.1 (api, P0) | automated |
+| AC-05.1 | TC-AC-05.1-complete-upload (api, P0) | automated |
 | AC-05.2 | TC-AC-05.2 (api, P0) | planned |
 | AC-05.2 | TC-SEC-14 (integration, P0) | planned |
 | AC-05.3 | TC-AC-05.3 (api, P0) | planned |
@@ -139,7 +138,7 @@
 | AC-08.2 | TC-SEC-06 (unit, P0) | automated |
 | AC-09.1 | TC-AC-09.1 (api, P0) | planned |
 | AC-09.2 | TC-AC-09.2 (e2e, P0) | planned |
-| AC-09.2 | TC-SEC-26 (integration, P0) | planned |
+| AC-09.2 | TC-SEC-26 (integration, P0) | partial |
 | AC-10.1 | TC-AC-10.1 (api, P0) | planned |
 | AC-10.1 | TC-SEC-25 (api, P0) | planned |
 | AC-10.1 | TC-AC-10.1-break-glass-alert (integration, P0) | planned |
@@ -317,7 +316,7 @@
 | NFR-SEC4 | TC-NFR-SEC4 (security, P0) | automated |
 | NFR-SEC4 | TC-SEC-23 (ci, P0) | automated |
 | NFR-SEC5 | TC-NFR-SEC5 (integration, P0) | partial |
-| NFR-SEC5 | TC-SEC-26 (integration, P0) | planned |
+| NFR-SEC5 | TC-SEC-26 (integration, P0) | partial |
 | NFR-SEC6 | TC-NFR-SEC6 (ci, P0) | partial |
 | NFR-SEC6 | TC-SEC-24 (ci, P0) | partial |
 | NFR-SEC7 | TC-NFR-SEC7 (security, P0) | planned |
