@@ -7,9 +7,9 @@
 | Metric | Value |
 |---|---|
 | Test case | 207 |
-| Automated or partially automated | 116 (56%) |
+| Automated or partially automated | 117 (56%) |
 | Fully automated | 75 |
-| P0 (security, patient data, patient safety) | 126, automated at least partially: 71 |
+| P0 (security, patient data, patient safety) | 126, automated at least partially: 72 |
 
 ## By module and status
 
@@ -19,7 +19,7 @@
 | clinical | 44 | 21 | 6 | 17 | 0 |
 | documents | 10 | 4 | 4 | 2 | 0 |
 | nfr | 62 | 7 | 17 | 34 | 4 |
-| privacy-admin | 15 | 5 | 0 | 10 | 0 |
+| privacy-admin | 15 | 5 | 1 | 9 | 0 |
 | scheduling | 21 | 17 | 2 | 2 | 0 |
 | security | 29 | 8 | 10 | 11 | 0 |
 | system | 10 | 4 | 2 | 4 | 0 |
@@ -31,7 +31,7 @@
 | unit | 5 | 2 | 2 | 1 | 0 |
 | contract | 1 | 0 | 1 | 0 | 0 |
 | integration | 31 | 11 | 10 | 10 | 0 |
-| api | 91 | 38 | 14 | 39 | 0 |
+| api | 91 | 38 | 15 | 38 | 0 |
 | e2e | 10 | 1 | 3 | 6 | 0 |
 | security | 12 | 7 | 0 | 5 | 0 |
 | performance | 10 | 0 | 4 | 6 | 0 |
@@ -50,7 +50,6 @@
 | TC-AC-04.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-05.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-06.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
-| TC-AC-09.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-09.2 | No WORM audit store and query API yet (AUD-02, AUD-06). | D2 |
 | TC-AC-10.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-10.1-break-glass-alert | Waiting for the corresponding feature or environment to be implemented. | qnt124 |
@@ -133,7 +132,7 @@
 | AC-08.1 | TC-AC-08.1 (api, P0) | automated |
 | AC-08.2 | TC-AC-08.2 (api, P0) | automated |
 | AC-08.2 | TC-SEC-06 (unit, P0) | automated |
-| AC-09.1 | TC-AC-09.1 (api, P0) | planned |
+| AC-09.1 | TC-AC-09.1 (api, P0) | partial |
 | AC-09.2 | TC-AC-09.2 (e2e, P0) | planned |
 | AC-09.2 | TC-SEC-26 (integration, P0) | partial |
 | AC-10.1 | TC-AC-10.1 (api, P0) | planned |
