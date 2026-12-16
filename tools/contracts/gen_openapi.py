@@ -223,6 +223,12 @@ OPERATIONS = {
         },
     },
 
+    ("document", "D1"): {
+        "success_status": "201",
+        "responses": {
+            "200": {"description": "Same Idempotency-Key and body as an earlier request: same ids, new link"},
+        },
+    },
     ("document", "D2"): {
         "success_status": "202",
         "responses": {
