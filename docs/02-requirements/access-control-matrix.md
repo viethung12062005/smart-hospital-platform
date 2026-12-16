@@ -39,6 +39,7 @@
 | Users / roles: manage | No | No | No | Yes | No |
 | Audit: view / export reports | No | No | No | Yes (no access to clinical content) | Yes |
 | Audit: filter events by patient (`Audit/read-patient`) | No | No | No | No | Yes |
+| Audit: review break-glass sessions (`Audit:review`) | No | No | No | No | Yes |
 | Audit: modify / delete | No | No | No | No | No |
 | Break-glass | No | Yes (reason required, 60 minutes) | No | No | No |
 | Break-glass: list own live sessions | No | Own | No | No | No |
