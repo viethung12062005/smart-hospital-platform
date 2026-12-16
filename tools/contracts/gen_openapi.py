@@ -173,9 +173,26 @@ SERVICE_SCHEMAS = {"audit": {
             "nextCursor": {"type": ["string", "null"], "description": "Opaque; null on the last page"},
         },
     },
+}, "clinical": {
+    "BreakGlassSessionList": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {"items": {"type": "array", "items": {
+            "type": "object",
+            "required": ["patientId", "expiresAt"],
+            "properties": {"patientId": string(), "expiresAt": string(format="date-time")},
+            "additionalProperties": False,
+        }}},
+    },
 }}
 
 OPERATIONS = {
+    ("clinical", "C31"): {
+        "responses": {
+            "200": {"description": "The caller's live break-glass sessions, soonest expiry first",
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BreakGlassSessionList"}}}},
+        },
+    },
     ("audit", "A1"): {
         "parameters": [
             query_param("from", string(format="date-time"), "Start of the range (inclusive)", required=True),

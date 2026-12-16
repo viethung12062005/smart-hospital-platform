@@ -4,9 +4,11 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
+import java.util.List;
 import org.bson.Document;
 import org.shp.web.errors.ShpException;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -26,6 +28,9 @@ public class BreakGlassService {
   public static final Duration TTL = Duration.ofMinutes(60);
   static final int MIN_REASON = 20;
   public static final int MAX_REASON = 500;
+
+  /** A live session as C31 lists it; the reason is deliberately not part of it. */
+  public record Session(String patientId, Instant expiresAt) {}
 
   private final MongoTemplate mongo;
   private final ClinicalReads reads;
@@ -89,5 +94,28 @@ public class BreakGlassService {
       throw new ShpException("invalid-state-transition", "A break-glass session is still valid.");
     }
     return expiresAt;
+  }
+
+  /**
+   * The caller's live sessions (09 C31), soonest expiry first. Expired rows are filtered here
+   * because MongoDB's TTL cleanup is asynchronous.
+   *
+   * @param practitionerId the calling doctor ({@code null} for any other caller → 403)
+   */
+  public List<Session> live(String practitionerId) {
+    if (practitionerId == null) {
+      throw new ShpException("forbidden", "Only a doctor has break-glass sessions.");
+    }
+    Query query =
+        Query.query(
+                Criteria.where("practitionerId")
+                    .is(practitionerId)
+                    .and("expiresAt")
+                    .gt(Date.from(clock.instant())))
+            .with(Sort.by("expiresAt"));
+    query.fields().include("patientId", "expiresAt"); // never load the reason
+    return mongo.find(query, Document.class, COLLECTION).stream()
+        .map(d -> new Session(d.getString("patientId"), d.getDate("expiresAt").toInstant()))
+        .toList();
   }
 }
