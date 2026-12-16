@@ -7,7 +7,7 @@ Azure side (PostgreSQL, workload identity, Key Vault secrets): module `keycloak-
 
 | Item | Local (`dev/`, kind `shp-local`) | uat / prod (AKS, Argo CD) |
 |---|---|---|
-| Image | `localhost/shp-keycloak:dev`: Keycloak 26.8.2 plus the SHP provider JAR, built by `make up` from `identity/keycloak/Dockerfile` (IAM-03) | `quay.io/keycloak/keycloak:26.8.2`, pinned by digest in the chart; moves to the SHP image with the follow-up of section 11 |
+| Image | `localhost/shp-keycloak:dev`: Keycloak 26.8.3 plus the SHP provider JAR, built by `make up` from `identity/keycloak/Dockerfile` (IAM-03) | `quay.io/keycloak/keycloak:26.8.2`, pinned by digest in the chart; moves to the SHP image with the follow-up of section 11 |
 | Namespace | `shp-deps` | `shp-iam` (PSA restricted, default-deny NetworkPolicy) |
 | Replicas | 1, `start-dev`, H2 | uat 1, prod 2 (`envs/prod/keycloak.yaml`), `start`, clustering over DNS_PING (`keycloak-headless`) |
 | Database | embedded | dedicated PostgreSQL Flexible Server of IAC-16 (not shared with scheduling) |
@@ -17,7 +17,8 @@ Azure side (PostgreSQL, workload identity, Key Vault secrets): module `keycloak-
 | Mail (forgot password) | Mailpit in `shp-deps` (`mailpit:1025`), nothing leaves the machine | SMTP relay from `${SHP_SMTP_*}` placeholders (section 11) |
 | Secrets | random, in `dev/.local/` | Key Vault `keycloak-db-password`, `keycloak-admin-password` through the Secrets Store CSI driver |
 
-Version pin: Keycloak 26.8.2 is the version the local chart, the container tests and the cluster all run. Kubernetes
+Version pin: Keycloak 26.8.3 is the version the SHP image, the local chart and the container tests run; the chart in
+`shp-gitops` still pins the stock 26.8.2 image and moves with the switch to the SHP image (section 1, OCI cluster image). Kubernetes
 service-account client authentication (IAM-02) and standard token exchange v2 (IAM-07) are enabled by default there; they do
 not exist in 26.0, which the local chart used before IAM-01.
 
