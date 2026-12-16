@@ -6,11 +6,13 @@ import java.util.function.Consumer;
 import org.shp.audit.app.AuditBatchFlusher;
 import org.shp.audit.app.AuditIntake;
 import org.shp.audit.app.AuditSinkShipper;
+import org.shp.audit.app.BreakGlassReviewService;
 import org.shp.audit.config.AuditBatchProperties;
 import org.shp.audit.config.AuditBlobProperties;
 import org.shp.audit.config.AuditSinkProperties;
 import org.shp.audit.infra.AuditSink;
 import org.shp.audit.infra.AuditSpool;
+import org.shp.audit.infra.MongoBreakGlassReviewStore;
 import org.shp.audit.infra.WormAuditLog;
 import org.shp.data.mongo.MongoInbox;
 import org.shp.messaging.EventConsumers;
@@ -45,8 +47,9 @@ class AuditConsumerConfig {
   }
 
   @Bean
-  AuditIntake auditIntake(AuditSpool spool, AuditBlobProperties blob) {
-    return new AuditIntake(spool, blob.instance());
+  AuditIntake auditIntake(
+      AuditSpool spool, AuditBlobProperties blob, BreakGlassReviewService reviews) {
+    return new AuditIntake(spool, blob.instance(), reviews);
   }
 
   @Bean
@@ -56,9 +59,11 @@ class AuditConsumerConfig {
   }
 
   @Bean
-  ApplicationRunner auditCollections(AuditSpool spool, AuditBlobProperties blob) {
+  ApplicationRunner auditCollections(
+      AuditSpool spool, AuditBlobProperties blob, MongoBreakGlassReviewStore reviews) {
     return args -> {
       spool.ensureCollections();
+      reviews.ensureCollections();
       if (!blob.configured()) {
         log.warn(
             "Audit blob storage is not configured: records are kept in the spool but no batch is"

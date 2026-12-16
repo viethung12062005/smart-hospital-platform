@@ -31,7 +31,7 @@ ROW = re.compile(r"^\| ([A-Z]+)(\d+) \| (.+?) \| (.+?) \|(?: (.+?) \|)?(?: (.+?)
 OP = re.compile(r"`([A-Z]+) ([^`]+)`")
 
 ROLE = {"P": "patient", "D": "doctor", "N": "nurse", "A": "admin", "DPO": "dpo"}
-# The audit table has no permission column; permissions are at the start of section §2 of 11-api-notification-audit-ml.md.
+# Fallback for an audit row without a permission cell (section §2 of 11-api-notification-audit-ml.md).
 DEFAULT_PERM = {"audit": "DPO, A"}
 STD_ERRORS = {"400": "Bad request", "401": "Not authenticated", "403": "Insufficient permission (audited)", "404": "Not found",
               "409": "Conflict (version/idempotency)", "422": "Invalid data", "429": "Rate limit exceeded"}
@@ -343,6 +343,55 @@ OPERATIONS = {
                 },
             },
         },
+    },
+    ("audit", "A5"): {
+        "parameters": [query_param("limit", {"type": "integer", "minimum": 1, "maximum": 200, "default": 100}, "Page size")],
+        "responses": {
+            "200": {"description": "Sessions awaiting review, newest first",
+                    "content": {"application/json": {"schema": {
+                        "type": "object", "required": ["items"],
+                        "properties": {"items": {"type": "array", "maxItems": 200, "items": {
+                            "type": "object",
+                            "required": ["id", "occurredAt", "status", "version"],
+                            "properties": {
+                                "id": string(),
+                                "patientId": {"type": ["string", "null"]},
+                                "actorSubject": {"type": ["string", "null"]},
+                                "practitionerRef": {"type": ["string", "null"]},
+                                "occurredAt": string(format="date-time"),
+                                "status": enum(["new"]),
+                                "version": {"type": "integer", "format": "int64"},
+                                "reason": {"type": ["string", "null"], "description": "Returned to dpo only; omitted for admin"},
+                            },
+                        }}}}}}},
+        },
+    },
+    ("audit", "A6"): {
+        "parameters": [{"name": "If-Match", "in": "header", "required": True, "schema": string(),
+                        "description": "ETag of the version under review"}],
+        "requestBody": {"required": True, "content": {"application/json": {"schema": {
+            "type": "object", "required": ["decision", "note"],
+            "properties": {"decision": enum(["justified", "unjustified"]), "note": string(minLength=1, maxLength=1000)},
+        }}}},
+        "responses": {
+            "200": {"description": "Review recorded",
+                    "headers": {"ETag": {"required": True, "schema": string()}},
+                    "content": {"application/json": {"schema": {
+                        "type": "object",
+                        "required": ["id", "status", "version", "decision", "note", "reviewedBy", "reviewedAt"],
+                        "properties": {
+                            "id": string(),
+                            "status": enum(["acknowledged"]),
+                            "version": {"type": "integer", "format": "int64"},
+                            "decision": enum(["justified", "unjustified"]),
+                            "note": string(),
+                            "reviewedBy": string(),
+                            "reviewedAt": string(format="date-time"),
+                        },
+                    }}}},
+        } | {code: {"description": description, "content": {
+            "application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}}
+            for code, description in (("412", "If-Match version conflict"), ("428", "Required precondition missing"))},
     },
 }
 
