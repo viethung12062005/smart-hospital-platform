@@ -14,8 +14,9 @@ The public gateway, sign-in or the TLS certificate fails its check from outside 
 The failed step of the workflow run names the check. From your own machine, with the public host name:
 
 ```bash
-curl -fsS -o /dev/null -w '%{http_code}\n' https://<host>/healthz
-curl -fsS -o /dev/null -w '%{http_code}\n' https://<host>/idp/realms/shp/.well-known/openid-configuration
+SHP_HOST=api.example.org   # replace with the public host name
+curl -fsS -o /dev/null -w '%{http_code}\n' "https://$SHP_HOST/healthz"
+curl -fsS -o /dev/null -w '%{http_code}\n' "https://$SHP_HOST/idp/realms/shp/.well-known/openid-configuration"
 ```
 
 ## Fix
