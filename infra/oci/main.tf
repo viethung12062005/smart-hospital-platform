@@ -265,7 +265,7 @@ resource "oci_identity_policy" "shp" {
   freeform_tags  = local.tags
 
   statements = [
-    "Allow dynamic-group ${oci_identity_dynamic_group.shp.name} to read secret-family in compartment id ${var.compartment_ocid}",
+    "Allow dynamic-group ${oci_identity_dynamic_group.shp.name} to read secret-family in compartment id ${var.compartment_ocid} where target.vault.id = '${oci_kms_vault.shp.id}'",
     "Allow dynamic-group ${oci_identity_dynamic_group.shp.name} to manage objects in compartment id ${var.compartment_ocid} where target.bucket.name = '${oci_objectstorage_bucket.backup.name}'",
   ]
 }

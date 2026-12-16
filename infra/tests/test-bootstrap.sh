@@ -38,6 +38,14 @@ EOF
   cat >"${ENVDIR}/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 echo "docker $*" >>"${CALLS}"
+if [[ "$*" == "ps --format {{.Names}}" && -n "${DOCKER_RUNNING:-}" ]]; then
+  printf '%s\n' "${DOCKER_RUNNING}"
+fi
+exit 0
+EOF
+  cat >"${ENVDIR}/bin/systemctl" <<'EOF'
+#!/usr/bin/env bash
+echo "systemctl $*" >>"${CALLS}"
 exit 0
 EOF
   cat >"${ENVDIR}/bin/kubectl" <<'EOF'
@@ -84,11 +92,32 @@ new_env
 check "install first run exits 0" test $? -eq 0
 check "install creates the cluster from the config" calls_have "cluster create --config ${BOOT}/k3d-shp.yaml"
 check "install creates data directories 0700" test "$(stat -c %a "${SHP_ROOT}/k3s-server")" = "700"
+check "install self_test kubectl uses only context k3d-shp" bash -c "! grep '^kubectl ' '${CALLS}' | grep -v -- '--context k3d-shp '"
 : >"${CALLS}"
 "${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
 check "install second run exits 0" test $? -eq 0
 check "install second run does not create again" calls_lack "cluster create"
 check "daemon.json written with live-restore" grep -q live-restore "${DOCKER_DAEMON_JSON}"
+
+# --- install: never clobbers an existing daemon.json and respects running containers
+new_env
+printf '%s' '{"custom": true}' >"${DOCKER_DAEMON_JSON}"
+SHP_SKIP_DOCKER=0 "${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
+check "install with existing daemon.json exits 0" test $? -eq 0
+check "existing daemon.json is not overwritten" test "$(cat "${DOCKER_DAEMON_JSON}")" = '{"custom": true}'
+check "existing daemon.json logs warning" grep -q "WARNING:.*already exists" "${ENVDIR}/out"
+check "existing daemon.json does not restart docker" calls_lack "systemctl restart docker"
+
+new_env
+SHP_SKIP_DOCKER=0 DOCKER_RUNNING="other-app" "${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
+check "install with other containers running exits 0" test $? -eq 0
+check "other containers running skips docker restart" calls_lack "systemctl restart docker"
+check "other containers running logs warning" grep -q "WARNING: other containers are running" "${ENVDIR}/out"
+
+new_env
+SHP_SKIP_DOCKER=0 DOCKER_RUNNING="other-app" "${BOOT}/install-k3d.sh" --allow-docker-restart >"${ENVDIR}/out" 2>&1
+check "install with --allow-docker-restart exits 0" test $? -eq 0
+check "opt-in flag allows docker restart" calls_have "systemctl restart docker"
 
 # --- install: refuses when port 80 is held by something else, kills nothing
 new_env

@@ -35,6 +35,11 @@ variable "admin_cidrs" {
   description = "CIDR blocks allowed to reach SSH (22). No default: an empty list opens nothing."
   type        = list(string)
   default     = []
+
+  validation {
+    condition     = !contains(var.admin_cidrs, "0.0.0.0/0")
+    error_message = "admin_cidrs must not contain 0.0.0.0/0."
+  }
 }
 
 variable "ssh_public_key" {

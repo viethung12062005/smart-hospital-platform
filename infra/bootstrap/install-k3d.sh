@@ -18,8 +18,19 @@ MIN_FREE_GB="${MIN_FREE_GB:-20}"
 CONFIG_FILE="${CONFIG_FILE:-${HERE}/k3d-shp.yaml}"
 BIN_DIR="${BIN_DIR:-/usr/local/bin}"
 
-[[ "${1:-}" == "--plan" ]] && SHP_PLAN=1
+SHP_CTX="${SHP_KUBE_CONTEXT:-${SHP_PREFIX}}"
+kc() { kubectl --context "${SHP_CTX}" "$@"; }
+
+SHP_ALLOW_DOCKER_RESTART="${SHP_ALLOW_DOCKER_RESTART:-0}"
+for arg in "$@"; do
+  case "${arg}" in
+    --plan) SHP_PLAN=1 ;;
+    --allow-docker-restart) SHP_ALLOW_DOCKER_RESTART=1 ;;
+    *) die "unknown argument ${arg}" ;;
+  esac
+done
 export SHP_PLAN="${SHP_PLAN:-0}"
+export SHP_ALLOW_DOCKER_RESTART
 
 config_hash() { sha256sum "${CONFIG_FILE}" | awk '{print $1}'; }
 
@@ -51,13 +62,27 @@ install_docker() {
   fi
   local daemon="${DOCKER_DAEMON_JSON:-/etc/docker/daemon.json}"
   local want='{"live-restore": true, "log-driver": "json-file", "log-opts": {"max-size": "20m", "max-file": "3"}}'
-  if [[ ! -f "${daemon}" || "$(cat "${daemon}")" != "${want}" ]]; then
+  if [[ -f "${daemon}" ]]; then
+    if [[ "$(cat "${daemon}")" != "${want}" ]]; then
+      log "WARNING: ${daemon} already exists; not overwriting (add live-restore and json-file log-opts manually if needed)"
+    fi
+  else
     if [[ "${SHP_PLAN}" == "1" ]]; then
       log "+ write ${daemon} (live-restore, json-file 20m x3)"
     else
       mkdir -p "$(dirname "${daemon}")"
       printf '%s' "${want}" >"${daemon}"
-      [[ "${SHP_SKIP_DOCKER:-0}" == "1" ]] || systemctl restart docker
+      if [[ "${SHP_SKIP_DOCKER:-0}" != "1" ]]; then
+        if docker ps --format '{{.Names}}' 2>/dev/null | grep -vq "^${SHP_PREFIX}-"; then
+          if [[ "${SHP_ALLOW_DOCKER_RESTART}" == "1" ]]; then
+            systemctl restart docker
+          else
+            log "WARNING: other containers are running; skipping 'systemctl restart docker' (re-run with --allow-docker-restart or SHP_ALLOW_DOCKER_RESTART=1 to apply ${daemon})"
+          fi
+        else
+          systemctl restart docker
+        fi
+      fi
     fi
   fi
   [[ "${SHP_SKIP_DOCKER:-0}" == "1" ]] || run systemctl enable --now docker
@@ -142,13 +167,13 @@ argocd_step() {
 self_test() {
   log "step 7: self-test"
   [[ "${SHP_PLAN}" == "1" ]] && return 0
-  kubectl get nodes --no-headers | awk '{print $2}' | grep -qx Ready || die "node is not Ready"
+  kc get nodes --no-headers | awk '{print $2}' | grep -qx Ready || die "node is not Ready"
   curl -ksS -o /dev/null https://127.0.0.1 || die "https://127.0.0.1 does not answer"
   local published
   published="$(docker ps --filter "name=^${SHP_PREFIX}-" --format '{{.Ports}}' | tr ',' '\n' | grep -o '[0-9.]*:[0-9]*->' | sort -u | tr -d '\n' || true)"
   log "published: ${published}"
   if [[ "${SHP_REQUIRE_METADATA_BLOCK:-0}" == "1" ]]; then
-    if kubectl run shp-selftest --rm -i --restart=Never --image=curlimages/curl --command -- \
+    if kc run shp-selftest --rm -i --restart=Never --image=curlimages/curl --command -- \
       curl -s -m 3 http://169.254.169.254/ >/dev/null 2>&1; then
       die "pod can reach 169.254.169.254 (ADR-0025)"
     fi
