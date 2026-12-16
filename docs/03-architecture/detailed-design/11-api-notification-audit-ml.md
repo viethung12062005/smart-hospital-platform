@@ -97,6 +97,18 @@ Record the filter name only in the decision record. Data latency ≤ 1 minute (N
 `{ "from": "...", "to": "...", "patientId"?: "...", "format": "csv" }` → 202 `{ "exportId" }`. A background job writes the file to the
 `audit-exports` container (retention 7 days) and writes an `export` audit record. At most 3 concurrent exports/user; range ≤ 366 days.
 
+### A4 `GET /api/v1/audit/integrity`
+Returns the stored result of the latest check (rules in [05](05-storage-audit-blob.md) §1.2); the call does not walk the chain.
+404 until the first check has completed.
+```json
+{ "status": "broken", "checkedAt": "2026-11-18T02:00:00Z", "chains": 1, "batches": 1440, "pending": 0, "breakCount": 1,
+  "breaks": [ { "type": "missing-batch", "instance": "audit-0",
+    "blob": "v1/2026/11/17/09/audit-0-812.ndjson", "relatedBlob": "v1/2026/11/17/09/audit-0-813.ndjson" } ] }
+```
+`status` is `ok` or `broken`. `blob` is the location of the broken or missing batch and `relatedBlob` the batch that revealed it
+(`null` when there is none). `breaks` holds at most 100 entries; `breakCount` counts all. `pending` counts newest batches still
+being written. The response carries no record content (and therefore no `reason`), so DPO and A see the same fields.
+
 ### A5 `GET /api/v1/audit/break-glass`
 Sessions with status `new`, newest first; `limit` 1 to 200 (default 100). Each item carries `version` for A6. `reason` is
 returned to a DPO only; a caller who also holds `admin` does not see it. Each new break-glass sends a notification to the DPO
