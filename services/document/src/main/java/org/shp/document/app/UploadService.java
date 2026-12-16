@@ -121,7 +121,9 @@ public class UploadService {
     if (doc == null) {
       throw new ShpException("conflict");
     }
-    String path = doc.get("blob", Document.class).getString("path");
+    // Only ever sign the upload path: after release blob.path is the immutable copy (05 §2).
+    Document blob = doc.get("blob", Document.class);
+    String path = blob.get("uploadPath", blob.getString("path"));
     Document s =
         mongo.findOne(
             Query.query(Criteria.where("documentId").is(documentId.toString())),

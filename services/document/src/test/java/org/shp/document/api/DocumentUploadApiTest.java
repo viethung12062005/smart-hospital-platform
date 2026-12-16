@@ -239,6 +239,27 @@ class DocumentUploadApiTest {
   }
 
   @Test
+  void aReplayAfterReleaseNeverSignsAWriteLinkForTheReleasedFile() throws Exception {
+    var first = post(token("nurse", "nurse-1"), "key-0000011", body("application/pdf", "10"));
+    String id = json(first).get("documentId").asString();
+    String uploadPath = storedDocument(id).get("blob", org.bson.Document.class).getString("path");
+    mongo.updateFirst(
+        org.springframework.data.mongodb.core.query.Query.query(
+            org.springframework.data.mongodb.core.query.Criteria.where("_id").is(id)),
+        new org.springframework.data.mongodb.core.query.Update()
+            .set("processing.state", "available")
+            .set("blob.path", "released/only/path.pdf")
+            .set("blob.uploadPath", uploadPath),
+        "document_references");
+
+    var again = post(token("nurse", "nurse-1"), "key-0000011", body("application/pdf", "10"));
+
+    assertThat(json(again).get("upload").get("url").asString())
+        .contains("/" + uploadPath + "?")
+        .doesNotContain("released/only");
+  }
+
+  @Test
   void theSameKeyWithAnotherBodyIs422() throws Exception {
     post(token("nurse", "nurse-1"), "key-0000004", body("application/pdf", "10"));
     var r = post(token("nurse", "nurse-1"), "key-0000004", body("application/pdf", "11"));
