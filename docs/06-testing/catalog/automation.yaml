@@ -483,6 +483,13 @@ automation:
     status: automated
     refs:
       - services/audit/src/test/java/org/shp/audit/AuditExportApiTest.java::exportIsAuditedWithEnteredPurpose
+  TC-AC-09.1:
+    status: partial
+    refs:
+      - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::dpoCanQueryByPatientAndActor
+      - services/audit/src/test/java/org/shp/audit/infra/AuditCopyFieldsTest.java::dpoSeesEveryFieldOfTheRecord
+      - services/audit/src/test/java/org/shp/audit/infra/LokiRealQueryTest.java::aShippedRecordIsQueriedBackWithEveryColumn
+    gap: "Only the API search and the fields of the query copy are checked (real Loki for the local copy). That each operation of the listed use cases writes exactly one record is not cross-checked; Azure Log Analytics and the 3 second response time are not exercised."
   TC-AC-09.2:
     status: planned
     blocked_by: "No WORM audit store and query API yet (AUD-02, AUD-06)."

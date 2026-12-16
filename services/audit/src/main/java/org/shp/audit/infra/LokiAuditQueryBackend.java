@@ -204,12 +204,15 @@ public final class LokiAuditQueryBackend implements AuditQueryBackend {
       "ActorSubject",
       "ActorRole",
       "ActorFhirUser",
+      "OnBehalfOf",
+      "Relationship",
       "PatientId",
       "Resource",
       "PurposeOfUse",
       "Reason",
       "TraceId",
-      "ClientIp"
+      "ClientIp",
+      "ClientUserAgent"
     };
 
     for (String column : columns) {

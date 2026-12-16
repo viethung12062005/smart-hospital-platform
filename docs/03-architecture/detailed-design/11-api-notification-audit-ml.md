@@ -89,7 +89,8 @@ There is no write/edit/delete endpoint (AC-09.2); writing happens only through e
 | `from`, `to` | **required**, range ≤ 90 days |
 | `limit` ≤ 200, `cursor` | |
 
-Response `{ "items": [ <record per 05 §1.1> ], "nextCursor" }`. The query is performed on Log Analytics (KQL) or Loki; the
+Response `{ "items": [ <record per 05 §1.1> ], "nextCursor" }`. A DPO gets every field of 05 §1.1; `reason` is omitted for A, and
+optional fields without a value (`onBehalfOf`, `relationship`, `client.userAgent`, ...) are omitted. The query is performed on Log Analytics (KQL) or Loki; the
 lookup and the allow or deny decision for a patient filter are audited (`action = audit-query`).
 Record the filter name only in the decision record. Data latency ≤ 1 minute (NFR-SEC5).
 

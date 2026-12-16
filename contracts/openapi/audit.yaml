@@ -839,6 +839,15 @@ components:
               - system
             fhirUser:
               type: string
+        onBehalfOf:
+          type: string
+          pattern: ^(Patient|Practitioner)/[A-Za-z0-9-]+$
+          description: Person the actor acted for; omitted without delegation
+        relationship:
+          type: string
+          enum:
+          - guardian
+          - proxy
         patientId:
           type:
           - string
@@ -866,6 +875,9 @@ components:
             ip:
               type: string
               description: Last octet masked
+            userAgent:
+              type: string
+              description: Shortened
     AuditEventPage:
       type: object
       required:
