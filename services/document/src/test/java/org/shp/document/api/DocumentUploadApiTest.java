@@ -459,6 +459,21 @@ class DocumentUploadApiTest {
   }
 
   @Test
+  void aDoctorWhoLostCareCannotCompleteTheirUpload() throws Exception {
+    CARE.add(DOCTOR + "|" + PATIENT);
+    var started = post(token("doctor", "doc"), "complete-care-key", body("application/pdf", "10"));
+    assertThat(started.statusCode()).isEqualTo(201);
+    String uploadId = json(started).get("uploadId").asString();
+    CARE.clear();
+
+    var response = complete(uploadId, token("doctor", "doc"));
+
+    assertThat(response.statusCode()).isEqualTo(403);
+    assertThat(json(response).get("code").asString()).isEqualTo("no-care-relationship");
+    assertThat(sessionState(uploadId)).isEqualTo("open");
+  }
+
+  @Test
   void anonymousCompleteReturns401() throws Exception {
     var upload = startForComplete(COMPLETE_PDF);
 

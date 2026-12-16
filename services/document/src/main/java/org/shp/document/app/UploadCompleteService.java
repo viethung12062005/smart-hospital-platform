@@ -33,6 +33,15 @@ public class UploadCompleteService {
 
   public record Result(String documentId, String state) {}
 
+  /** The patient of an upload session, for the authorization facts. */
+  public String patientOf(String uploadId) {
+    Document session = mongo.findById(uploadId, Document.class, UploadService.SESSIONS);
+    if (session == null) {
+      throw new ShpException("not-found");
+    }
+    return session.getString("patientId");
+  }
+
   public Result complete(String uploadId, String subject) {
     Document session = requireOpenSession(uploadId, subject);
     String documentId = session.getString("documentId");

@@ -6,7 +6,9 @@ import java.util.Map;
 import org.shp.authz.Principal;
 import org.shp.document.app.UploadCompleteService;
 import org.shp.document.app.UploadService;
+import org.shp.events.audit.AuditActions;
 import org.shp.web.auth.IdentityInterceptor;
+import org.shp.web.authz.AuditContext;
 import org.shp.web.authz.RequireShpAuthz;
 import org.shp.web.errors.ShpException;
 import org.shp.web.precondition.PreconditionInterceptor;
@@ -73,24 +75,28 @@ public class DocumentUploadController {
   }
 
   /**
-   * D2: verify the uploaded object and move it to scanning. Only the authenticated upload creator
-   * may complete the session.
+   * D2: verify the uploaded object and move it to scanning. {@code @RequireShpAuthz} applies the
+   * upload rule to the patient of the session; only the upload creator may then complete it.
    */
   @PostMapping(
       value = "/api/v1/documents/uploads/{uploadId}/complete",
       produces = MediaType.APPLICATION_JSON_VALUE)
+  @RequireShpAuthz(resource = "Document", action = "upload", context = "completeUploadFacts")
   public ResponseEntity<Map<String, Object>> complete(
       @PathVariable("uploadId") String uploadId, HttpServletRequest request) {
 
     Principal principal = IdentityInterceptor.principal(request);
-
-    if (!uploadId.matches(
-        "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")) {
-      throw new ShpException("validation-failed");
+    UploadCompleteService.Result result;
+    try {
+      result =
+          completeService.complete(
+              CompleteUploadFactsResolver.uploadId(uploadId), principal.subject());
+    } catch (ShpException e) {
+      if ("forbidden".equals(e.info().code())) {
+        AuditContext.outcome(request, AuditActions.ERROR); // not the creator: nothing was accessed
+      }
+      throw e;
     }
-
-    var result =
-        completeService.complete(uploadId.toLowerCase(java.util.Locale.ROOT), principal.subject());
 
     return ResponseEntity.status(HttpStatus.ACCEPTED)
         .header("Cache-Control", "no-store")
