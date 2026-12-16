@@ -36,6 +36,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * emits {@code document-uploaded}; an infected file moves to the quarantine container and emits an
  * audit record only; a scan that still fails after the retries leaves the document {@code
  * scanning}.
+ *
+ * <p>The upload link stays valid after the verdict, so the uploaded object is never released. The
+ * scanned bytes are written to a path that no upload link is signed for (05 §2), and the document
+ * points there.
  */
 @Service
 public class DocumentScanService {
@@ -97,9 +101,18 @@ public class DocumentScanService {
     }
     String state = state(document);
     if ("quarantined".equals(state)) {
-      // A previous run may have stopped before removing the original.
-      blobs.delete(
-          props.documentsContainer(), document.get("blob", Document.class).getString("path"));
+      // A previous run may have stopped before removing the original or a released copy.
+      String path = document.get("blob", Document.class).getString("path");
+      blobs.delete(props.documentsContainer(), path);
+      blobs.delete(props.documentsContainer(), releasedPath(path));
+      return Result.SKIPPED;
+    }
+    if ("available".equals(state)) {
+      // A previous run may have stopped before removing the upload, or the link recreated it.
+      String uploadPath = document.get("blob", Document.class).getString("uploadPath");
+      if (uploadPath != null) {
+        blobs.delete(props.documentsContainer(), uploadPath);
+      }
       return Result.SKIPPED;
     }
     if (!SCANNING.equals(state)) {
@@ -116,7 +129,7 @@ public class DocumentScanService {
       return failed(documentId, "object changed after the upload check");
     }
     return scanned.verdict() == Verdict.CLEAN
-        ? release(documentId)
+        ? release(document, scanned.content())
         : quarantine(document, scanned.content());
   }
 
@@ -157,7 +170,20 @@ public class DocumentScanService {
     return Result.FAILED;
   }
 
-  private Result release(String documentId) {
+  /** Where the scanned bytes of an upload are released to. */
+  private static String releasedPath(String uploadPath) {
+    int name = uploadPath.lastIndexOf('/') + 1;
+    return uploadPath.substring(0, name) + "released/" + uploadPath.substring(name);
+  }
+
+  private Result release(Document document, byte[] content) {
+    String documentId = document.getString("_id");
+    Document blob = document.get("blob", Document.class);
+    String container = blob.getString("container");
+    String uploadPath = blob.getString("path");
+    String released = releasedPath(uploadPath);
+    // Write the scanned bytes, then record, then delete the upload: a crash never loses the file.
+    blobs.put(container, released, content, blob.getString("contentType"));
     Result result =
         MongoMessaging.inTransaction(
             tx,
@@ -165,6 +191,8 @@ public class DocumentScanService {
               Instant now = clock.instant().truncatedTo(ChronoUnit.MILLIS);
               Update update =
                   scanned("available", "clean", now)
+                      .set("blob.path", released)
+                      .set("blob.uploadPath", uploadPath)
                       .set("resource.docStatus", "final")
                       .inc("versionId", 1L);
               if (!transition(documentId, update)) {
@@ -181,7 +209,11 @@ public class DocumentScanService {
               return Result.AVAILABLE;
             });
     if (result == Result.AVAILABLE) {
+      blobs.delete(container, uploadPath);
       count("clean");
+    } else if ("quarantined".equals(state(find(documentId)))) {
+      // Another run judged the file infected while this one wrote its copy.
+      blobs.delete(container, released);
     }
     return result;
   }
@@ -211,6 +243,7 @@ public class DocumentScanService {
             });
     if (result == Result.QUARANTINED) {
       blobs.delete(source, path);
+      blobs.delete(source, releasedPath(path));
       LOG.error("Document {} is infected and was quarantined", documentId);
       count("infected");
     }

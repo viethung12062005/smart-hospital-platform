@@ -68,7 +68,8 @@ The server checks that the blob actually exists, that **`size` and SHA-256 match
 | 422 `upload-incomplete` | No blob yet, or size/hash/type mismatch (the blob was deleted) |
 | 409 | Session already `completed` or expired (`expired`) |
 
-When the scanner returns a result: clean → `available`, `docStatus = final`, emits `shp.document.document-uploaded.v1`;
+When the scanner returns a result: clean → the scanned bytes are written to a `released/` path that no upload link is signed for,
+`blob.path` moves there ([05 §2](05-storage-audit-blob.md)), then `available`, `docStatus = final`, emits `shp.document.document-uploaded.v1`;
 infected → move the blob to the `quarantine` container, `quarantined`, emit audit and an alert (does not emit `document-uploaded`).
 A scanner error or timeout is retried 3 times (pause `shp.scan.retry-delay`); if it still fails, or the object no longer has the
 declared SHA-256, the document stays `scanning`. The handling is `DocumentScanService`; the ClamAV adapter and the consumer

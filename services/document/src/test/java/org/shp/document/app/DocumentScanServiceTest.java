@@ -58,6 +58,7 @@ class DocumentScanServiceTest {
   static final String PATIENT = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02";
   static final String ENCOUNTER = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e06";
   static final String PATH = "patients/" + PATIENT + "/" + ID + "/v1/original.pdf";
+  static final String RELEASED = "patients/" + PATIENT + "/" + ID + "/v1/released/original.pdf";
   static final byte[] CONTENT = "%PDF-1.7 SYNTHETIC DATA".getBytes(StandardCharsets.UTF_8);
   static final Instant NOW = Instant.parse("2026-12-03T01:30:00Z");
 
@@ -115,6 +116,11 @@ class DocumentScanServiceTest {
     assertThat(processing.getDate("scannedAt")).isEqualTo(Date.from(NOW));
     assertThat(doc.get("resource", Document.class).getString("docStatus")).isEqualTo("final");
     assertThat(doc.get("versionId", Number.class).longValue()).isEqualTo(2);
+    // The released copy has a path no upload link was ever signed for.
+    assertThat(doc.get("blob", Document.class).getString("path")).isEqualTo(RELEASED);
+    assertThat(doc.get("blob", Document.class).getString("uploadPath")).isEqualTo(PATH);
+    assertThat(blobs).containsOnlyKeys("documents/" + RELEASED);
+    assertThat(blobs.get("documents/" + RELEASED)).isEqualTo(CONTENT);
 
     var events = events();
     assertThat(events).hasSize(1);
@@ -136,7 +142,68 @@ class DocumentScanServiceTest {
     assertThat(service.scan(ID, content -> Verdict.INFECTED))
         .isEqualTo(DocumentScanService.Result.SKIPPED);
     assertThat(events()).hasSize(1);
-    assertThat(blobs).containsOnlyKeys("documents/" + PATH);
+    assertThat(blobs).containsOnlyKeys("documents/" + RELEASED);
+  }
+
+  @Test
+  void anUploadAfterTheCleanVerdictNeverReachesTheReleasedFile() {
+    service.scan(ID, content -> Verdict.CLEAN);
+    // The write link is still valid and recreates the uploaded object with other bytes.
+    blobs.put("documents/" + PATH, "other bytes".getBytes(StandardCharsets.UTF_8));
+
+    assertThat(blobs.get("documents/" + stored().get("blob", Document.class).getString("path")))
+        .isEqualTo(CONTENT);
+
+    // A redelivered result removes the leftover and keeps the released file.
+    assertThat(service.scan(ID, content -> Verdict.CLEAN))
+        .isEqualTo(DocumentScanService.Result.SKIPPED);
+    assertThat(blobs).containsOnlyKeys("documents/" + RELEASED);
+  }
+
+  @Test
+  void theReleasedBytesAreTheScannedBytesEvenIfTheUploadChangesDuringTheScan() {
+    service.scan(
+        ID,
+        content -> {
+          blobs.put("documents/" + PATH, "other bytes".getBytes(StandardCharsets.UTF_8));
+          return Verdict.CLEAN;
+        });
+
+    assertThat(blobs.get("documents/" + RELEASED)).isEqualTo(CONTENT);
+  }
+
+  @Test
+  void aReleaseThatLosesToAQuarantineLeavesNoCopyBehind() {
+    assertThat(
+            service.scan(
+                ID,
+                content -> {
+                  mongo.save(document("quarantined"), UploadService.DOCUMENTS);
+                  return Verdict.CLEAN;
+                }))
+        .isEqualTo(DocumentScanService.Result.SKIPPED);
+
+    assertThat(blobs).doesNotContainKey("documents/" + RELEASED);
+    assertThat(events()).isEmpty();
+  }
+
+  @Test
+  void aReleasedCopyFromAnEarlierRunIsRemovedWhenTheFileIsQuarantined() {
+    blobs.put("documents/" + RELEASED, CONTENT);
+
+    service.scan(ID, content -> Verdict.INFECTED);
+
+    assertThat(blobs).containsOnlyKeys("quarantine/" + PATH);
+  }
+
+  @Test
+  void releaseCopyFailureLeavesTheDocumentScanning() {
+    blobs.put("readonly", CONTENT);
+
+    assertThatThrownBy(() -> service.scan(ID, content -> Verdict.CLEAN))
+        .isInstanceOf(IllegalStateException.class);
+    assertThat(stored().get("processing", Document.class).getString("state")).isEqualTo("scanning");
+    assertThat(events()).isEmpty();
   }
 
   @Test
@@ -163,6 +230,8 @@ class DocumentScanServiceTest {
   void leftoverOriginalOfAQuarantinedDocumentIsDeletedOnRedelivery() {
     service.scan(ID, content -> Verdict.INFECTED);
     blobs.put("documents/" + PATH, CONTENT);
+    // A concurrent clean run may have stopped after writing its copy.
+    blobs.put("documents/" + RELEASED, CONTENT);
 
     assertThat(service.scan(ID, content -> Verdict.INFECTED))
         .isEqualTo(DocumentScanService.Result.SKIPPED);
