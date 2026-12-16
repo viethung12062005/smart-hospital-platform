@@ -11,6 +11,10 @@ automation:
     status: automated
     refs:
       - services/document/src/test/java/org/shp/document/api/DocumentUploadApiTest.java::executableRenamedToPdfIsRejectedAfterSignatureCheck
+  TC-AC-05.1-complete-upload:
+    status: automated
+    refs:
+      - services/document/src/test/java/org/shp/document/api/DocumentUploadApiTest.java::validUploadCompletesWith202
   # ---- Authorization, identity ----
   TC-NFR-SEC2:
     status: partial

@@ -196,6 +196,14 @@ OPERATIONS = {
                     "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}},
         },
     },
+    ("document", "D2"): {
+        "responses": {
+            "202": {"description": "Upload verified; the document is being scanned",
+                    "content": {"application/json": {"schema": {
+                        "type": "object", "required": ["documentId", "state"],
+                        "properties": {"documentId": string(format="uuid"), "state": enum(["scanning"])}}}}},
+        },
+    },
 }
 
 
@@ -216,7 +224,10 @@ def build(service: str, ops: list[dict]) -> dict:
                 for code, d in STD_ERRORS.items()},
         }
         extra = OPERATIONS.get((service, o["id"]), {})
-        entry["responses"] |= extra.get("responses", {})
+        responses = extra.get("responses", {})
+        if "200" not in responses and any(code.startswith("2") for code in responses):
+            del entry["responses"]["200"]  # the endpoint declares its own success status
+        entry["responses"] |= responses
         params += extra.get("parameters", [])
         if params:
             entry["parameters"] = params
