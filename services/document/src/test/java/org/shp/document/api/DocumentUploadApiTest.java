@@ -360,6 +360,15 @@ class DocumentUploadApiTest {
     assertThat(processingState(upload.documentId())).isEqualTo("scanning");
     assertThat(sessionState(upload.uploadId())).isEqualTo("completed");
     assertThat(BLOBS).containsKey(upload.blobKey());
+    // SHA-1 (base64) of the verified bytes: the FHIR Attachment.hash that D3 returns.
+    assertThat(
+            storedDocument(upload.documentId())
+                .get("blob", org.bson.Document.class)
+                .getString("sha1"))
+        .isEqualTo(
+            java.util.Base64.getEncoder()
+                .encodeToString(
+                    java.security.MessageDigest.getInstance("SHA-1").digest(COMPLETE_PDF)));
 
     assertThat(
             storedDocument(upload.documentId())
