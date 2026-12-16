@@ -190,8 +190,18 @@ paths:
       - admin
       x-doc: detailed-design/11-api-notification-audit-ml.md
       responses:
-        '200':
-          description: Success
+        '202':
+          description: Export accepted for background processing
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - exportId
+                properties:
+                  exportId:
+                    type: string
+                    format: uuid
         '400':
           description: Bad request
           content:
@@ -234,6 +244,46 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '503':
+          description: Audit dependency unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      description: Creates an asynchronous CSV export for a range of at most 366 days. At most three pending or running exports per user are allowed.
+        A patientId filter requires Audit/read-patient permission. The export purpose is required and audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - from
+              - to
+              - format
+              - purpose
+              properties:
+                from:
+                  type: string
+                  format: date-time
+                to:
+                  type: string
+                  format: date-time
+                patientId:
+                  type:
+                  - string
+                  - 'null'
+                  format: uuid
+                format:
+                  type: string
+                  enum:
+                  - csv
+                purpose:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
   /api/v1/audit/exports/{id}:
     get:
       operationId: A3
@@ -247,7 +297,52 @@ paths:
       x-doc: detailed-design/11-api-notification-audit-ml.md
       responses:
         '200':
-          description: Success
+          description: Export status and download link when available
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - exportId
+                - status
+                properties:
+                  exportId:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum:
+                    - PENDING
+                    - RUNNING
+                    - COMPLETED
+                    - FAILED
+                    - EXPIRED
+                  downloadUrl:
+                    type:
+                    - string
+                    - 'null'
+                    format: uri
+                  downloadExpiresAt:
+                    type:
+                    - string
+                    - 'null'
+                    format: date-time
+                  expiresAt:
+                    type:
+                    - string
+                    - 'null'
+                    format: date-time
+                  rowCount:
+                    type:
+                    - integer
+                    - 'null'
+                    format: int64
+                    minimum: 0
+                    maximum: 100000
+                  errorCode:
+                    type:
+                    - string
+                    - 'null'
         '400':
           description: Bad request
           content:
@@ -290,6 +385,14 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '503':
+          description: Audit dependency unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      description: Returns an export owned by the authenticated caller. A completed, unexpired export receives a read-only SAS link valid for
+        at most five minutes. Current permissions are checked again before a link is issued.
       parameters:
       - name: id
         in: path
