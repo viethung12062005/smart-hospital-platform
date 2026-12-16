@@ -24,7 +24,7 @@ tests:
     alert_rule_test:
       - eval_time: 80m
         alertname: ShpReminderOnTimeRatioLow
-        exp_alerts: 
+        exp_alerts:
           - exp_labels:
               severity: warning
               team: platform
