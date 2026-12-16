@@ -13,7 +13,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 /**
- * IAM-06 against a real Keycloak 26.8.2 with the realm built from identity/realm: password policy
+ * IAM-06 against a real Keycloak 26.8.3 with the realm built from identity/realm: password policy
  * (length, username, breached list), Argon2id hashing and temporary lockout after five failures
  * (ADR-0017).
  */

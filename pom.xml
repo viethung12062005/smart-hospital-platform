@@ -68,7 +68,7 @@
          33.7.2). The image scan blocks every HIGH with a fix available, so pin the patched version. -->
     <guava.version>33.8.0-jre</guava.version>
     <!-- Keycloak SPI of identity/keycloak: the version every environment runs (docs/04-devops/keycloak.md), provided by Keycloak at runtime -->
-    <keycloak.version>26.8.2</keycloak.version>
+    <keycloak.version>26.8.3</keycloak.version>
     <!-- Minimum line coverage threshold for each module that has code (CI blocks below it) -->
     <shp.coverage.minimum>0.70</shp.coverage.minimum>
     <!-- Access tokens for the FCM HTTP v1 push adapter of services/notification (ADR-0020) -->

@@ -23,7 +23,7 @@ import org.testcontainers.utility.MountableFile;
  */
 final class KeycloakTestSupport {
   static final String IMAGE =
-      System.getenv().getOrDefault("SHP_TEST_KEYCLOAK_IMAGE", "quay.io/keycloak/keycloak:26.8.2");
+      System.getenv().getOrDefault("SHP_TEST_KEYCLOAK_IMAGE", "quay.io/keycloak/keycloak:26.8.3");
   static final String ADMIN_PASSWORD = "test-only-admin";
   static final String SMTP_HOST = "smtp.example.test";
   static final HttpClient HTTP = HttpClient.newHttpClient();
