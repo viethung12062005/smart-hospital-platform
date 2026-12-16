@@ -1,6 +1,8 @@
 name: PR reviewers
+# pull_request, not pull_request_target: GitHub blocks pull_request_target in public
+# repositories by default, so every run ended in startup_failure.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, ready_for_review, synchronize]
 permissions:
   contents: read
@@ -9,7 +11,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   assign:
-    if: ${{ !github.event.pull_request.draft }}
+    # Fork pull requests get a read-only token and cannot request reviewers.
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
