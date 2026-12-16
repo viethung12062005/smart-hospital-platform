@@ -53,11 +53,14 @@ log lines that contain personal data into issues or chat.
 The query below is back at or above 0.99 (the alert then resolves), and the dead-letter count stops growing.
 
 ```promql
-sum(increase(shp_notification_send_latency_seconds_bucket{service="notification", kind=~"t-.*", le=~"300(\\.0)?"}[1h]))
-/ sum(increase(shp_notification_send_latency_seconds_count{service="notification", kind=~"t-.*"}[1h]))
+(
+(sum(increase(shp_notification_send_latency_seconds_bucket{service="notification", namespace="shp-apps", kind=~"t-.*", le=~"300(\\.0)?"}[1h])) or vector(0))
+/
+((sum(increase(shp_notification_send_latency_seconds_count{service="notification", namespace="shp-apps", kind=~"t-.*"}[1h])) or vector(0)) + (sum(increase(shp_notification_send_failed_total{service="notification", namespace="shp-apps", kind=~"t-.*"}[1h])) or vector(0)))
+)
 ```
 
-This short form ignores failed reminders; check the dashboard for those.
+This is the alert's own ratio. No value means no appointment reminder was processed in the last hour.
 
 ## Rollback
 
@@ -71,5 +74,5 @@ patients by another route.
 ## Blind spots
 
 - A stopped sender records nothing, so this alert stays silent. Use the pod and target health alerts for that case.
-- A counter series that did not exist before is created at its first value, so `increase` misses that first event after
-  a pod start.
+- The notification service creates the latency and failure series at zero when it starts. An event in a new pod before
+  Prometheus scraped it once is still missed by `increase`.
