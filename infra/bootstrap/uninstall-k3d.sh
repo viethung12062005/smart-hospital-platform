@@ -5,6 +5,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib.sh
+# shellcheck source=lib.sh disable=SC1091
 source "${HERE}/lib.sh"
 
 PURGE=0
