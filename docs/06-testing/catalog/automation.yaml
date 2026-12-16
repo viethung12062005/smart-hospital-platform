@@ -15,6 +15,16 @@ automation:
     status: automated
     refs:
       - services/document/src/test/java/org/shp/document/api/DocumentUploadApiTest.java::validUploadCompletesWith202
+  TC-AC-05.3:
+    status: partial
+    refs:
+      - services/document/src/test/java/org/shp/document/api/DocumentReadApiTest.java::patientCannotSeeAnUnreleasedDocument
+    gap: "Metadata read and search (D3, D4) hide an unreleased document; the download link (D5) is not built yet. Owner: D3."
+  TC-AC-05.3-download-document:
+    status: partial
+    refs:
+      - services/document/src/test/java/org/shp/document/api/DocumentReadApiTest.java::patientCannotSeeAnotherPatientsDocument
+    gap: "Patient A gets 404 on patient B's metadata (D3); the link request and its deny audit record need D5. Owner: D3."
   # ---- Authorization, identity ----
   TC-NFR-SEC2:
     status: partial

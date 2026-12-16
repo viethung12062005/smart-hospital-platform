@@ -1,6 +1,9 @@
 package org.shp.document.app;
 
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
+import java.util.Base64;
 import java.util.Date;
 import org.bson.Document;
 import org.shp.data.mongo.MongoMessaging;
@@ -58,9 +61,9 @@ public class UploadCompleteService {
     String expectedHash = blob.getString("sha256");
     String expectedType = blob.getString("contentType");
 
-    verifyBlob(container, path, expectedSize, expectedHash, expectedType);
+    String sha1 = verifyBlob(container, path, expectedSize, expectedHash, expectedType);
 
-    return MongoMessaging.inTransaction(tx, () -> transition(uploadId, subject, documentId));
+    return MongoMessaging.inTransaction(tx, () -> transition(uploadId, subject, documentId, sha1));
   }
 
   private Document requireOpenSession(String uploadId, String subject) {
@@ -106,7 +109,8 @@ public class UploadCompleteService {
     }
   }
 
-  private void verifyBlob(
+  /** Returns the SHA-1 (base64) of the verified bytes, the FHIR {@code Attachment.hash}. */
+  private String verifyBlob(
       String container, String path, long expectedSize, String expectedHash, String expectedType) {
 
     var info = blobs.stat(container, path);
@@ -132,6 +136,15 @@ public class UploadCompleteService {
     if (!DocumentFileValidator.matches(content, expectedSize, expectedHash, expectedType)) {
       rejectBlob(container, path);
     }
+    return sha1(content);
+  }
+
+  private static String sha1(byte[] content) {
+    try {
+      return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-1").digest(content));
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   private void rejectBlob(String container, String path) {
@@ -139,7 +152,7 @@ public class UploadCompleteService {
     throw new ShpException("upload-incomplete");
   }
 
-  private Result transition(String uploadId, String subject, String documentId) {
+  private Result transition(String uploadId, String subject, String documentId, String sha1) {
 
     Document session = requireOpenSession(uploadId, subject);
 
@@ -175,7 +188,10 @@ public class UploadCompleteService {
         mongo.updateFirst(
             Query.query(
                 Criteria.where("_id").is(documentId).and("processing.state").is("pending-upload")),
-            new Update().set("processing.state", "scanning").set("lastUpdated", now),
+            new Update()
+                .set("processing.state", "scanning")
+                .set("blob.sha1", sha1)
+                .set("lastUpdated", now),
             UploadService.DOCUMENTS);
 
     if (documentUpdate.getModifiedCount() != 1) {
