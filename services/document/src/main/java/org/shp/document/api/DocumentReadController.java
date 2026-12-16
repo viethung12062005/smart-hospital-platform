@@ -44,14 +44,18 @@ public class DocumentReadController {
     this.pageTokens = pageTokens;
   }
 
-  /** Metadata only. Any refusal is 404, so the existence of a document is not revealed. */
+  /**
+   * Metadata only. A refusal is 404, so the existence of a document is not revealed; a doctor who
+   * only lacks care gets 403 {@code break-glass-required} instead (07 §4).
+   */
   @GetMapping("/fhir/DocumentReference/{id}")
   @RequireShpAuthz(
       resource = "Document",
       action = "download",
       auditAction = "read",
       context = "documentFacts",
-      denyAsNotFound = true)
+      denyAsNotFound = true,
+      breakGlassRequired = true)
   public ResponseEntity<String> read(@PathVariable("id") String id, HttpServletRequest request) {
     Principal principal = IdentityInterceptor.principal(request);
     Document stored = documents.find(id).orElseThrow(() -> new ShpException("not-found"));
@@ -72,7 +76,8 @@ public class DocumentReadController {
       resource = "Document",
       action = "download",
       auditAction = "search",
-      context = "documentQueryFacts")
+      context = "documentQueryFacts",
+      breakGlassRequired = true)
   public ResponseEntity<String> search(HttpServletRequest request) {
     Principal principal = IdentityInterceptor.principal(request);
     Map<String, List<String>> params =

@@ -268,6 +268,14 @@ class WebTest {
   }
 
   @Test
+  void aDoctorWithoutCareIsToldToBreakTheGlassWhereTheEndpointAllowsIt() throws Exception {
+    var r = get("/api/v1/records/" + PATIENT, doctor());
+    assertThat(r.statusCode()).isEqualTo(403);
+    assertThat(json(r).get("code").asString()).isEqualTo("break-glass-required");
+    assertThat(single().outcome()).isEqualTo("denied");
+  }
+
+  @Test
   void adminCanNeverReadClinicalData() throws Exception {
     links.links.put(
         "adm", new IdentityLink("Practitioner", "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e09", false));

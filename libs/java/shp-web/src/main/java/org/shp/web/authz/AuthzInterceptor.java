@@ -77,16 +77,22 @@ public final class AuthzInterceptor implements HandlerInterceptor {
         new Pending(principal, meta, decision, ctx, auditResourceName(meta.resource(), vars, req));
     if (!decision.allowed()) {
       emit(req, pending, null); // denials must leave a trace too (permission probing detection)
-      throw new ShpException(
-          meta.denyAsNotFound()
-              ? "not-found"
-              : "no-care-relationship".equals(decision.denyReason())
-                  ? "no-care-relationship"
-                  : "forbidden");
+      throw new ShpException(refusalCode(meta, decision));
     }
     req.setAttribute(ATTR_DECISION, decision);
     req.setAttribute(ATTR_PENDING, pending);
     return true;
+  }
+
+  private static String refusalCode(RequireShpAuthz meta, AuthzDecision decision) {
+    boolean noCare = "no-care-relationship".equals(decision.denyReason());
+    if (noCare && meta.breakGlassRequired()) {
+      return "break-glass-required";
+    }
+    if (meta.denyAsNotFound()) {
+      return "not-found";
+    }
+    return noCare ? "no-care-relationship" : "forbidden";
   }
 
   @Override

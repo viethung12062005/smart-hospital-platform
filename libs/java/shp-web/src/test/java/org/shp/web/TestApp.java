@@ -205,6 +205,17 @@ public class TestApp {
       return Map.of("id", id);
     }
 
+    @GetMapping("/api/v1/records/{id}")
+    @RequireShpAuthz(
+        resource = "Patient",
+        action = "read",
+        context = "patientFacts",
+        denyAsNotFound = true,
+        breakGlassRequired = true)
+    Map<String, String> record(@PathVariable String id) {
+      return Map.of("id", id);
+    }
+
     @GetMapping("/api/v1/patients")
     @RequireShpAuthz(resource = "Patient", action = "search")
     List<String> search() {

@@ -32,4 +32,11 @@ public @interface RequireShpAuthz {
    * true: denial returns 404 (does not reveal existence, 07 §4); the audit still records denied.
    */
   boolean denyAsNotFound() default false;
+
+  /**
+   * true: a clinician refused only for lack of a care relationship gets 403 {@code
+   * break-glass-required} (07 §4, 15 §5), also when {@link #denyAsNotFound()} is set. Only for
+   * reads that a break-glass rule of the matrix unlocks.
+   */
+  boolean breakGlassRequired() default false;
 }

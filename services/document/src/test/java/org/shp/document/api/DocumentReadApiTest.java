@@ -205,7 +205,10 @@ class DocumentReadApiTest {
   @Test
   void staffReadNeedsCareForADoctorButNotForANurse() throws Exception {
     String path = "/fhir/DocumentReference/" + UNRELEASED_A;
-    assertThat(get("doctor", "doc", path).statusCode()).isEqualTo(404);
+    var refused = get("doctor", "doc", path);
+    assertThat(refused.statusCode()).isEqualTo(403);
+    assertThat(json(refused).toString()).contains("break-glass-required");
+    assertThat(AUDIT.records()).extracting(AuditRecord::outcome).containsExactly("denied");
     DocumentUploadApiTest.CARE.add(DocumentUploadApiTest.DOCTOR + "|" + PATIENT_A);
     assertThat(get("doctor", "doc", path).statusCode()).isEqualTo(200);
     assertThat(get("nurse", "nurse-1", path).statusCode()).isEqualTo(200);
@@ -249,6 +252,7 @@ class DocumentReadApiTest {
   void aDoctorWithoutCareCannotSearch() throws Exception {
     var r = get("doctor", "doc", "/fhir/DocumentReference?patient=" + PATIENT_A);
     assertThat(r.statusCode()).isEqualTo(403);
+    assertThat(json(r).toString()).contains("break-glass-required");
   }
 
   @Test
