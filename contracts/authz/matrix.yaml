@@ -46,7 +46,7 @@ resources:
   Chatbot:         { clinical: true,  actions: [use] }
   User:            { clinical: false, actions: [manage] }
   Audit:           { clinical: false, actions: [read, read-patient, export, update, delete] }
-  BreakGlass:      { clinical: false, actions: [start] }
+  BreakGlass:      { clinical: false, actions: [start, read] }
   Backup:          { clinical: false, actions: [run, restore] }
   Device:          { clinical: false, actions: [create, delete] }
   NotificationPreference: { clinical: false, actions: [read, update] }
@@ -178,6 +178,7 @@ rules:
   - { id: AUDIT-READ-ADM,  resource: Audit, action: read,   role: admin, when: [], hide: [reason] }
   - { id: AUDIT-EXP-ADM,   resource: Audit, action: export, role: admin, when: [], hide: [reason] }
   - { id: BG-START-DOC,    resource: BreakGlass, action: start, role: doctor, when: [not-care], purpose: ETREAT }
+  - { id: BG-READ-DOC,     resource: BreakGlass, action: read,  role: doctor, when: [], note: "own live sessions only; the query is filtered by the caller (09 C31)" }
   - { id: BACKUP-RUN-ADM,  resource: Backup, action: run,     role: admin, when: [], note: "via the operations pipeline, with approval" }
   - { id: BACKUP-REST-ADM, resource: Backup, action: restore, role: admin, when: [], note: "via the operations pipeline, with approval" }
   # Notification devices and preferences (the owner always comes from the identity, 11 §1)

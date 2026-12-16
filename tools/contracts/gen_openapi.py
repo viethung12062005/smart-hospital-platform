@@ -173,9 +173,35 @@ SERVICE_SCHEMAS = {"audit": {
             "nextCursor": {"type": ["string", "null"], "description": "Opaque; null on the last page"},
         },
     },
+}, "clinical": {
+    "BreakGlassSessionList": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {"items": {"type": "array", "items": {
+            "type": "object",
+            "required": ["patientId", "expiresAt"],
+            "properties": {"patientId": string(), "expiresAt": string(format="date-time")},
+            "additionalProperties": False,
+        }}},
+    },
 }}
 
 OPERATIONS = {
+    ("clinical", "C20"): {
+        "drop_responses": ["200"],  # a session is created: 201, never 200
+        "responses": {
+            "201": {"description": "Break-glass session started",
+                    "content": {"application/json": {"schema": {
+                        "type": "object", "required": ["expiresAt"],
+                        "properties": {"expiresAt": string(format="date-time")}, "additionalProperties": False}}}},
+        },
+    },
+    ("clinical", "C31"): {
+        "responses": {
+            "200": {"description": "The caller's live break-glass sessions, soonest expiry first",
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BreakGlassSessionList"}}}},
+        },
+    },
     ("audit", "A1"): {
         "parameters": [
             query_param("from", string(format="date-time"), "Start of the range (inclusive)", required=True),
@@ -340,6 +366,8 @@ def build(service: str, ops: list[dict]) -> dict:
                 **entry["responses"],
             }
         entry["responses"] |= extra.get("responses", {})
+        for code in extra.get("drop_responses", []):
+            entry["responses"].pop(code, None)
         params += extra.get("parameters", [])
         if params:
             entry["parameters"] = params
