@@ -81,8 +81,9 @@ public class AuditIntegrityStore {
 
   /**
    * Publishes a check, unless another one was published since {@code version} was read. The result,
-   * the anchors and the removal of witnesses that a link now covers commit in one transaction. New
-   * witnesses are only ever added, ahead of it, so their number is not bound by the transaction.
+   * the anchors and the removal of a witness that has become the anchor commit in one transaction;
+   * a later batch pointing at a witness does not remove it. New witnesses are only ever added,
+   * ahead of it, so their number is not bound by the transaction.
    *
    * @param version {@link #version()} as read before {@code read}
    * @param read {@link #states()} the check started from
@@ -97,7 +98,7 @@ public class AuditIntegrityStore {
       IntegrityResult result) {
     ensureCollections();
     Set<Document> added = new LinkedHashSet<>();
-    List<Document> covered = new ArrayList<>();
+    List<Document> promoted = new ArrayList<>();
     List<Document> anchors = new ArrayList<>();
     List<Document> seenAnchors = new ArrayList<>();
     changed.forEach((instance, state) -> {
@@ -106,7 +107,7 @@ public class AuditIntegrityStore {
           before == null ? Set.of() : new LinkedHashSet<>(before.witnesses());
       Set<ChainVerifier.Anchor> kept = new LinkedHashSet<>(state.witnesses());
       kept.stream().filter(w -> !old.contains(w)).forEach(w -> added.add(witness(instance, w)));
-      old.stream().filter(w -> !kept.contains(w)).forEach(w -> covered.add(witness(instance, w)));
+      old.stream().filter(w -> !kept.contains(w)).forEach(w -> promoted.add(witness(instance, w)));
       ChainVerifier.Anchor next = state.anchor();
       if (next != null && (before == null || !next.equals(before.anchor()))) {
         anchors.add(fields(next).append("_id", instance));
@@ -114,7 +115,7 @@ public class AuditIntegrityStore {
       }
     });
     addWitnesses(added);
-    boolean published = commit(version, anchors, covered, result);
+    boolean published = commit(version, anchors, promoted, result);
     if (!published) {
       addWitnesses(seenAnchors);
     }
@@ -122,7 +123,7 @@ public class AuditIntegrityStore {
   }
 
   private boolean commit(
-      long version, List<Document> anchors, List<Document> covered, IntegrityResult result) {
+      long version, List<Document> anchors, List<Document> promoted, IntegrityResult result) {
     MongoCollection<Document> results = mongo.getCollection(RESULT);
     MongoCollection<Document> anchorDocs = mongo.getCollection(ANCHOR);
     MongoCollection<Document> witnessDocs = mongo.getCollection(WITNESS);
@@ -149,9 +150,9 @@ public class AuditIntegrityStore {
               anchor,
               new ReplaceOptions().upsert(true));
         }
-        if (!covered.isEmpty()) {
+        if (!promoted.isEmpty()) {
           witnessDocs.bulkWrite(
-              session, covered.stream().map(d -> new DeleteOneModel<Document>(d)).toList());
+              session, promoted.stream().map(d -> new DeleteOneModel<Document>(d)).toList());
         }
         return true;
       });

@@ -75,20 +75,21 @@ Can be exported to FHIR `AuditEvent` when exchange is needed (1-1 mapping of the
   (`prevBatch: null`) while there is none. A check that finds `fork`, `link-mismatch`, `missing-batch` or `anchor-mismatch` in an
   instance neither moves nor creates its anchor; `content-mismatch` alone does not stop it (the blob of a failed write stays for
   good), but the path never runs through such a blob. The state also keeps **witnesses** (`audit_integrity_witness`, one document
-  per blob and hash, `_id` = `instance`, `blob`, `batchHash`): the other judged blobs that no complete batch points at with a
-  matching `prevHash` (for example both ends of a fork); a link in an incomplete or altered batch does not count. The anchor and the witnesses are reported as `missing-batch` when they disappear
+  per blob and hash, `_id` = `instance`, `blob`, `batchHash`): every other judged blob that, in some check, no complete batch
+  pointed at with a matching `prevHash` (for example both ends of a fork); a link in an incomplete or altered batch does not
+  count. A witness is kept when a later batch points at it, because that batch may itself become unreadable. The anchor and the witnesses are reported as `missing-batch` when they disappear
   and `anchor-mismatch` when their hash changes, and stay reported; so removing batches that an earlier check saw is detected,
   also after a break. Removal of batches written after the last check cannot be seen; the immutability policy is the control for
   that.
-- Replicas check independently. The result document carries a `version`, and a check publishes (result, anchors and removal of
-  witnesses now covered by a link, in one transaction) only against the version it read before walking. New witnesses are only
+- Replicas check independently. The result document carries a `version`, and a check publishes (result, anchors and removal of the
+  witness that has become the anchor, in one transaction) only against the version it read before walking. New witnesses are only
   added, before that transaction. An overtaken check overwrites nothing: it keeps every batch it remembered as a witness and walks
   again (at most 5 walks), and its result also carries the breaks of the overtaken walks. If all walks are overtaken it logs them
   and fails, leaving the published result.
 - The published result stays within the MongoDB document limit: at most 100 breaks, each text cut to 1,024 characters. The three
   collections are created by the service on first publication and need no index besides `_id`.
 - **Retention.** Anchors and witnesses have no TTL and nothing deletes them when the retention of the blobs ends; a witness is
-  removed only when a complete batch points at it or it has become the anchor. A blob removed after its retention is therefore
+  removed only when it has become the anchor. A blob removed after its retention is therefore
   reported as `missing-batch` like any other removal. Telling expiry apart from tampering needs its own approved procedure, which
   AUD-06 does not provide.
 - The `audit-verify` command (`org.shp.audit.AuditVerifyTool`) runs the same walk read-only against the container, without
