@@ -8,7 +8,7 @@ on:
     paths: ["identity/**", "tools/identity/**", "dev/chart/shp-local-deps/files/**", "pom.xml", ".github/workflows/identity.yml"]
   push:
     branches: [main]
-    paths: ["identity/**", "tools/identity/**", "dev/chart/shp-local-deps/files/**", "pom.xml"]
+    paths: ["identity/**", "tools/identity/**", "dev/chart/shp-local-deps/files/**", "pom.xml", ".github/workflows/identity.yml"]
   workflow_dispatch: # run the checks by hand, e.g. to try the gitops comparison before enabling SHP_GITOPS_REALM_CHECK
 permissions:
   contents: read
@@ -58,7 +58,7 @@ jobs:
 
   # The cluster image on the architecture of the OCI VM (IAM-01, ADR-0026): builds `--target optimized`, starts it with
   # `start --optimized` on PostgreSQL with the memory limit of the deployment, and imports the prod realm. It publishes
-  # nothing; publishing and signing belong to CIT-14.
+  # nothing itself; the publish-arm64 job below publishes and signs it on main (CIT-14).
   image-arm64:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
@@ -76,6 +76,46 @@ jobs:
         run: >-
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image
           --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --no-progress shp-keycloak:ci
+
+  # Publishes the optimized image to GHCR on main and signs it keyless (CIT-14, ADR-0026). Runs only after the arm64 checks.
+  publish-arm64:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: image-arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # push to GHCR
+      id-token: write # keyless signing (OIDC)
+    env:
+      REGISTRY_IMAGE: ghcr.io/${{ github.repository_owner }}/shp-keycloak
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+      - name: Build and push the optimized image (linux/arm64)
+        run: >-
+          docker buildx build --platform linux/arm64 --target optimized
+          --provenance=false --sbom=false
+          -t "${REGISTRY_IMAGE,,}:sha-${GITHUB_SHA}"
+          --metadata-file "$RUNNER_TEMP/build-metadata.json" --push
+          -f identity/keycloak/Dockerfile .
+      - name: Read the digest
+        id: digest
+        run: |
+          digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/build-metadata.json")
+          case "$digest" in sha256:*) ;; *) echo "no image digest in build metadata" >&2; exit 1 ;; esac
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Published ${REGISTRY_IMAGE,,}@$digest"
+      - name: Sign the image (keyless)
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: cosign sign --yes "${REGISTRY_IMAGE,,}@${DIGEST}"
 
   extensions:
     uses: viethung12062005/shp-platform-templates/.github/workflows/java-ci.yml@v0.1.9
