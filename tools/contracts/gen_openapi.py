@@ -223,6 +223,15 @@ OPERATIONS = {
         },
     },
 
+    ("document", "D2"): {
+        "success_status": "202",
+        "responses": {
+            "202": {"description": "Upload verified; the document is being scanned",
+                    "content": {"application/json": {"schema": {
+                        "type": "object", "required": ["documentId", "state"],
+                        "properties": {"documentId": string(format="uuid"), "state": enum(["scanning"])}}}}},
+        },
+    },
     ("audit", "A2"): {
         "description": (
             "Creates an asynchronous CSV export for a range of at most 366 days. "

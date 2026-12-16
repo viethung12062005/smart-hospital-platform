@@ -6,6 +6,15 @@
 # `refs`: "path/to/file::name" (name is a string present in the file). The traceability tool checks that the file and the name exist.
 # E2E tests carry the TC-... code in the title so they are detected automatically; no need to list them here.
 automation:
+  # ---- Documents: uploaded file signature validation (DOC-04) ----
+  TC-AC-05.1:
+    status: automated
+    refs:
+      - services/document/src/test/java/org/shp/document/api/DocumentUploadApiTest.java::executableRenamedToPdfIsRejectedAfterSignatureCheck
+  TC-AC-05.1-complete-upload:
+    status: automated
+    refs:
+      - services/document/src/test/java/org/shp/document/api/DocumentUploadApiTest.java::validUploadCompletesWith202
   # ---- Authorization, identity ----
   TC-NFR-SEC2:
     status: partial

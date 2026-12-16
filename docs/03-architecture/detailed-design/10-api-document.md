@@ -64,6 +64,7 @@ The server checks that the blob actually exists, that **`size` and SHA-256 match
 | Result | |
 |---|---|
 | 202 | `processing.state = scanning`; returns `{ "documentId", "state": "scanning" }` |
+| 403 `forbidden` / `no-care-relationship` | The `Document/upload` rule (15 §3) is checked again for the patient of the session, and only the user who started the upload may complete it |
 | 422 `upload-incomplete` | No blob yet, or size/hash/type mismatch (the blob was deleted) |
 | 409 | Session already `completed` or expired (`expired`) |
 
