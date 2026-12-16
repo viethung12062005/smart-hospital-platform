@@ -5,7 +5,7 @@
 Supplements [ADR-0004](0004-azure-first-portable.md) and [ADR-0015](0015-java-for-all-services.md); completes the
 "Service Bus cloud" half of SHR-08, which was marked done with RabbitMQ-only evidence.
 
-Proposed to be superseded by [ADR-0024](0024-rabbitmq-every-environment.md) (Proposed 2026-12-08). It stays in force until that record is Accepted.
+**Superseded (2026-12-17)** by [ADR-0024](0024-rabbitmq-every-environment.md), decided by the AI agent under delegation from the repository owner.
 
 ## Context
 Every Java service publishes and consumes through Spring Cloud Stream. Locally the binder is RabbitMQ (AMQP 0-9-1). In UAT

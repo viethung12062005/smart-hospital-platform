@@ -87,7 +87,7 @@ Total: **79 stories** — Must 51, Should 25, Could 3.
 | [US-067](#us-067) | Restore data from a backup | Administrator | Must | UC-16 | 6 | 32 |
 | [US-068](#us-068) | System handles slot-opening load at 07:00 | Project team | Must | UC-03 | 6 | 23 |
 | [US-069](#us-069) | System tolerates dependency failures | Project team | Must |  | 5 | 26 |
-| [US-070](#us-070) | Safe, approval-gated deployment | DevOps | Must |  | 63 | 260 |
+| [US-070](#us-070) | Safe, approval-gated deployment | DevOps | Must |  | 67 | 279 |
 
 ## Functional requirement acceptance criteria coverage
 
@@ -1924,7 +1924,7 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | GOP-08 | NetworkPolicy default-deny + namespace | SA | 2 | W5 |
 | GOV-14 | Keep the tracker aligned with merged work | SA | 2 | W6 |
 | IAC-20 | ⊘ Wire the data and identity modules (IAC-09..IAC-16) into both stacks (superseded by GOP-13) | SA | 4 | W6 |
-| ARC-22 | ADR-0021: one OCI A1 VM with k3s, everything in-cluster | SA | 4 | W7 |
+| ARC-22 | ADR-0021: one OCI A1 VM running k3d, everything in-cluster | SA | 4 | W7 |
 | ARC-27 | ADR-0026: arm64 supply chain | SA | 3 | W7 |
 | ARC-28 | NFR change request for the OCI platform | SA | 6 | W7 |
 | ARC-29 | Threat model for a single public VM | SA | 6 | W7 |
@@ -1954,7 +1954,11 @@ Every AC in [functional-requirements.md](functional-requirements.md) must belong
 | IAC-22 | OCI bootstrap: compartment, policy, budget alert, Terraform state | SA | 6 | W9 |
 | IAC-23 | OCI environment root and host setup | SA | 8 | W9 |
 | IAC-25 | Disk budget and mitigation | SA | 6 | W9 |
+| IAC-28 | k3d bootstrap scripts for the OCI VM | SA | 6 | W9 |
 | OBS-05 | In-cluster observability stack | SA | 8 | W9 |
+| OBS-06 | Platform, data store, backup and self-monitoring dashboards and cause-based alerts | SA | 6 | W9 |
+| OBS-07 | Runbook for every alert | SA | 4 | W9 |
+| OBS-08 | External probe and email path test | SA | 3 | W9 |
 | ENV-04 | OCI environment runbook | SA | 2 | W10 |
 | ENV-05 | G4 rehearsal | SA | 4 | W10 |
 | ENV-06 | Rebuild-from-scratch rehearsal on OCI: measure the times, seed data, fallback plan | SA | 4 | W10 |
