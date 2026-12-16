@@ -16,6 +16,8 @@ secretEnv:
   - { name: SPRING_DATASOURCE_PASSWORD, secretName: shp-local-conn, key: postgres-password }
   - { name: SPRING_RABBITMQ_PASSWORD, secretName: shp-local-conn, key: rabbitmq-password }
   - { name: SPRING_DATA_REDIS_PASSWORD, secretName: shp-local-conn, key: redis-password }
+  # HMAC key of the FHIR _page_token (07 section 4): shared by all replicas, so next links survive restarts.
+  - { name: SHP_PAGE_TOKEN_KEY, secretName: shp-local-conn, key: page-token-key }
   - { name: AZURE_STORAGE_CONNECTION_STRING, secretName: shp-local-conn, key: blob }
   - { name: MONGODB_URI, secretName: shp-local-conn, key: mongodb }
   - { name: RABBITMQ_URL, secretName: shp-local-conn, key: rabbitmq }
