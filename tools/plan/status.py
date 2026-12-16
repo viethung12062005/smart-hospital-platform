@@ -289,7 +289,7 @@ STATUS = {
     "CIT-09": ("partial", "PR #606, templates #2 #3, v0.1.x tags", "versioned releases exist (vX.Y.Z tags on shp-platform-templates, bump-consumers workflow); the charts are NOT pushed to ACR (no ACR yet)"),
     "CIT-11": ("done", "PR #671, #925, templates #16", "dated suppression for dev-only picomatch 4.0.7 and an optional suppression file for the Dependency-Check job; workflows pin templates v0.1.9 and checks / dependency-check passed on #925; the entry lapses on 2027-01-17 or when a fixed picomatch exists"),
     "CIT-12": ("done", "PR #683", "default Maven builds no longer request maven.pkg.github.com; HAPI FHIR releases mirrored to Central in .mvn/settings.xml"),
-    "IAM-01": ("partial", "PR #638, gitops #3", "Keycloak image, SHP provider and tests merged; the shp-gitops deployment PR (#21) was closed, not merged, and nothing runs in a cluster yet"),
+    "IAM-01": ("partial", "PR #638, gitops #3", "Keycloak image, SHP provider and tests merged; chart and Argo CD app in shp-gitops (Azure values); an optimized arm64 image target is built and smoke-tested in CI. Missing: publishing that image (CIT-14), the chart changes for OCI (docs/04-devops/keycloak.md section 1), GOP-11, GOP-16; nothing runs in a cluster"),
     "IAM-02": ("partial", "PR #643, templates #18", "Kubernetes service-account client authentication; not verified with a real ServiceAccount token or the chart volume on a cluster"),
     "IAM-03": ("done", "PR #720", "Keycloak vi/en theme for login and forgot password; module built and tested by the identity workflow"),
     "IAM-06": ("partial", "PR #645, #730", "Keycloak database, backup and admin console rules; the Azure point-in-time restore drill against the RTO is not done"),

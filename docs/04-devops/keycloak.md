@@ -21,6 +21,21 @@ Version pin: Keycloak 26.8.2 is the version the local chart, the container tests
 service-account client authentication (IAM-02) and standard token exchange v2 (IAM-07) are enabled by default there; they do
 not exist in 26.0, which the local chart used before IAM-01.
 
+### OCI cluster image (ADR-0021, ADR-0026)
+
+`identity/keycloak/Dockerfile` has a second target, `optimized`: the same image with `kc.sh build` already run for
+PostgreSQL, so a pod starts with `start --optimized`. The default target is unchanged and still serves local development.
+The `image-arm64` job of `.github/workflows/identity.yml` builds it on an arm64 runner, starts it on PostgreSQL with a
+memory limit of 896 MiB, imports the prod realm (`tools/identity/smoke-optimized.sh`) and scans it.
+
+Not done yet: nothing publishes or signs this image (CIT-14), and the chart in `shp-gitops` still describes the Azure
+setup (stock image, Key Vault). For OCI the chart needs: `start --optimized` with the published digest; the in-cluster
+database `postgresql-keycloak` in namespace `data` (GOP-11) with a matching egress rule; an `ExternalSecret` from OCI
+Vault instead of the `SecretProviderClass` (GOP-16); the `SHP_SMTP_*` variables of section 11, which the chart does not
+set today; no `externalTrafficPolicy` on the ClusterIP Service, which the API server rejects; and a memory limit of 896 MiB
+(oci-k3d-runtime.md section 5). Behind the k3d load balancer all clients may arrive with one source address, which would
+turn the per-address rate limit of `/idp` into a shared one: measure it before real use.
+
 ## 2. Realm as code: one source, two outputs
 
 ```

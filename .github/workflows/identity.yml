@@ -56,6 +56,27 @@ jobs:
       - name: Deployed realm copy matches identity/realm/ (shp-gitops)
         run: python -I tools/identity/realm.py --check --gitops shp-gitops
 
+  # The cluster image on the architecture of the OCI VM (IAM-01, ADR-0026): builds `--target optimized`, starts it with
+  # `start --optimized` on PostgreSQL with the memory limit of the deployment, and imports the prod realm. It publishes
+  # nothing; publishing and signing belong to CIT-14.
+  image-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      # Trivy 0.58.1 pinned by digest, as in the shared container workflow.
+      TRIVY_IMAGE: ghcr.io/aquasecurity/trivy@sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Build the optimized image
+        run: docker build --target optimized -t shp-keycloak:ci -f identity/keycloak/Dockerfile .
+      - name: Start it as the cluster does and check readiness and the shp realm
+        run: tools/identity/smoke-optimized.sh shp-keycloak:ci
+      - name: Vulnerability scan (block fixable HIGH/CRITICAL)
+        run: >-
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image
+          --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --no-progress shp-keycloak:ci
+
   extensions:
     uses: viethung12062005/shp-platform-templates/.github/workflows/java-ci.yml@v0.1.9
     with:
