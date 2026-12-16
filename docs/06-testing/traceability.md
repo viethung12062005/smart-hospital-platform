@@ -6,10 +6,10 @@
 
 | Metric | Value |
 |---|---|
-| Test case | 205 |
-| Automated or partially automated | 114 (55%) |
-| Fully automated | 73 |
-| P0 (security, patient data, patient safety) | 124, automated at least partially: 69 |
+| Test case | 207 |
+| Automated or partially automated | 116 (56%) |
+| Fully automated | 75 |
+| P0 (security, patient data, patient safety) | 126, automated at least partially: 71 |
 
 ## By module and status
 
@@ -17,7 +17,7 @@
 |---|---|---|---|---|---|
 | ai | 16 | 9 | 0 | 7 | 0 |
 | clinical | 44 | 21 | 6 | 17 | 0 |
-| documents | 8 | 2 | 4 | 2 | 0 |
+| documents | 10 | 4 | 4 | 2 | 0 |
 | nfr | 62 | 7 | 17 | 34 | 4 |
 | privacy-admin | 15 | 5 | 0 | 10 | 0 |
 | scheduling | 21 | 17 | 2 | 2 | 0 |
@@ -30,7 +30,7 @@
 |---|---|---|---|---|---|
 | unit | 5 | 2 | 2 | 1 | 0 |
 | contract | 1 | 0 | 1 | 0 | 0 |
-| integration | 29 | 9 | 10 | 10 | 0 |
+| integration | 31 | 11 | 10 | 10 | 0 |
 | api | 91 | 38 | 14 | 39 | 0 |
 | e2e | 10 | 1 | 3 | 6 | 0 |
 | security | 12 | 7 | 0 | 5 | 0 |
@@ -293,6 +293,8 @@
 | NFR-SEC15 | TC-SEC-10 (security, P0) | automated |
 | NFR-SEC16 | TC-NFR-SEC16 (api, P0) | planned |
 | NFR-SEC16 | TC-SEC-15 (api, P0) | partial |
+| NFR-SEC17 | TC-DOC-SCAN-clean (integration, P0) | automated |
+| NFR-SEC17 | TC-DOC-SCAN-error (integration, P0) | automated |
 | NFR-SEC17 | TC-NFR-SEC17 (integration, P0) | planned |
 | NFR-SEC17 | TC-SEC-13 (integration, P0) | planned |
 | NFR-SEC17 | TC-SEC-14 (integration, P0) | planned |
