@@ -13,6 +13,9 @@ shp:
     # HMAC key of the opaque _page_token (07 section 4), at least 32 bytes. Read from the environment, never committed.
     # Unset: a random per-process key (next links do not survive a restart or cross replicas).
     token-key: ${SHP_PAGE_TOKEN_KEY:}
+  scan:
+    # Pause between the 3 retries of a failed malware scan (US-036).
+    retry-delay: ${SHP_SCAN_RETRY_DELAY:PT2S}
   blob:
     # Connection string comes from the chart secret in the cloud (dev/chart/app-values-local.yaml
     # for local Azurite). Container names follow 05-storage-audit-blob §2.
