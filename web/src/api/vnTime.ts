@@ -16,6 +16,10 @@ export function vnDateTime(value: string | undefined): string {
   return value ? dayjs(value).tz(VN_TIMEZONE).format('HH:mm · DD/MM/YYYY') : '';
 }
 
+export function vnDate(value: string | undefined): string {
+  return value ? dayjs(value).tz(VN_TIMEZONE).format('DD/MM/YYYY') : '';
+}
+
 /** Today's Vietnam calendar day as a local midnight `Dayjs`, suitable for date pickers. */
 export function vnToday(): dayjs.Dayjs {
   return dayjs(dayjs().tz(VN_TIMEZONE).format('YYYY-MM-DD'));

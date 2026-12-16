@@ -106,7 +106,7 @@
 - **AC:** AC-08.1 A locked account has its current token rejected within <= 5 minutes. AC-08.2 Staff must use MFA.
 
 ## UC-09 View audit
-- DPO/Admin filter audit by patient, accessor, time, action type; export reports.
+- DPO and Admin filter audit by accessor, time and action type and export reports. Only the DPO can filter audit events by patient.
 - **AC:** AC-09.1 Every read/write of patient data in UC-01, 04, 05, 06, 10, 11-13 has an audit entry (who, when, what, result, from where).
   AC-09.2 No one (including Admin) can modify or delete audit entries.
 
