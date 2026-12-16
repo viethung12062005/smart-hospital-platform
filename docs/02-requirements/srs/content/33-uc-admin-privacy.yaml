@@ -109,7 +109,7 @@ modules:
             type: Basic
             actors: [dpo, admin]
             trace: [UC-09, AC-09.1, AC-09.2, BR-07, NFR-SEC5, "API audit"]
-            objective: Filter audit entries by patient, accessor, time, action, result and purpose.
+            objective: Filter audit entries by accessor, time, action, result and purpose. The DPO can also filter by patient.
             trigger: The user opens [[SCR:audit]] and clicks "Search".
             pre: ["The user is a DPO or Administrator (MFA)."]
             post: ["The list of audit entries matching the criteria; this query itself is also audited."]
@@ -125,7 +125,7 @@ modules:
                 lines:
                   - "Time range at most 92 days per query; entries appear in the search store within <= 1 minute of the event (NFR-SEC5)."
                   - "The audit store is append-only; there is no API or interface to edit/delete, even for Administrators (AC-09.2)."
-                  - "DPO/Admin queries are also audited (who searched which patient)."
+                  - "A patient filter requires Audit/read-patient, granted only to the DPO. Audit the decision with the filter name and omit its value."
               - step: "(3)"
                 title: Display rules
                 lines:
