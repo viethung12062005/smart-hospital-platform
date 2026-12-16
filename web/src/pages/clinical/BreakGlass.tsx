@@ -1,18 +1,11 @@
 import { Alert, Button, Group, Modal, Paper, Text, Textarea } from '@mantine/core';
 import { IconAlarm, IconShieldExclamation } from '@tabler/icons-react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { startBreakGlass } from '@/api/clinical';
-import { useAuth } from '@/auth/useAuth';
+import { startBreakGlass, type LiveBreakGlassSession } from '@/api/clinical';
 import { ProblemAlert } from '@/components/ui';
-import {
-  formatRemaining,
-  onBreakGlassExpired,
-  rememberBreakGlass,
-  restoreBreakGlass,
-  useBreakGlass,
-} from './breakGlassSessions';
+import { BREAK_GLASS_KEY, formatRemaining, useBreakGlass, useBreakGlassSessions } from './breakGlassSessions';
 
 /** C20 reason length (09 §3): long enough for the DPO to review. */
 export const REASON_MIN = 20;
@@ -32,7 +25,12 @@ export function BreakGlassDialog(props: {
   const start = useMutation({
     mutationFn: () => startBreakGlass(props.patientId, reason.trim()),
     onSuccess: async (session) => {
-      rememberBreakGlass(props.patientId, session.expiresAt);
+      // show the banner at once; the refetch below then takes the server's list
+      await queryClient.cancelQueries({ queryKey: [BREAK_GLASS_KEY] });
+      queryClient.setQueriesData<LiveBreakGlassSession[]>({ queryKey: [BREAK_GLASS_KEY] }, (current) => [
+        ...(current ?? []),
+        { patientId: props.patientId, expiresAt: session.expiresAt },
+      ]);
       setReason('');
       props.onClose();
       // the reads that were refused now pass, inside the session
@@ -73,24 +71,37 @@ export function BreakGlassDialog(props: {
 }
 
 /**
- * Mounted once for the whole app. After a reload it restores the signed-in user's sessions; when a session expires it
- * removes every cached read and write result, so each screen needs a fresh authorized read before it shows anything.
+ * Mounted once for the whole app. When a session ends (its time passes, or the server stops listing it) it removes
+ * every cached read and write result, so each screen needs a fresh authorized read before it shows anything.
  * Everything is dropped, not a list of keys: encounters, observations and lists are not all keyed by patient.
  */
 export function BreakGlassGuard() {
-  const sub = useAuth().user?.sub;
   const queryClient = useQueryClient();
-  useEffect(
-    () =>
-      onBreakGlassExpired(() => {
-        queryClient.getMutationCache().clear();
-        void queryClient.resetQueries();
-      }),
-    [queryClient],
-  );
+  const { sessions } = useBreakGlassSessions();
+  const live = useRef<readonly LiveBreakGlassSession[]>([]);
   useEffect(() => {
-    if (sub) restoreBreakGlass(sub);
-  }, [sub]);
+    if (!sessions) return undefined;
+    const end = () => {
+      live.current = [];
+      queryClient.getMutationCache().clear();
+      void queryClient.resetQueries();
+    };
+    const dropped = live.current.some((known) => !sessions.some((s) => s.patientId === known.patientId));
+    live.current = sessions.filter((s) => Date.parse(s.expiresAt) > Date.now());
+    if (dropped) {
+      end();
+      return undefined;
+    }
+    if (live.current.length === 0) return undefined;
+    // watched here, not by a screen: a session also ends while no screen of the patient is open
+    const first = Math.min(...live.current.map((s) => Date.parse(s.expiresAt)));
+    const timer = setInterval(() => {
+      if (Date.now() < first) return;
+      clearInterval(timer);
+      end();
+    }, 500);
+    return () => clearInterval(timer);
+  }, [sessions, queryClient]);
   return null;
 }
 
@@ -100,8 +111,8 @@ export function BreakGlassGuard() {
  */
 export function BreakGlassBanner(props: { readonly patientId: string }) {
   const { t } = useTranslation();
-  const session = useBreakGlass(props.patientId);
-  if (!session) return null;
+  const { remainingMs, error } = useBreakGlass(props.patientId);
+  if (remainingMs === undefined) return <ProblemAlert error={error} />;
   // A labelled region, not an Alert: Mantine's Alert is role="alert" (assertive live region), which would make a
   // screen reader announce the countdown every second.
   return (
@@ -109,7 +120,7 @@ export function BreakGlassBanner(props: { readonly patientId: string }) {
       <Group gap="sm" wrap="nowrap" align="flex-start">
         <IconAlarm size={20} aria-hidden />
         <div>
-          <Text fw={700}>{t('breakGlass.bannerTitle', { time: formatRemaining(session.remainingMs) })}</Text>
+          <Text fw={700}>{t('breakGlass.bannerTitle', { time: formatRemaining(remainingMs) })}</Text>
           <Text size="sm">{t('breakGlass.bannerText')}</Text>
         </div>
       </Group>

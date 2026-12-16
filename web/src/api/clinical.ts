@@ -10,7 +10,7 @@ import type {
 import { apiRequest, bundleEntries, etagOf } from './client';
 import { cccdValueOf, withCccdIdentifier } from './nationalId';
 
-// Endpoints per docs/03-architecture/detailed-design/09-api-clinical.md (C1, C2, C3, C4, C5, C6, C9, C11, C12, C13, C16, C22-C28).
+// Endpoints per docs/03-architecture/detailed-design/09-api-clinical.md (C1, C2, C3, C4, C5, C6, C9, C11, C12, C13, C16, C20, C22-C28, C31).
 
 export type ProfileRelationship = 'self' | 'guardian' | 'proxy';
 export type ProfileScope = 'full' | 'booking' | 'records';
@@ -80,6 +80,11 @@ export interface BreakGlassSession {
   readonly expiresAt: string;
 }
 
+export interface LiveBreakGlassSession {
+  readonly patientId: string;
+  readonly expiresAt: string;
+}
+
 /**
  * C20: a doctor without a care relationship opens a 60-minute read-only emergency session for one patient.
  * `reason` is 20-500 characters; the DPO is notified and every read in the session is audited (ETREAT).
@@ -90,6 +95,12 @@ export async function startBreakGlass(patientId: string, reason: string): Promis
     body: { patientId, reason },
   });
   return data;
+}
+
+/** C31: the doctor's own live break-glass sessions, soonest expiry first. */
+export async function listBreakGlassSessions(): Promise<LiveBreakGlassSession[]> {
+  const { data } = await apiRequest<{ items: LiveBreakGlassSession[] }>('/api/v1/clinical/break-glass');
+  return data.items;
 }
 
 export async function getPatient(id: string): Promise<Patient> {

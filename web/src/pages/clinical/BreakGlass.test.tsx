@@ -1,12 +1,12 @@
+import { onlineManager } from '@tanstack/react-query';
 import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { delay, http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as session from '@/auth/session';
 import { mockDb, resetMockDb } from '@/mocks/handlers';
 import { server } from '@/mocks/server';
 import { renderApp } from '@/test/render';
-import { clearBreakGlassSessions, dropBreakGlassMemory, formatRemaining } from './breakGlassSessions';
+import { formatRemaining } from './breakGlassSessions';
 
 const REASON = 'Bệnh nhân bất tỉnh tại khoa cấp cứu, không có người nhà đi cùng';
 
@@ -29,12 +29,10 @@ function addVisit() {
 
 beforeEach(() => {
   resetMockDb();
-  clearBreakGlassSessions();
 });
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-  clearBreakGlassSessions();
 });
 
 async function openDialog(user: ReturnType<typeof userEvent.setup>) {
@@ -51,23 +49,6 @@ async function startSession(user: ReturnType<typeof userEvent.setup>) {
   // the dialog's closing transition and the refetch of the record can be slow when the whole suite runs in parallel
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument(), { timeout: 10_000 });
   return screen.findByRole('region', { name: 'Truy cập khẩn cấp' }, { timeout: 10_000 });
-}
-
-/** sessionStorage that refuses every read, write and removal (blocked storage, full quota). */
-function breakSessionStorage() {
-  for (const method of ['getItem', 'setItem', 'removeItem'] as const) {
-    const original = Storage.prototype[method] as (this: Storage, ...args: string[]) => unknown;
-    vi.spyOn(Storage.prototype, method).mockImplementation(function (this: Storage, ...args: string[]) {
-      if (this === window.sessionStorage) throw new DOMException('blocked', 'SecurityError');
-      return original.apply(this, args) as never;
-    });
-  }
-}
-
-/** Sign out through the user menu of the app shell. */
-async function signOut(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(document.querySelector('button[aria-haspopup="menu"]') as HTMLElement);
-  await user.click(await screen.findByRole('menuitem', { name: 'Đăng xuất' }));
 }
 
 describe('break-glass flow (WEB-24, C20)', () => {
@@ -150,55 +131,68 @@ describe('break-glass flow (WEB-24, C20)', () => {
     for (const name of WRITE_ACTIONS) {
       expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
     }
-    expect(sessionStorage.getItem('shp.breakGlass')).toBeNull();
   });
 
-  it('keeps the countdown and the read-only state over a page reload, storing no reason or patient data', async () => {
+  it('restores the countdown and the read-only state from the server, storing nothing in the browser', async () => {
     addVisit();
+    const setItem = vi.spyOn(Storage.prototype, 'setItem');
     const user = userEvent.setup();
     await startSession(user);
+    // a new app instance has an empty cache, as after a page reload
     cleanup();
-    const saved = JSON.parse(sessionStorage.getItem('shp.breakGlass') ?? '{}') as Record<string, unknown>;
-    expect(Object.keys(saved)).toEqual(['sub', 'sessions']);
-    expect(saved['sessions']).toEqual({ 'p-003': expect.stringMatching(/^\d{4}-\d\d-\d\dT/) });
 
-    dropBreakGlassMemory();
     renderApp('/encounters/e-bg', 'doctor');
     expect(await screen.findByRole('region', { name: 'Truy cập khẩn cấp' })).toHaveTextContent(/còn (60:00|59:\d\d)/);
     expect(await screen.findByLabelText('Bệnh sử, khám lâm sàng')).toHaveAttribute('readonly');
     expect(screen.queryByRole('button', { name: 'Kết thúc khám' })).not.toBeInTheDocument();
+    // only the mock sign-in writes to storage
+    expect(setItem.mock.calls.filter(([key, value]) => `${key}${value}`.includes('p-003'))).toEqual([]);
+    expect(JSON.stringify({ ...sessionStorage, ...localStorage })).not.toContain('p-003');
   });
 
-  it("does not restore another user's session, and discards it", async () => {
-    const expiresAt = new Date(Date.now() + 60_000).toISOString();
-    sessionStorage.setItem('shp.breakGlass', JSON.stringify({ sub: 'someone-else', sessions: { 'p-003': expiresAt } }));
-    renderApp('/patients/p-003', 'doctor');
-    expect(await screen.findByText('Bạn không điều trị bệnh nhân này')).toBeInTheDocument();
-    expect(screen.queryByRole('region', { name: 'Truy cập khẩn cấp' })).not.toBeInTheDocument();
-    expect(sessionStorage.getItem('shp.breakGlass')).toBeNull();
+  it('offers no write action while the live sessions are still loading', async () => {
+    addVisit();
+    server.use(http.get('/api/v1/clinical/break-glass', async () => await delay('infinite')));
+    renderApp('/encounters/e-bg', 'doctor');
+    expect(await screen.findByLabelText('Bệnh sử, khám lâm sàng')).toHaveAttribute('readonly');
+    for (const name of WRITE_ACTIONS) {
+      expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+    }
   });
 
-  it('forgets the session on sign-out', async () => {
+  it('says so when the live sessions cannot be read', async () => {
+    addVisit();
+    server.use(
+      http.get('/api/v1/clinical/break-glass', () =>
+        HttpResponse.json(
+          { code: 'internal-error', detail: 'Không đọc được phiên truy cập khẩn cấp.' },
+          { status: 500, headers: { 'Content-Type': 'application/problem+json' } },
+        ),
+      ),
+    );
+    renderApp('/encounters/e-bg', 'doctor');
+    expect(await screen.findByText('Không đọc được phiên truy cập khẩn cấp.')).toBeInTheDocument();
+  });
+
+  it('closes the record when the server stops listing the session before the local countdown ends', async () => {
     const user = userEvent.setup();
     await startSession(user);
-    await signOut(user);
-    await waitFor(() => expect(sessionStorage.getItem('shp.breakGlass')).toBeNull());
-  });
+    await screen.findByText(/Hoàng Yến/);
 
-  it('still starts a granted session when sessionStorage throws', async () => {
-    breakSessionStorage();
-    const user = userEvent.setup();
-    expect(await startSession(user)).toHaveTextContent(/Đang truy cập khẩn cấp: còn/);
-    expect(await screen.findByText(/Hoàng Yến/)).toBeInTheDocument();
-  });
-
-  it('still signs out when sessionStorage throws', async () => {
-    const user = userEvent.setup();
-    await startSession(user);
-    const sessionSignOut = vi.spyOn(session, 'signOut');
-    breakSessionStorage();
-    await signOut(user);
-    await waitFor(() => expect(sessionSignOut).toHaveBeenCalled());
+    server.use(
+      http.get('/api/v1/clinical/break-glass', () => HttpResponse.json({ items: [] })),
+      http.get('/fhir/Patient/:id', () =>
+        HttpResponse.json(
+          { resourceType: 'OperationOutcome', issue: [{ details: { coding: [{ code: 'no-care-relationship' }] } }] },
+          { status: 403, headers: { 'Content-Type': 'application/fhir+json' } },
+        ),
+      ),
+    );
+    // reconnecting makes the app read its queries again, without a new app instance
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+    await waitFor(() => expect(screen.queryByRole('region', { name: 'Truy cập khẩn cấp' })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText(/Hoàng Yến/)).not.toBeInTheDocument());
   });
 
   it('on the encounter screen the banner shows and every write action is hidden (read-only session)', async () => {

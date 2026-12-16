@@ -51,8 +51,9 @@ export function EncounterPage() {
   const attender = e?.participant?.[0]?.individual?.reference;
   const finished = e?.status === 'finished';
   // a break-glass session gives read access only (C20): hide what the server would refuse with 403
-  const breakGlass = useBreakGlass(patientId ?? '') !== undefined;
-  const canWrite = !breakGlass;
+  // until the live sessions are known, offer no write action
+  const { remainingMs, checking } = useBreakGlass(patientId ?? '');
+  const canWrite = !checking && remainingMs === undefined;
 
   const start = useMutation({
     mutationFn: () => startEncounter(id),

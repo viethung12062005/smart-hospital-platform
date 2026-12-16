@@ -1489,6 +1489,19 @@ export const handlers = [
     }),
   ),
 
+  // C31: the doctor's own live sessions, soonest expiry first.
+  http.get(
+    '/api/v1/clinical/break-glass',
+    authed(({ request, me }) => {
+      if (!me.roles.includes('doctor')) return problemJson(request, 403, 'forbidden');
+      const items = [...breakGlass]
+        .filter(([key, until]) => key.startsWith(`${me.sub}|`) && until > Date.now())
+        .sort(([, a], [, b]) => a - b)
+        .map(([key, until]) => ({ patientId: key.slice(me.sub.length + 1), expiresAt: new Date(until).toISOString() }));
+      return HttpResponse.json({ items });
+    }),
+  ),
+
   // C12 read, C11 $start, C13 PUT (09 §3): the visit as the encounter screen uses it.
   http.get(
     '/fhir/Encounter/:id',
