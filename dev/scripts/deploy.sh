@@ -27,7 +27,6 @@ d="$NAMESPACE.svc.cluster.local"
 k -n "$APP_NS" create secret generic shp-local-conn \
   --from-literal=postgres-password="$POSTGRES_PASSWORD" \
   --from-literal=redis-password="$REDIS_PASSWORD" \
-  --from-literal=page-token-key="$PAGE_TOKEN_KEY" \
   --from-literal=rabbitmq-password="$RABBITMQ_PASSWORD" \
   --from-literal=mongodb="mongodb://mongodb.$d:27017/?directConnection=true" \
   --from-literal=rabbitmq="amqp://shp:$RABBITMQ_PASSWORD@rabbitmq.$d:5672/" \

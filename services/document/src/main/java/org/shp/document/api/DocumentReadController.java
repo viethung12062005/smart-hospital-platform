@@ -1,6 +1,8 @@
 package org.shp.document.api;
 
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,11 +20,14 @@ import org.shp.fhir.search.SearchQuery;
 import org.shp.web.auth.IdentityInterceptor;
 import org.shp.web.authz.AuditContext;
 import org.shp.web.authz.RequireShpAuthz;
+import org.shp.web.errors.ErrorCatalog;
+import org.shp.web.errors.ErrorWriter;
 import org.shp.web.errors.ShpException;
 import org.shp.web.precondition.ETags;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RestController;
@@ -34,6 +39,7 @@ public class DocumentReadController {
   private static final MediaType FHIR = MediaType.parseMediaType(FhirJson.MEDIA_TYPE);
   private static final int MAX_COUNT = 100;
   private static final String KEY_ID = "_id";
+  private static final String BY_ID_PREFIX = "/fhir/DocumentReference/";
 
   private final DocumentReadService documents;
   private final PageTokens pageTokens;
@@ -44,18 +50,13 @@ public class DocumentReadController {
     this.pageTokens = pageTokens;
   }
 
-  /**
-   * Metadata only. A refusal is 404, so the existence of a document is not revealed; a doctor who
-   * only lacks care gets 403 {@code break-glass-required} instead (07 §4).
-   */
-  @GetMapping("/fhir/DocumentReference/{id}")
+  /** Metadata only. What a refused caller sees is decided by {@link #refused}. */
+  @GetMapping(BY_ID_PREFIX + "{id}")
   @RequireShpAuthz(
       resource = "Document",
       action = "download",
       auditAction = "read",
-      context = "documentFacts",
-      denyAsNotFound = true,
-      breakGlassRequired = true)
+      context = "documentFacts")
   public ResponseEntity<String> read(@PathVariable("id") String id, HttpServletRequest request) {
     Principal principal = IdentityInterceptor.principal(request);
     Document stored = documents.find(id).orElseThrow(() -> new ShpException("not-found"));
@@ -76,8 +77,7 @@ public class DocumentReadController {
       resource = "Document",
       action = "download",
       auditAction = "search",
-      context = "documentQueryFacts",
-      breakGlassRequired = true)
+      context = "documentQueryFacts")
   public ResponseEntity<String> search(HttpServletRequest request) {
     Principal principal = IdentityInterceptor.principal(request);
     Map<String, List<String>> params =
@@ -106,6 +106,30 @@ public class DocumentReadController {
         .contentType(FHIR)
         .header(HttpHeaders.CACHE_CONTROL, "no-store")
         .body(FhirJson.serialize(bundle));
+  }
+
+  /**
+   * A doctor who only lacks care is told to break the glass (07 §4, 15 §5). Any other refusal of a
+   * read by id is 404, so the existence of a document is not revealed. The interceptor has audited
+   * the decision before this runs.
+   */
+  @ExceptionHandler(ShpException.class)
+  void refused(ShpException ex, HttpServletRequest request, HttpServletResponse response)
+      throws IOException {
+    String code = ex.info().code();
+    boolean byId = request.getRequestURI().startsWith(request.getContextPath() + BY_ID_PREFIX);
+    if ("no-care-relationship".equals(code)) {
+      code = "break-glass-required";
+    } else if (byId && "forbidden".equals(code)) {
+      code = "not-found";
+    }
+    boolean unchanged = code.equals(ex.info().code());
+    ErrorWriter.write(
+        request,
+        response,
+        ErrorCatalog.get(code),
+        unchanged ? ex.detail() : null,
+        unchanged ? ex.retryAfter() : null);
   }
 
   private String afterId(SearchQuery query) {
