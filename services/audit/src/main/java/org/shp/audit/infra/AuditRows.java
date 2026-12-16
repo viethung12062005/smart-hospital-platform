@@ -32,12 +32,15 @@ final class AuditRows {
     row.put("ActorSubject", text(r, "actor", "subject"));
     row.put("ActorRole", text(r, "actor", "role"));
     row.put("ActorFhirUser", text(r, "actor", "fhirUser"));
+    row.put("OnBehalfOf", text(r, "onBehalfOf"));
+    row.put("Relationship", text(r, "relationship"));
     row.put("PatientId", text(r, "patientId"));
     row.put("Resource", text(r, "resource"));
     row.put("PurposeOfUse", text(r, "purposeOfUse"));
     row.put("Reason", text(r, "reason"));
     row.put("TraceId", text(r, "traceId"));
     row.put("ClientIp", text(r, "client", "ip"));
+    row.put("ClientUserAgent", text(r, "client", "userAgent"));
     return row;
   }
 

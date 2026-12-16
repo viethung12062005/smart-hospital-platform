@@ -74,10 +74,8 @@ public class AuditQueryService {
   }
 
   /**
-   * Explicit allowlist: never return a backend row directly.
-   *
-   * <p>The interactive copy currently does not contain onBehalfOf, relationship or
-   * client.userAgent. Missing values are not fabricated.
+   * Explicit allowlist: never return a backend row directly. An optional column that is absent or
+   * empty (for example in a row shipped before the column existed) is omitted, never fabricated.
    */
   private static Map<String, Object> toRecord(Map<String, Object> row, boolean hideReason) {
 
@@ -97,6 +95,8 @@ public class AuditQueryService {
     putOptional(actor, "fhirUser", row, "ActorFhirUser");
 
     record.put("actor", actor);
+    putOptional(record, "onBehalfOf", row, "OnBehalfOf");
+    putOptional(record, "relationship", row, "Relationship");
     record.put("patientId", nullable(row, "PatientId"));
     record.put("resource", required(row, "Resource"));
 
@@ -111,6 +111,7 @@ public class AuditQueryService {
     Map<String, Object> client = new LinkedHashMap<>();
 
     putOptional(client, "ip", row, "ClientIp");
+    putOptional(client, "userAgent", row, "ClientUserAgent");
 
     if (!client.isEmpty()) {
       record.put("client", client);

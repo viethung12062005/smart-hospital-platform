@@ -18,6 +18,7 @@ a document link, every AI query on patient data, and **every denial (403)**. The
 | `actor.role` | enum | `patient` · `doctor` · `nurse` · `admin` · `dpo` · `system` |
 | `actor.fhirUser` | string | `Practitioner/0192...` |
 | `onBehalfOf` | string \| null | `Patient/0192...` of the managed person when an account acts through `profile_links` (with `relationship`); null if there is no delegation |
+| `relationship` | enum \| null | `guardian` · `proxy`; only together with `onBehalfOf` |
 | `patientId` | uuid \| null | the patient being accessed (null if not patient-related) |
 | `resource` | string | `Encounter/0192...` or `Patient?name=...` (for search, record only the parameter name, **not the value**) |
 | `purposeOfUse` | enum | `TREAT` (treatment) · `ETREAT` (emergency, break-glass) · `HOPERAT` (operations) · `PATRQT` (patient self-view) |
@@ -104,7 +105,11 @@ Local: Loki with the same labels.
 | Column | Type |
 |---|---|
 | `TimeGenerated` | datetime |
-| `EventId`, `Service`, `Action`, `Outcome`, `ActorSubject`, `ActorRole`, `ActorFhirUser`, `PatientId`, `Resource`, `PurposeOfUse`, `Reason`, `TraceId`, `ClientIp` | string |
+| `EventId`, `Service`, `Action`, `Outcome`, `ActorSubject`, `ActorRole`, `ActorFhirUser`, `OnBehalfOf`, `Relationship`, `PatientId`, `Resource`, `PurposeOfUse`, `Reason`, `TraceId`, `ClientIp`, `ClientUserAgent` | string |
+
+The table holds every field of the record (§1.1), so A1 can return all of them. Rows shipped before `OnBehalfOf`,
+`Relationship` and `ClientUserAgent` were added have no value there; the WORM original keeps them. The cloud Data Collection
+Rule must declare these columns, otherwise the Logs Ingestion API drops them.
 
 Retention: 90 days interactive + 2 years archive; the long-term original is in Blob WORM.
 
