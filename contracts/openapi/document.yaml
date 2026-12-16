@@ -78,8 +78,23 @@ paths:
       x-roles: []
       x-doc: detailed-design/10-api-document.md
       responses:
-        '200':
-          description: Success
+        '202':
+          description: Upload verified; the document is being scanned
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - documentId
+                - state
+                properties:
+                  documentId:
+                    type: string
+                    format: uuid
+                  state:
+                    type: string
+                    enum:
+                    - scanning
         '400':
           description: Bad request
           content:

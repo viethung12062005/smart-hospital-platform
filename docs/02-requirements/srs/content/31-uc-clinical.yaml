@@ -542,7 +542,7 @@ modules:
           - key: break-glass
             name: Emergency access (break-glass)
             actors: [doctor]
-            trace: [UC-10, AC-10.1, BR-06, BR-07, "API C20"]
+            trace: [UC-10, AC-10.1, BR-06, BR-07, "API C20", "API C31"]
             objective: Allow a doctor to open the record of a patient without a treatment relationship in an emergency, under controls.
             trigger: The doctor clicks "Emergency access" after being denied in [[UC:view-timeline]].
             pre: ["The user is a Doctor, logged in with MFA within the last 15 minutes."]

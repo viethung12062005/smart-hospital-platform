@@ -10,6 +10,17 @@ testcases:
   level: api
   priority: P0
   spec: Given a .exe file renamed to .pdf, When uploading, Then it is rejected after the content signature check.
+- id: TC-AC-05.1-complete-upload
+  title: 'Upload clinical document: completion accepted for scanning'
+  covers:
+  - AC-05.1
+  srs_uc: upload-document
+  srs_ref: UC 28
+  module: documents
+  level: api
+  priority: P0
+  spec: Given an uploaded file that matches the declared size, SHA-256 and content type, When the uploader completes the
+    upload, Then 202 is returned and the document is "scanning".
 - id: TC-AC-UD.1
   title: 'Upload clinical document: AC-UD.1'
   covers:

@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.Date;
 import java.util.List;
 import org.bson.Document;
 import org.hl7.fhir.r4.model.ContactPoint;
@@ -13,7 +16,9 @@ import org.hl7.fhir.r4.model.Patient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.shp.clinical.ClinicalApiTestBase;
+import org.shp.clinical.app.BreakGlassService;
 import org.shp.clinical.infra.PatientRepository;
+import org.shp.events.CloudEvents;
 import org.springframework.beans.factory.annotation.Autowired;
 
 /**
@@ -144,5 +149,73 @@ class BreakGlassApiTest extends ClinicalApiTestBase {
         .atMost(Duration.ofSeconds(10))
         .untilAsserted(() -> assertThat(startRecords("error")).hasSize(4));
     assertThat(startRecords("success")).isEmpty();
+  }
+
+  void session(String practitioner, String patient, Instant expiresAt) {
+    mongo.save(
+        new Document("_id", practitioner + "|" + patient)
+            .append("practitionerId", practitioner)
+            .append("patientId", patient)
+            .append("reason", REASON)
+            .append("startedAt", Date.from(expiresAt.minus(Duration.ofMinutes(60))))
+            .append("expiresAt", Date.from(expiresAt)),
+        BreakGlassService.COLLECTION);
+  }
+
+  @Test
+  void theListReturnsOnlyTheCallersLiveSessionsWithoutTheReason() throws Exception {
+    String me = "prac-bg-" + patientId;
+    Instant now = Instant.now().truncatedTo(ChronoUnit.MILLIS);
+    session(me, "later", now.plus(Duration.ofMinutes(50)));
+    session(me, "sooner", now.plus(Duration.ofMinutes(10)));
+    session(me, "expired", now.minusSeconds(1)); // still stored: TTL cleanup is asynchronous
+    session("prac-other", "theirs", now.plus(Duration.ofMinutes(30)));
+
+    var r = call("GET", PATH, token(doctor, "doctor"), null);
+
+    assertThat(r.statusCode()).isEqualTo(200);
+    assertThat(CloudEvents.JSON.readTree(r.body()))
+        .isEqualTo(
+            CloudEvents.JSON.readTree(
+                "{\"items\":[{\"patientId\":\"sooner\",\"expiresAt\":\""
+                    + now.plus(Duration.ofMinutes(10))
+                    + "\"},{\"patientId\":\"later\",\"expiresAt\":\""
+                    + now.plus(Duration.ofMinutes(50))
+                    + "\"}]}"));
+  }
+
+  @Test
+  void aStartedSessionIsListedAndTheReadIsAudited() throws Exception {
+    assertThat(call("POST", PATH, token(doctor, "doctor"), body(REASON)).statusCode())
+        .isEqualTo(201);
+
+    var r = call("GET", PATH, token(doctor, "doctor"), null);
+
+    assertThat(r.statusCode()).isEqualTo(200);
+    assertThat(r.body()).contains(patientId).doesNotContain("reason", REASON);
+    await()
+        .atMost(Duration.ofSeconds(10))
+        .untilAsserted(() -> assertThat(listRecords("success")).hasSize(1));
+    assertThat(listRecords("success").get(0).getString("reason")).isNull();
+  }
+
+  @Test
+  void onlyADoctorCanListSessionsAndARefusalIsAudited() throws Exception {
+    for (String role : new String[] {"patient", "nurse", "admin", "dpo"}) {
+      String sub = "bg-list-" + role + "-" + patientId;
+      link(sub, "patient".equals(role) ? "Patient/" + patientId : "Practitioner/prac-" + sub);
+      assertThat(call("GET", PATH, token(sub, role), null).statusCode()).as(role).isEqualTo(403);
+    }
+    await()
+        .atMost(Duration.ofSeconds(10))
+        .untilAsserted(() -> assertThat(listRecords("denied")).hasSize(4));
+  }
+
+  List<Document> listRecords(String outcome) {
+    return auditRecords().stream()
+        .filter(a -> "read".equals(a.getString("action")))
+        .filter(a -> outcome.equals(a.getString("outcome")))
+        .filter(a -> a.get("resource").toString().contains("BreakGlass"))
+        .toList();
   }
 }

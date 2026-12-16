@@ -40,7 +40,8 @@ spec:
       containers:
         - name: azurite
           image: {{ .Values.images.azurite }}
-          args: ["azurite", "--blobHost", "0.0.0.0", "--queueHost", "0.0.0.0", "--skipApiVersionCheck", "--loose"]
+          # --disableProductStyleUrl: clients use the dotted service DNS name; without it Azurite reads "azurite" as the account.
+          args: ["azurite", "--blobHost", "0.0.0.0", "--queueHost", "0.0.0.0", "--disableProductStyleUrl", "--skipApiVersionCheck", "--loose"]
           env:
             - name: AZURITE_ACCOUNTS
               valueFrom: { secretKeyRef: { name: shp-local-credentials, key: azurite-accounts } }

@@ -190,8 +190,18 @@ paths:
       - admin
       x-doc: detailed-design/11-api-notification-audit-ml.md
       responses:
-        '200':
-          description: Success
+        '202':
+          description: Export accepted for background processing
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - exportId
+                properties:
+                  exportId:
+                    type: string
+                    format: uuid
         '400':
           description: Bad request
           content:
@@ -234,6 +244,46 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '503':
+          description: Audit dependency unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      description: Creates an asynchronous CSV export for a range of at most 366 days. At most three pending or running exports per user are allowed.
+        A patientId filter requires Audit/read-patient permission. The export purpose is required and audited.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+              - from
+              - to
+              - format
+              - purpose
+              properties:
+                from:
+                  type: string
+                  format: date-time
+                to:
+                  type: string
+                  format: date-time
+                patientId:
+                  type:
+                  - string
+                  - 'null'
+                  format: uuid
+                format:
+                  type: string
+                  enum:
+                  - csv
+                purpose:
+                  type: string
+                  minLength: 1
+                  maxLength: 500
   /api/v1/audit/exports/{id}:
     get:
       operationId: A3
@@ -247,7 +297,52 @@ paths:
       x-doc: detailed-design/11-api-notification-audit-ml.md
       responses:
         '200':
-          description: Success
+          description: Export status and download link when available
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - exportId
+                - status
+                properties:
+                  exportId:
+                    type: string
+                    format: uuid
+                  status:
+                    type: string
+                    enum:
+                    - PENDING
+                    - RUNNING
+                    - COMPLETED
+                    - FAILED
+                    - EXPIRED
+                  downloadUrl:
+                    type:
+                    - string
+                    - 'null'
+                    format: uri
+                  downloadExpiresAt:
+                    type:
+                    - string
+                    - 'null'
+                    format: date-time
+                  expiresAt:
+                    type:
+                    - string
+                    - 'null'
+                    format: date-time
+                  rowCount:
+                    type:
+                    - integer
+                    - 'null'
+                    format: int64
+                    minimum: 0
+                    maximum: 100000
+                  errorCode:
+                    type:
+                    - string
+                    - 'null'
         '400':
           description: Bad request
           content:
@@ -290,6 +385,14 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '503':
+          description: Audit dependency unavailable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      description: Returns an export owned by the authenticated caller. A completed, unexpired export receives a read-only SAS link valid for
+        at most five minutes. Current permissions are checked again before a link is issued.
       parameters:
       - name: id
         in: path
@@ -365,7 +468,54 @@ paths:
       x-doc: detailed-design/11-api-notification-audit-ml.md
       responses:
         '200':
-          description: Success
+          description: Sessions awaiting review, newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - items
+                properties:
+                  items:
+                    type: array
+                    maxItems: 200
+                    items:
+                      type: object
+                      required:
+                      - id
+                      - occurredAt
+                      - status
+                      - version
+                      properties:
+                        id:
+                          type: string
+                        patientId:
+                          type:
+                          - string
+                          - 'null'
+                        actorSubject:
+                          type:
+                          - string
+                          - 'null'
+                        practitionerRef:
+                          type:
+                          - string
+                          - 'null'
+                        occurredAt:
+                          type: string
+                          format: date-time
+                        status:
+                          type: string
+                          enum:
+                          - new
+                        version:
+                          type: integer
+                          format: int64
+                        reason:
+                          type:
+                          - string
+                          - 'null'
+                          description: Returned to dpo only; omitted for admin
         '400':
           description: Bad request
           content:
@@ -408,6 +558,153 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        description: Page size
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 100
+  /api/v1/audit/break-glass/{id}:
+    put:
+      operationId: A6
+      summary: Record the DPO review of a break-glass session
+      tags:
+      - audit
+      x-permission: DPO (`Audit:review`)
+      x-roles:
+      - dpo
+      x-doc: detailed-design/11-api-notification-audit-ml.md
+      responses:
+        '200':
+          description: Review recorded
+          headers:
+            ETag:
+              required: true
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - id
+                - status
+                - version
+                - decision
+                - note
+                - reviewedBy
+                - reviewedAt
+                properties:
+                  id:
+                    type: string
+                  status:
+                    type: string
+                    enum:
+                    - acknowledged
+                  version:
+                    type: integer
+                    format: int64
+                  decision:
+                    type: string
+                    enum:
+                    - justified
+                    - unjustified
+                  note:
+                    type: string
+                  reviewedBy:
+                    type: string
+                  reviewedAt:
+                    type: string
+                    format: date-time
+        '400':
+          description: Bad request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Not authenticated
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Insufficient permission (audited)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Conflict (version/idempotency)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Invalid data
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '412':
+          description: If-Match version conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '428':
+          description: Required precondition missing
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - decision
+              - note
+              properties:
+                decision:
+                  type: string
+                  enum:
+                  - justified
+                  - unjustified
+                note:
+                  type: string
+                  minLength: 1
+                  maxLength: 1000
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: If-Match
+        in: header
+        required: true
+        schema:
+          type: string
+        description: ETag of the version under review
 components:
   schemas:
     OperationOutcome:

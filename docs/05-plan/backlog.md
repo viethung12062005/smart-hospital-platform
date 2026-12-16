@@ -2,7 +2,7 @@
 
 > Generated automatically by `python3 -I tools/plan/build.py` from `tools/plan/tasks_sa.py`, `tasks_dev.py`, `stories.py`. Do not edit by hand. Import into GitHub Projects with [backlog.csv](backlog.csv). Work per person: [by-person](by-person/).
 
-Total: **407 tasks**, **1475 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.
+Total: **411 tasks**, **1494 hours** · dev: each task ≤ 4 hours, SA: ≤ 8 hours.
 
 Superseded (⊘, kept as history and not part of the load): **10 tasks**.
 
@@ -18,11 +18,11 @@ Superseded (⊘, kept as history and not part of the load): **10 tasks**.
 | W6 | 9 |  | 2 | 16 |
 | W7 | **81** | 7 | 27 | 29 |
 | W8 | **129** | 4 | 13 | 6 |
-| W9 | **90** |  | 4 |  |
+| W9 | **109** |  | 4 |  |
 | W10 | **64** | 4 |  | 3 |
 | W11 | 11 |  |  | 4 |
 | W12 | 9 |  |  |  |
-| **Total** | **433** | **15** | **46** | **73** |
+| **Total** | **452** | **15** | **46** | **73** |
 
 Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 
@@ -68,7 +68,7 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | ARC-08 | ENABLER | STRIDE threat model | Threat table per data flow; mitigations trace back to NFR-SEC | SA | 6 | ARC-04 | S4 | P3 |
 | ARC-12 | ENABLER | Test strategy | Test levels, coverage thresholds, load/failure test scenarios mapped to NFRs | SA | 4 | ARC-02 | S4 | P4 |
 | ARC-16 | ENABLER | Sprint review + planning S4 | Demo, update backlog status and risks; short minutes | SA | 2 |  | S4 | PM |
-| ARC-22 | US-070 | ADR-0021: one OCI A1 VM with k3s, everything in-cluster | ADR Accepted; 0004 marked Superseded; 0009 and 0011 amended; accepted single failure domain and the alternation with LearnGuard stated; ADR README updated | SA | 4 | ARC-03 | S4 | ADR-0021 |
+| ARC-22 | US-070 | ADR-0021: one OCI A1 VM running k3d, everything in-cluster | ADR Accepted (by the AI agent under delegation from the owner, 2026-12-17); 0004 marked Superseded; 0009 and 0011 amended; k3d install, ports 80/443, persistence, backup, upgrade and shp-up/shp-down specified in docs/04-devops/oci-k3d-runtime.md; capacity table for 4 OCPU / 24 GB and the disk fit stated with measured vs estimated; accepted single failure domain and the alternation with LearnGuard stated; ADR README updated | SA | 4 | ARC-03 | S4 | ADR-0021 |
 | ARC-23 | US-067 | ADR-0022: in-cluster data stores and off-VM backup | ADR Accepted; PostgreSQL placement for scheduling and Keycloak, MongoDB, Redis and RabbitMQ decided; backup targets and RPO/RTO stated; 0008, 0014 and 0017 amended | SA | 4 | ARC-22 | S4 | ADR-0022 |
 | ARC-24 | US-048 | ADR-0023: documents, knowledge base and audit storage on OCI | ADR Accepted; S3-compatible adapter for documents and the knowledge base; audit path decided (locked bucket copy or direct write) and the storage facts to verify listed | SA | 4 | ARC-22 | S4 | ADR-0023 |
 | ARC-25 | US-069 | ADR-0024: RabbitMQ in every environment | ADR Accepted and 0019 marked Superseded; ordering, retry (5 then DLQ), dedupe by inbox and the one-node risk stated | SA | 3 | ARC-22 | S4 | ADR-0024 |
@@ -130,8 +130,9 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | IAC-19 | US-055 | ai node pool running Ollama (bge-m3, qwen2.5) + DeepSeek/Gemini API key secret in Key Vault | Ollama has a model cache PVC; keys only in Key Vault, loaded via CSI, never in the repo/values | SA | 4 | IAC-05 | S4 | ADR-0006 |
 | IAC-24 | US-070 | Measure the existing VM and the OCI account | Free RAM, CPU, disk and ports over a few days with LearnGuard running and stopped; account type, Always Free limits and Cost Analysis of the VM; how LearnGuard is started and stopped | SA | 3 |  | S4 | ADR-0021 |
 | IAC-22 | US-070 | OCI bootstrap: compartment, policy, budget alert, Terraform state | Compartment and least-privilege policy; budget alert on any charge; cost check of the 4 OCPU / 24 GB VM recorded; Terraform state location chosen and protected; plan only in CI; README | SA | 6 | ARC-22 | S6 | ADR-0021, NFR-C1 |
-| IAC-23 | US-070 | OCI environment root and host setup | Terraform: network rules (80/443, SSH from admin addresses only), private buckets (documents, quarantine, kb, backups, audit with locked retention), Vault and keys, dynamic group policy, Email Delivery; idempotent install-k3s.sh (Traefik off, NetworkPolicy enforced, secrets encryption) and an uninstall script; plan reviewed | SA | 8 | IAC-22, IAC-24 | S6 | ADR-0021, ADR-0023, ADR-0025 |
+| IAC-23 | US-070 | OCI environment root and host setup | Terraform: network rules (80/443, SSH from admin addresses only), private buckets (documents, quarantine, kb, backups, audit with locked retention), Vault and keys, dynamic group policy, Email Delivery; an option to reuse an existing VM (existing_instance_id) that changes nothing outside SHP-owned resources; plan reviewed and applied by the owner only | SA | 8 | IAC-22, IAC-24 | S6 | ADR-0021, ADR-0023, ADR-0025 |
 | IAC-25 | US-070 | Disk budget and mitigation | Volume size per component and measured arm64 image-store size; retention and image garbage collection set; disk alert at 80%; total within 80% of the available disk, or a decision to add a volume | SA | 6 | IAC-24, CIT-14 | S6 | ADR-0021 |
+| IAC-28 | US-070 | k3d bootstrap scripts for the OCI VM | install-k3d.sh (idempotent: Docker, pinned k3d and k3s, k3d-shp.yaml with ports 80/443, host volumes under /srv/shp, Traefik off, NetworkPolicy, secrets encryption), uninstall-k3d.sh, self-test (metadata address blocked, only 22/80/443 reachable); shellcheck green; run by the owner on the VM | SA | 6 | ARC-22 | S6 | ADR-0021 |
 | IAC-26 | ENABLER | Remove the Azure stacks from shp-infra | Azure modules, envs/uat, envs/prod and the Azure bootstrap are deleted; README and AGENTS.md rewritten | SA | 6 | IAC-23 | H1 | ADR-0021 |
 | IAC-27 | US-070 | shp-infra CI for OCI | ci.yml runs fmt, validate, tflint, Trivy config and terraform test with a mocked oci provider on every PR; the terraform test job passes locally and in CI and is a required check for PRs in shp-infra (#773); cost-guard, env-provision and env-destroy deleted or rewritten | SA | 4 | IAC-23 | H1 | ADR-0021 |
 
@@ -188,7 +189,7 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | ENV-01 | US-070 | ⊘ Workflow env-provision (superseded by ENV-07) | plan -> infra-<env> approval -> apply -> install Argo CD + bootstrap -> wait for healthy -> seed synthetic data -> smoke test | SA | 6 | IAC-17, GOP-03 | P4 | ADR-0009 |
 | ENV-02 | US-070 | ⊘ Workflow env-destroy (superseded by ENV-08) | Type the environment name correctly + infra-<env>-destroy approval; clean destroy, verify no resources remain | SA | 2 | IAC-17 | P4 | ADR-0009 |
 | ENV-03 | US-070 | ⊘ Workflow cost-guard (superseded by IAC-22) | Runs on a schedule; lists environments exceeding TTL; opens/updates a warning issue (no auto-destroy) | SA | 2 | IAC-04 | S5 | NFR-C1 |
-| ENV-08 | US-070 | SHP / LearnGuard switch | shp-up and shp-down (scale to zero or stop k3s, release ports 80/443); tested both ways with no data loss on either side; switch time recorded; agreed with the LearnGuard owner | SA | 4 | IAC-23 | S6 | ADR-0021 |
+| ENV-08 | US-070 | SHP / LearnGuard switch | shp-up and shp-down (clean stateful shutdown, then k3d cluster stop; release memory and ports 80/443; act only on k3d-shp-* objects, canary test proves LearnGuard objects untouched); tested both ways with no data loss on either side; switch time recorded; agreed with the LearnGuard owner | SA | 4 | IAC-23 | S6 | ADR-0021 |
 | ENV-04 | US-070 | OCI environment runbook | Runbook for provision, rebuild, the SHP/LearnGuard switch, backup and restore; expected durations and common troubleshooting | SA | 2 | ENV-07, ENV-08, GOP-18 | H1 | NFR-D3 |
 | ENV-05 | US-070 | G4 rehearsal | Sample service goes local -> OCI environment through the pipeline only; GitOps revert rollback < 5 minutes; unsigned image blocked; evidence captured | SA | 4 | ENV-07, LOC-03, LOC-04, GOP-07 | H1 | Gate G4 |
 | ENV-06 | US-070 | Rebuild-from-scratch rehearsal on OCI: measure the times, seed data, fallback plan | Actual timing measurements (NFR-D3); fallback assets (video/screenshots); environment healthy again after the rehearsal | SA | 4 | ENV-07, ENV-05 | H1 | ADR-0021, NFR-D3 |
@@ -202,7 +203,10 @@ Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 | OBS-01 | ENABLER | Standard RED dashboard for every service | Grafana dashboard by service label: rate, errors, duration p50/p95/p99 | SA | 3 | GOP-06 | S4 | NFR-O2 |
 | OBS-02 | ENABLER | SLOs + burn-rate alerts | SLOs for NFR-A1, P1, P2; multi-window burn-rate alerts | SA | 3 | OBS-01 | S4 | NFR-O2, O3 |
 | OBS-03 | ENABLER | DLQ and pipeline failure alerts | Alerts when a dead-letter queue has messages, a cert is expiring, or an Argo CD app is degraded | SA | 2 | OBS-01 | S5 | NFR-O3 |
-| OBS-05 | US-070 | In-cluster observability stack | Prometheus with a PVC and 3-day retention, Alertmanager with an email receiver, Grafana with the OBS-01 to OBS-03 dashboards, Loki single binary, a small trace backend; the OTel collector exports to them | SA | 8 | GOP-14 | S6 | NFR-O1, ADR-0021 |
+| OBS-05 | US-070 | In-cluster observability stack | Prometheus with a PVC and 3-day retention, Alertmanager with an email receiver, Grafana with the OBS-01 to OBS-03 dashboards, Loki single binary, Tempo; the OTel collector exports to them; sizes within docs/04-devops/oci-k3d-runtime.md section 5 | SA | 8 | GOP-14 | S6 | NFR-O1, ADR-0021 |
+| OBS-06 | US-070 | Platform, data store, backup and self-monitoring dashboards and cause-based alerts | Dashboards and alerts of docs/04-devops/oci-observability.md sections 5 and 7 provisioned from git; exporters running; promtool test rules green; disk, memory, crash loop, DLQ, backup stale and data store down alerts fire in a test | SA | 6 | OBS-05 | S6 | NFR-O2, O3, ADR-0021 |
+| OBS-07 | US-070 | Runbook for every alert | One runbook per alert under docs/04-devops/runbooks; a CI check fails when an alert has no runbook_url or the file is missing; VMDown runbook included | SA | 4 | OBS-06 | S6 | NFR-O3, ADR-0021 |
+| OBS-08 | US-070 | External probe and email path test | A scheduled GitHub Actions workflow checks the public health route, the Keycloak discovery document and the certificate every 5 minutes from outside the VM; a failure notifies the owner by email and opens an issue; a weekly Watchdog email proves the Alertmanager path; a stopped VM is detected within 15 minutes in a test | SA | 3 | GOP-21, OBS-05 | S6 | NFR-O3, ADR-0021 |
 
 ## LOC — Local environment & walking skeleton
 

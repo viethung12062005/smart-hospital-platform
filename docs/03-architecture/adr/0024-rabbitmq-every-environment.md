@@ -1,7 +1,11 @@
 # ADR-0024: RabbitMQ is the message broker in every environment
 
 ## Status
-**Proposed (2026-12-08)**: task ARC-25. When Accepted it supersedes [ADR-0019](0019-service-bus-binder-wiring.md).
+**Accepted (2026-12-17)**, decided by the AI agent under delegation from the repository owner. No human Solution Architect
+review took place. Task ARC-25. It supersedes [ADR-0019](0019-service-bus-binder-wiring.md). On k3d the broker is one
+StatefulSet with a `local-path` volume under `/srv/shp/storage`; `shp-down` stops it after a clean shutdown, and queue
+depth, dead-letter depth and consumer count are scraped by Prometheus (built-in plugin) for the alerts in
+[oci-observability.md](../../04-devops/oci-observability.md).
 
 ## Context
 Azure Service Bus leaves with the move to OCI ([ADR-0021](0021-single-oci-vm-k3s.md)). RabbitMQ is already the default binder
