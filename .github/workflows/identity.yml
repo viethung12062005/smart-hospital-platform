@@ -8,7 +8,7 @@ on:
     paths: ["identity/**", "tools/identity/**", "dev/chart/shp-local-deps/files/**", "pom.xml", ".github/workflows/identity.yml"]
   push:
     branches: [main]
-    paths: ["identity/**", "tools/identity/**", "dev/chart/shp-local-deps/files/**", "pom.xml"]
+    paths: ["identity/**", "tools/identity/**", "dev/chart/shp-local-deps/files/**", "pom.xml", ".github/workflows/identity.yml"]
   workflow_dispatch: # run the checks by hand, e.g. to try the gitops comparison before enabling SHP_GITOPS_REALM_CHECK
 permissions:
   contents: read
