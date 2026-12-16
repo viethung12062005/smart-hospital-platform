@@ -187,6 +187,15 @@ SERVICE_SCHEMAS = {"audit": {
 }}
 
 OPERATIONS = {
+    ("clinical", "C20"): {
+        "drop_responses": ["200"],  # a session is created: 201, never 200
+        "responses": {
+            "201": {"description": "Break-glass session started",
+                    "content": {"application/json": {"schema": {
+                        "type": "object", "required": ["expiresAt"],
+                        "properties": {"expiresAt": string(format="date-time")}, "additionalProperties": False}}}},
+        },
+    },
     ("clinical", "C31"): {
         "responses": {
             "200": {"description": "The caller's live break-glass sessions, soonest expiry first",
@@ -234,6 +243,8 @@ def build(service: str, ops: list[dict]) -> dict:
         }
         extra = OPERATIONS.get((service, o["id"]), {})
         entry["responses"] |= extra.get("responses", {})
+        for code in extra.get("drop_responses", []):
+            entry["responses"].pop(code, None)
         params += extra.get("parameters", [])
         if params:
             entry["parameters"] = params

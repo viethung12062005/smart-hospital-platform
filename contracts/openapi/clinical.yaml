@@ -1826,8 +1826,6 @@ paths:
       - doctor
       x-doc: detailed-design/09-api-clinical.md
       responses:
-        '200':
-          description: Success
         '400':
           description: Bad request
           content:
@@ -1870,6 +1868,19 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '201':
+          description: Break-glass session started
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - expiresAt
+                properties:
+                  expiresAt:
+                    type: string
+                    format: date-time
+                additionalProperties: false
     get:
       operationId: C31
       summary: Own live break-glass sessions
