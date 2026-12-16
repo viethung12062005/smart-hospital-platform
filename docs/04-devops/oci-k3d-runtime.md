@@ -33,7 +33,7 @@ possibly the VM); the two systems take turns ([§8](#8-shp-up-and-shp-down)).
 
 ## 2. Install
 
-Target: Ubuntu 22.04 or 24.04 arm64. `bootstrap/install-k3d.sh` (in `shp-infra`, task IAC-23) is idempotent: a second run changes
+Target: Ubuntu 22.04 or 24.04 arm64. `bootstrap/install-k3d.sh` (in `shp-infra`, task IAC-28) is idempotent: a second run changes
 nothing. It does, in this order, and stops on the first failure:
 
 1. Check preconditions: arm64, free disk at least 20 GB, ports 80 and 443 not in use by another process (otherwise print the

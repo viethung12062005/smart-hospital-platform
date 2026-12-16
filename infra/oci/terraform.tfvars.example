@@ -1,0 +1,14 @@
+# Copy to terraform.tfvars (git-ignored). Placeholders only; never commit real OCIDs, keys or addresses.
+region           = "REGION"
+tenancy_ocid     = "ocid1.tenancy.PLACEHOLDER"
+compartment_ocid = "ocid1.compartment.PLACEHOLDER"
+
+# New VM mode (default)
+# availability_domain = "AD-NAME"
+# image_id            = "ocid1.image.PLACEHOLDER"
+# ssh_public_key      = "ssh-ed25519 PUBLIC-KEY-ONLY"
+# admin_cidrs         = ["203.0.113.10/32"]
+
+# Reuse mode: no instance, VNIC, subnet or security list is created or changed
+# existing_instance_id = "ocid1.instance.PLACEHOLDER"
+# existing_vcn_id      = "ocid1.vcn.PLACEHOLDER"
