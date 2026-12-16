@@ -215,12 +215,31 @@ export async function searchPractitioners(): Promise<Practitioner[]> {
   return bundleEntries<Practitioner>(data);
 }
 
+/**
+ * The clinical service has no `_sort` (09-api-clinical.md): it answers 400. Lists are ordered here, newest first;
+ * items without a date go last.
+ */
+function newestFirst<T>(items: T[], timeOf: (item: T) => string | undefined): T[] {
+  const ms = (item: T) => {
+    const t = Date.parse(timeOf(item) ?? '');
+    return Number.isNaN(t) ? Number.NEGATIVE_INFINITY : t;
+  };
+  return [...items].sort((a, b) => {
+    const x = ms(a);
+    const y = ms(b);
+    return x === y ? 0 : y > x ? 1 : -1;
+  });
+}
+
+const encounterTime = (e: Encounter) => e.period?.start;
+const observationTime = (o: Observation) => o.effectiveDateTime ?? o.effectivePeriod?.start ?? o.issued;
+
 export async function searchEncounters(q: { patient?: string; status?: string }): Promise<Encounter[]> {
-  const qs = new URLSearchParams({ _sort: '-date', _count: '100' });
+  const qs = new URLSearchParams({ _count: '100' });
   if (q.patient) qs.set('patient', q.patient);
   if (q.status) qs.set('status', q.status);
   const { data } = await apiRequest<Bundle>(`/fhir/Encounter?${qs}`);
-  return bundleEntries<Encounter>(data);
+  return newestFirst(bundleEntries<Encounter>(data), encounterTime);
 }
 
 export interface PatientSummary {
@@ -234,12 +253,12 @@ export async function getPatientSummary(patientId: string): Promise<PatientSumma
   const [c, a, o] = await Promise.all([
     apiRequest<Bundle>(`/fhir/Condition?${p}`),
     apiRequest<Bundle>(`/fhir/AllergyIntolerance?${p}`),
-    apiRequest<Bundle>(`/fhir/Observation?${p}&category=vital-signs&_sort=-date&_count=20`),
+    apiRequest<Bundle>(`/fhir/Observation?${p}&category=vital-signs&_count=20`),
   ]);
   return {
     conditions: bundleEntries<Condition>(c.data),
     allergies: bundleEntries<AllergyIntolerance>(a.data),
-    vitals: bundleEntries<Observation>(o.data),
+    vitals: newestFirst(bundleEntries<Observation>(o.data), observationTime),
   };
 }
 
@@ -300,7 +319,7 @@ export async function createObservation(o: Observation): Promise<Observation> {
 export async function searchVitalSigns(patientId: string): Promise<Observation[]> {
   const qs = new URLSearchParams({ patient: `Patient/${patientId}`, category: 'vital-signs', _count: '50' });
   const { data } = await apiRequest<Bundle>(`/fhir/Observation?${qs}`);
-  return bundleEntries<Observation>(data);
+  return newestFirst(bundleEntries<Observation>(data), observationTime);
 }
 
 // ---------- C14, C15, C17, C18 (WEB-23) ----------
