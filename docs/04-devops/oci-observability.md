@@ -59,6 +59,7 @@ flowchart LR
 | Platform | node CPU, memory, **disk by directory under `/srv/shp`**, pod restarts, OOM kills, image GC, container count | OBS-06 |
 | Data stores | PostgreSQL, MongoDB, Redis, OpenSearch, RabbitMQ health, queue and DLQ depth | OBS-06 |
 | Delivery | Argo CD sync and health, Rollouts, cert expiry, Kyverno denials | OBS-03 |
+| Reminder send latency | on-time ratio, p50/p95/p99 from the scheduled time, late and failed reminders | NTF-13 |
 | Backup | last success age, size, last restore drill date | OBS-06 |
 | Telemetry self-monitoring | Prometheus, Loki, Tempo size against their caps, scrape failures, dropped spans | OBS-06 |
 
@@ -83,6 +84,7 @@ An alert system on the VM cannot report that the VM is down. One independent pro
 | Availability (NFR-A1) | non-5xx share of gateway requests | multi-window burn rate: 14.4x over 1 h and 5 min (page), 6x over 6 h and 30 min (page), 1x over 3 d and 6 h (ticket) | critical / warning |
 | Latency (NFR-P1, P2) | share of requests under the target, per endpoint class | burn rate as above | warning |
 | Booking correctness | double-booking conflicts that reached the user | any occurrence | critical |
+| Reminder timeliness (NFR-P8) | share of appointment reminders sent within 5 minutes, failed ones counted as misses | below 99% over 1 h, for 10 min ([rules and dashboard](observability/reminder-latency/), [runbook](runbooks/ShpReminderOnTimeRatioLow.md)) | warning |
 
 Cause-based alerts that are cheap and actionable:
 

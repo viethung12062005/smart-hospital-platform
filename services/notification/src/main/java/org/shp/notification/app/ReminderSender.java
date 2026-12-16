@@ -1,5 +1,6 @@
 package org.shp.notification.app;
 
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.time.Clock;
@@ -14,6 +15,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import org.bson.Document;
+import org.shp.notification.domain.ReminderKind;
 import org.shp.notification.infra.MongoReminderWorkQueue;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,6 +32,7 @@ public class ReminderSender {
 
   private static final String PUSH = "push";
   private static final String EMAIL = "email";
+  private static final String SMS = "sms";
 
   private static final Set<String> PERMANENT_ERRORS =
       Set.of("invalid-number", "invalid-recipient", "unregistered-token");
@@ -76,6 +79,27 @@ public class ReminderSender {
     }
 
     this.channels = Map.copyOf(registered);
+    registerZeroSeries();
+  }
+
+  /**
+   * Creates the NFR-P8 series of every appointment reminder at zero. Prometheus {@code increase()}
+   * does not see the first event of a series that is born with it, so a first failure after a pod
+   * start would be missed.
+   */
+  private void registerZeroSeries() {
+    Set<String> names = new HashSet<>(channels.keySet());
+    names.add(PUSH);
+    names.add(EMAIL);
+    names.add(SMS);
+
+    for (ReminderKind kind :
+        List.of(ReminderKind.T_24H, ReminderKind.T_6H_RISK, ReminderKind.T_2H)) {
+      for (String channel : names) {
+        latencyTimer(channel, kind.value());
+        failedCounter(channel, kind.value());
+      }
+    }
   }
 
   /**
@@ -314,9 +338,14 @@ public class ReminderSender {
 
     java.time.Duration latency = java.time.Duration.between(scheduled.toInstant(), clock.instant());
 
-    Timer.builder(SEND_LATENCY_METRIC)
+    latencyTimer(delivery.getString("channel"), kind)
+        .record(latency.isNegative() ? java.time.Duration.ZERO : latency);
+  }
+
+  private Timer latencyTimer(String channel, String kind) {
+    return Timer.builder(SEND_LATENCY_METRIC)
         .description("Time from the reminder's original scheduled time to the accepted send")
-        .tags("channel", delivery.getString("channel"), "kind", kind)
+        .tags("channel", channel, "kind", kind)
         .publishPercentileHistogram()
         .serviceLevelObjectives(
             java.time.Duration.ofSeconds(30),
@@ -325,21 +354,17 @@ public class ReminderSender {
             java.time.Duration.ofMinutes(15))
         .minimumExpectedValue(java.time.Duration.ofSeconds(1))
         .maximumExpectedValue(java.time.Duration.ofHours(1))
-        .register(metrics)
-        .record(latency.isNegative() ? java.time.Duration.ZERO : latency);
+        .register(metrics);
   }
 
   /** Counts a terminal failure; tags are the last channel tried and the kind only (no PII). */
   private void recordSendFailure(Document claimed, Document lastDelivery) {
     String kind = claimed.getString("kind");
-    metrics
-        .counter(
-            SEND_FAILED_METRIC,
-            "channel",
-            lastDelivery.getString("channel"),
-            "kind",
-            kind == null ? "unknown" : kind)
-        .increment();
+    failedCounter(lastDelivery.getString("channel"), kind == null ? "unknown" : kind).increment();
+  }
+
+  private Counter failedCounter(String channel, String kind) {
+    return metrics.counter(SEND_FAILED_METRIC, "channel", channel, "kind", kind);
   }
 
   private static java.util.Date scheduledAt(Document claimed) {
