@@ -2,6 +2,7 @@
 
 ## Status
 Accepted (2026-10-26) — approved by the Solution Architect/PM together with gate G3.
+Proposed to be superseded by [ADR-0021](0021-single-oci-vm-k3s.md) (Proposed 2026-12-08). It stays in force until that record is Accepted.
 
 ## Context
 - The team already has Azure infrastructure; the system must be production-like and runnable on other platforms (NFR-I3).

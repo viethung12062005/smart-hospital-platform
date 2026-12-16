@@ -3,6 +3,8 @@
 ## Status
 Accepted (2026-10-26) — approved by the Solution Architect/PM together with gate G3.
 
+Proposed amendments (2026-12-08): [ADR-0022](0022-in-cluster-data-stores-and-backup.md) (self-run data stores and their backups) and [ADR-0023](0023-documents-kb-audit-storage.md) (documents, knowledge base and audit storage).
+
 ## Context
 The common approach of FHIR servers (for example Medplum) is to put everything in one PostgreSQL. Each data type in the Project 5 brief, however, has
 very different access patterns: appointments need transactions and write contention, clinical records are nested FHIR

@@ -2,6 +2,7 @@
 
 ## Status
 > Update: the number of cloud environments and the approval table are replaced by [ADR-0011](0011-two-environments-local-kubernetes.md) (UAT and prod only). The CI/CD, GitOps, Helm, and OIDC parts remain unchanged.
+> Proposed amendments (2026-12-08): [ADR-0021](0021-single-oci-vm-k3s.md) (one OCI environment) and [ADR-0026](0026-arm64-supply-chain.md) (GHCR, arm64, no Azure OIDC). The approval gates stay.
 
 Accepted (2026-10-26) — approved by the Solution Architect/PM together with gate G3.
 

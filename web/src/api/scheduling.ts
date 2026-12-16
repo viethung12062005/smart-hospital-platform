@@ -102,6 +102,7 @@ export async function bookAppointment(input: {
   slotId: string;
   patient: string;
   comment?: string;
+  channel?: 'web' | 'staff';
   idempotencyKey: string;
 }): Promise<Appointment> {
   const body: Parameters = {
@@ -110,7 +111,7 @@ export async function bookAppointment(input: {
       { name: 'slot', valueReference: { reference: `Slot/${input.slotId}` } },
       { name: 'patient', valueReference: { reference: input.patient } },
       ...(input.comment ? [{ name: 'comment', valueString: input.comment }] : []),
-      { name: 'channel', valueCode: 'web' },
+      { name: 'channel', valueCode: input.channel ?? 'web' },
     ],
   };
   const { data } = await apiRequest<Appointment>('/fhir/Appointment/$book', {
@@ -141,6 +142,12 @@ export async function searchAppointments(q: AppointmentQuery): Promise<Appointme
   return bundleEntries<Appointment>(data);
 }
 
+/** S12: read a single Appointment by ID. */
+export async function getAppointment(id: string): Promise<Appointment> {
+  const { data } = await apiRequest<Appointment>(`/fhir/Appointment/${id}`);
+  return data;
+}
+
 /** S14: cancel; needs the If-Match of the version being displayed (avoids cancelling a version someone else changed). */
 export async function cancelAppointment(
   appt: Appointment,
@@ -156,6 +163,26 @@ export async function cancelAppointment(
   return data;
 }
 
+/** S15: reschedule; atomically books the new slot and cancels the old appointment. */
+export async function rescheduleAppointment(input: {
+  appointment: Appointment;
+  slotId: string;
+  comment?: string;
+  idempotencyKey: string;
+}): Promise<Appointment> {
+  const comment = input.comment?.trim();
+  const { data } = await apiRequest<Appointment>(`/fhir/Appointment/${input.appointment.id}/$reschedule`, {
+    method: 'POST',
+    body: {
+      slot: { reference: `Slot/${input.slotId}` },
+      ...(comment ? { comment } : {}),
+    },
+    idempotencyKey: input.idempotencyKey,
+    ifMatch: etagOf(input.appointment),
+  });
+  return data;
+}
+
 /** S16: Nurse check-in (booked → arrived). */
 export async function checkIn(appt: Appointment): Promise<Appointment> {
   const { data } = await apiRequest<Appointment>(`/fhir/Appointment/${appt.id}/$check-in`, {
@@ -163,6 +190,16 @@ export async function checkIn(appt: Appointment): Promise<Appointment> {
     ifMatch: etagOf(appt),
   });
   return data;
+}
+
+/** Specialty code of an appointment: the server copies it into `specialty` (01-domain-model 4.5). */
+export function appointmentSpecialty(appt: Appointment): string | undefined {
+  return appt.specialty?.[0]?.coding?.[0]?.code ?? appt.serviceType?.[0]?.coding?.[0]?.code;
+}
+
+/** Patient note of an appointment: the server stores it in `comment` (01-domain-model 4.5). */
+export function appointmentComment(appt: Appointment): string | undefined {
+  return appt.comment ?? appt.description;
 }
 
 export function participantRef(appt: Appointment, type: 'Patient' | 'Practitioner'): string | undefined {

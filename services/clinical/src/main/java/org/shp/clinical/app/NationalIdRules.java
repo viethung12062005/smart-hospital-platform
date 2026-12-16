@@ -35,6 +35,18 @@ public class NationalIdRules {
     this.patients = patients;
   }
 
+  /**
+   * AC-ID.2: the number is not saved and a merge is suggested. Nothing about the record that holds
+   * the number is in the answer (not its id, name or MRN): the nurse finds it through the patient
+   * search they are allowed to use.
+   */
+  public static ShpException duplicate() {
+    return new ShpException(
+        "duplicate-patient-suspected",
+        "This national ID number already belongs to another record. Find that record and merge the"
+            + " two ($merge) instead of saving the number twice.");
+  }
+
   /** A masked value sent back unchanged ({@code ********1234}): not a new number. */
   public static boolean isMasked(Identifier id) {
     return id.getValue() != null && id.getValue().startsWith("*");
@@ -71,7 +83,7 @@ public class NationalIdRules {
     }
     String hash = vault.hash(number);
     if (patients.nationalIdHeldByAnother(hash, patientId)) {
-      throw new ShpException("duplicate-patient-suspected"); // AC-ID.2: suggest merging
+      throw duplicate();
     }
     return new Document("nationalIdEnc", vault.encrypt(number))
         .append("nationalIdLast4", number.substring(8))

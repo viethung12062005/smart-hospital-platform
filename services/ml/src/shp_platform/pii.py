@@ -18,7 +18,15 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     # Health-insurance card: a real card is 2 letters + 13 digits; the synthetic spec uses TEST + 11 digits
     # (docs/00-synthetic-data.md §3), so both shapes are matched.
     ("INSURANCE", re.compile(r"\b(?:[A-Z]{2}\d{13}|TEST\d{11})\b")),
-    ("NATIONAL_ID", re.compile(r"(?<!\d)(?:\d{12}|\d{9})(?!\d)")),  # CCCD 12 digits, CMND 9 digits
+    # CCCD 12 digits, CMND 9 digits; also the CCCD as people write it, in groups of 4-4-4 or 3-3-3-3 with one kind of
+    # separator (space, dot or dash), not part of a longer run of numbers (CLN-32 found "0000 8506 7890" passing).
+    (
+        "NATIONAL_ID",
+        re.compile(
+            r"(?<!\d)(?:\d{12}|\d{9})(?!\d)"
+            r"|(?<!\d)(?<!\d[ .-])(?:\d{4}([ .-])\d{4}\1\d{4}|\d{3}([ .-])\d{3}\2\d{3}\2\d{3})(?!\d)(?![ .-]\d)"
+        ),
+    ),
     ("PHONE", re.compile(r"(?<![\w+])(?:\+?84|0)(?:[\s.-]?\d){9}(?!\d)")),
     ("DATE", re.compile(r"\b(?:\d{1,2}[/-]\d{1,2}[/-]\d{4}|\d{4}-\d{2}-\d{2})\b")),
 ]

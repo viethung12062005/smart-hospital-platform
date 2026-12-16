@@ -113,7 +113,7 @@ public final class AuthzInterceptor implements HandlerInterceptor {
             service,
             p.principal(),
             AuthzAudit.fhirUserType(p.principal()),
-            p.meta().action(),
+            p.meta().auditAction().isEmpty() ? p.meta().action() : p.meta().auditAction(),
             p.resource(),
             p.decision(),
             patientId,

@@ -3,11 +3,12 @@
 Usage: python3 -I tools/contracts/gen_openapi.py   (overwrites contracts/openapi/<service>.yaml)
 
 The skeleton has: paths, methods, operationId (= ID in the docs, e.g. S11), summary, permissions (x-roles), use case, standard errors.
-It has NO request/response body schemas: devs take them from the docs (relevant section) and add them to the file while implementing the endpoint;
-validate_openapi.py rejects missing/extra endpoints relative to the docs. /internal/* endpoints get x-internal: true (the gateway does not route them).
+It has NO request/response body schemas by default: devs take them from the docs (relevant section) and add them to OPERATIONS below while
+implementing the endpoint (the YAML files are overwritten); validate_openapi.py rejects missing/extra endpoints relative to the docs. /internal/* endpoints get x-internal: true (the gateway does not route them).
 """
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -116,6 +117,227 @@ SCHEMAS = {
 }
 
 
+# Parameter and body schemas of implemented endpoints, merged into the skeleton by (service, operationId).
+# The action enum of the recorded audit event (E11), so A1 can filter on every action that can be stored.
+AUDIT_ACTIONS = json.loads((ROOT / "contracts/events/audit/recorded.v1.json").read_text(encoding="utf-8"))[
+    "properties"]["action"]["enum"]
+AUDIT_OUTCOMES = ["success", "denied", "error"]
+PURPOSES_OF_USE = ["TREAT", "ETREAT", "HOPERAT", "PATRQT"]
+
+
+def string(**keywords: object) -> dict:
+    return {"type": "string", **keywords}
+
+
+def enum(values: list[str]) -> dict:
+    return string(enum=list(values))  # a copy, so the YAML dump writes no anchors
+
+
+def query_param(name: str, schema: dict, description: str, required: bool = False) -> dict:
+    param = {"name": name, "in": "query", "required": required, "description": description, "schema": schema}
+    if schema["type"] == "array":  # one comma-separated value; a repeated parameter is rejected
+        param |= {"style": "form", "explode": False}
+    return param
+
+
+SERVICE_SCHEMAS = {"audit": {
+    # 05-storage-audit-blob §1.1, limited to the fields A1 returns (no onBehalfOf, relationship or client.userAgent).
+    "AuditRecord": {
+        "type": "object",
+        "required": ["eventId", "occurredAt", "service", "action", "outcome", "actor", "patientId", "resource"],
+        "properties": {
+            "eventId": string(format="uuid"),
+            "occurredAt": string(format="date-time"),
+            "service": string(),
+            "action": enum(AUDIT_ACTIONS),
+            "outcome": enum(AUDIT_OUTCOMES),
+            "actor": {
+                "type": "object",
+                "required": ["subject", "role"],
+                "properties": {"subject": string(), "role": enum(["patient", "doctor", "nurse", "admin", "dpo", "system"]),
+                               "fhirUser": string()},
+            },
+            "patientId": {"type": ["string", "null"], "format": "uuid"},
+            "resource": string(),
+            "purposeOfUse": enum(PURPOSES_OF_USE),
+            "reason": {"type": ["string", "null"], "description": "Returned to dpo only; omitted for admin"},
+            "traceId": string(),
+            "client": {"type": "object", "properties": {"ip": string(description="Last octet masked")}},
+        },
+    },
+    "AuditEventPage": {
+        "type": "object",
+        "required": ["items", "nextCursor"],
+        "properties": {
+            "items": {"type": "array", "maxItems": 200, "items": {"$ref": "#/components/schemas/AuditRecord"}},
+            "nextCursor": {"type": ["string", "null"], "description": "Opaque; null on the last page"},
+        },
+    },
+}, "clinical": {
+    "BreakGlassSessionList": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {"items": {"type": "array", "items": {
+            "type": "object",
+            "required": ["patientId", "expiresAt"],
+            "properties": {"patientId": string(), "expiresAt": string(format="date-time")},
+            "additionalProperties": False,
+        }}},
+    },
+}}
+
+OPERATIONS = {
+    ("clinical", "C20"): {
+        "drop_responses": ["200"],  # a session is created: 201, never 200
+        "responses": {
+            "201": {"description": "Break-glass session started",
+                    "content": {"application/json": {"schema": {
+                        "type": "object", "required": ["expiresAt"],
+                        "properties": {"expiresAt": string(format="date-time")}, "additionalProperties": False}}}},
+        },
+    },
+    ("clinical", "C31"): {
+        "responses": {
+            "200": {"description": "The caller's live break-glass sessions, soonest expiry first",
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/BreakGlassSessionList"}}}},
+        },
+    },
+    ("audit", "A1"): {
+        "parameters": [
+            query_param("from", string(format="date-time"), "Start of the range (inclusive)", required=True),
+            query_param("to", string(format="date-time"), "End of the range (inclusive), at most 90 days after from",
+                        required=True),
+            query_param("patientId", string(format="uuid"), "Allowed for dpo only; 403 for admin"),
+            query_param("actor", string(minLength=1, maxLength=256), "Actor subject or fhirUser"),
+            query_param("action", {"type": "array", "items": enum(AUDIT_ACTIONS)}, "Comma-separated"),
+            query_param("outcome", {"type": "array", "items": enum(AUDIT_OUTCOMES)}, "Comma-separated"),
+            query_param("purposeOfUse", {"type": "array", "items": enum(PURPOSES_OF_USE)}, "Comma-separated"),
+            query_param("limit", {"type": "integer", "minimum": 1, "maximum": 200, "default": 50}, "Page size"),
+            query_param("cursor", string(minLength=1, maxLength=2048), "nextCursor of the previous page, same filters"),
+        ],
+        "responses": {
+            "200": {"description": "Success",
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/AuditEventPage"}}}},
+            "503": {"description": "Audit query backend unavailable",
+                    "content": {"application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}},
+        },
+    },
+
+    ("audit", "A2"): {
+        "description": (
+            "Creates an asynchronous CSV export for a range of at most 366 days. "
+            "At most three pending or running exports per user are allowed. "
+            "A patientId filter requires Audit/read-patient permission. "
+            "The export purpose is required and audited."
+        ),
+        "success_status": "202",
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": ["from", "to", "format", "purpose"],
+                        "properties": {
+                            "from": string(format="date-time"),
+                            "to": string(format="date-time"),
+                            "patientId": {
+                                "type": ["string", "null"],
+                                "format": "uuid",
+                            },
+                            "format": enum(["csv"]),
+                            "purpose": string(minLength=1, maxLength=500),
+                        },
+                    },
+                },
+            },
+        },
+        "responses": {
+            "202": {
+                "description": "Export accepted for background processing",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "required": ["exportId"],
+                            "properties": {
+                                "exportId": string(format="uuid"),
+                            },
+                        },
+                    },
+                },
+            },
+            "503": {
+                "description": "Audit dependency unavailable",
+                "content": {
+                    "application/problem+json": {
+                        "schema": {"$ref": "#/components/schemas/Problem"},
+                    },
+                },
+            },
+        },
+    },
+    ("audit", "A3"): {
+        "description": (
+            "Returns an export owned by the authenticated caller. "
+            "A completed, unexpired export receives a read-only SAS link "
+            "valid for at most five minutes. Current permissions are checked "
+            "again before a link is issued."
+        ),
+        "responses": {
+            "200": {
+                "description": "Export status and download link when available",
+                "content": {
+                    "application/json": {
+                        "schema": {
+                            "type": "object",
+                            "required": ["exportId", "status"],
+                            "properties": {
+                                "exportId": string(format="uuid"),
+                                "status": enum([
+                                    "PENDING", "RUNNING", "COMPLETED",
+                                    "FAILED", "EXPIRED",
+                                ]),
+                                "downloadUrl": {
+                                    "type": ["string", "null"],
+                                    "format": "uri",
+                                },
+                                "downloadExpiresAt": {
+                                    "type": ["string", "null"],
+                                    "format": "date-time",
+                                },
+                                "expiresAt": {
+                                    "type": ["string", "null"],
+                                    "format": "date-time",
+                                },
+                                "rowCount": {
+                                    "type": ["integer", "null"],
+                                    "format": "int64",
+                                    "minimum": 0,
+                                    "maximum": 100000,
+                                },
+                                "errorCode": {
+                                    "type": ["string", "null"],
+                                },
+                            },
+                        },
+                    },
+                },
+            },
+            "503": {
+                "description": "Audit dependency unavailable",
+                "content": {
+                    "application/problem+json": {
+                        "schema": {"$ref": "#/components/schemas/Problem"},
+                    },
+                },
+            },
+        },
+    },
+}
+
+
 def build(service: str, ops: list[dict]) -> dict:
     paths: dict[str, dict] = {}
     for o in ops:
@@ -132,8 +354,56 @@ def build(service: str, ops: list[dict]) -> dict:
                 code: {"description": d, "content": {err_ct: {"schema": {"$ref": err_schema}}}}
                 for code, d in STD_ERRORS.items()},
         }
+        extra = OPERATIONS.get((service, o["id"]), {})
+        for field in ("description", "requestBody"):
+            if field in extra:
+                entry[field] = extra[field]
+        success_status = extra.get("success_status", "200")
+        if success_status != "200":
+            entry["responses"].pop("200", None)
+            entry["responses"] = {
+                success_status: {"description": "Success"},
+                **entry["responses"],
+            }
+        entry["responses"] |= extra.get("responses", {})
+        for code in extra.get("drop_responses", []):
+            entry["responses"].pop(code, None)
+        params += extra.get("parameters", [])
         if params:
             entry["parameters"] = params
+        if service == "scheduling" and o["id"] == "S15":
+            slot = {"type": "object", "required": ["reference"], "properties": {
+                "reference": {"type": "string", "pattern": r"^Slot/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"},
+                "display": {"type": "string"}}, "additionalProperties": False}
+            plain = {"type": "object", "required": ["slot"], "properties": {
+                "slot": slot, "comment": {"type": ["string", "null"], "maxLength": 500}},
+                "additionalProperties": False}
+            parameters = {"type": "object", "required": ["resourceType", "parameter"], "properties": {
+                "resourceType": {"const": "Parameters"},
+                "parameter": {"type": "array", "minItems": 1, "maxItems": 2,
+                    "contains": {"type": "object", "required": ["name"], "properties": {"name": {"const": "slot"}}},
+                    "minContains": 1, "maxContains": 1, "items": {"oneOf": [
+                    {"type": "object", "required": ["name", "valueReference"], "properties": {
+                        "name": {"const": "slot"}, "valueReference": slot}},
+                    {"type": "object", "required": ["name", "valueString"], "properties": {
+                        "name": {"const": "comment"}, "valueString": {"type": "string", "maxLength": 500}}}]}}}}
+            entry["parameters"].extend([
+                {"name": name, "in": "header", "required": True, "schema": {"type": "string"}}
+                for name in ("Idempotency-Key", "If-Match")])
+            entry["requestBody"] = {"required": True, "content": {
+                media: {"schema": {"oneOf": [plain, parameters]}}
+                for media in ("application/fhir+json", "application/json")}}
+            for code, description in (("200", "Idempotent replay returns the original appointment"),
+                                      ("201", "New appointment created")):
+                entry["responses"][code] = {"description": description,
+                    "headers": {name: {"required": True, "schema": {"type": "string"}}
+                                for name in ("ETag", "Location")},
+                    "content": {"application/fhir+json": {"schema": {"type": "object",
+                        "required": ["resourceType"], "properties": {"resourceType": {"const": "Appointment"}},
+                        "description": "FHIR R4 Appointment resource"}}}}
+            for code, description in (("412", "If-Match version conflict"), ("428", "Required precondition missing")):
+                entry["responses"][code] = {"description": description, "content": {
+                    err_ct: {"schema": {"$ref": err_schema}}}}
         if internal:
             entry["x-internal"] = True
             entry["security"] = [{"workloadIdentity": []}]
@@ -145,7 +415,7 @@ def build(service: str, ops: list[dict]) -> dict:
         "servers": [{"url": "https://api.{env}.shp.example.org", "variables": {"env": {"default": "uat"}}}],
         "security": [{"oidc": []}],
         "paths": paths,
-        "components": {"schemas": SCHEMAS, "securitySchemes": {
+        "components": {"schemas": SCHEMAS | SERVICE_SCHEMAS.get(service, {}), "securitySchemes": {
             "oidc": {"type": "openIdConnect", "openIdConnectUrl": "https://login.example.org/.well-known/openid-configuration"},
             "workloadIdentity": {"type": "http", "scheme": "bearer", "description": "Workload identity token of the calling service (internal)"}}},
     }

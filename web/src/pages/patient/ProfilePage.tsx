@@ -5,6 +5,7 @@ import { IconLock } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { getMe, getPatientWithVersion, registerSelf, updatePatient, type RegistrationInput } from '@/api/clinical';
 import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
 import { formatDate, formatName } from '@/api/fhir';
@@ -90,6 +91,9 @@ function SelfRegister() {
         <Group mt="md">
           <Button type="submit" loading={register.isPending} disabled={!consent}>
             {t('profile.register')}
+          </Button>
+          <Button component={Link} to="/claim-record" variant="default">
+            {t('claim.visitedBefore')}
           </Button>
         </Group>
       </form>
