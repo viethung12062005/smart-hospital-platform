@@ -1,0 +1,83 @@
+# arm64 runtime smoke test of our own images (CIT-16, ADR-0026). Weekly and by hand: every image is built from source on
+# an arm64 runner (so the Python serving dependencies must install on aarch64) and started by tools/ci/arm64-smoke.sh.
+# Nothing is pulled from GHCR or pushed. A pull request that changes the test only lints it and runs its self-test.
+name: arm64-smoke
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+  pull_request:
+    paths: ["tools/ci/arm64-smoke.sh", ".github/workflows/arm64-smoke.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: arm64-smoke-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  script:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Lint and self-test the smoke script
+        run: |
+          shellcheck tools/ci/arm64-smoke.sh
+          tools/ci/arm64-smoke.sh --self-test
+          for kind in java ai ml ml-train web keycloak mlflow; do
+            tools/ci/arm64-smoke.sh --dry-run "$kind" example:dry-run
+          done
+
+  smoke:
+    if: github.event_name != 'pull_request'
+    needs: script
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gateway, kind: java, context: ".", dockerfile: services/gateway/Dockerfile }
+          - { name: scheduling, kind: java, context: ".", dockerfile: services/scheduling/Dockerfile }
+          - { name: clinical, kind: java, context: ".", dockerfile: services/clinical/Dockerfile }
+          - { name: document, kind: java, context: ".", dockerfile: services/document/Dockerfile }
+          - { name: notification, kind: java, context: ".", dockerfile: services/notification/Dockerfile }
+          - { name: audit, kind: java, context: ".", dockerfile: services/audit/Dockerfile }
+          - { name: ai, kind: ai, context: services/ai, dockerfile: services/ai/Dockerfile }
+          - { name: ml, kind: ml, context: services/ml, dockerfile: services/ml/Dockerfile }
+          - { name: ml-train, kind: ml-train, context: services/ml, dockerfile: services/ml/Dockerfile.train }
+          - { name: web, kind: web, context: ".", dockerfile: web/Dockerfile }
+          - { name: keycloak, kind: keycloak, context: ".", dockerfile: identity/keycloak/Dockerfile, target: optimized }
+          - { name: mlflow, kind: mlflow, context: infra/images/mlflow, dockerfile: infra/images/mlflow/Dockerfile }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Build the image on arm64
+        env:
+          CONTEXT: ${{ matrix.context }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          TARGET: ${{ matrix.target }}
+          IMAGE: smoke/${{ matrix.name }}:${{ github.sha }}
+        run: docker build ${TARGET:+--target "$TARGET"} -t "$IMAGE" -f "$DOCKERFILE" "$CONTEXT"
+      - name: Start it and check architecture, user and runtime
+        env:
+          KIND: ${{ matrix.kind }}
+          IMAGE: smoke/${{ matrix.name }}:${{ github.sha }}
+          SMOKE_RESULTS: ${{ runner.temp }}/result.md
+        run: tools/ci/arm64-smoke.sh "$KIND" "$IMAGE"
+      - name: Record the result
+        if: always()
+        env:
+          RESULT: ${{ runner.temp }}/result.md
+        run: |
+          {
+            echo "| Kind | Image | Result | Detail |"
+            echo "|---|---|---|---|"
+            cat "$RESULT" 2>/dev/null || echo "| - | - | FAIL | not run, see the failed step |"
+          } | tee "$RUNNER_TEMP/summary.md" >> "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: arm64-smoke-${{ matrix.name }}
+          path: ${{ runner.temp }}/summary.md
+          retention-days: 90

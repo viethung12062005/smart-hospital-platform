@@ -1,0 +1,91 @@
+# shp-keycloak image (CIT-15, IAM-01, ADR-0026): the `optimized` target of identity/keycloak/Dockerfile.
+# Same steps as shp-platform-templates container.yml (hadolint, scan, SBOM, keyless signature), but on an arm64 runner
+# and pushing to GHCR, which the shared workflow (v0.1.9: ACR, amd64) does not support.
+name: img-keycloak
+on:
+  pull_request:
+    paths: ["identity/keycloak/**", "identity/realm/**", "tools/identity/smoke-optimized.sh", "pom.xml", ".github/workflows/img-keycloak.yml"]
+  push:
+    branches: [main]
+    paths: ["identity/keycloak/**", "identity/realm/**", "tools/identity/smoke-optimized.sh", "pom.xml", ".github/workflows/img-keycloak.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  # Trivy 0.58.1 pinned by digest, as in the shared container workflow.
+  TRIVY_IMAGE: ghcr.io/aquasecurity/trivy@sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7
+jobs:
+  # Starts the image with `start --optimized` on PostgreSQL with the memory limit of the deployment and imports the prod
+  # realm. Publishes nothing.
+  image-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Lint Dockerfile
+        uses: hadolint/hadolint-action@06be81baf89a55ffd0e24b8f04a4185738dd3387 # v3.5.0
+        with:
+          dockerfile: identity/keycloak/Dockerfile
+          failure-threshold: warning
+      - name: Build the optimized image
+        run: docker build --target optimized -t shp-keycloak:ci -f identity/keycloak/Dockerfile .
+      - name: Start it as the cluster does and check readiness and the shp realm
+        run: tools/identity/smoke-optimized.sh shp-keycloak:ci
+      - name: Vulnerability scan (block fixable HIGH/CRITICAL)
+        run: >-
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image
+          --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --no-progress shp-keycloak:ci
+
+  # Publishes exactly the image it scanned, on main only, after the arm64 checks.
+  publish-arm64:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: image-arm64
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write # push to GHCR
+      id-token: write # keyless signing (OIDC)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Build the optimized image
+        run: docker build --target optimized -t shp-keycloak:ci -f identity/keycloak/Dockerfile .
+      - name: Vulnerability scan (block fixable HIGH/CRITICAL)
+        run: >-
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image
+          --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --no-progress shp-keycloak:ci
+      - name: SBOM (SPDX)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          image: shp-keycloak:ci
+          format: spdx-json
+          output-file: sbom.spdx.json
+          upload-artifact: true
+      - name: Log in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+      - name: Push the scanned image (linux/arm64)
+        id: push
+        env:
+          REPOSITORY: ghcr.io/${{ github.repository_owner }}/shp-keycloak
+        run: |
+          repository=${REPOSITORY,,}
+          docker tag shp-keycloak:ci "$repository:sha-$GITHUB_SHA"
+          docker push "$repository:sha-$GITHUB_SHA"
+          ref=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' shp-keycloak:ci | grep -m1 "^$repository@sha256:")
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "Published $ref" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          # Kyverno needs legacy tag signatures until its policy supports SigstoreBundle.
+          cosign-release: 'v2.6.1'
+      - name: Sign the image and attach the SBOM (keyless cosign)
+        env:
+          IMAGE: ${{ steps.push.outputs.ref }}
+        run: |
+          cosign sign --yes "$IMAGE"
+          cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$IMAGE"
