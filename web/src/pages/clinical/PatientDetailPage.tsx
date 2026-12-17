@@ -10,9 +10,10 @@ import { PatientBanner, PatientSummary } from '@/components/PatientSummary';
 import { Loading, ProblemAlert } from '@/components/ui';
 import { useAuth } from '@/auth/useAuth';
 import { BreakGlassBanner, BreakGlassDialog } from './BreakGlass';
+import { PatientDocuments } from './PatientDocuments';
 import { PatientTimeline } from './PatientTimeline';
 
-/** Patient record: banner, summary (allergies, diagnoses, vital signs) and the timeline (WEB-21). */
+/** Patient record: banner, summary (allergies, diagnoses, vital signs), the timeline (WEB-21) and the documents (WEB-25). */
 export function PatientDetailPage() {
   const { t } = useTranslation();
   const { id = '' } = useParams();
@@ -57,6 +58,7 @@ export function PatientDetailPage() {
           <PatientBanner patient={patient.data} />
           {summary.data && <PatientSummary {...summary.data} />}
           <PatientTimeline patientId={id} encounters={encounters.data ?? []} />
+          <PatientDocuments patientId={id} />
         </Stack>
       )}
     </div>
