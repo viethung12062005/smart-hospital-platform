@@ -119,7 +119,9 @@ class PatientController {
     if (last4 != null) {
       String value =
           revealNationalId
-              ? vault.decrypt(entry.search().getString("nationalIdEnc"))
+              ? vault.decrypt(
+                  entry.search().getString("nationalIdEnc"),
+                  entry.search().getString("nationalIdKeyVersion"))
               : NationalIdVault.mask(last4);
       p.addIdentifier().setSystem(NationalIdRules.SYSTEM).setValue(value);
     }

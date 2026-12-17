@@ -2,6 +2,7 @@ package org.shp.clinical.infra;
 
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 import java.util.Optional;
@@ -117,7 +118,7 @@ public class PatientRepository {
 
   /** The CCCD fields of {@code search} (CLN-30); never part of the stored FHIR resource. */
   public static final List<String> NATIONAL_ID_FIELDS =
-      List.of("nationalIdEnc", "nationalIdLast4", "nationalIdHash");
+      List.of("nationalIdEnc", "nationalIdLast4", "nationalIdHash", "nationalIdKeyVersion");
 
   /**
    * Like {@link #update(Patient, int, String, CloudEvent)} with new CCCD search fields ({@link
@@ -148,9 +149,22 @@ public class PatientRepository {
 
   /** True when another patient already holds this CCCD hash (03 §2.2; unique partial index). */
   public boolean nationalIdHeldByAnother(String hash, String exceptId) {
-    return mongo.exists(
-        Query.query(Criteria.where("search.nationalIdHash").is(hash).and("_id").ne(exceptId)),
-        "patients");
+    return nationalIdHeldByAnother(List.of(hash), exceptId);
+  }
+
+  /**
+   * True when another patient already holds any of these CCCD hashes (active and rotated keys
+   * during key-rotation cutover).
+   */
+  public boolean nationalIdHeldByAnother(Collection<String> hashes, String exceptId) {
+    if (hashes.isEmpty()) {
+      return false;
+    }
+    Criteria criteria = Criteria.where("search.nationalIdHash").in(hashes);
+    if (exceptId != null) {
+      criteria = criteria.and("_id").ne(exceptId);
+    }
+    return mongo.exists(Query.query(criteria), "patients");
   }
 
   public Optional<Entry> find(String id) {

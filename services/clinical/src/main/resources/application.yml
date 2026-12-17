@@ -1,5 +1,5 @@
 # Configuration for the clinical service. Sensitive values (passwords) must NOT go here: read from environment variables (local: dev/.local/connection.env
-# or a Secret created by dev/scripts/deploy.sh; cloud: Key Vault via CSI).
+# or a Secret created by dev/scripts/deploy.sh; cloud: OCI Vault via External Secrets Operator, ADR-0025).
 spring:
   application:
     name: clinical
@@ -18,6 +18,13 @@ spring:
 shp:
   clinical:
     url: ${SHP_CLINICAL_URL:http://clinical}
+    # CCCD encryption/hash keys (01 §4.1; 03 §2.2) — provisioned from OCI Vault via External Secrets Operator (ADR-0025).
+    national-id:
+      enc-key: ${SHP_CLINICAL_NATIONAL_ID_ENC_KEY:}
+      hash-key: ${SHP_CLINICAL_NATIONAL_ID_HASH_KEY:}
+      key-version: ${SHP_CLINICAL_NATIONAL_ID_KEY_VERSION:v1}
+      previous-enc-keys: ${SHP_CLINICAL_NATIONAL_ID_PREVIOUS_ENC_KEYS:}
+      previous-hash-keys: ${SHP_CLINICAL_NATIONAL_ID_PREVIOUS_HASH_KEYS:}
   notification:
     url: ${SHP_NOTIFICATION_URL:http://notification}
   document:
