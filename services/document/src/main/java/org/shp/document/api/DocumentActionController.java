@@ -125,10 +125,11 @@ public class DocumentActionController {
   void refused(ShpException ex, HttpServletRequest request, HttpServletResponse response)
       throws IOException {
     String code = ex.info().code();
-    if ("no-care-relationship".equals(code)) {
+    boolean isDownload = request.getRequestURI().endsWith("/download-url");
+    if (isDownload && "no-care-relationship".equals(code)) {
       code = "break-glass-required";
-    } else if ("forbidden".equals(code)
-        && request.getRequestURI().endsWith("/download-url")
+    } else if (isDownload
+        && "forbidden".equals(code)
         && IdentityInterceptor.principal(request).roles().contains("patient")) {
       code = "not-found";
     }

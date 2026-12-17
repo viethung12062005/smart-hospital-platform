@@ -345,6 +345,8 @@ class DocumentDownloadReleaseErrorApiTest {
     assertThat(release("nurse", "nurse-1", UNRELEASED_A).statusCode()).isEqualTo(403);
     var noCare = release("doctor", "doc", UNRELEASED_A);
     assertThat(noCare.statusCode()).isEqualTo(403);
+    assertThat(json(noCare).toString()).contains("no-care-relationship");
+    assertThat(json(noCare).toString()).doesNotContain("break-glass-required");
     assertThat(AUDIT.records()).hasSize(3).allMatch(a -> "denied".equals(a.outcome()));
     assertThat(stored(UNRELEASED_A).getBoolean("releasedToPatient")).isFalse();
     assertThat(events()).isEmpty();
@@ -386,7 +388,10 @@ class DocumentDownloadReleaseErrorApiTest {
   void enteredInErrorIsRefusedForOthersAndInvalidBodies() throws Exception {
     assertThat(error("patient", "pat-a", RELEASED_A, ERROR_BODY).statusCode()).isEqualTo(403);
     assertThat(error("nurse", "nurse-1", RELEASED_A, ERROR_BODY).statusCode()).isEqualTo(403);
-    assertThat(error("doctor", "doc", RELEASED_A, ERROR_BODY).statusCode()).isEqualTo(403);
+    var noCare = error("doctor", "doc", RELEASED_A, ERROR_BODY);
+    assertThat(noCare.statusCode()).isEqualTo(403);
+    assertThat(json(noCare).toString()).contains("no-care-relationship");
+    assertThat(json(noCare).toString()).doesNotContain("break-glass-required");
     assertThat(AUDIT.records()).hasSize(3).allMatch(a -> "denied".equals(a.outcome()));
     care();
     assertThat(error("doctor", "doc", RELEASED_A, "{\"status\":\"current\"}").statusCode())
@@ -394,6 +399,19 @@ class DocumentDownloadReleaseErrorApiTest {
     assertThat(error("doctor", "doc", RELEASED_A, null).statusCode()).isEqualTo(400);
     assertThat(stored(RELEASED_A).get("resource", Document.class).getString("status"))
         .isEqualTo("current");
+  }
+
+  @Test
+  void enteredInErrorIsRefusedForNonUploaderDoctorWithCare() throws Exception {
+    String otherDoctor = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e99";
+    DocumentUploadApiTest.LINKS.put("doc-2", new IdentityLink("Practitioner", otherDoctor, false));
+    DocumentUploadApiTest.CARE.add(otherDoctor + "|" + PATIENT_A);
+    var refused = error("doctor", "doc-2", UNRELEASED_A, ERROR_BODY);
+    assertThat(refused.statusCode()).isEqualTo(403);
+    assertThat(json(refused).toString()).contains("forbidden");
+    assertThat(stored(UNRELEASED_A).get("resource", Document.class).getString("status"))
+        .isEqualTo("current");
+    assertThat(stored(UNRELEASED_A).get("versionId", Number.class).longValue()).isEqualTo(1L);
   }
 
   @Test
