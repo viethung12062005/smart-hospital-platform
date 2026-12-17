@@ -1,0 +1,376 @@
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { putFile } from '@/api/documents';
+import { resetMockDb } from '@/mocks/handlers';
+import { server } from '@/mocks/server';
+import { renderApp } from '@/test/render';
+
+// jsdom has no Blob.arrayBuffer, which every browser has
+Blob.prototype.arrayBuffer ??= function (this: Blob) {
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer).slice().buffer);
+    reader.onerror = () => reject(reader.error ?? new Error('read failed'));
+    reader.readAsArrayBuffer(this);
+  });
+};
+
+const UPLOADS = '/api/v1/documents/uploads';
+const STORAGE = '/mock-storage/:id';
+
+let opened: string[] = [];
+
+beforeEach(() => {
+  resetMockDb();
+  opened = [];
+  // jsdom cannot navigate: keep what the browser would open
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    opened.push(this.href);
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+
+const pdf = (name = 'ket-qua-mau.pdf', content = '%PDF-1.4 mau') =>
+  new File([content], name, { type: 'application/pdf' });
+
+const documentsCard = async () =>
+  (await screen.findByRole('heading', { name: 'Tài liệu' })).closest('section') as HTMLElement;
+
+const rowOf = (name: string) => screen.getAllByText(name).at(-1)!.closest('li') as HTMLElement;
+
+async function fillUpload(user: ReturnType<typeof userEvent.setup>, file = pdf()) {
+  await user.click(within(await documentsCard()).getByRole('button', { name: 'Tải lên' }));
+  const dialog = await screen.findByRole('dialog');
+  await user.click(within(dialog).getByRole('textbox', { name: /Loại tài liệu/ }));
+  await user.click(await screen.findByRole('option', { name: 'Kết quả xét nghiệm' }));
+  await user.type(within(dialog).getByRole('textbox', { name: /Tên tài liệu/ }), 'Sinh hóa máu (mẫu)');
+  const input = document.querySelector<HTMLInputElement>('input[type="file"]')!;
+  fireEvent.change(input, { target: { files: [file] } });
+  return { dialog, submit: () => within(dialog).getByRole('button', { name: /^(Tải lên|Thử lại)$/ }) };
+}
+
+describe('documents of a patient (WEB-25; D1, D2, D4, D5, D6)', () => {
+  it('uploads straight to storage, shows the scan, and then lets the document be opened', async () => {
+    const user = userEvent.setup();
+    const puts: { auth: string | null; type: string | null }[] = [];
+    server.events.on('request:start', ({ request }) => {
+      if (request.method === 'PUT') {
+        puts.push({ auth: request.headers.get('Authorization'), type: request.headers.get('Content-Type') });
+      }
+    });
+    renderApp('/patients/p-002', 'nurse');
+    const { submit } = await fillUpload(user);
+    await user.click(submit());
+
+    // scanning: named as such and not openable
+    expect(await screen.findByText('Đang quét mã độc')).toBeInTheDocument();
+    expect(within(rowOf('Sinh hóa máu (mẫu)')).queryByRole('button', { name: /Mở/ })).not.toBeInTheDocument();
+    // the signed link is the only credential: the access token never goes to the storage
+    expect(puts).toEqual([{ auth: null, type: 'application/pdf' }]);
+
+    await user.click(screen.getByRole('button', { name: 'Kiểm tra lại' }));
+    expect(await screen.findByRole('button', { name: 'Mở Sinh hóa máu (mẫu)' })).toBeInTheDocument();
+    expect(screen.queryByText('Đang quét mã độc')).not.toBeInTheDocument();
+    server.events.removeAllListeners();
+  });
+
+  it('follows the scan by itself while a document is being scanned', async () => {
+    let lists = 0;
+    server.use(
+      http.get('/fhir/DocumentReference', () => {
+        lists += 1;
+        return HttpResponse.json({
+          resourceType: 'Bundle',
+          type: 'searchset',
+          entry: [
+            {
+              resource: {
+                resourceType: 'DocumentReference',
+                id: 'd-x',
+                status: 'current',
+                description: 'Phiếu mẫu',
+                content: lists > 1 ? [{ attachment: { contentType: 'application/pdf' } }] : undefined,
+              },
+            },
+          ],
+        });
+      }),
+    );
+    renderApp('/patients/p-002', 'nurse');
+    expect(await screen.findByText('Đang quét mã độc')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Mở Phiếu mẫu' }, { timeout: 8_000 })).toBeInTheDocument();
+    expect(lists).toBe(2);
+  });
+
+  it('asks for a new upload link once when the first has expired, for the same document', async () => {
+    const user = userEvent.setup();
+    const keys: (string | null)[] = [];
+    let refused = false;
+    server.events.on('request:start', ({ request }) => {
+      if (new URL(request.url).pathname === UPLOADS) keys.push(request.headers.get('Idempotency-Key'));
+    });
+    server.use(
+      http.put(STORAGE, () => {
+        if (refused) return undefined; // the normal storage
+        refused = true;
+        return new HttpResponse('<Error><Code>AccessDenied</Code></Error>', { status: 403 });
+      }),
+    );
+    renderApp('/patients/p-002', 'nurse');
+    const { submit } = await fillUpload(user);
+    await user.click(submit());
+
+    expect(await screen.findByText('Đang quét mã độc')).toBeInTheDocument();
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBe(keys[1]);
+    expect(screen.getAllByText('Sinh hóa máu (mẫu)')).toHaveLength(1);
+    server.events.removeAllListeners();
+  });
+
+  it('says so when the storage keeps refusing, and trying again works', async () => {
+    const user = userEvent.setup();
+    let down = true;
+    server.use(http.put(STORAGE, () => (down ? new HttpResponse(null, { status: 403 }) : undefined)));
+    renderApp('/patients/p-002', 'nurse');
+    const { submit } = await fillUpload(user);
+    await user.click(submit());
+    expect(await screen.findByText(/Kho lưu trữ không nhận tệp/)).toBeInTheDocument();
+
+    down = false;
+    await user.click(submit());
+    expect(await screen.findByText('Đang quét mã độc')).toBeInTheDocument();
+  });
+
+  it('does not create a second document when the answer of the confirmation was lost', async () => {
+    const user = userEvent.setup();
+    let lost = true;
+    server.use(
+      http.post(`${UPLOADS}/:id/complete`, async ({ request }) => {
+        if (!lost) return undefined;
+        lost = false;
+        // the server did complete it; only the answer is lost
+        await fetch(request.url, { method: 'POST', headers: request.headers });
+        return HttpResponse.error();
+      }),
+    );
+    renderApp('/patients/p-002', 'nurse');
+    const { submit } = await fillUpload(user);
+    await user.click(submit());
+    expect(await screen.findByText(/Không kết nối được máy chủ/)).toBeInTheDocument();
+
+    await user.click(submit());
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(await screen.findAllByText('Sinh hóa máu (mẫu)')).toHaveLength(1);
+  });
+
+  it.each([
+    [new File(['x'], 'ghi-chu.txt', { type: 'text/plain' }), 'Chỉ nhận tệp PDF, JPEG hoặc PNG.'],
+    [new File([], 'rong.pdf', { type: 'application/pdf' }), 'Tệp rỗng.'],
+    [Object.defineProperty(pdf('lon.pdf'), 'size', { value: 20 * 1024 * 1024 + 1 }) as File, 'Tệp lớn hơn 20 MB.'],
+  ])('refuses the file %#: nothing is sent (AC-05.1)', async (file, message) => {
+    const user = userEvent.setup();
+    renderApp('/patients/p-002', 'nurse');
+    const { dialog, submit } = await fillUpload(user, file);
+    expect(within(dialog).getByText(message)).toBeInTheDocument();
+    expect(submit()).toBeDisabled();
+  });
+
+  it('opens a document through a link that stops being offered when it expires (AC-05.2)', async () => {
+    const user = userEvent.setup();
+    let links = 0;
+    server.use(
+      http.post('/api/v1/documents/:id/download-url', () => {
+        links += 1;
+        return HttpResponse.json({
+          url: `https://storage.test/file-${links}`,
+          expiresAt: new Date(Date.now() + (links === 1 ? 400 : 300_000)).toISOString(),
+          fileName: 'original.pdf',
+          contentType: 'application/pdf',
+        });
+      }),
+    );
+    renderApp('/patients/p-002', 'doctor');
+    const name = 'Kết quả xét nghiệm máu (mẫu)';
+    // nothing is asked for (and audited) before the user wants the file
+    const open = await screen.findByRole('button', { name: `Mở ${name}` });
+    expect(links).toBe(0);
+    await user.click(open);
+
+    await waitFor(() => expect(opened).toEqual(['https://storage.test/file-1']));
+    expect(await screen.findByText('Liên kết đã hết hạn.')).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: `Mở lại ${name}` })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: `Lấy liên kết mới cho ${name}` }));
+    const again = await screen.findByRole('link', { name: `Mở lại ${name}` });
+    expect(again).toHaveAttribute('href', 'https://storage.test/file-2');
+    expect(opened).toHaveLength(2);
+
+    // the tab slept past the expiry, so its timer has not run: the click must not open a dead link
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 600_000);
+    act(() => {
+      fireEvent.click(again);
+    });
+    expect(await screen.findByText('Liên kết đã hết hạn.')).toBeInTheDocument();
+  });
+
+  it('explains a document that cannot be opened', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.post('/api/v1/documents/:id/download-url', () =>
+        HttpResponse.json({ code: 'invalid-state-transition', detail: 'x' }, { status: 409 }),
+      ),
+    );
+    renderApp('/patients/p-002', 'doctor');
+    await user.click(await screen.findByRole('button', { name: 'Mở Kết quả xét nghiệm máu (mẫu)' }));
+    expect(await screen.findByText(/Tài liệu chưa sẵn sàng/)).toBeInTheDocument();
+    expect(opened).toEqual([]);
+  });
+
+  it('a doctor releases a document after a warning; it can be released only once', async () => {
+    const user = userEvent.setup();
+    const notes: unknown[] = [];
+    server.events.on('request:start', ({ request }) => {
+      if (request.url.endsWith('/release'))
+        void request
+          .clone()
+          .json()
+          .then((b) => notes.push(b));
+    });
+    renderApp('/patients/p-002', 'doctor');
+    const name = 'Kết quả xét nghiệm máu (mẫu)';
+    await user.click(await screen.findByRole('button', { name: `Phát hành ${name} cho bệnh nhân` }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/Không thể thu hồi/)).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText(/Ghi chú/), 'Bình thường');
+    await user.click(within(dialog).getByRole('button', { name: 'Phát hành' }));
+
+    await waitFor(() => expect(within(rowOf(name)).getByText('Đã phát hành')).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: `Phát hành ${name} cho bệnh nhân` })).not.toBeInTheDocument();
+    expect(notes).toEqual([{ note: 'Bình thường' }]);
+    server.events.removeAllListeners();
+  });
+
+  it('explains a release that the server refuses', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.post('/api/v1/documents/:id/release', () =>
+        HttpResponse.json({ code: 'invalid-state-transition', detail: 'x' }, { status: 409 }),
+      ),
+    );
+    renderApp('/patients/p-002', 'doctor');
+    await user.click(await screen.findByRole('button', { name: /Phát hành Kết quả/ }));
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Phát hành' }));
+    expect(await screen.findByText(/đã được phát hành trước đó/)).toBeInTheDocument();
+  });
+
+  it('a nurse may open but not release', async () => {
+    renderApp('/patients/p-002', 'nurse');
+    expect(await screen.findByRole('button', { name: 'Mở Kết quả xét nghiệm máu (mẫu)' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Phát hành/ })).not.toBeInTheDocument();
+  });
+
+  it('reads every page and lists the newest first', async () => {
+    const tokens: (string | null)[] = [];
+    server.use(
+      http.get('/fhir/DocumentReference', ({ request }) => {
+        const token = new URL(request.url).searchParams.get('_page_token');
+        tokens.push(token);
+        const n = token ? 2 : 1;
+        return HttpResponse.json({
+          resourceType: 'Bundle',
+          type: 'searchset',
+          link: token ? [] : [{ relation: 'next', url: '/fhir/DocumentReference?_page_token=t%2B2' }],
+          entry: [
+            {
+              resource: {
+                resourceType: 'DocumentReference',
+                id: `d-${n}`,
+                status: n === 1 ? 'entered-in-error' : 'current',
+                date: `2026-0${n}-01T00:00:00Z`,
+                description: `Tài liệu số ${n}`,
+                content: [{ attachment: { contentType: 'application/pdf' } }],
+              },
+            },
+          ],
+        });
+      }),
+    );
+    renderApp('/patients/p-002', 'nurse');
+    await screen.findByText('Tài liệu số 2');
+    expect(tokens).toEqual([null, 't+2']);
+    const card = within(await documentsCard());
+    expect(card.getAllByText(/Tài liệu số/).map((e) => e.textContent)).toEqual(['Tài liệu số 2', 'Tài liệu số 1']);
+    // entered in error: shown as such, never openable
+    expect(card.getByText('Ghi nhầm')).toBeInTheDocument();
+    expect(card.queryByRole('button', { name: 'Mở Tài liệu số 1' })).not.toBeInTheDocument();
+  });
+});
+
+describe('my documents (US-039, AC-05.3)', () => {
+  it('a patient sees and opens only the released documents', async () => {
+    const user = userEvent.setup();
+    renderApp('/documents', 'patient');
+    await user.click(await screen.findByRole('button', { name: 'Mở Công thức máu (mẫu)' }));
+    await waitFor(() => expect(opened).toHaveLength(1));
+    expect(screen.queryByText('Giấy chuyển tuyến (mẫu)')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Phát hành|Tải lên/ })).not.toBeInTheDocument();
+  });
+
+  it('says when nothing has been released yet', async () => {
+    server.use(
+      http.get('/fhir/DocumentReference', () => HttpResponse.json({ resourceType: 'Bundle', type: 'searchset' })),
+    );
+    renderApp('/documents', 'patient');
+    expect(await screen.findByText('Chưa có tài liệu nào được phát hành cho bạn.')).toBeInTheDocument();
+  });
+});
+
+describe('putFile', () => {
+  class FakeXhr {
+    static last: FakeXhr;
+    status = 200;
+    upload: { onprogress?: (e: Partial<ProgressEvent>) => void } = {};
+    onload?: () => void;
+    onerror?: () => void;
+    onabort?: () => void;
+    constructor() {
+      FakeXhr.last = this;
+    }
+    open() {}
+    setRequestHeader() {}
+    send() {}
+    abort() {
+      this.onabort?.();
+    }
+  }
+  const upload = { method: 'PUT' as const, url: 'https://storage.test/x', headers: {}, expiresAt: '' };
+
+  beforeEach(() => vi.stubGlobal('XMLHttpRequest', FakeXhr));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('reports the progress in percent', async () => {
+    const seen: number[] = [];
+    const done = putFile(upload, pdf(), (p) => seen.push(p));
+    FakeXhr.last.upload.onprogress?.({ lengthComputable: true, loaded: 25, total: 100 });
+    FakeXhr.last.upload.onprogress?.({ lengthComputable: false, loaded: 30, total: 0 });
+    FakeXhr.last.upload.onprogress?.({ lengthComputable: true, loaded: 100, total: 100 });
+    FakeXhr.last.onload?.();
+    await done;
+    expect(seen).toEqual([25, 100]);
+  });
+
+  it('stops when the user cancels', async () => {
+    const controller = new AbortController();
+    const done = putFile(upload, pdf(), () => {}, controller.signal);
+    controller.abort();
+    await expect(done).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(putFile(upload, pdf(), () => {}, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});

@@ -30,5 +30,8 @@ export function specialtyName(code: string | undefined): string {
   return SPECIALTIES.find((s) => s.code === code)?.display ?? code ?? '';
 }
 
+/** The document types the server accepts for an upload (D1). */
+export const DOCUMENT_TYPES = concepts('loinc-document-types');
+
 /** The ICD-10 codes the server accepts for a Condition (contracts/terminology icd10-subset). */
 export const ICD10 = concepts('icd10-subset');

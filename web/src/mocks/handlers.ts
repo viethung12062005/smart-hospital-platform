@@ -39,6 +39,7 @@ import {
 } from '@/api/nationalId';
 import { aiHandlers, resetAiMock } from './ai';
 import { createDb, type MockDb } from './data';
+import { seedDocuments, toDocumentReference, type MockDocument, type MockUpload } from './documents';
 
 /**
  * Mock server for mock mode and tests. Mimics the 08-api-scheduling / 09-api-clinical contracts closely enough for the UI:
@@ -150,6 +151,8 @@ export function resetMockDb(): void {
   linkSeq = 0;
   idempotency.clear();
   scheduleSeq = 0;
+  documents = seedDocuments();
+  uploads.clear();
   resetAiMock();
 }
 
@@ -166,13 +169,11 @@ const NO_CARE_PATIENTS = ['p-003'];
 const TIMELINE_TYPES: readonly TimelineType[] = ['encounter', 'observation', 'condition', 'allergy', 'document'];
 /** Patients for whom the document service never answers, to see the timeline without its documents (C19 `partial`). */
 const DOCUMENTS_DOWN_PATIENTS = ['p-004'];
-/** What D8 lists for the timeline: shortened metadata, by patient id. */
-const TIMELINE_DOCUMENTS: Record<string, { id: string; title: string; time: string }[]> = {
-  'p-002': [
-    { id: 'd-001', title: 'Kết quả xét nghiệm máu (mẫu)', time: '2025-06-12T03:30:00Z' },
-    { id: 'd-002', title: 'Điện tâm đồ (mẫu)', time: '2024-11-05T08:15:00Z' },
-  ],
-};
+/** Files are PUT to and read from this fake storage, never to the API (10 §2). */
+const STORAGE = '/mock-storage';
+const DOCUMENT_TYPES = ['11502-2', '18748-4', '57833-6', '57133-1', '34133-9', '51851-4'];
+let documents: MockDocument[] = seedDocuments();
+const uploads = new Map<string, MockUpload>();
 
 /** The items C19 merges, shaped as the server sends them (codes, no doctor name); newest first. */
 function timelineItems(patientId: string): TimelineItem[] {
@@ -224,11 +225,17 @@ function timelineItems(patientId: string): TimelineItem[] {
         summary: a.criticality,
         ref: `AllergyIntolerance/${a.id}`,
       })),
-    ...(DOCUMENTS_DOWN_PATIENTS.includes(patientId) ? [] : (TIMELINE_DOCUMENTS[patientId] ?? [])).map((d) => ({
-      ...d,
-      type: 'document' as const,
-      ref: `DocumentReference/${d.id}`,
-    })),
+    ...documents
+      .filter(
+        (d) => d.patientId === patientId && d.state === 'available' && !DOCUMENTS_DOWN_PATIENTS.includes(patientId),
+      )
+      .map((d) => ({
+        time: d.date,
+        id: d.id,
+        title: d.title,
+        type: 'document' as const,
+        ref: `DocumentReference/${d.id}`,
+      })),
   ];
   return items
     .filter((i): i is TimelineItem => !!i.time)
@@ -241,6 +248,10 @@ const BREAK_GLASS_MINUTES = 60;
 function inBreakGlass(me: Caller, patientId: string | undefined): boolean {
   const until = breakGlass.get(`${me.sub}|${patientId ?? ''}`);
   return until !== undefined && until > Date.now();
+}
+
+function noCare(me: Caller, patientId: string): boolean {
+  return NO_CARE_PATIENTS.includes(patientId) && !inBreakGlass(me, patientId);
 }
 /** Plausible ranges of the vital signs (SRS BR vital-ranges; 09 C16), as the server checks them. */
 const PLAUSIBLE: Record<string, readonly [number, number]> = {
@@ -1594,6 +1605,177 @@ export const handlers = [
       const more = start + limit < all.length;
       const partial = types.includes('document') && DOCUMENTS_DOWN_PATIENTS.includes(id) ? ['document'] : undefined;
       return HttpResponse.json({ items, nextCursor: more ? btoa(items.at(-1)!.ref) : undefined, partial });
+    }),
+  ),
+
+  // D1: start an upload; the same key and body return the same document with a new link.
+  http.post(
+    '/api/v1/documents/uploads',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('doctor') && !me.roles.includes('nurse')) return problemJson(request, 403, 'forbidden');
+      const key = request.headers.get('Idempotency-Key');
+      if (!key) return problemJson(request, 428, 'idempotency-key-required');
+      const raw = await request.text();
+      const body = JSON.parse(raw) as {
+        patientId?: string;
+        type?: string;
+        title?: string;
+        fileName?: string;
+        contentType?: string;
+        size?: number;
+        sha256?: string;
+      };
+      if (!db.patients.some((p) => p.id === body.patientId) || !DOCUMENT_TYPES.includes(body.type ?? '')) {
+        return problemJson(request, 400, 'validation-failed');
+      }
+      if (me.roles.includes('doctor') && noCare(me, body.patientId!)) {
+        return problemJson(request, 403, 'no-care-relationship');
+      }
+      if (!['application/pdf', 'image/jpeg', 'image/png'].includes(body.contentType ?? '')) {
+        return problemJson(request, 415, 'invalid-file-type');
+      }
+      if (!body.size || body.size > 20_971_520) return problemJson(request, 413, 'file-too-large');
+      if (!/^[0-9a-f]{64}$/.test(body.sha256 ?? '')) return problemJson(request, 400, 'validation-failed');
+      let upload = uploads.get(`${me.sub}|${key}`);
+      const replayed = !!upload;
+      if (upload && upload.body !== raw) return problemJson(request, 422, 'idempotency-key-reused');
+      if (!upload) {
+        const documentId = crypto.randomUUID();
+        upload = {
+          uploadId: crypto.randomUUID(),
+          documentId,
+          key,
+          body: raw,
+          stored: false,
+          completed: false,
+        };
+        uploads.set(`${me.sub}|${key}`, upload);
+        documents.push({
+          id: documentId,
+          patientId: body.patientId!,
+          type: body.type!,
+          title: body.title ?? '',
+          date: new Date().toISOString(),
+          contentType: body.contentType!,
+          size: body.size,
+          createdBy: me.sub,
+          state: 'pending-upload',
+          scanReads: 0,
+        });
+      }
+      return HttpResponse.json(
+        {
+          uploadId: upload.uploadId,
+          documentId: upload.documentId,
+          upload: {
+            method: 'PUT',
+            url: new URL(`${STORAGE}/${upload.uploadId}`, request.url).href,
+            headers: { 'Content-Type': body.contentType },
+            expiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+          },
+        },
+        { status: replayed ? 200 : 201 },
+      );
+    }),
+  ),
+
+  // The storage itself: no token, only the signed link.
+  http.put(`${STORAGE}/:id`, async ({ request, params }) => {
+    const upload = [...uploads.values()].find((u) => u.uploadId === params['id']);
+    if (!upload || request.headers.has('Authorization')) return new HttpResponse(null, { status: 403 });
+    await request.arrayBuffer();
+    upload.stored = true;
+    return new HttpResponse(null, { status: 200 });
+  }),
+
+  // D2: only once, and only when the file is in the storage.
+  http.post(
+    '/api/v1/documents/uploads/:id/complete',
+    authed(({ request, params }) => {
+      const upload = [...uploads.values()].find((u) => u.uploadId === params['id']);
+      if (!upload) return problemJson(request, 404, 'not-found');
+      if (upload.completed) return problemJson(request, 409, 'invalid-state-transition');
+      if (!upload.stored) return problemJson(request, 422, 'upload-incomplete');
+      upload.completed = true;
+      documents.find((d) => d.id === upload.documentId)!.state = 'scanning';
+      return HttpResponse.json({ documentId: upload.documentId, state: 'scanning' }, { status: 202 });
+    }),
+  ),
+
+  // D4: by id like the server (oldest first); a patient only gets their own released documents.
+  http.get(
+    '/fhir/DocumentReference',
+    authed(({ request, me }) => {
+      const qs = new URL(request.url).searchParams;
+      const patientRole = me.roles.includes('patient');
+      const own = (me.fhirUser ?? registrations.get(me.sub))?.split('/')[1];
+      const patientId = patientRole ? own : qs.get('patient')?.replace('Patient/', '');
+      if (!patientId) return outcome(request, 400, 'validation-failed');
+      if (!patientRole && !me.roles.includes('doctor') && !me.roles.includes('nurse')) {
+        return outcome(request, 403, 'forbidden');
+      }
+      if (me.roles.includes('doctor') && noCare(me, patientId)) return outcome(request, 403, 'break-glass-required');
+      const all = documents.filter(
+        (d) =>
+          d.patientId === patientId &&
+          (!patientRole || d.released) &&
+          (d.state !== 'pending-upload' || d.createdBy === me.sub),
+      );
+      const count = Number(qs.get('_count') ?? '20');
+      const start = Number(qs.get('_page_token') ?? '0');
+      const page = all.slice(start, start + count);
+      for (const d of page) {
+        if (d.state === 'scanning' && ++d.scanReads > 1) d.state = 'available';
+      }
+      const next = new URL(request.url);
+      next.searchParams.set('_page_token', String(start + count));
+      return HttpResponse.json({
+        resourceType: 'Bundle',
+        type: 'searchset',
+        link: start + count < all.length ? [{ relation: 'next', url: next.href }] : [],
+        entry: page.map((d) => ({ resource: toDocumentReference(d) })),
+      } satisfies Bundle);
+    }),
+  ),
+
+  // D5: a five-minute link to a generated fake file.
+  http.post(
+    '/api/v1/documents/:id/download-url',
+    authed(({ request, params, me }) => {
+      const d = documents.find((x) => x.id === params['id']);
+      const own = (me.fhirUser ?? registrations.get(me.sub))?.split('/')[1];
+      if (!d || (me.roles.includes('patient') && (d.patientId !== own || !d.released))) {
+        return problemJson(request, 404, 'not-found');
+      }
+      if (me.roles.includes('doctor') && noCare(me, d.patientId)) {
+        return problemJson(request, 403, 'break-glass-required');
+      }
+      if (d.state !== 'available') return problemJson(request, 409, 'invalid-state-transition');
+      // the service worker does not answer a page load, so the browser gets an object URL; jsdom has none
+      const url =
+        typeof URL.createObjectURL === 'function'
+          ? URL.createObjectURL(new Blob([`DU LIEU GIA - ${d.id}`], { type: 'text/plain' }))
+          : new URL(`${STORAGE}/${d.id}`, request.url).href;
+      return HttpResponse.json({
+        url,
+        expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
+        fileName: 'original.pdf',
+        contentType: d.contentType,
+      });
+    }),
+  ),
+
+  // D6: doctors with care, once.
+  http.post(
+    '/api/v1/documents/:id/release',
+    authed(({ request, params, me }) => {
+      const d = documents.find((x) => x.id === params['id']);
+      if (!d) return problemJson(request, 404, 'not-found');
+      if (!me.roles.includes('doctor')) return problemJson(request, 403, 'forbidden');
+      if (noCare(me, d.patientId)) return problemJson(request, 403, 'no-care-relationship');
+      if (d.state !== 'available' || d.released) return problemJson(request, 409, 'invalid-state-transition');
+      d.released = new Date().toISOString();
+      return HttpResponse.json({ documentId: d.id, releasedToPatient: true, releasedAt: d.released });
     }),
   ),
 
