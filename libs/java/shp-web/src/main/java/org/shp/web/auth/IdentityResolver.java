@@ -71,4 +71,11 @@ public final class IdentityResolver {
     cache.put(subject, new Entry(link, now, now.plus(link.isPresent() ? LINK_TTL : MISS_TTL)));
     return link;
   }
+
+  public void evict(String subject) {
+    if (subject == null || subject.isBlank()) {
+      return;
+    }
+    cache.remove(subject);
+  }
 }

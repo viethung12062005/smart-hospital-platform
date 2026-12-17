@@ -41,7 +41,8 @@ public final class AuthzAudit {
           Map.entry("use", AuditActions.AI_QUERY),
           Map.entry("export", AuditActions.EXPORT),
           Map.entry("reveal", AuditActions.READ),
-          Map.entry("start", AuditActions.BREAK_GLASS_START));
+          Map.entry("start", AuditActions.BREAK_GLASS_START),
+          Map.entry("grant", AuditActions.CREATE));
 
   /** Representative role when the caller has several: prefer the more privileged one. */
   private static final List<String> ROLE_PRIORITY =

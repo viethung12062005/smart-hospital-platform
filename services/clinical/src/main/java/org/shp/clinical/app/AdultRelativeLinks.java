@@ -1,16 +1,20 @@
 package org.shp.clinical.app;
 
+import com.mongodb.client.result.UpdateResult;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.bson.Document;
+import org.shp.authz.Principal;
 import org.shp.clinical.domain.PatientNormalizer;
+import org.shp.clinical.infra.IdentityLinkRepository;
 import org.shp.clinical.infra.LinkAttempts;
 import org.shp.clinical.infra.MongoProfileLinks;
 import org.shp.events.Uuids;
@@ -18,9 +22,12 @@ import org.shp.events.audit.AuditActions;
 import org.shp.events.audit.AuditRecord;
 import org.shp.events.audit.AuditRecordBuilder;
 import org.shp.events.audit.AuditSink;
+import org.shp.web.auth.IdentityResolver;
 import org.shp.web.errors.ShpException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -56,19 +63,37 @@ public class AdultRelativeLinks {
   public record LinkRequest(
       String family, List<String> given, String birthDate, String phone, String scope) {}
 
+  /** C29 body. */
+  public record CounterGrantRequest(
+      String phone, String email, String scope, Boolean consentDeclaration, String consentRef) {}
+
+  /** C29 result. */
+  public record CounterGrantResult(
+      String profileId, String patientId, String scope, String status, Instant expiresAt) {}
+
   private final MongoTemplate mongo;
   private final LinkAttempts attempts;
   private final OtpClient otp;
   private final AuditSink audit;
   private final Clock clock;
+  private final IdentityResolver identityResolver;
+  private final ProfileLinkNotifier profileLinkNotifier;
 
   public AdultRelativeLinks(
-      MongoTemplate mongo, LinkAttempts attempts, OtpClient otp, AuditSink audit, Clock clock) {
+      MongoTemplate mongo,
+      LinkAttempts attempts,
+      OtpClient otp,
+      AuditSink audit,
+      Clock clock,
+      IdentityResolver identityResolver,
+      ProfileLinkNotifier profileLinkNotifier) {
     this.mongo = mongo;
     this.attempts = attempts;
     this.otp = otp;
     this.audit = audit;
     this.clock = clock;
+    this.identityResolver = identityResolver;
+    this.profileLinkNotifier = profileLinkNotifier;
   }
 
   /** C24: returns the {@code requestId}, whether or not a code was sent. */
@@ -227,7 +252,7 @@ public class AdultRelativeLinks {
                 .set("status", "active")
                 .set("establishedBy", "otp")
                 .set("expiresAt", Date.from(expires)),
-            org.springframework.data.mongodb.core.FindAndModifyOptions.options().returnNew(true),
+            FindAndModifyOptions.options().returnNew(true),
             Document.class,
             MongoProfileLinks.COLLECTION);
     if (link == null) {
@@ -241,8 +266,290 @@ public class AdultRelativeLinks {
             AuditActions.SUCCESS,
             requestId,
             "profile-link: code verified"));
-    return new Linked(
-        requestId, link.getString("patientId"), link.getString("scope"), "active", expires);
+    String patientId = link.getString("patientId");
+    String scope = link.getString("scope");
+    activeOwnerSubject(patientId)
+        .ifPresent(ownerSub -> profileLinkNotifier.notifyLinked(ownerSub, patientId, scope, "otp"));
+    return new Linked(requestId, patientId, scope, "active", expires);
+  }
+
+  /**
+   * C26: revoke an active profile link. Allowed for the managing account, the record owner, or a
+   * nurse; any other caller or missing/inactive link answers 404. Never deletes the Patient record.
+   */
+  public void revoke(Principal caller, String linkId) {
+    boolean isNurse = caller.roles().contains("nurse");
+    String actorRole = isNurse ? "nurse" : caller.roles().stream().findFirst().orElse("patient");
+    Document link =
+        linkId == null || linkId.isBlank()
+            ? null
+            : mongo.findOne(
+                Query.query(Criteria.where("_id").is(linkId).and("status").is("active")),
+                Document.class,
+                MongoProfileLinks.COLLECTION);
+    if (link == null) {
+      audit.emit(
+          record(
+              caller.subject(),
+              actorRole,
+              AuditActions.DELETE,
+              AuditActions.DENIED,
+              linkId,
+              "profile-link: not found or not active"));
+      throw new ShpException("not-found");
+    }
+    String accountSub = link.getString("accountSub");
+    String patientId = link.getString("patientId");
+    boolean isManager = caller.subject() != null && caller.subject().equals(accountSub);
+    boolean isOwner = caller.fhirUserId() != null && caller.fhirUserId().equals(patientId);
+    if (!isManager && !isOwner && !isNurse) {
+      audit.emit(
+          record(
+              caller.subject(),
+              actorRole,
+              AuditActions.DELETE,
+              AuditActions.DENIED,
+              linkId,
+              "profile-link: not authorized"));
+      throw new ShpException("not-found");
+    }
+    Instant now = clock.instant();
+    Document updated =
+        mongo.findAndModify(
+            Query.query(Criteria.where("_id").is(linkId).and("status").is("active")),
+            new Update().set("status", "revoked").set("revokedAt", Date.from(now)),
+            FindAndModifyOptions.options().returnNew(true),
+            Document.class,
+            MongoProfileLinks.COLLECTION);
+    if (updated == null) {
+      audit.emit(
+          record(
+              caller.subject(),
+              actorRole,
+              AuditActions.DELETE,
+              AuditActions.DENIED,
+              linkId,
+              "profile-link: already revoked"));
+      throw new ShpException("not-found");
+    }
+    identityResolver.evict(accountSub);
+    audit.emit(
+        record(
+            caller.subject(),
+            actorRole,
+            AuditActions.DELETE,
+            AuditActions.SUCCESS,
+            linkId,
+            "profile-link: revoked"));
+    if (isNurse && !isManager && !isOwner) {
+      if (accountSub != null) {
+        profileLinkNotifier.notifyRevoked(accountSub, patientId, "nurse");
+      }
+      activeOwnerSubject(patientId)
+          .ifPresent(ownerSub -> profileLinkNotifier.notifyRevoked(ownerSub, patientId, "nurse"));
+    } else if (isManager) {
+      activeOwnerSubject(patientId)
+          .ifPresent(ownerSub -> profileLinkNotifier.notifyRevoked(ownerSub, patientId, "patient"));
+    } else if (isOwner && accountSub != null) {
+      profileLinkNotifier.notifyRevoked(accountSub, patientId, "patient");
+    }
+  }
+
+  /**
+   * C29: nurse records a relative's authorization at the counter after verifying documents.
+   * Effective immediately for 12 months.
+   */
+  public CounterGrantResult grantAtCounter(
+      Principal nurse, String patientId, CounterGrantRequest req) {
+    if (req == null) {
+      throw new ShpException(
+          "validation-failed", "scope, consentDeclaration and phone or email are required.");
+    }
+    if (!Boolean.TRUE.equals(req.consentDeclaration())) {
+      throw new ShpException("validation-failed", "consentDeclaration must be true.");
+    }
+    if (req.scope() == null || !SCOPES.contains(req.scope())) {
+      throw new ShpException("validation-failed", "scope must be booking or records.");
+    }
+    String rawPhone = req.phone() == null ? "" : req.phone().strip();
+    String rawEmail = req.email() == null ? "" : req.email().strip();
+    if (rawPhone.isEmpty() && rawEmail.isEmpty()) {
+      throw new ShpException("validation-failed", "phone or email is required.");
+    }
+    String normalizedPhone = null;
+    if (!rawPhone.isEmpty()) {
+      normalizedPhone =
+          PatientNormalizer.normalizePhone(rawPhone)
+              .orElseThrow(() ->
+                  new ShpException("validation-failed", "phone is not a valid mobile number."));
+    }
+    String consentRef =
+        req.consentRef() == null || req.consentRef().isBlank() ? null : req.consentRef().strip();
+
+    Document target =
+        patientId == null || patientId.isBlank()
+            ? null
+            : mongo.findOne(
+                Query.query(Criteria.where("_id").is(patientId).and("search.active").is(true)),
+                Document.class,
+                "patients");
+    if (target == null || !isAdult(target)) {
+      throw new ShpException("not-found");
+    }
+
+    Criteria granteeCriteria = Criteria.where("search.active").is(true);
+    if (normalizedPhone != null) {
+      granteeCriteria = granteeCriteria.and("search.phone").is(normalizedPhone);
+    }
+    if (!rawEmail.isEmpty()) {
+      granteeCriteria =
+          granteeCriteria
+              .and("resource.telecom")
+              .elemMatch(
+                  Criteria.where("system")
+                      .is("email")
+                      .and("value")
+                      .regex("^" + Pattern.quote(rawEmail) + "$", "i"));
+    }
+    List<Document> grantees =
+        mongo.find(Query.query(granteeCriteria).limit(2), Document.class, "patients");
+    if (grantees.size() != 1) {
+      throw new ShpException("not-found");
+    }
+    String granteePatientId = grantees.getFirst().getString("_id");
+    String accountSub =
+        activeOwnerSubject(granteePatientId).orElseThrow(() -> new ShpException("not-found"));
+
+    Instant now = clock.instant();
+    Document existing =
+        mongo.findOne(
+            Query.query(Criteria.where("accountSub").is(accountSub).and("patientId").is(patientId)),
+            Document.class,
+            MongoProfileLinks.COLLECTION);
+    if (existing != null && isActiveUnexpired(existing, now)) {
+      throw new ShpException(
+          "invalid-state-transition",
+          "An active link already exists for this account and patient.");
+    }
+
+    String excludeId = existing == null ? null : existing.getString("_id");
+    if (countedLinks(accountSub, now, excludeId) >= DependentProfiles.MAX_PROFILES) {
+      throw new DependentProfiles.RuleException(
+          DependentProfiles.PROFILE_LIMIT, "At most 10 profiles per account.");
+    }
+
+    Instant expires = now.atZone(DependentProfiles.ZONE).plusMonths(MONTHS_VALID).toInstant();
+    String profileId;
+    if (existing != null) {
+      profileId = existing.getString("_id");
+      UpdateResult result =
+          mongo.updateFirst(
+              Query.query(
+                  Criteria.where("_id")
+                      .is(profileId)
+                      .orOperator(
+                          Criteria.where("status").ne("active"),
+                          Criteria.where("expiresAt").lte(Date.from(now)))),
+              new Update()
+                  .set("relationship", "proxy")
+                  .set("scope", req.scope())
+                  .set("status", "active")
+                  .set("establishedBy", "counter")
+                  .set("consentRef", consentRef)
+                  .set("expiresAt", Date.from(expires))
+                  .set("createdAt", Date.from(now))
+                  .set("revokedAt", null),
+              MongoProfileLinks.COLLECTION);
+      if (result.getModifiedCount() == 0) {
+        throw new ShpException(
+            "invalid-state-transition",
+            "An active link already exists for this account and patient.");
+      }
+    } else {
+      profileId = Uuids.v7(clock).toString();
+      try {
+        mongo.insert(
+            new Document("_id", profileId)
+                .append("accountSub", accountSub)
+                .append("patientId", patientId)
+                .append("relationship", "proxy")
+                .append("scope", req.scope())
+                .append("status", "active")
+                .append("establishedBy", "counter")
+                .append("consentRef", consentRef)
+                .append("expiresAt", Date.from(expires))
+                .append("createdAt", Date.from(now))
+                .append("revokedAt", null),
+            MongoProfileLinks.COLLECTION);
+      } catch (DuplicateKeyException e) {
+        throw new ShpException(
+            "invalid-state-transition",
+            "An active link already exists for this account and patient.");
+      }
+    }
+
+    identityResolver.evict(accountSub);
+    audit.emit(
+        record(
+            nurse.subject(),
+            "nurse",
+            AuditActions.CREATE,
+            AuditActions.SUCCESS,
+            profileId,
+            "profile-link: granted at counter"));
+    activeOwnerSubject(patientId)
+        .ifPresent(ownerSub ->
+            profileLinkNotifier.notifyLinked(ownerSub, patientId, req.scope(), "counter"));
+    return new CounterGrantResult(profileId, patientId, req.scope(), "active", expires);
+  }
+
+  private Optional<String> activeOwnerSubject(String patientId) {
+    Document link =
+        mongo.findOne(
+            Query.query(
+                Criteria.where("fhirUser").is("Patient/" + patientId).and("disabled").ne(true)),
+            Document.class,
+            IdentityLinkRepository.COLLECTION);
+    return link == null ? Optional.empty() : Optional.ofNullable(link.getString("_id"));
+  }
+
+  private boolean isAdult(Document patient) {
+    Document search = patient.get("search", Document.class);
+    String birthDate = search == null ? null : search.getString("birthDate");
+    if (birthDate == null || birthDate.isBlank()) {
+      return false;
+    }
+    try {
+      LocalDate today = LocalDate.now(clock.withZone(DependentProfiles.ZONE));
+      return !LocalDate.parse(birthDate).isAfter(today.minusYears(ADULT_AGE));
+    } catch (RuntimeException e) {
+      return false;
+    }
+  }
+
+  private static boolean isActiveUnexpired(Document link, Instant now) {
+    if (!"active".equals(link.getString("status"))) {
+      return false;
+    }
+    Date expiresAt = link.getDate("expiresAt");
+    return expiresAt == null || expiresAt.toInstant().isAfter(now);
+  }
+
+  private long countedLinks(String accountSub, Instant now, String excludeId) {
+    Criteria criteria =
+        Criteria.where("accountSub")
+            .is(accountSub)
+            .and("status")
+            .in("pending", "active")
+            .andOperator(
+                new Criteria()
+                    .orOperator(
+                        Criteria.where("expiresAt").is(null),
+                        Criteria.where("expiresAt").gt(Date.from(now))));
+    if (excludeId != null) {
+      criteria = criteria.and("_id").ne(excludeId);
+    }
+    return mongo.count(Query.query(criteria), MongoProfileLinks.COLLECTION);
   }
 
   private boolean alreadyLinked(String subject, String patientId, Instant now) {
@@ -268,6 +575,11 @@ public class AdultRelativeLinks {
 
   private AuditRecord record(
       String subject, String action, String outcome, String linkId, String reason) {
+    return record(subject, "patient", action, outcome, linkId, reason);
+  }
+
+  private AuditRecord record(
+      String subject, String role, String action, String outcome, String linkId, String reason) {
     UUID uuid = null;
     if (linkId != null) {
       try {
@@ -281,7 +593,7 @@ public class AdultRelativeLinks {
         SERVICE,
         action,
         outcome,
-        new AuditRecord.Actor(subject, "patient", null),
+        new AuditRecord.Actor(subject, role, null),
         linkId == null ? RESOURCE : RESOURCE + "/" + linkId,
         uuid,
         null,
