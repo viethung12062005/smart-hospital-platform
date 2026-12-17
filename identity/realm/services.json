@@ -44,6 +44,11 @@
       "calls": [
         "clinical"
       ]
+    },
+    "keycloak": {
+      "calls": [
+        "notification"
+      ]
     }
   }
 }

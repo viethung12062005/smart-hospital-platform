@@ -103,12 +103,20 @@ public class DocumentActionController {
         || !DocumentActionService.ENTERED_IN_ERROR.equals(status.asString())) {
       throw new ShpException("validation-failed", "status must be entered-in-error.");
     }
-    var stored =
-        actions.enterInError(
-            id,
-            principal.subject(),
-            text(body, "reason"),
-            PreconditionInterceptor.expectedVersion(request));
+    org.bson.Document stored;
+    try {
+      stored =
+          actions.enterInError(
+              id,
+              principal.subject(),
+              text(body, "reason"),
+              PreconditionInterceptor.expectedVersion(request));
+    } catch (ShpException e) {
+      if ("forbidden".equals(e.info().code())) {
+        AuditContext.outcome(request, AuditActions.ERROR); // not the uploader: nothing changed
+      }
+      throw e;
+    }
     return ResponseEntity.ok()
         .contentType(FHIR)
         .header(HttpHeaders.ETAG, ETags.format(stored.get("versionId", Number.class).longValue()))

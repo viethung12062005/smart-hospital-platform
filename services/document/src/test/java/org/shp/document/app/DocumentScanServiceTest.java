@@ -312,6 +312,8 @@ class DocumentScanServiceTest {
   private List<org.shp.events.CloudEvent> events() {
     return mongo.findAll(Document.class, "outbox").stream()
         .map(d -> CloudEvents.parse(d.get("payload", Document.class).toJson()))
+        // DOC-12: every emitted event matches its schema under contracts/events/.
+        .peek(e -> assertThat(org.shp.events.EventSchemas.validate(e)).as(e.type()).isEmpty())
         .toList();
   }
 
