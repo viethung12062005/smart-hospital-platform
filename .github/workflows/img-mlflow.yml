@@ -96,10 +96,10 @@ jobs:
         env:
           REPOSITORY: ghcr.io/${{ github.repository_owner }}/mlflow
         run: |
-          repository=${REPOSITORY,,}
-          docker tag mlflow:ci "$repository:sha-$GITHUB_SHA"
-          docker push "$repository:sha-$GITHUB_SHA"
-          ref=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' mlflow:ci | grep -m1 "^$repository@sha256:")
+          target_repo=${REPOSITORY,,}
+          docker tag mlflow:ci "$target_repo:sha-$GITHUB_SHA"
+          docker push "$target_repo:sha-$GITHUB_SHA"
+          ref=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' mlflow:ci | grep -m1 "^$target_repo@sha256:")
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
           echo "Published $ref" | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
