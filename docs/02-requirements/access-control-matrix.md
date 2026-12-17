@@ -21,6 +21,7 @@
 | Schedule / Slot: create / update / block | No | No | Yes | Yes | No |
 | Appointment: book | Own | No | Yes | No | No |
 | Appointment: cancel | Own (>= 2h before the visit) | No | Yes | No | No |
+| Appointment: reschedule | Own (>= 2h before the visit) | No | Yes | No | No |
 | Appointment: view | Own | The doctor's own | Yes | No | No |
 | Appointment: view version history (`GET /fhir/Appointment/{id}/_history`) | No | No | Yes | Yes | No |
 | Appointment: check-in | No | No | Yes | No | No |
@@ -38,8 +39,11 @@
 | Booking chatbot | Own | No | No | No | No |
 | Users / roles: manage | No | No | No | Yes | No |
 | Audit: view / export reports | No | No | No | Yes (no access to clinical content) | Yes |
+| Audit: filter events by patient (`Audit/read-patient`) | No | No | No | No | Yes |
+| Audit: review break-glass sessions (`Audit:review`) | No | No | No | No | Yes |
 | Audit: modify / delete | No | No | No | No | No |
 | Break-glass | No | Yes (reason required, 60 minutes) | No | No | No |
+| Break-glass: list own live sessions | No | Own | No | No | No |
 | Backup / restore | No | No | No | Yes (via operations pipeline, with approval) | No |
 
 > **Admin and appointment history (SCH-21):** Admin reads an appointment's **version history** through

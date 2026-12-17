@@ -32,7 +32,7 @@ resources:
   Patient:         { clinical: true,  actions: [read, create, update, search, merge, reveal] }
   Schedule:        { clinical: false, actions: [read, create, update, search] }
   Slot:            { clinical: false, actions: [read, create, update, block] }
-  Appointment:     { clinical: true,  actions: [book, cancel, read, check-in] }
+  Appointment:     { clinical: true,  actions: [book, cancel, reschedule, read, check-in] }
   AppointmentHistory: { clinical: false, actions: [read] }
   Encounter:       { clinical: true,  actions: [read, create, update] }
   Observation:     { clinical: true,  actions: [read, create] }
@@ -46,8 +46,8 @@ resources:
   Extraction:      { clinical: true,  actions: [review] }
   Chatbot:         { clinical: true,  actions: [use] }
   User:            { clinical: false, actions: [manage] }
-  Audit:           { clinical: false, actions: [read, export, update, delete] }
-  BreakGlass:      { clinical: false, actions: [start] }
+  Audit:           { clinical: false, actions: [read, read-patient, export, update, delete, review] }
+  BreakGlass:      { clinical: false, actions: [start, read] }
   Backup:          { clinical: false, actions: [run, restore] }
   Device:          { clinical: false, actions: [create, delete] }
   NotificationPreference: { clinical: false, actions: [read, update] }
@@ -106,6 +106,9 @@ rules:
   - { id: APPT-CANCEL-PAT, resource: Appointment, action: cancel, role: patient, when: [own, before-2h] }
   - { id: APPT-CANCEL-LINKED, resource: Appointment, action: cancel, role: patient, when: [linked, before-2h] }
   - { id: APPT-CANCEL-NUR, resource: Appointment, action: cancel, role: nurse,   when: [] }
+  - { id: APPT-RESCHED-PAT, resource: Appointment, action: reschedule, role: patient, when: [own, before-2h] }
+  - { id: APPT-RESCHED-LINKED, resource: Appointment, action: reschedule, role: patient, when: [linked, before-2h] }
+  - { id: APPT-RESCHED-NUR, resource: Appointment, action: reschedule, role: nurse,   when: [] }
   - { id: APPT-READ-PAT,   resource: Appointment, action: read,   role: patient, when: [own] }
   - { id: APPT-READ-LINKED, resource: Appointment, action: read,   role: patient, when: [linked] }
   - { id: APPT-READ-DOC,   resource: Appointment, action: read,   role: doctor,  when: [self-practitioner] }
@@ -171,7 +174,9 @@ rules:
   # Administration, audit, break-glass, backup
   - { id: USER-MANAGE-ADM, resource: User, action: manage, role: admin, when: [] }
   - { id: AUDIT-READ-DPO,  resource: Audit, action: read,   role: dpo,   when: [], purpose: HOPERAT }
+  - { id: AUDIT-READ-PATIENT-DPO, resource: Audit, action: read-patient, role: dpo, when: [], purpose: HOPERAT }
   - { id: AUDIT-EXP-DPO,   resource: Audit, action: export, role: dpo,   when: [], purpose: HOPERAT }
+  - { id: AUDIT-REVIEW-DPO, resource: Audit, action: review, role: dpo, when: [], purpose: HOPERAT }
   - { id: AUDIT-READ-ADM,  resource: Audit, action: read,   role: admin, when: [], hide: [reason] }
   - { id: AUDIT-EXP-ADM,   resource: Audit, action: export, role: admin, when: [], hide: [reason] }
   # Patient timeline (C19): doctor with Care or break-glass, nurse; not the patient (09 §3 C19 lists D, N only)
@@ -179,6 +184,7 @@ rules:
   - { id: TL-READ-DOC-BG,  resource: Timeline, action: read, role: doctor, when: [breakglass], purpose: ETREAT }
   - { id: TL-READ-NUR,     resource: Timeline, action: read, role: nurse,  when: [],           purpose: TREAT }
   - { id: BG-START-DOC,    resource: BreakGlass, action: start, role: doctor, when: [not-care], purpose: ETREAT }
+  - { id: BG-READ-DOC,     resource: BreakGlass, action: read,  role: doctor, when: [], note: "own live sessions only; the query is filtered by the caller (09 C31)" }
   - { id: BACKUP-RUN-ADM,  resource: Backup, action: run,     role: admin, when: [], note: "via the operations pipeline, with approval" }
   - { id: BACKUP-REST-ADM, resource: Backup, action: restore, role: admin, when: [], note: "via the operations pipeline, with approval" }
   # Notification devices and preferences (the owner always comes from the identity, 11 §1)

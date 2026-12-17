@@ -71,8 +71,8 @@ testcases:
   module: nfr
   level: performance
   priority: P1
-  spec: 'Metric: Auto-scale to meet load within <= 2 minutes, no manual intervention. How to measure: k6 ramp 0 -> 500 RPS in 1 minute; KEDA cron
-    + HPA'
+  spec: 'Metric: Auto-scale to the required load within <= 2 minutes, without manual intervention. How to measure:
+    k6 ramp 0 -> 500 RPS in 1 minute with automatic scaling (KEDA cron + HPA or an equivalent), no manual step'
 - id: TC-NFR-S2
   title: NFR-S2 5x load
   covers:
@@ -104,7 +104,8 @@ testcases:
   module: nfr
   level: monitoring
   priority: P1
-  spec: 'Metric: 99.9%/month (<= 43 minutes). How to measure: SLI from the gateway; error budget dashboard'
+  spec: 'Metric: 99.9% of the time the environment is scheduled to run, per month; a planned stop is not downtime.
+    How to measure: Gateway SLI; error budget dashboard'
 - id: TC-NFR-A2
   title: NFR-A2 SLO for AI features
   covers:
@@ -114,13 +115,14 @@ testcases:
   priority: P1
   spec: 'Metric: 99.0%/month; AI failures do not break the encounter flow. How to measure: SLI + failure test with the model disabled'
 - id: TC-NFR-A3
-  title: NFR-A3 Loss of one zone
+  title: NFR-A3 Restart of the single node
   covers:
   - NFR-A3
   module: nfr
   level: resilience
   priority: P1
-  spec: 'Metric: No loss of committed data; recovery <= 5 minutes. How to measure: Cordon every node in one zone'
+  spec: 'Metric: No loss of committed data; recovery <= 15 minutes after the VM restarts; loss of the zone, VM or
+    disk is an accepted risk (NFR-A4, A5). How to measure: Restart the VM under load'
 - id: TC-NFR-A4
   title: NFR-A4 RPO/RTO for clinical and appointment data
   covers:
@@ -128,7 +130,9 @@ testcases:
   module: nfr
   level: resilience
   priority: P0
-  spec: 'Metric: RPO <= 5 minutes; RTO <= 1 hour. How to measure: Documented recovery drill'
+  spec: 'Metric: RPO <= 1 hour; RTO <= 4 hours, from the backup kept off the VM. How to measure: Rebuild and restore
+    drill after a simulated failure at a recorded time, with a written report: the restored data is compared with
+    the failure time (RPO) and the restore is timed (RTO)'
 - id: TC-NFR-A5
   title: NFR-A5 RPO for documents and audit
   covers:
@@ -136,7 +140,8 @@ testcases:
   module: nfr
   level: resilience
   priority: P0
-  spec: 'Metric: RPO = 0 for acknowledged writes. How to measure: Zone-redundant storage; check after failover'
+  spec: 'Metric: Documents: RPO = 0 for confirmed writes when the VM is lost; audit: RPO <= 15 minutes. How to measure:
+    Read documents and the audit copy from Object Storage after discarding the VM data'
 - id: TC-NFR-A6
   title: NFR-A6 External dependency failure
   covers:
@@ -152,7 +157,8 @@ testcases:
   module: nfr
   level: performance
   priority: P1
-  spec: 'Metric: 0 requests fail due to deploy. How to measure: k6 running during rolling/canary'
+  spec: 'Metric: 0 failed requests caused by deployment, with node headroom kept for the extra replica. How to measure:
+    k6 running during rolling/canary deployment'
 - id: TC-NFR-SEC1
   title: NFR-SEC1 Authentication
   covers:
@@ -178,8 +184,8 @@ testcases:
   module: nfr
   level: security
   priority: P0
-  spec: 'Metric: TLS 1.2+ on every connection, including inside the cluster; encryption at rest for every data store and backup. How to measure:
-    Scan TLS configuration; inspect Terraform configuration'
+  spec: 'Metric: TLS 1.2+ on every connection including intra-cluster; encryption at rest for every data store and
+    backup. How to measure: Scan the TLS configuration; check the Terraform, volume and bucket settings'
 - id: TC-NFR-SEC4
   title: NFR-SEC4 Secrets
   covers:
@@ -187,8 +193,8 @@ testcases:
   module: nfr
   level: security
   priority: P0
-  spec: 'Metric: No secrets in code/config/image; Key Vault + workload identity; rotation without redeploy. How to measure: gitleaks + push
-    protection; key rotation drill'
+  spec: 'Metric: No secrets in code/config/images; secrets held in OCI Vault and delivered as Kubernetes Secrets;
+    rotation without redeployment. How to measure: gitleaks + push protection; key rotation drill'
 - id: TC-NFR-SEC5
   title: NFR-SEC5 Audit
   covers:
@@ -196,8 +202,9 @@ testcases:
   module: nfr
   level: integration
   priority: P0
-  spec: 'Metric: 100% of patient data access audited (including denials); queryable in <= 1 minute; immutable. How to measure: Test mapping
-    operations to audit records; try to modify/delete the WORM store'
+  spec: 'Metric: 100% of patient data access is audited (including denials); searchable within <= 1 minute; immutable:
+    copied within <= 15 minutes to a store with a locked retention rule. How to measure: Test that correlates operations
+    with audit entries; attempt to modify/delete the locked copy'
 - id: TC-NFR-SEC6
   title: NFR-SEC6 Supply chain
   covers:
@@ -214,8 +221,8 @@ testcases:
   module: nfr
   level: security
   priority: P0
-  spec: 'Metric: Pod-to-pod traffic blocked by default; databases have no public endpoint. How to measure: Inspect NetworkPolicy; attempt
-    unauthorized connections'
+  spec: 'Metric: Traffic between pods denied by default; databases and brokers have no public endpoint and no node
+    port. How to measure: Check NetworkPolicies; attempt unauthorized connections'
 - id: TC-NFR-SEC8
   title: NFR-SEC8 AI safety
   covers:
@@ -286,8 +293,8 @@ testcases:
   module: nfr
   level: security
   priority: P0
-  spec: 'Metric: Strict CSP, HSTS, clickjacking protection, Secure/HttpOnly/SameSite cookies; no High findings from OWASP ZAP
-    baseline. How to measure: ZAP baseline on UAT in the pipeline'
+  spec: 'Metric: Strict CSP, HSTS, clickjacking protection, Secure/HttpOnly/SameSite cookies; no High-severity findings
+    in the OWASP ZAP baseline. How to measure: ZAP baseline on the OCI environment in the pipeline'
 - id: TC-NFR-SEC16
   title: NFR-SEC16 Anti-abuse
   covers:
@@ -385,7 +392,8 @@ testcases:
   module: nfr
   level: ci
   priority: P1
-  spec: 'Metric: Commit -> signed image <= 15 minutes; -> UAT <= 30 minutes. How to measure: Pipeline statistics'
+  spec: 'Metric: Commit -> signed image <= 15 minutes; -> running on the cloud environment <= 30 minutes. How to measure:
+    Pipeline statistics'
 - id: TC-NFR-D2
   title: NFR-D2 Rollback
   covers:
@@ -401,7 +409,8 @@ testcases:
   module: nfr
   level: resilience
   priority: P1
-  spec: 'Metric: 100% of infrastructure created with IaC; rebuildable from scratch. How to measure: Provision/destroy the environment with the workflow'
+  spec: 'Metric: 100% of cloud resources created with IaC and the host set up by a script; rebuildable from scratch.
+    How to measure: Scripted rebuild drill'
 - id: TC-NFR-D4
   title: NFR-D4 Environment isolation
   covers:
@@ -409,7 +418,8 @@ testcases:
   module: nfr
   level: review
   priority: P1
-  spec: 'Metric: prod is separated by cluster and resource group from uat; dev runs locally. How to measure: Configuration review'
+  spec: 'Metric: One cloud environment; development runs in a separate local cluster with separate credentials. How
+    to measure: Configuration review'
 - id: TC-NFR-C1
   title: NFR-C1 Infrastructure budget
   covers:
@@ -417,8 +427,8 @@ testcases:
   module: nfr
   level: review
   priority: P1
-  spec: 'Metric: No always-on cluster; always-on resources <= 10 USD/month; environments provisioned on demand. How to measure: Azure cost
-    report by tag'
+  spec: 'Metric: One always-on VM and storage within the Oracle Always Free allowance; expected cloud spend 0 USD/month;
+    a budget alert on any charge. How to measure: OCI cost analysis and budget alerts'
 - id: TC-NFR-C2
   title: NFR-C2 AI cost
   covers:
@@ -514,7 +524,8 @@ testcases:
   module: nfr
   level: ci
   priority: P1
-  spec: 'Metric: Runs on any Kubernetes (AKS is the target) and locally. How to measure: Run the same chart on kind and AKS'
+  spec: 'Metric: Runs on any Kubernetes (k3s on OCI is the target) and locally. How to measure: Run the same chart
+    on kind and k3s'
 - id: TC-NFR-U1
   title: NFR-U1 Language and accessibility
   covers:

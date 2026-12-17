@@ -4,7 +4,10 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.regex.Pattern;
+import org.shp.authz.LinkedProfile;
 import org.shp.authz.Principal;
 import org.shp.authz.ResourceContext;
 import org.shp.clinical.app.ClinicalReads;
@@ -26,10 +29,14 @@ import org.springframework.context.annotation.Configuration;
  *       invalid-state-transition} (US-024 AC-3) instead of 403.
  *   <li>{@code patientQueryFacts}: the patient of the {@code patient} query parameter (search).
  * </ul>
+ *
+ * <p>For a Patient caller reading a record that is not their own, the link facts come from the
+ * principal's linked profiles ({@link #linked}); the matrix then decides (15 §3, §6, §8).
  */
 @Configuration
 class ClinicalFacts {
   private static final Pattern ID = Pattern.compile("^[A-Za-z0-9-]{1,64}$");
+  private static final String SEARCH_PATIENT = ClinicalFacts.class.getName() + ".searchPatient";
 
   @Bean
   ResourceContextResolver encounterFacts(Encounters encounters, ClinicalReads reads, Clock clock) {
@@ -53,32 +60,70 @@ class ClinicalFacts {
   @Bean
   ResourceContextResolver patientQueryFacts(ClinicalReads reads, Clock clock) {
     return (req, vars, principal) -> {
-      String patientId = searchPatient(req, principal);
+      Instant now = clock.instant();
+      String patientId = searchPatient(req, principal, now);
+      req.setAttribute(SEARCH_PATIENT, patientId);
       // A Patient caller's search is restricted to finished Encounters by the service, so every
       // result satisfies the encounter-finished condition of the patient read rules.
       var b =
           ResourceContext.builder()
               .patientId(patientId)
               .encounterFinished(principal.roles().contains("patient"));
+      linked(b, patientId, principal, now);
       return care(b, patientId, principal, reads, clock).build();
     };
   }
 
+  /** The patient {@code patientQueryFacts} authorized: the service must search exactly that one. */
+  static String searchedPatient(HttpServletRequest req) {
+    return Objects.requireNonNull((String) req.getAttribute(SEARCH_PATIENT), "search facts");
+  }
+
   /**
-   * The patient a search is about (15 §6). A Patient caller always searches their own record: the
-   * {@code patient} parameter is overridden with their {@code fhirUser} and never trusted, without
-   * an error when it names someone else (the search itself is audited by the matrix decision); a
-   * Patient account with no record gets 404. Staff give the {@code patient} parameter.
+   * The link facts ({@code linked}, {@code linked-records}, {@code guardian}) of a Patient caller
+   * for a record that is not their own; nothing for staff and for the own record.
    */
-  static String searchPatient(HttpServletRequest req, Principal principal) {
+  static ResourceContext.Builder linked(
+      ResourceContext.Builder b, String patientId, Principal principal, Instant now) {
+    if (principal.roles().contains("patient") && !patientId.equals(principal.fhirUserId())) {
+      b.linkedFrom(principal, patientId, now);
+    }
+    return b;
+  }
+
+  /**
+   * The patient a search is about (15 §6). A Patient caller searches their own record, or a linked
+   * profile they name in {@code patient} when their active link covers records. Any other value of
+   * the parameter is overridden with their {@code fhirUser}, without an error (the search itself is
+   * audited by the matrix decision); a Patient account with no record gets 404. Staff give the
+   * {@code patient} parameter.
+   */
+  static String searchPatient(HttpServletRequest req, Principal principal, Instant now) {
     if (principal.roles().contains("patient")) {
       String own = principal.fhirUserId();
       if (own == null || !ID.matcher(own).matches()) {
         throw new ShpException("not-found");
       }
-      return own;
+      return linkedPatient(req, principal, now).orElse(own);
     }
     return patientParam(req);
+  }
+
+  private static Optional<String> linkedPatient(
+      HttpServletRequest req, Principal principal, Instant now) {
+    String[] values = req.getParameterValues("patient");
+    if (values == null || values.length != 1) {
+      return Optional.empty();
+    }
+    return principal
+        .linkTo(bareId(values[0]), now)
+        .filter(LinkedProfile::coversRecords)
+        .map(LinkedProfile::patientId)
+        .filter(id -> ID.matcher(id).matches());
+  }
+
+  private static String bareId(String reference) {
+    return reference.startsWith("Patient/") ? reference.substring(8) : reference;
   }
 
   /** The required {@code patient} parameter of a search, as a bare id (400 otherwise). */
@@ -87,7 +132,7 @@ class ClinicalFacts {
     if (values == null || values.length != 1) {
       throw new ShpException("validation-failed", "patient is required, once.");
     }
-    String v = values[0].startsWith("Patient/") ? values[0].substring(8) : values[0];
+    String v = bareId(values[0]);
     if (!ID.matcher(v).matches()) {
       throw new ShpException("validation-failed", "patient must be a Patient id.");
     }
@@ -114,6 +159,7 @@ class ClinicalFacts {
             .patientId(stored.patientId())
             .practitionerId(stored.search().getString("practitionerId"))
             .encounterFinished(addendum || (realState && "finished".equals(status)));
+    linked(b, stored.patientId(), principal, clock.instant());
     return care(b, stored.patientId(), principal, reads, clock).build();
   }
 

@@ -19,6 +19,8 @@ public final class AppointmentFhir {
 
   public static final String CANCEL_REASON_SYSTEM =
       "https://shp.example.org/fhir/CodeSystem/cancel-reason";
+  public static final String RESCHEDULED_FROM_URL =
+      "https://shp.example.org/fhir/StructureDefinition/rescheduled-from";
 
   private AppointmentFhir() {}
 
@@ -85,6 +87,35 @@ public final class AppointmentFhir {
    * @param comment optional patient note; left out of the resource when null or blank
    */
   public static String booked(AppointmentRecord a, String comment) {
+    return FhirJson.serialize(bookedResource(a, comment));
+  }
+
+  /**
+   * The resource of a rescheduled booking: version 1 of {@code a}, carrying {@code
+   * extension[rescheduled-from]} pointing to the old appointment.
+   */
+  public static String rescheduled(AppointmentRecord a, AppointmentRecord old, String comment) {
+    Appointment resource = bookedResource(a, comment);
+    if (a.practitionerId().equals(old.practitionerId())) {
+      String reference = "Practitioner/" + a.practitionerId();
+      var previous = FhirJson.parse(old.content(), Appointment.class);
+      previous.getParticipant().stream()
+          .filter(p -> p.hasActor() && reference.equals(p.getActor().getReference()))
+          .filter(p -> p.getActor().hasDisplay())
+          .findFirst()
+          .ifPresent(p ->
+              resource.getParticipant().stream()
+                  .filter(current ->
+                      current.hasActor() && reference.equals(current.getActor().getReference()))
+                  .findFirst()
+                  .ifPresent(current -> current.getActor().setDisplay(p.getActor().getDisplay())));
+    }
+    resource.addExtension(
+        new Extension(RESCHEDULED_FROM_URL, new Reference("Appointment/" + old.id())));
+    return FhirJson.serialize(resource);
+  }
+
+  private static Appointment bookedResource(AppointmentRecord a, String comment) {
     var resource = new Appointment();
     resource.setId(a.id().toString());
     resource.getMeta().setVersionId(Integer.toString(a.versionId()));
@@ -109,6 +140,6 @@ public final class AppointmentFhir {
       resource.setComment(comment);
     }
     resource.addExtension(new Extension(BOOKING_CHANNEL_URL, new CodeType(a.channel())));
-    return FhirJson.serialize(resource);
+    return resource;
   }
 }

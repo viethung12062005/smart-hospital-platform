@@ -341,7 +341,7 @@ modules:
                 key: national-id-storage
                 title: National ID storage and display rules
                 lines:
-                  - "Store encrypted (AES-256-GCM, key in Key Vault) together with a keyed HMAC-SHA-256 hash for duplicate checking without storing the clear-text number."
+                  - "Store encrypted (AES-256-GCM, key held in OCI Vault) together with a keyed HMAC-SHA-256 hash for duplicate checking without storing the clear-text number."
                   - "Displayed masked by default, showing only the last 4 digits. Only after a Nurse clicks \"Show number\" is the full number visible, and every such action is audited; patients can view their own number; doctors, DPOs and administrators see only the masked version."
                   - "The national ID number does not appear in logs, events, search results, notification messages or text sent to AI."
             acceptance:
@@ -542,7 +542,7 @@ modules:
           - key: break-glass
             name: Emergency access (break-glass)
             actors: [doctor]
-            trace: [UC-10, AC-10.1, BR-06, BR-07, "API C20"]
+            trace: [UC-10, AC-10.1, BR-06, BR-07, "API C20", "API C31"]
             objective: Allow a doctor to open the record of a patient without a treatment relationship in an emergency, under controls.
             trigger: The doctor clicks "Emergency access" after being denied in [[UC:view-timeline]].
             pre: ["The user is a Doctor, logged in with MFA within the last 15 minutes."]

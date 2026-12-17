@@ -2,6 +2,7 @@
 
 ## Status
 Accepted (2026-10-26) — approved by the Solution Architect/PM together with gate G3.
+**Superseded (2026-12-17)** by [ADR-0021](0021-single-oci-vm-k3s.md) (one OCI VM running k3d), decided by the AI agent under delegation from the repository owner.
 
 ## Context
 - The team already has Azure infrastructure; the system must be production-like and runnable on other platforms (NFR-I3).

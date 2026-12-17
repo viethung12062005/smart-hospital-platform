@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 /**
- * The SHP login theme on a real Keycloak 26.8.2 with the local realm (IAM-03, ADR-0017): Vietnamese
+ * The SHP login theme on a real Keycloak 26.8.3 with the local realm (IAM-03, ADR-0017): Vietnamese
  * by default and English on request, the SHP stylesheet, and sign-in and forgot-password answers
  * that are the same whether or not an account exists.
  */

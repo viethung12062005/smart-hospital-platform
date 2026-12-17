@@ -15,6 +15,3 @@ Dockerfile text eol=lf
 *.png binary
 *.jpg binary
 *.pdf binary
-
-# Generated with CRLF line endings by tools/plan/build.py (CSV standard); keep as the generator writes it.
-docs/05-plan/backlog.csv -text
