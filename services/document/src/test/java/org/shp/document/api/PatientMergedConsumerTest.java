@@ -65,6 +65,8 @@ class PatientMergedConsumerTest {
                 target,
                 "mergedAt",
                 "2026-11-20T02:15:00Z"));
+    // DOC-12: the consumed event is a valid E7 under contracts/events/.
+    assertThat(org.shp.events.EventSchemas.validate(event)).isEmpty();
     var message =
         MessageBuilder.withPayload(CloudEvents.toJson(event).getBytes(StandardCharsets.UTF_8))
             .build();
