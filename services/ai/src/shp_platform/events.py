@@ -115,6 +115,27 @@ class InMemoryInbox:
         self._ids.add((consumer, event_id))
 
 
+class VersionTracker(Protocol):
+    """Track the latest processed entity version per subject to drop stale/out-of-order events."""
+
+    def last_processed_version(self, subject: str) -> int | None: ...
+
+    def record_version(self, subject: str, version: int) -> None: ...
+
+
+class InMemoryVersionTracker:
+    def __init__(self) -> None:
+        self._versions: dict[str, int] = {}
+
+    def last_processed_version(self, subject: str) -> int | None:
+        return self._versions.get(subject)
+
+    def record_version(self, subject: str, version: int) -> None:
+        current = self._versions.get(subject)
+        if current is None or version > current:
+            self._versions[subject] = version
+
+
 class Outcome(Enum):
     PROCESSED = "processed"
     DUPLICATE = "duplicate"
@@ -138,6 +159,7 @@ def consume(
     handler: Callable[[dict[str, Any]], None],
     inbox: Inbox,
     delivery_count: int,
+    version_tracker: VersionTracker | None = None,
 ) -> Result:
     """Process one message. `delivery_count` starts at 1 (Service Bus DeliveryCount, RabbitMQ x-delivery-count + 1)."""
     try:
@@ -146,6 +168,23 @@ def consume(
         return Result(Outcome.DEAD_LETTER, str(exc))
     if inbox.seen(consumer, evt["id"]):
         return Result(Outcome.DUPLICATE)
+    subject: str | None = None
+    version: int | None = None
+    if version_tracker is not None:
+        raw_subject = evt.get("subject")
+        raw_data = evt.get("data")
+        raw_version = raw_data.get("version") if isinstance(raw_data, dict) else None
+        if (
+            isinstance(raw_subject, str)
+            and raw_subject
+            and isinstance(raw_version, int)
+            and not isinstance(raw_version, bool)
+        ):
+            subject = raw_subject
+            version = raw_version
+            last = version_tracker.last_processed_version(subject)
+            if last is not None and version <= last:
+                return Result(Outcome.DUPLICATE, "stale version")
     try:
         handler(evt)
     except PermanentError as exc:
@@ -155,4 +194,6 @@ def consume(
             return Result(Outcome.DEAD_LETTER, type(exc).__name__)
         return Result(Outcome.RETRY, type(exc).__name__)
     inbox.mark(consumer, evt["id"])
+    if version_tracker is not None and subject is not None and version is not None:
+        version_tracker.record_version(subject, version)
     return Result(Outcome.PROCESSED)

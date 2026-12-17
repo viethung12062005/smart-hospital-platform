@@ -1,6 +1,8 @@
 package org.shp.messaging;
 
 import org.shp.events.EventPublisher;
+import org.springframework.amqp.rabbit.connection.ConnectionFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -14,7 +16,8 @@ public class ShpMessagingAutoConfiguration {
   @Bean
   @ConditionalOnBean(StreamBridge.class)
   @ConditionalOnMissingBean(EventPublisher.class)
-  StreamEventPublisher shpEventPublisher(StreamBridge bridge) {
-    return new StreamEventPublisher(bridge);
+  StreamEventPublisher shpEventPublisher(
+      StreamBridge bridge, ObjectProvider<ConnectionFactory> connectionFactoryProvider) {
+    return new StreamEventPublisher(bridge, connectionFactoryProvider.getIfAvailable());
   }
 }

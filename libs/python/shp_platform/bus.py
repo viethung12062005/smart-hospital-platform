@@ -9,6 +9,7 @@
 Outcome decisions (done, duplicate, retry, DLQ) live in `shp_platform.events.consume`; this module only transports.
 """
 
+import contextlib
 import json
 import logging
 import threading
@@ -50,22 +51,40 @@ class RabbitBus:
         ch.exchange_declare(EXCHANGE, exchange_type="topic", durable=True)
         ch.exchange_declare(DLX, exchange_type="direct", durable=True)
 
+    def _close_publisher(self) -> None:
+        if self._conn is not None and self._conn.is_open:
+            with contextlib.suppress(self._pika.exceptions.AMQPError, OSError):
+                self._conn.close()
+        self._conn = None
+        self._channel = None
+
+    def _connect_publisher(self) -> None:
+        self._close_publisher()
+        self._conn = self._pika.BlockingConnection(self._params)
+        self._channel = self._conn.channel()
+        self._channel.confirm_delivery()
+        self._declare(self._channel)
+
+    def _do_publish(self, event: dict[str, Any]) -> None:
+        self._channel.basic_publish(
+            EXCHANGE,
+            event["type"],
+            _body(event),
+            self._pika.BasicProperties(
+                content_type=CONTENT_TYPE, message_id=event["id"], delivery_mode=2, type=event["type"]
+            ),
+            mandatory=False,
+        )
+
     def publish(self, event: dict[str, Any]) -> None:
         with self._lock:
-            if self._channel is None or self._channel.is_closed:
-                self._conn = self._pika.BlockingConnection(self._params)
-                self._channel = self._conn.channel()
-                self._channel.confirm_delivery()
-                self._declare(self._channel)
-            self._channel.basic_publish(
-                EXCHANGE,
-                event["type"],
-                _body(event),
-                self._pika.BasicProperties(
-                    content_type=CONTENT_TYPE, message_id=event["id"], delivery_mode=2, type=event["type"]
-                ),
-                mandatory=False,
-            )
+            if self._channel is None or self._channel.is_closed or self._conn is None or self._conn.is_closed:
+                self._connect_publisher()
+            try:
+                self._do_publish(event)
+            except self._pika.exceptions.AMQPError:
+                self._connect_publisher()
+                self._do_publish(event)
 
     def consume(self, consumer: str, types: Sequence[str], handler: Handler, stop: threading.Event) -> None:
         conn = self._pika.BlockingConnection(self._params)
@@ -81,16 +100,17 @@ class RabbitBus:
                 "x-delivery-limit": MAX_ATTEMPTS - 1,  # redelivery count; total = MAX_ATTEMPTS
                 "x-dead-letter-exchange": DLX,
                 "x-dead-letter-routing-key": consumer,
+                "x-single-active-consumer": True,
             },
         )
         for t in types:
             ch.queue_bind(consumer, EXCHANGE, routing_key=t)
-        ch.basic_qos(prefetch_count=10)
+        ch.basic_qos(prefetch_count=1)
         try:
-            while not stop.is_set():
-                method, props, body = ch.basic_get(consumer, auto_ack=False)
+            for method, props, body in ch.consume(queue=consumer, inactivity_timeout=0.5, auto_ack=False):
+                if stop.is_set():
+                    break
                 if method is None or method.delivery_tag is None or body is None:
-                    conn.sleep(0.5)
                     continue
                 headers = (props.headers or {}) if props else {}
                 attempt = int(headers.get("x-delivery-count", 0)) + 1
@@ -102,12 +122,15 @@ class RabbitBus:
                 else:
                     ch.basic_nack(method.delivery_tag, requeue=False)  # → DLX → <consumer>.dlq
         finally:
-            conn.close()
+            with contextlib.suppress(self._pika.exceptions.AMQPError, OSError):
+                ch.cancel()
+            if conn.is_open:
+                with contextlib.suppress(self._pika.exceptions.AMQPError, OSError):
+                    conn.close()
 
     def close(self) -> None:
         with self._lock:
-            if self._conn is not None and self._conn.is_open:
-                self._conn.close()
+            self._close_publisher()
 
 
 class ServiceBus:  # pragma: no cover - requires Azure Service Bus; exercised in UAT (data/queue IaC)
@@ -146,10 +169,15 @@ class ServiceBus:  # pragma: no cover - requires Azure Service Bus; exercised in
 
 
 def start_consumer(
-    bus: Bus, consumer: str, types: Sequence[str], handler: Handler, stop: threading.Event
+    bus: Bus,
+    consumer: str,
+    types: Sequence[str],
+    handler: Handler,
+    stop: threading.Event,
+    reconnect_delay: float = 5.0,
 ) -> threading.Thread:
     """Run the consumer on a background thread; on connection failure log (without message content) and retry after
-    5 seconds."""
+    `reconnect_delay` seconds."""
 
     def loop() -> None:
         while not stop.is_set():
@@ -157,7 +185,7 @@ def start_consumer(
                 bus.consume(consumer, types, handler, stop)
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("consumer %s lost the bus connection: %s", consumer, type(exc).__name__)
-                stop.wait(5)
+                stop.wait(reconnect_delay)
 
     thread = threading.Thread(target=loop, name=f"consumer-{consumer}", daemon=True)
     thread.start()
