@@ -9,6 +9,7 @@ import com.nimbusds.jose.JWSHeader;
 import com.nimbusds.jose.crypto.MACSigner;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import java.io.ByteArrayInputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -209,6 +210,11 @@ class AuditExportApiTest {
   private HttpResponse<String> get(String bearer, String id) throws Exception {
 
     return call("GET", bearer, "/" + id, null);
+  }
+
+  private HttpResponse<String> download(String bearer, String id) throws Exception {
+
+    return call("GET", bearer, "/" + id + "/download", null);
   }
 
   private static JsonNode json(HttpResponse<String> response) {
@@ -727,5 +733,115 @@ class AuditExportApiTest {
             .contains("eventId");
       }
     }
+  }
+
+  @Test
+  void completedExportStreamsCsvWithHeadersAndAuditRecord() throws Exception {
+
+    String id = create("dpo");
+
+    repository.claimNext().orElseThrow();
+
+    String blobName = id + ".csv";
+
+    assertThat(repository.complete(id, blobName, 1)).isTrue();
+
+    var job = repository.findOwned(id, OWNER).orElseThrow();
+
+    String csv = "eventId,occurredAt\nevt-1,2026-11-18T10:00:00Z\n";
+
+    when(store.openStream(blobName, job.expiresAt()))
+        .thenReturn(new ByteArrayInputStream(csv.getBytes(StandardCharsets.UTF_8)));
+
+    var response = download(token(OWNER, "dpo"), id);
+
+    assertThat(response.statusCode()).isEqualTo(200);
+
+    assertThat(response.headers().firstValue("Content-Type").orElse("")).contains("text/csv");
+
+    assertThat(response.headers().firstValue("Content-Disposition").orElse(""))
+        .isEqualTo("attachment; filename=\"audit-export.csv\"");
+
+    assertThat(response.headers().firstValue("Cache-Control").orElse("")).isEqualTo("no-store");
+
+    assertThat(response.body()).isEqualTo(csv);
+
+    Query query =
+        Query.query(
+            Criteria.where("eventType")
+                .is("shp.audit.recorded.v1")
+                .and("payload.data.actor.subject")
+                .is(OWNER)
+                .and("payload.data.action")
+                .is("download-url")
+                .and("payload.data.outcome")
+                .is("success")
+                .and("payload.data.resource")
+                .is("Audit/" + id)
+                .and("payload.data.reason")
+                .is(PURPOSE));
+
+    await()
+        .atMost(Duration.ofSeconds(5))
+        .pollInterval(Duration.ofMillis(25))
+        .until(() -> mongo.count(query, MongoMessaging.OUTBOX) > 0);
+
+    Document event = mongo.findOne(query, Document.class, MongoMessaging.OUTBOX);
+
+    assertThat(event).isNotNull();
+
+    Document payload = event.get("payload", Document.class);
+
+    assertThat(EventSchemas.validate(CloudEvents.parse(payload.toJson()))).isEmpty();
+  }
+
+  @Test
+  void downloadRejectsNonOwnerAndUnauthorizedCallers() throws Exception {
+
+    String id = create("dpo");
+
+    repository.claimNext().orElseThrow();
+
+    assertThat(repository.complete(id, id + ".csv", 1)).isTrue();
+
+    assertThat(download(null, id).statusCode()).isEqualTo(401);
+
+    assertThat(download(token("another-user", "dpo"), id).statusCode()).isEqualTo(404);
+
+    assertThat(download(token(OWNER, "patient"), id).statusCode()).isEqualTo(403);
+
+    assertThat(download(token(OWNER, "admin"), id).statusCode()).isEqualTo(403);
+  }
+
+  @Test
+  void downloadRejectsUnreadyAndExpiredExports() throws Exception {
+
+    String unreadyId = create("dpo");
+
+    assertThat(download(token(OWNER, "dpo"), unreadyId).statusCode()).isEqualTo(409);
+
+    repository.claimNext().orElseThrow();
+
+    assertThat(download(token(OWNER, "dpo"), unreadyId).statusCode()).isEqualTo(409);
+
+    repository.fail(unreadyId, "dependency-unavailable");
+
+    assertThat(download(token(OWNER, "dpo"), unreadyId).statusCode()).isEqualTo(409);
+
+    String expiredId = create("dpo");
+
+    repository.claimNext().orElseThrow();
+
+    assertThat(repository.complete(expiredId, expiredId + ".csv", 1)).isTrue();
+
+    mongo.updateFirst(
+        Query.query(Criteria.where("_id").is(expiredId)),
+        new Update().set("expiresAt", Date.from(Instant.now().minusSeconds(60))),
+        AuditExportRepository.COLLECTION);
+
+    assertThat(download(token(OWNER, "dpo"), expiredId).statusCode()).isEqualTo(404);
+
+    assertThat(download(token(OWNER, "dpo"), UUID.randomUUID().toString()).statusCode())
+        .isEqualTo(404);
   }
 }
