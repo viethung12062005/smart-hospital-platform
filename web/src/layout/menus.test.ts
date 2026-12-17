@@ -6,7 +6,16 @@ const hrefs = (roles: Parameters<typeof menusFor>[0]) => menusFor(roles).flatMap
 
 describe('menu by role', () => {
   it('a patient only sees booking, not the clinical screens', () => {
-    expect(hrefs(['patient'])).toEqual(['/', '/profile', '/doctors', '/slots', '/book', '/appointments', '/relatives']);
+    expect(hrefs(['patient'])).toEqual([
+      '/',
+      '/profile',
+      '/documents',
+      '/doctors',
+      '/slots',
+      '/book',
+      '/appointments',
+      '/relatives',
+    ]);
   });
 
   it('a doctor sees the queue, schedule, patients, encounters and the assistant', () => {

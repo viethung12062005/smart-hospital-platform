@@ -117,13 +117,29 @@ automation:
     refs:
       - services/clinical/src/test/java/org/shp/clinical/api/IdentityApiTest.java::aPractitionerAlreadyLinkedToOneAccountCannotBeLinkedToAnother
       - services/clinical/src/test/java/org/shp/clinical/api/IdentityApiTest.java::aRoleThatDoesNotMatchThePractitionerRoleIs422
-  TC-AC-RV.1:
-    status: partial
+  TC-AC-LK.3:
+    status: automated
     refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/ProfileLinkApiTest.java::nurseGrantsLinkAtCounterByPhoneWithImmediateAccessAuditAndNotification
+      - services/clinical/src/test/java/org/shp/clinical/api/ProfileLinkApiTest.java::nurseGrantsLinkAtCounterByEmail
+      - services/clinical/src/test/java/org/shp/clinical/api/ProfileLinkApiTest.java::counterGrantValidatesConsentDeclarationScopeAndContact
+      - services/clinical/src/test/java/org/shp/clinical/api/ProfileLinkApiTest.java::counterGrantDeniesNonNurseRolesWith403AndAudits
+  TC-AC-RV.1:
+    status: automated
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/ProfileLinkApiTest.java::managerRevokesActiveLinkEvictsCacheKeepsPatientAndNotifiesOwner
+      - services/clinical/src/test/java/org/shp/clinical/api/ProfileLinkApiTest.java::ownerRevokesActiveLinkAndNotifiesManager
+      - services/clinical/src/test/java/org/shp/clinical/api/ProfileLinkApiTest.java::nurseRevokesActiveLinkAndNotifiesAffectedAccounts
+      - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aRevokedLinkIsDeniedAfterAnAllowedReadWithinSixtySeconds
       - libs/java/shp-web/src/test/java/org/shp/web/UnitTest.java::linkedProfilesAreCachedForSixtySecondsAndAnExpiredOneIsDropped
       - libs/java/shp-web/src/test/java/org/shp/web/UnitTest.java::staleIdentityDuringOutageDoesNotExtendDelegatedAccess
       - services/clinical/src/test/java/org/shp/clinical/config/ClinicalIdentityLinksTest.java::clinicalsResolverCarriesTheLinkedProfiles
-    gap: "Checked: callers hold linkedProfiles for at most 60 seconds (also during a clinical outage), an expired link is dropped at once, and clinical's own resolver returns no revoked link (CLN-33). No API test of the revoke endpoint (C26) and its audit record yet (CLN-38)."
+  TC-AC-RV.2:
+    status: partial
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/ProfileLinkApiTest.java::managerRevokesActiveLinkEvictsCacheKeepsPatientAndNotifiesOwner
+      - services/clinical/src/test/java/org/shp/clinical/api/ProfileLinkApiTest.java::nurseGrantsLinkAtCounterByPhoneWithImmediateAccessAuditAndNotification
+    gap: "Clinical calls its ProfileLinkNotifier port for the owner on a new link and on a revoke, checked with a recording fake. The only implementation writes a log line: no event or internal API of the notification service carries it, so nothing is delivered yet. Needs a contract decision by the SA."
   TC-SEC-15:
     status: partial
     refs:
