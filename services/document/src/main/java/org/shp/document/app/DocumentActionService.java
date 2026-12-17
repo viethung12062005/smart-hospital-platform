@@ -38,6 +38,7 @@ public class DocumentActionService {
   private static final String KEY_STATE = "processing.state";
   private static final String KEY_STATUS = "resource.status";
   private static final String KEY_RELEASED = "releasedToPatient";
+  private static final String KEY_CREATED_BY = "createdBy";
   private static final String KEY_LAST_UPDATED = "lastUpdated";
   private static final String KEY_VERSION = "versionId";
 
@@ -141,14 +142,16 @@ public class DocumentActionService {
   }
 
   /**
-   * D7: mark the document {@code entered-in-error}; 412 when {@code expectedVersion} is not the
-   * current version, 409 when it already is entered in error.
+   * D7: mark the document {@code entered-in-error} and clear {@code releasedToPatient}; 403 when
+   * the caller is not the uploader, 412 when {@code expectedVersion} is not the current version,
+   * 409 when it already is entered in error.
    */
   public Document enterInError(String id, String subject, String reason, long expectedVersion) {
     Instant now = clock.instant().truncatedTo(ChronoUnit.MILLIS);
     Update update =
         new Update()
             .set(KEY_STATUS, ENTERED_IN_ERROR)
+            .set(KEY_RELEASED, false)
             .set("enteredInErrorAt", Date.from(now))
             .set("enteredInErrorBy", subject)
             .set(KEY_LAST_UPDATED, Date.from(now))
@@ -157,20 +160,27 @@ public class DocumentActionService {
       update.set("enteredInErrorReason", reason);
     }
     long changed =
-        mongo
-            .updateFirst(
-                Query.query(
-                    Criteria.where(KEY_ID)
-                        .is(id)
-                        .and(KEY_STATUS)
-                        .ne(ENTERED_IN_ERROR)
-                        .and(KEY_VERSION)
-                        .is(expectedVersion)),
-                update,
-                UploadService.DOCUMENTS)
-            .getModifiedCount();
+        subject == null
+            ? 0L
+            : mongo
+                .updateFirst(
+                    Query.query(
+                        Criteria.where(KEY_ID)
+                            .is(id)
+                            .and(KEY_CREATED_BY)
+                            .is(subject)
+                            .and(KEY_STATUS)
+                            .ne(ENTERED_IN_ERROR)
+                            .and(KEY_VERSION)
+                            .is(expectedVersion)),
+                    update,
+                    UploadService.DOCUMENTS)
+                .getModifiedCount();
     if (changed != 1) {
       Document current = require(id);
+      if (subject == null || !subject.equals(current.getString(KEY_CREATED_BY))) {
+        throw new ShpException("forbidden");
+      }
       if (ENTERED_IN_ERROR.equals(current.get("resource", Document.class).getString("status"))) {
         throw new ShpException("invalid-state-transition");
       }

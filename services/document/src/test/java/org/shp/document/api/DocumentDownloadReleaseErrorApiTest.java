@@ -2,6 +2,11 @@ package org.shp.document.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.JWSHeader;
+import com.nimbusds.jose.crypto.MACSigner;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.SignedJWT;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -126,6 +131,12 @@ class DocumentDownloadReleaseErrorApiTest {
 
   private HttpResponse<String> call(
       String method, String role, String subject, String path, String body) throws Exception {
+    return call(method, role, subject, path, body, "PUT".equals(method) ? "W/\"1\"" : null);
+  }
+
+  private HttpResponse<String> call(
+      String method, String role, String subject, String path, String body, String ifMatch)
+      throws Exception {
     var builder =
         HttpRequest.newBuilder(
                 URI.create("http://localhost:" + env.getProperty("local.server.port") + path))
@@ -136,8 +147,8 @@ class DocumentDownloadReleaseErrorApiTest {
                 body == null
                     ? HttpRequest.BodyPublishers.noBody()
                     : HttpRequest.BodyPublishers.ofString(body));
-    if ("PUT".equals(method)) {
-      builder.header("If-Match", "W/\"1\"");
+    if (ifMatch != null) {
+      builder.header("If-Match", ifMatch);
     }
     var request = builder.build();
     try (var client = HttpClient.newHttpClient()) {
@@ -156,6 +167,48 @@ class DocumentDownloadReleaseErrorApiTest {
   private HttpResponse<String> error(String role, String subject, String id, String body)
       throws Exception {
     return call("PUT", role, subject, "/fhir/DocumentReference/" + id, body);
+  }
+
+  private HttpResponse<String> error(
+      String role, String subject, String id, String body, String ifMatch) throws Exception {
+    return call("PUT", role, subject, "/fhir/DocumentReference/" + id, body, ifMatch);
+  }
+
+  private HttpResponse<String> read(String role, String subject, String id) throws Exception {
+    return call("GET", role, subject, "/fhir/DocumentReference/" + id, null);
+  }
+
+  private static String internalToken(String azp, String role) throws Exception {
+    Instant now = Instant.now();
+    var claims =
+        new JWTClaimsSet.Builder()
+            .issuer("https://idp.test/realms/shp")
+            .subject("synthetic-service")
+            .audience("shp-api")
+            .claim("roles", List.of(role))
+            .claim("azp", azp)
+            .issueTime(Date.from(now.minusSeconds(1)))
+            .expirationTime(Date.from(now.plusSeconds(600)))
+            .build();
+    var jwt = new SignedJWT(new JWSHeader(JWSAlgorithm.HS256), claims);
+    jwt.sign(new MACSigner(DocumentUploadApiTest.KEY));
+    return jwt.serialize();
+  }
+
+  private HttpResponse<String> internalTimeline(String patient) throws Exception {
+    var req =
+        HttpRequest.newBuilder(
+                URI.create(
+                    "http://localhost:"
+                        + env.getProperty("local.server.port")
+                        + "/internal/v1/documents?patient="
+                        + patient))
+            .header("Authorization", "Bearer " + internalToken("svc-clinical", "internal.document"))
+            .GET()
+            .build();
+    try (var client = HttpClient.newHttpClient()) {
+      return client.send(req, HttpResponse.BodyHandlers.ofString());
+    }
   }
 
   private static JsonNode json(HttpResponse<String> r) {
@@ -326,7 +379,7 @@ class DocumentDownloadReleaseErrorApiTest {
   void aReleasedDocumentCanBeEnteredInErrorAndThenNoLongerDownloaded() throws Exception {
     care();
     assertThat(error("doctor", "doc", RELEASED_A, ERROR_BODY).statusCode()).isEqualTo(200);
-    assertThat(download("patient", "pat-a", RELEASED_A).statusCode()).isEqualTo(409);
+    assertThat(download("patient", "pat-a", RELEASED_A).statusCode()).isEqualTo(404);
   }
 
   @Test
@@ -341,5 +394,42 @@ class DocumentDownloadReleaseErrorApiTest {
     assertThat(error("doctor", "doc", RELEASED_A, null).statusCode()).isEqualTo(400);
     assertThat(stored(RELEASED_A).get("resource", Document.class).getString("status"))
         .isEqualTo("current");
+  }
+
+  @Test
+  void enteredInErrorRequiresIfMatchHeader() throws Exception {
+    care();
+    var missing = error("doctor", "doc", UNRELEASED_A, ERROR_BODY, null);
+    assertThat(missing.statusCode()).isEqualTo(428);
+    assertThat(stored(UNRELEASED_A).get("resource", Document.class).getString("status"))
+        .isEqualTo("current");
+  }
+
+  @Test
+  void enteredInErrorRejectsStaleIfMatchVersion() throws Exception {
+    care();
+    var stale = error("doctor", "doc", UNRELEASED_A, ERROR_BODY, "W/\"999\"");
+    assertThat(stale.statusCode()).isEqualTo(412);
+    assertThat(json(stale).toString()).contains("version-conflict");
+    assertThat(stored(UNRELEASED_A).get("resource", Document.class).getString("status"))
+        .isEqualTo("current");
+    assertThat(stored(UNRELEASED_A).get("versionId", Number.class).longValue()).isEqualTo(1L);
+  }
+
+  @Test
+  void enteredInErrorHidesReleasedDocumentFromPatientReadAndInternalTimeline() throws Exception {
+    assertThat(read("patient", "pat-a", RELEASED_A).statusCode()).isEqualTo(200);
+    var beforeTimeline = internalTimeline(PATIENT_A);
+    assertThat(beforeTimeline.statusCode()).isEqualTo(200);
+    assertThat(beforeTimeline.body()).contains(RELEASED_A);
+
+    care();
+    assertThat(error("doctor", "doc", RELEASED_A, ERROR_BODY).statusCode()).isEqualTo(200);
+
+    assertThat(read("patient", "pat-a", RELEASED_A).statusCode()).isEqualTo(404);
+    var afterTimeline = internalTimeline(PATIENT_A);
+    assertThat(afterTimeline.statusCode()).isEqualTo(200);
+    assertThat(afterTimeline.body()).doesNotContain(RELEASED_A);
+    assertThat(json(afterTimeline).get("items")).isEmpty();
   }
 }
