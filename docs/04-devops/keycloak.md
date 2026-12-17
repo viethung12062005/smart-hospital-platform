@@ -29,12 +29,13 @@ PostgreSQL, so a pod starts with `start --optimized`. The default target is unch
 The `image-arm64` job of `.github/workflows/identity.yml` builds it on an arm64 runner, starts it on PostgreSQL with a
 memory limit of 896 MiB, imports the prod realm (`tools/identity/smoke-optimized.sh`) and scans it.
 
-Not done yet: nothing publishes or signs this image (CIT-14), and the chart in `shp-gitops` still describes the Azure
-setup (stock image, Key Vault). For OCI the chart needs: `start --optimized` with the published digest; the in-cluster
-database `postgresql-keycloak` in namespace `data` (GOP-11) with a matching egress rule; an `ExternalSecret` from OCI
-Vault instead of the `SecretProviderClass` (GOP-16); the `SHP_SMTP_*` variables of section 11, which the chart does not
-set today; no `externalTrafficPolicy` on the ClusterIP Service, which the API server rejects; and a memory limit of 896 MiB
-(oci-k3d-runtime.md section 5). Behind the k3d load balancer all clients may arrive with one source address, which would
+Published and wired for OCI: the arm64 image is published and signed as `ghcr.io/viethung12062005/shp-keycloak` (CIT-14),
+and the chart in `shp-gitops` also runs on OCI k3d through `envs/oci/keycloak.yaml` (`start --optimized`, in-cluster
+database `postgresql-keycloak` in namespace `data`, `ExternalSecret` from OCI Vault). The Azure values (stock image,
+Key Vault) remain for the AKS environments. Not done yet: nothing of this is applied on a cluster, so the OCI chart path
+is untested at runtime; check the `SHP_SMTP_*` variables of section 11, the absence of `externalTrafficPolicy` on the
+ClusterIP Service (the API server rejects it) and the memory limit of 896 MiB (oci-k3d-runtime.md section 5). Behind the
+k3d load balancer all clients may arrive with one source address, which would
 turn the per-address rate limit of `/idp` into a shared one: measure it before real use.
 
 ## 2. Realm as code: one source, two outputs

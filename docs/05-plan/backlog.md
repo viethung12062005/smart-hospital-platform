@@ -16,13 +16,13 @@ Superseded (⊘, kept as history and not part of the load): **10 tasks**.
 | W4 | 8 |  |  | 4 |
 | W5 | 9 |  |  | 11 |
 | W6 | 9 |  |  | 16 |
-| W7 | **68** |  | 20 | 13 |
+| W7 | **66** |  | 20 | 13 |
 | W8 | **129** |  | 10 | 6 |
 | W9 | **109** |  | 4 |  |
 | W10 | **64** | 4 |  | 3 |
 | W11 | 11 |  |  | 4 |
 | W12 | 9 |  |  |  |
-| **Total** | **439** | **4** | **34** | **57** |
+| **Total** | **437** | **4** | **34** | **57** |
 
 Bold = above the warning threshold (dev > 30h/week, SA > 45h/week).
 
