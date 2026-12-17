@@ -20,9 +20,10 @@ import org.springframework.context.annotation.Configuration;
  * Authorization fact resolvers for S12 ({@code appointmentReadFacts}) and S13 ({@code
  * appointmentSearchFacts}).
  *
- * <p>On S12 {@code GET /fhir/Appointment/{id}}: Patient (not own) and Doctor (not own) receive
- * {@code 404 not-found} so appointment existence is not disclosed (US-013, US-018, 07 §4, 15 §6),
- * while the denial is explicitly audited; Admin and DPO receive {@code 403 forbidden}.
+ * <p>On S12 {@code GET /fhir/Appointment/{id}}: Patient (neither own nor of an active linked
+ * profile, AC-LK.2) and Doctor (not own) receive {@code 404 not-found} so appointment existence is
+ * not disclosed (US-013, US-018, 07 §4, 15 §6), while the denial is explicitly audited; Admin and
+ * DPO receive {@code 403 forbidden}.
  */
 @Configuration
 public class AppointmentFactsResolver {
@@ -62,18 +63,22 @@ public class AppointmentFactsResolver {
           repository.findById(uuid).orElseThrow(() -> new ShpException("not-found"));
       request.setAttribute(ATTR_APPOINTMENT, row);
 
-      ResourceContext ctx =
+      var facts =
           ResourceContext.builder()
               .patientId(row.patientId().toString())
-              .practitionerId(row.practitionerId().toString())
-              .build();
+              .practitionerId(row.practitionerId().toString());
       if (nurse) {
-        return ctx;
+        return facts.build();
       }
+      if (patient) {
+        // ADR-0018: an active link (any scope) shows the appointments of the managed profile
+        facts.linkedFrom(principal, row.patientId().toString(), clock.instant());
+      }
+      ResourceContext ctx = facts.build();
 
       boolean doctorOwn = doctor && row.practitionerId().toString().equals(principal.fhirUserId());
       boolean patientOwn = patient && row.patientId().toString().equals(principal.fhirUserId());
-      if (doctorOwn || patientOwn) {
+      if (doctorOwn || patientOwn || ctx.linkedProfile()) {
         return ctx;
       }
 

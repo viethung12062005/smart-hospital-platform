@@ -1,6 +1,7 @@
 package org.shp.document.api;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.time.Clock;
 import java.util.regex.Pattern;
 import org.bson.Document;
 import org.shp.authz.Principal;
@@ -23,7 +24,8 @@ class DocumentReadFacts {
 
   /** The document of the {@code {id}} path variable (404 when absent). */
   @Bean
-  ResourceContextResolver documentFacts(DocumentReadService documents, CareLookup care) {
+  ResourceContextResolver documentFacts(
+      DocumentReadService documents, CareLookup care, Clock clock) {
     return (request, vars, principal) -> {
       String id = vars.get("id");
       Document stored =
@@ -35,6 +37,10 @@ class DocumentReadFacts {
           ResourceContext.builder()
               .patientId(stored.getString("patientId"))
               .releasedToPatient(stored.getBoolean("releasedToPatient", false));
+      if (principal.roles().contains("patient")) {
+        // ADR-0018: DOC-DL-LINKED needs scope records or full; a booking link stays refused
+        b.linkedFrom(principal, stored.getString("patientId"), clock.instant());
+      }
       return care(b, stored.getString("patientId"), principal, care).build();
     };
   }

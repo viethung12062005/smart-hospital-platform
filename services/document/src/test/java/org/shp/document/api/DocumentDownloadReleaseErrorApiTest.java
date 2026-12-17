@@ -19,6 +19,7 @@ import org.bson.Document;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.shp.authz.LinkedProfile;
 import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
 import org.shp.events.EventSchemas;
@@ -73,6 +74,7 @@ class DocumentDownloadReleaseErrorApiTest {
   static final String RELEASED_B = "0192f8a4-6c1e-7b2a-9f00-000000000013";
   static final String PENDING_A = "0192f8a4-6c1e-7b2a-9f00-000000000014";
   static final String UNRELEASED_2 = "0192f8a4-6c1e-7b2a-9f00-000000000015";
+  static final String UNRELEASED_B = "0192f8a4-6c1e-7b2a-9f00-000000000016";
 
   @Autowired Environment env;
   @Autowired MongoTemplate mongo;
@@ -269,6 +271,61 @@ class DocumentDownloadReleaseErrorApiTest {
         .containsExactly(
             org.assertj.core.groups.Tuple.tuple("download-url", "denied"),
             org.assertj.core.groups.Tuple.tuple("download-url", "denied"));
+  }
+
+  private void linkToPatientB(String subject, String scope, Instant expiresAt) {
+    DocumentUploadApiTest.LINKS.put(
+        subject,
+        new IdentityLink(
+            "Patient",
+            PATIENT_A,
+            false,
+            List.of(new LinkedProfile(PATIENT_B, "proxy", scope, expiresAt))));
+  }
+
+  @Test
+  @DisplayName("TC-AC-PX.1: a booking-scope link sees no document of the relative; denials audited")
+  void aBookingScopeLinkCannotOpenTheRelativesDocuments() throws Exception {
+    linkToPatientB("proxy-booking", "booking", null);
+    assertThat(download("patient", "proxy-booking", RELEASED_B).statusCode()).isEqualTo(404);
+    assertThat(read("patient", "proxy-booking", RELEASED_B).statusCode()).isEqualTo(404);
+    assertThat(AUDIT.records())
+        .extracting(
+            AuditRecord::action,
+            AuditRecord::outcome,
+            AuditRecord::onBehalfOf,
+            AuditRecord::relationship)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(
+                "download-url", "denied", "Patient/" + PATIENT_B, "proxy"),
+            org.assertj.core.groups.Tuple.tuple("read", "denied", "Patient/" + PATIENT_B, "proxy"));
+  }
+
+  @Test
+  @DisplayName("ADR-0018: a records or full link opens released documents only, on behalf of")
+  void aRecordsOrFullScopeLinkOpensReleasedDocumentsOnly() throws Exception {
+    seed(UNRELEASED_B, PATIENT_B, "available", false);
+    for (String scope : List.of("records", "full")) {
+      AUDIT.clear();
+      String sub = "proxy-" + scope;
+      linkToPatientB(sub, scope, Instant.now().plus(Duration.ofDays(1)));
+      assertThat(read("patient", sub, RELEASED_B).statusCode()).isEqualTo(200);
+      assertThat(download("patient", sub, RELEASED_B).statusCode()).isEqualTo(200);
+      assertThat(download("patient", sub, UNRELEASED_B).statusCode()).isEqualTo(404);
+      assertThat(AUDIT.records())
+          .extracting(AuditRecord::outcome)
+          .containsExactly("success", "success", "denied");
+      assertThat(AUDIT.records())
+          .allSatisfy(a -> assertThat(a.onBehalfOf()).isEqualTo("Patient/" + PATIENT_B));
+    }
+  }
+
+  @Test
+  void anExpiredLinkOpensNoDocument() throws Exception {
+    linkToPatientB("proxy-expired", "full", Instant.now().minusSeconds(60));
+    assertThat(download("patient", "proxy-expired", RELEASED_B).statusCode()).isEqualTo(404);
+    assertThat(read("patient", "proxy-expired", RELEASED_B).statusCode()).isEqualTo(404);
+    assertThat(AUDIT.records()).hasSize(2).allMatch(a -> "denied".equals(a.outcome()));
   }
 
   @Test

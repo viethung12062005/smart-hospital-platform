@@ -18,7 +18,7 @@ Permission notation: **P** Patient, **D** Doctor, **N** Nurse, **A** Admin. `own
 | S9 | `POST /fhir/Slot/{id}/$block` | Block a slot | N, A | UC-02 |
 | S10 | `POST /fhir/Slot/{id}/$unblock` | Unblock a slot | N, A | UC-02 |
 | S11 | `POST /fhir/Appointment/$book` | Book an appointment | P (own), N | UC-03 |
-| S12 | `GET /fhir/Appointment/{id}` | Read an appointment | P (own), D (own), N | UC-03 |
+| S12 | `GET /fhir/Appointment/{id}` | Read an appointment | P (own or linked profile), D (own), N | UC-03 |
 | S13 | `GET /fhir/Appointment` | Find appointments | P (own), D (own), N | UC-03 |
 | S14 | `POST /fhir/Appointment/{id}/$cancel` | Cancel an appointment | P (own, BR-02), N | UC-03 |
 | S15 | `POST /fhir/Appointment/{id}/$reschedule` | Reschedule an appointment | P (own), N | UC-03 |

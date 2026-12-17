@@ -678,7 +678,7 @@ paths:
       summary: Read an appointment
       tags:
       - scheduling
-      x-permission: P (own), D (own), N
+      x-permission: P (own or linked profile), D (own), N
       x-roles:
       - patient
       - doctor
