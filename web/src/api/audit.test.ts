@@ -2,7 +2,14 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { signInMock } from '@/auth/session';
 import { server } from '@/mocks/server';
-import { createAuditExport, getAuditExport, listBreakGlassReviews, reviewBreakGlass, searchAuditEvents } from './audit';
+import {
+  createAuditExport,
+  downloadAuditExport,
+  getAuditExport,
+  listBreakGlassReviews,
+  reviewBreakGlass,
+  searchAuditEvents,
+} from './audit';
 
 const FROM = '2026-11-01T00:00:00Z';
 const TO = '2026-11-30T00:00:00Z';
@@ -112,6 +119,39 @@ describe('audit API (WEB-26)', () => {
     expect(await getAuditExport(EXPORT_ID)).toMatchObject({
       status: 'COMPLETED',
       rowCount: 10,
+    });
+  });
+
+  it('downloads CSV with authentication and an encoded export ID', async () => {
+    signInMock('dpo');
+    const csv = 'eventId,action\r\nsynthetic-event-001,read\r\n';
+
+    server.use(
+      http.get('/api/v1/audit/exports/:id/download', ({ request }) => {
+        expect(new URL(request.url).pathname).toBe('/api/v1/audit/exports/synthetic%2Fexport%3Fid/download');
+        expect(request.headers.get('Authorization')).toMatch(/^Bearer /);
+        expect(request.headers.get('Accept')).toBe('text/csv');
+        return new HttpResponse(csv, { headers: { 'Content-Type': 'text/csv' } });
+      }),
+    );
+
+    const blob = await downloadAuditExport('synthetic/export?id');
+    expect(blob).toMatchObject({ type: 'text/csv', size: csv.length });
+  });
+
+  it('returns download refusals as API errors', async () => {
+    signInMock('admin');
+
+    server.use(
+      http.get('/api/v1/audit/exports/:id/download', () =>
+        HttpResponse.json({ code: 'not-found', detail: 'Export not found.' }, { status: 404 }),
+      ),
+    );
+
+    await expect(downloadAuditExport(EXPORT_ID)).rejects.toMatchObject({
+      status: 404,
+      code: 'not-found',
+      message: 'Export not found.',
     });
   });
 

@@ -205,6 +205,39 @@ describe('audit query (WEB-26, A1)', () => {
     expect(requests[1]?.get('to')).toBe(requests[0]?.get('to'));
   });
 
+  it('preserves loaded rows and retries the same cursor after a pagination error', async () => {
+    const user = userEvent.setup();
+    let attempts = 0;
+
+    server.use(
+      http.get(`${BASE}/events`, ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get('cursor');
+        if (!cursor) return HttpResponse.json({ items: [RECORD], nextCursor: 'next-page' });
+
+        expect(cursor).toBe('next-page');
+        if (++attempts === 1) {
+          return HttpResponse.json({ code: 'unavailable', detail: 'Synthetic page failure.' }, { status: 503 });
+        }
+
+        return HttpResponse.json({
+          items: [{ ...RECORD, eventId: 'synthetic-event-002', service: 'scheduling' }],
+          nextCursor: null,
+        });
+      }),
+    );
+
+    renderApp('/audit', 'dpo');
+    await user.click(await screen.findByRole('button', { name: 'Tìm kiếm' }));
+    await user.click(await screen.findByRole('button', { name: 'Xem thêm' }));
+
+    expect(await screen.findByText('Synthetic page failure.')).toBeInTheDocument();
+    expect(within(screen.getByRole('table')).getByText('clinical')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Xem thêm' }));
+    expect(await screen.findByText('scheduling')).toBeInTheDocument();
+    expect(within(screen.getByRole('table')).getByText('clinical')).toBeInTheDocument();
+  });
+
   it('shows the standard API error when the search fails', async () => {
     const user = userEvent.setup();
 
@@ -241,6 +274,82 @@ describe('audit query (WEB-26, A1)', () => {
 });
 
 describe('audit export (WEB-26, A2/A3)', () => {
+  async function submitExport(role: 'admin' | 'dpo') {
+    const user = userEvent.setup();
+    renderApp('/audit', role);
+    await user.click(await screen.findByRole('tab', { name: 'Xuất báo cáo CSV' }));
+    await user.type(screen.getByRole('textbox', { name: 'Mục đích xuất báo cáo' }), 'Synthetic report');
+    await user.click(screen.getByRole('button', { name: 'Tạo báo cáo CSV' }));
+    return user;
+  }
+
+  it.each(['dpo', 'admin'] as const)('downloads CSV for a %s-owned export', async (role) => {
+    const objectUrl = 'blob:https://shp.example.org/synthetic-export';
+    const createObjectURL = vi.fn<(blob: Blob) => string>(() => objectUrl);
+    const revokeObjectURL = vi.fn();
+    const originalUrl = globalThis.URL;
+    vi.stubGlobal(
+      'URL',
+      class extends originalUrl {
+        static createObjectURL = createObjectURL;
+        static revokeObjectURL = revokeObjectURL;
+      },
+    );
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.href).toBe(objectUrl);
+      expect(this.download).toBe('audit-export.csv');
+    });
+
+    try {
+      const user = await submitExport(role);
+      await screen.findByText('Đang chờ xử lý');
+      await user.click(screen.getByRole('button', { name: 'Làm mới' }));
+      await screen.findByText('Đang tạo báo cáo');
+      await user.click(screen.getByRole('button', { name: 'Làm mới' }));
+      await user.click(await screen.findByRole('button', { name: 'Tải CSV' }));
+
+      await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
+      const blob = createObjectURL.mock.calls[0]![0];
+      expect(blob.type).toMatch(/^text\/csv/);
+      const csv = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(blob);
+      });
+
+      expect(csv).toContain('synthetic-doctor-001');
+      expect(csv).toContain(role === 'dpo' ? REASON : 'synthetic-nurse-001');
+      if (role === 'admin') expect(csv).not.toContain(REASON);
+      await waitFor(() => expect(revokeObjectURL).toHaveBeenCalledWith(objectUrl));
+    } finally {
+      click.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('retries a failed status check without creating a new export', async () => {
+    const create = vi.fn(() => HttpResponse.json({ exportId: EXPORT_ID }, { status: 202 }));
+    let checks = 0;
+    server.use(
+      http.post(`${BASE}/exports`, () => create()),
+      http.get(`${BASE}/exports/:id`, ({ params }) => {
+        expect(params.id).toBe(EXPORT_ID);
+        return ++checks === 1
+          ? HttpResponse.json({ code: 'unavailable', detail: 'Synthetic status failure.' }, { status: 503 })
+          : HttpResponse.json({ exportId: EXPORT_ID, status: 'COMPLETED' });
+      }),
+    );
+
+    const user = await submitExport('admin');
+    expect(await screen.findByText('Synthetic status failure.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Làm mới' }));
+
+    expect(await screen.findByText('Hoàn thành')).toBeInTheDocument();
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(checks).toBe(2);
+  });
+
   it('requires a purpose before creating a CSV export', async () => {
     const user = userEvent.setup();
     const requested = vi.fn();

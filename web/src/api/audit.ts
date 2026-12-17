@@ -1,4 +1,7 @@
-import { apiRequest } from './client';
+import { accessToken, onSessionExpired, renewAccessToken } from '@/auth/session';
+import { getConfig } from '@/config';
+import { currentLang } from '@/i18n';
+import { ApiError, NetworkError, apiRequest } from './client';
 
 const BASE = '/api/v1/audit';
 
@@ -66,8 +69,6 @@ export interface AuditExportCreated {
 export interface AuditExport {
   readonly exportId: string;
   readonly status: AuditExportStatus;
-  readonly downloadUrl?: string | null;
-  readonly downloadExpiresAt?: string | null;
   readonly expiresAt?: string | null;
   readonly rowCount?: number | null;
   readonly errorCode?: string | null;
@@ -138,6 +139,42 @@ export async function getAuditExport(exportId: string, signal?: AbortSignal): Pr
   const { data } = await apiRequest<AuditExport>(`${BASE}/exports/${encodeURIComponent(exportId)}`, { signal });
 
   return data;
+}
+
+/** Retrieve the CSV for a completed export owned by the caller. */
+export async function downloadAuditExport(exportId: string): Promise<Blob> {
+  const url = `${getConfig().apiBase}${BASE}/exports/${encodeURIComponent(exportId)}/download`;
+  async function send(token: string | undefined): Promise<Response> {
+    const headers: Record<string, string> = {
+      Accept: 'text/csv',
+      'Accept-Language': currentLang(),
+    };
+    if (token) headers.Authorization = `Bearer ${token}`;
+    try {
+      return await fetch(url, { headers, cache: 'no-store' });
+    } catch {
+      throw new NetworkError();
+    }
+  }
+
+  let response = await send(await accessToken());
+  if (response.status === 401) {
+    const renewed = await renewAccessToken();
+    if (renewed) response = await send(renewed);
+    else await onSessionExpired();
+  }
+
+  if (!response.ok) {
+    const problem = (await response.json().catch(() => undefined)) as
+      { code?: string; detail?: string; title?: string } | undefined;
+    throw new ApiError(
+      response.status,
+      problem?.code ?? `http-${response.status}`,
+      problem?.detail ?? problem?.title ?? response.statusText,
+      response.headers.get('X-Request-Id') ?? undefined,
+    );
+  }
+  return response.blob();
 }
 
 /** A5: list emergency access sessions awaiting review. */

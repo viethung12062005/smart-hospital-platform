@@ -2,7 +2,7 @@ import { Button, Group, Stack, Text, Textarea, TextInput } from '@mantine/core';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { createAuditExport, getAuditExport } from '@/api/audit';
+import { createAuditExport, downloadAuditExport, getAuditExport } from '@/api/audit';
 import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, Loading, ProblemAlert } from '@/components/ui';
 import {
@@ -45,7 +45,7 @@ function defaultRange() {
   };
 }
 
-/** A3: observe one export and obtain a fresh download link on demand. */
+/** A3: observe one export and download its CSV on demand. */
 function ExportJob({ exportId }: { readonly exportId: string }) {
   const { t } = useTranslation();
   const { user } = useAuth();
@@ -67,36 +67,19 @@ function ExportJob({ exportId }: { readonly exportId: string }) {
 
   const download = useMutation({
     mutationFn: async () => {
-      const fresh = await getAuditExport(exportId);
-
-      if (
-        fresh.status !== 'COMPLETED' ||
-        !fresh.downloadUrl ||
-        !fresh.downloadExpiresAt ||
-        !(Date.parse(fresh.downloadExpiresAt) > Date.now())
-      ) {
-        return false;
-      }
-
-      const url = new URL(fresh.downloadUrl, window.location.origin);
-
-      if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-        return false;
-      }
-
+      const blob = await downloadAuditExport(exportId);
+      const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
-
-      link.href = url.href;
+      link.href = url;
       link.download = 'audit-export.csv';
-      link.rel = 'noopener noreferrer';
-      link.referrerPolicy = 'no-referrer';
-      link.target = '_blank';
 
       document.body.appendChild(link);
-      link.click();
-      link.remove();
-
-      return true;
+      try {
+        link.click();
+      } finally {
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 0);
+      }
     },
     retry: false,
   });
@@ -134,25 +117,21 @@ function ExportJob({ exportId }: { readonly exportId: string }) {
                 {job.errorCode}
               </Text>
             )}
-
-            {download.data === false && (
-              <Text size="sm" c="red" role="alert">
-                {t('audit.downloadUnavailable')}
-              </Text>
-            )}
-
-            <Group justify="flex-end">
-              <Button variant="default" loading={status.isFetching} onClick={() => void status.refetch()}>
-                {t('audit.refresh')}
-              </Button>
-
-              {job.status === 'COMPLETED' && (
-                <Button loading={download.isPending} onClick={() => download.mutate()}>
-                  {t('audit.downloadCsv')}
-                </Button>
-              )}
-            </Group>
           </>
+        )}
+
+        {(status.isError || job) && (
+          <Group justify="flex-end">
+            <Button variant="default" loading={status.isFetching} onClick={() => void status.refetch()}>
+              {t('audit.refresh')}
+            </Button>
+
+            {!status.isError && job?.status === 'COMPLETED' && (
+              <Button loading={download.isPending} onClick={() => download.mutate()}>
+                {t('audit.downloadCsv')}
+              </Button>
+            )}
+          </Group>
         )}
       </Stack>
     </Card>

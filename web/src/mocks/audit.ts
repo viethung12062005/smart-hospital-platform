@@ -203,6 +203,33 @@ function matchesFilter(filter: string | null, value: string | undefined): boolea
   return filter === null || (!!value && filter.split(',').includes(value));
 }
 
+function ownedExport(request: Request, id: string) {
+  const me = caller(request);
+  if (!me) return problem(request, 401, 'unauthenticated');
+  if (!me.canExport) return problem(request, 403, 'forbidden');
+
+  const job = exportsById.get(id);
+  if (!job || job.owner !== me.sub) return problem(request, 404, 'not-found');
+
+  if ((job.request.patientId && !me.canFilterPatient) || (!job.hideReason && !me.canSeeReason)) {
+    return problem(request, 403, 'forbidden');
+  }
+
+  return job;
+}
+
+function exportRecords(job: MockExport) {
+  const { from, to, patientId } = job.request;
+  return events.filter((event) => {
+    const at = Date.parse(event.occurredAt);
+    return at >= Date.parse(from) && at <= Date.parse(to) && (!patientId || event.patientId === patientId);
+  });
+}
+
+function exportExpiry(job: MockExport) {
+  return job.createdAt + 7 * 86_400_000;
+}
+
 export const auditHandlers = [
   http.get(`${BASE}/events`, ({ request }) => {
     const me = caller(request);
@@ -314,25 +341,10 @@ export const auditHandlers = [
   }),
 
   http.get(`${BASE}/exports/:id`, ({ request, params }) => {
-    const me = caller(request);
+    const job = ownedExport(request, String(params.id));
+    if (job instanceof Response) return job;
 
-    if (!me) return problem(request, 401, 'unauthenticated');
-
-    if (!me.canExport) {
-      return problem(request, 403, 'forbidden');
-    }
-
-    const job = exportsById.get(String(params.id));
-
-    if (!job || job.owner !== me.sub) {
-      return problem(request, 404, 'not-found');
-    }
-
-    if ((job.request.patientId && !me.canFilterPatient) || (!job.hideReason && !me.canSeeReason)) {
-      return problem(request, 403, 'forbidden');
-    }
-
-    const expiresAt = job.createdAt + 7 * 86_400_000;
+    const expiresAt = exportExpiry(job);
 
     if (Date.now() >= expiresAt) {
       return HttpResponse.json({
@@ -349,23 +361,42 @@ export const auditHandlers = [
       exportId: job.id,
       status,
       expiresAt: new Date(expiresAt).toISOString(),
-      rowCount:
-        status === 'COMPLETED'
-          ? events.filter((event) => {
-              const at = Date.parse(event.occurredAt);
+      rowCount: status === 'COMPLETED' ? exportRecords(job).length : null,
+    });
+  }),
 
-              return (
-                at >= Date.parse(job.request.from) &&
-                at <= Date.parse(job.request.to) &&
-                (!job.request.patientId || event.patientId === job.request.patientId)
-              );
-            }).length
-          : null,
+  http.get(`${BASE}/exports/:id/download`, ({ request, params }) => {
+    const job = ownedExport(request, String(params.id));
+    if (job instanceof Response) return job;
+    if (Date.now() >= exportExpiry(job)) return problem(request, 404, 'not-found');
+    if (job.polls < 3) return problem(request, 409, 'invalid-state-transition');
 
-      // A real SAS link must be supplied by the storage service.
-      // Mock mode deliberately does not issue a real download URL.
-      downloadUrl: null,
-      downloadExpiresAt: null,
+    const header = ['eventId', 'occurredAt', 'service', 'actor', 'action', 'outcome', 'resource'];
+    if (!job.hideReason) header.push('reason');
+
+    const rows = exportRecords(job).map((event) => {
+      const row = [
+        event.eventId,
+        event.occurredAt,
+        event.service,
+        event.actor.subject,
+        event.action,
+        event.outcome,
+        event.resource,
+      ];
+      if (!job.hideReason) row.push(event.reason ?? '');
+      return row;
+    });
+    const csv = [header, ...rows]
+      .map((row) => row.map((value) => `"${value.replaceAll('"', '""')}"`).join(','))
+      .join('\r\n');
+
+    return new HttpResponse(csv, {
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="audit-export.csv"',
+        'Cache-Control': 'no-store',
+      },
     });
   }),
 

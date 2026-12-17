@@ -252,8 +252,10 @@ export function AuditQueryPanel() {
           <EmptyState title={t('audit.searchHint')} />
         ) : events.isLoading ? (
           <Loading />
-        ) : events.isError ? null : records.length === 0 ? (
-          <EmptyState title={t('common.noData')} />
+        ) : records.length === 0 ? (
+          events.isError ? null : (
+            <EmptyState title={t('common.noData')} />
+          )
         ) : (
           <>
             <div style={{ overflowX: 'auto' }}>
