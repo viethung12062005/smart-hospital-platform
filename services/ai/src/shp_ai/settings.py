@@ -1,3 +1,4 @@
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings
 
 
@@ -28,6 +29,15 @@ class Settings(BaseSettings):
     azure_storage_account_url: str = ""
     kb_container: str = "kb"
     ocr_container: str = "ai-ocr"
+    # Blob provider (ADR-0023): "azure" (default) or "s3" (OCI Object Storage S3 compatibility API, MinIO, AWS).
+    # For S3 the containers above are private bucket names. The key pair is an OCI Customer Secret Key from Vault.
+    blob_store_provider: str = "azure"
+    s3_endpoint_url: str = ""  # e.g. https://<namespace>.compat.objectstorage.<region>.oraclecloud.com
+    s3_region: str = "us-east-1"
+    s3_path_style: bool = True
+    s3_access_key_id: str = ""
+    s3_secret_access_key: SecretStr = SecretStr("")
+    s3_create_buckets: bool = False  # local MinIO only; cloud buckets come from Terraform
 
     # LLM providers outside Azure (ADR-0013); with an empty key the provider is not used
     deepseek_api_key: str = ""
