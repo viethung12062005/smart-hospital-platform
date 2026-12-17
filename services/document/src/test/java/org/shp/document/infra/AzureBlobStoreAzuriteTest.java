@@ -153,6 +153,32 @@ class AzureBlobStoreAzuriteTest {
   }
 
   @Test
+  void uploadLinkCannotReachTheReleasedCopyOfItsBlob() throws Exception {
+    byte[] scanned = "synthetic scanned".getBytes(StandardCharsets.UTF_8);
+    byte[] later = "synthetic later".getBytes(StandardCharsets.UTF_8);
+    String released = "patients/p5/d5/v1/released/original.pdf";
+    SignedUrl link = store.uploadUrl(CONTAINER, "patients/p5/d5/v1/original.pdf");
+    store.put(CONTAINER, released, scanned, "application/pdf");
+
+    var toUpload =
+        HttpRequest.newBuilder(URI.create(link.url()))
+            .header("x-ms-blob-type", "BlockBlob")
+            .PUT(BodyPublishers.ofByteArray(later))
+            .build();
+    var toReleased =
+        HttpRequest.newBuilder(
+                URI.create(link.url().replace("v1%2Foriginal", "v1%2Freleased%2Foriginal")))
+            .header("x-ms-blob-type", "BlockBlob")
+            .PUT(BodyPublishers.ofByteArray(later))
+            .build();
+
+    assertThat(send(toUpload)).isEqualTo(201);
+    assertThat(toReleased.uri()).isNotEqualTo(toUpload.uri());
+    assertThat(send(toReleased)).isEqualTo(403);
+    assertThat(store.get(CONTAINER, released)).isEqualTo(scanned);
+  }
+
+  @Test
   void downloadLinkAllowsReadOfExactlyOneBlobForFiveMinutesAsAttachment() throws Exception {
     byte[] data = "synthetic result".getBytes(StandardCharsets.UTF_8);
     store.put(CONTAINER, "patients/p3/d3/v1/original.pdf", data, "application/pdf");

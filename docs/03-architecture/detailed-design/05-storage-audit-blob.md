@@ -141,6 +141,18 @@ SHPAudit_CL | where Outcome == "denied" | summarize n = count() by ActorSubject,
 - **Upload**: the client receives a **user delegation SAS** with only `create/write` permission for exactly one blob, valid for 10 minutes; the
   signature scopes the blob, the permission and the expiry, and a write SAS cannot restrict `Content-Type`. The client uploads directly to Blob (not
   through the API, so it does not consume service bandwidth). Content-type, size and magic-byte validation of the uploaded object is deferred to DOC-04.
+- **Released files are a separate copy** (decided 2026-12-17 by the AI agent under delegation; no human Solution Architect review).
+  A write SAS cannot be revoked one link at a time and stays valid after the scan verdict, so the uploaded object is never released.
+  On a clean verdict `document` writes the bytes it scanned (size and SHA-256 as verified at D2) to
+  `patients/{patientId}/{documentId}/v{version}/released/original.{ext}`, sets `blob.path` to it, keeps the upload path in
+  `blob.uploadPath` and deletes the uploaded object. No write SAS is ever issued for a `released/` path, including on a D1 replay;
+  download and read links must use `blob.path`. The link can still recreate the uploaded object until it expires; nothing reads
+  it, it is deleted if the verdict is delivered again, and otherwise it is removed only by the orphan cleanup of
+  [10 §5](10-api-document.md), which is not built yet.
+  - This works the same on Azure, Azurite and the S3-compatible adapter (ADR-0023) with the existing `BlobStore` port.
+  - Rejected: pinning a version id or ETag at scan time (every reader would have to honour the pin, and version behaviour on the
+    real bucket is not verified yet, ADR-0023); shortening the upload link (only narrows the window).
+  - Limit: the copy is immutable because no client can get write access to it, not because of a storage retention lock.
 - **Download**: a user delegation SAS with only `read` permission for exactly one blob, **valid for 5 minutes** (BR-08), with
   `Content-Disposition: attachment`; every issuance writes an audit `download-url` record.
 - **Malware scan**: Microsoft Defender for Storage (cloud) / ClamAV (local) scans when the blob is created; results are pushed back to the document

@@ -15,6 +15,19 @@ automation:
     status: automated
     refs:
       - services/document/src/test/java/org/shp/document/api/DocumentUploadApiTest.java::validUploadCompletesWith202
+  TC-AC-UD.2:
+    status: partial
+    refs:
+      - services/document/src/test/java/org/shp/document/app/DocumentScanServiceTest.java::infectedFileIsQuarantinedAuditedAndEmitsNoDocumentEvent
+    gap: "Result handling only, with a fake verdict; scanning the EICAR string with clamd is DOC-13. Owner: D3."
+  TC-DOC-SCAN-clean:
+    status: automated
+    refs:
+      - services/document/src/test/java/org/shp/document/app/DocumentScanServiceTest.java::cleanFileBecomesAvailableAndEmitsDocumentUploaded
+  TC-DOC-SCAN-error:
+    status: automated
+    refs:
+      - services/document/src/test/java/org/shp/document/app/DocumentScanServiceTest.java::scanErrorIsRetriedThreeTimesThenKeepsScanning
   TC-AC-05.3:
     status: partial
     refs:

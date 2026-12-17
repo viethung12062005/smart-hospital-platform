@@ -1,0 +1,49 @@
+# OBS-08: the one check that runs outside the VM (docs/04-devops/oci-observability.md section 6). It sends GET requests to
+# public routes only and reads no secret. Off until the repository variable SHP_PUBLIC_HOST holds the public host name.
+# Runbook: docs/04-devops/runbooks/VMDown.md.
+name: external-probe
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+permissions:
+  issues: write
+concurrency:
+  group: external-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: vars.SHP_PUBLIC_HOST != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      HOST: ${{ vars.SHP_PUBLIC_HOST }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Gateway health
+        run: curl -fsS -o /dev/null --max-time 20 --retry 3 --retry-delay 10 --retry-all-errors "https://${HOST}/healthz"
+      - name: Keycloak discovery document
+        if: ${{ !cancelled() }}
+        run: >-
+          curl -fsS -o /dev/null --max-time 20 --retry 3 --retry-delay 10 --retry-all-errors
+          "https://${HOST}/idp/realms/shp/.well-known/openid-configuration"
+      - name: Certificate has more than 14 days left
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          timeout 30 openssl s_client -connect "${HOST}:443" -servername "${HOST}" </dev/null 2>/dev/null \
+            | openssl x509 -noout -checkend $((14 * 24 * 3600))
+      - name: Open or update the issue
+        if: failure()
+        run: |
+          set -euo pipefail
+          run_url="${GITHUB_SERVER_URL}/${GH_REPO}/actions/runs/${GITHUB_RUN_ID}"
+          gh label create vm-down --color B60205 --description "External probe failed" --force
+          number=$(gh issue list --label vm-down --state open --json number --jq '.[0].number // empty')
+          if [ -z "$number" ]; then
+            gh issue create --label vm-down --title "External probe failed" \
+              --body "The external probe failed: ${run_url}. Follow docs/04-devops/runbooks/VMDown.md."
+          elif [ "$(gh issue view "$number" --json updatedAt --jq '.updatedAt | fromdateiso8601')" -lt "$(($(date +%s) - 3600))" ]; then
+            gh issue comment "$number" --body "Still failing: ${run_url}"
+          fi

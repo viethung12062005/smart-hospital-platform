@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 /**
- * The sign-up flow on a real Keycloak 26.8.2 with the local realm (IAM-08, ADR-0017): phone number
+ * The sign-up flow on a real Keycloak 26.8.3 with the local realm (IAM-08, ADR-0017): phone number
  * or email, terms of use, an ownership code, then the account. Codes come from the test-only
  * provider in {@code shp-keycloak-test-otp.jar}, which plays notification N8/N9 (IAM-04).
  */
