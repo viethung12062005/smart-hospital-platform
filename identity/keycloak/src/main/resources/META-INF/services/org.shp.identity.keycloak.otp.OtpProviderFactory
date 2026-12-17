@@ -1,0 +1,2 @@
+org.shp.identity.keycloak.otp.notification.NotificationOtpProviderFactory
+org.shp.identity.keycloak.otp.fake.FakeOtpProviderFactory

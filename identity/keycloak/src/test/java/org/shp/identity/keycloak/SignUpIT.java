@@ -118,6 +118,44 @@ class SignUpIT {
   }
 
   @Test
+  void aNewPhoneNumberIsStoredOnlyAfterItsCodeAndTheChangeIsAudited() throws Exception {
+    var b = submitIdentifier("0901 234 590");
+    b.submit("shp-register-code-form", Map.of("code", code("+84901234590")));
+    b.submit(
+        "shp-register-password-form",
+        Map.of("password", PASSPHRASE, "password-confirm", PASSPHRASE));
+
+    b.open(
+        env.issuer()
+            + "/protocol/openid-connect/auth?client_id=shp-web&response_type=code&scope=openid"
+            + "&redirect_uri="
+            + KeycloakEnvironment.enc(Browser.REDIRECT)
+            + "&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGjSstw-cM"
+            + "&code_challenge_method=S256&kc_action=shp-change-contact");
+    b.submit("shp-change-contact-form", Map.of("identifier", "0901 234 591"));
+    assertThat(env.lastCode("+84901234591")).startsWith("change-phone phone ");
+    String users = env.admin("GET", "/users?username=%2B84901234590&exact=true", null).body();
+    assertThat(JsonPath.<List<String>>read(users, "$[*].username")).containsExactly("+84901234590");
+
+    b.submit("shp-change-contact-form", Map.of("code", code("+84901234591")));
+    assertThat(b.location()).startsWith(Browser.REDIRECT);
+    users = env.admin("GET", "/users?username=%2B84901234591&exact=true", null).body();
+    assertThat(JsonPath.<List<List<String>>>read(users, "$[*].attributes.phoneNumber"))
+        .isEqualTo(List.of(List.of("+84901234591")));
+
+    String id = JsonPath.read(users, "$[0].id");
+    for (int i = 0; i < 100 && !String.join("", env.auditEvents()).contains("phone-changed"); i++) {
+      Thread.sleep(100);
+    }
+    var events = env.auditEvents().stream().filter(e -> e.contains("User/" + id)).toList();
+    assertThat(events)
+        .anyMatch(e -> e.contains("\"reason\":\"sign-up\""))
+        .anyMatch(e -> e.contains("\"action\":\"login\""))
+        .anyMatch(e -> e.contains("phone-changed"))
+        .noneMatch(e -> e.contains("84901234") || e.contains(PASSPHRASE));
+  }
+
+  @Test
   void emailSignUpCreatesAPatientWithAVerifiedEmail() throws Exception {
     var b = submitIdentifier("New.Patient@Example.test");
     assertThat(env.lastCode("new.patient@example.test")).startsWith("register email vi ");

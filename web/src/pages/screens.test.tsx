@@ -101,8 +101,11 @@ describe('UI authorization', () => {
   it('a doctor sees a patient record with allergies and diagnoses', async () => {
     renderApp('/patients/p-002', 'doctor');
     expect(await screen.findByText('Trần Văn Bình')).toBeInTheDocument();
-    expect(await screen.findByText('Penicillin')).toBeInTheDocument();
-    expect(await screen.findByText('Tăng huyết áp vô căn')).toBeInTheDocument();
+    // in the summary cards; the timeline below lists them too (PatientTimeline.test.tsx)
+    const summary = async (name: string) =>
+      within((await screen.findByRole('heading', { name })).closest('section') as HTMLElement);
+    expect((await summary('Dị ứng')).getByText('Penicillin')).toBeInTheDocument();
+    expect((await summary('Chẩn đoán')).getByText('Tăng huyết áp vô căn')).toBeInTheDocument();
   });
 });
 

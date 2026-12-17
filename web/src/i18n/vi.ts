@@ -432,7 +432,6 @@ export const vi = {
     conditions: 'Chẩn đoán',
     allergies: 'Dị ứng',
     vitals: 'Sinh hiệu gần nhất',
-    encounters: 'Lần khám',
     none: 'Không có',
     startSearch: 'Nhập từ khóa để tìm bệnh nhân.',
     noCareTitle: 'Bạn không điều trị bệnh nhân này',
@@ -524,6 +523,27 @@ export const vi = {
     bannerTitle: 'Đang truy cập khẩn cấp: còn {{time}}',
     bannerText:
       'Hồ sơ chỉ đọc. Mọi lần xem trong phiên này được ghi nhật ký với mục đích cấp cứu và DPO đã được thông báo.',
+  },
+  timeline: {
+    title: 'Dòng thời gian',
+    types: 'Loại thông tin',
+    type: {
+      encounter: 'Lần khám',
+      observation: 'Chỉ số',
+      condition: 'Chẩn đoán',
+      allergy: 'Dị ứng',
+      document: 'Tài liệu',
+    },
+    visit: 'Lần khám',
+    condition: { active: 'Đang theo dõi', resolved: 'Đã khỏi' },
+    dates: 'Khoảng thời gian',
+    datesAny: 'Tất cả các ngày',
+    clear: 'Bỏ lọc',
+    loadMore: 'Xem thêm',
+    noMatch: 'Không có mục nào khớp bộ lọc.',
+    partialTitle: 'Danh sách chưa đầy đủ: thiếu tài liệu',
+    partialHint:
+      'Dịch vụ tài liệu chưa phản hồi nên tài liệu của bệnh nhân có thể chưa hiện ở đây. Các mục khác vẫn đầy đủ.',
   },
   clinical: {
     diagnoses: 'Chẩn đoán',

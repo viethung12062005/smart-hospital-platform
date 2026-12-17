@@ -10,7 +10,7 @@ import type {
 import { apiRequest, bundleEntries, etagOf } from './client';
 import { cccdValueOf, withCccdIdentifier } from './nationalId';
 
-// Endpoints per docs/03-architecture/detailed-design/09-api-clinical.md (C1, C2, C3, C4, C5, C6, C9, C11, C12, C13, C16, C20, C22-C28, C31).
+// Endpoints per docs/03-architecture/detailed-design/09-api-clinical.md (C1, C2, C3, C4, C5, C6, C9, C11, C12, C13, C16, C19, C20, C22-C28, C31).
 
 export type ProfileRelationship = 'self' | 'guardian' | 'proxy';
 export type ProfileScope = 'full' | 'booking' | 'records';
@@ -260,6 +260,48 @@ export async function getPatientSummary(patientId: string): Promise<PatientSumma
     allergies: bundleEntries<AllergyIntolerance>(a.data),
     vitals: newestFirst(bundleEntries<Observation>(o.data), observationTime),
   };
+}
+
+export const TIMELINE_TYPES = ['encounter', 'observation', 'condition', 'allergy', 'document'] as const;
+export type TimelineType = (typeof TIMELINE_TYPES)[number];
+
+export interface TimelineItem {
+  readonly time: string;
+  readonly type: TimelineType;
+  readonly id: string;
+  readonly title?: string;
+  readonly summary?: string;
+  readonly practitioner?: { readonly id: string; readonly display?: string };
+  /** For example Encounter/0192...; unique in the timeline. */
+  readonly ref: string;
+}
+
+export interface TimelinePage {
+  readonly items: TimelineItem[];
+  readonly nextCursor?: string;
+  /** Sources that could not be read for this page, for example ["document"]. */
+  readonly partial?: string[];
+}
+
+/** C19: the patient's timeline, newest first, keyset paged. No `types` means every type; `from`/`to` are instants. */
+export async function getTimeline(
+  patientId: string,
+  q: {
+    readonly types?: readonly TimelineType[];
+    readonly from?: string;
+    readonly to?: string;
+    readonly limit?: number;
+    readonly cursor?: string;
+  } = {},
+): Promise<TimelinePage> {
+  const qs = new URLSearchParams();
+  if (q.types?.length) qs.set('types', q.types.join(','));
+  if (q.from) qs.set('from', q.from);
+  if (q.to) qs.set('to', q.to);
+  if (q.limit) qs.set('limit', String(q.limit));
+  if (q.cursor) qs.set('cursor', q.cursor);
+  const { data } = await apiRequest<TimelinePage>(`/api/v1/clinical/patients/${patientId}/timeline?${qs}`);
+  return data;
 }
 
 /** C12: one Encounter with its version (ETag) for C13. */
