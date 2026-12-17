@@ -3,11 +3,12 @@ package org.shp.clinical.api;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
-import java.util.Comparator;
+import java.util.Base64;
 import java.util.Date;
 import java.util.List;
 import java.util.UUID;
@@ -460,8 +461,8 @@ class TimelineApiTest extends ClinicalApiTestBase {
             .append("effective", Date.from(BASE.minus(3, ChronoUnit.HOURS))),
         "seed");
 
-    // Two observations sharing the exact same older timestamp to exercise (time desc, kind desc, id
-    // desc).
+    // Two observations sharing the exact same older timestamp to exercise (time desc, kind asc, id
+    // asc).
     Instant tiedAt = BASE.minus(90, ChronoUnit.MINUTES);
     String tieA = id();
     String tieB = id();
@@ -475,8 +476,7 @@ class TimelineApiTest extends ClinicalApiTestBase {
           new Document("encounterId", id()).append("effective", Date.from(tiedAt)),
           "seed");
     }
-    List<String> tiedSorted =
-        List.of(tieA, tieB).stream().sorted(Comparator.reverseOrder()).toList();
+    List<String> tiedSorted = List.of(tieA, tieB).stream().sorted().toList();
 
     // Oldest in-range item right on the inclusive `from` boundary.
     String oldestEncId = id();
@@ -589,8 +589,48 @@ class TimelineApiTest extends ClinicalApiTestBase {
     JsonNode item1 = page1.get("items").get(0);
     JsonNode item2 = page2.get("items").get(0);
     assertThat(List.of(item1.get("type").asString(), item2.get("type").asString()))
-        .containsExactly("observation", "encounter");
+        .containsExactly("encounter", "observation");
     assertThat(List.of(item1.get("id").asString(), item2.get("id").asString()))
         .containsExactly(sharedId, sharedId);
+  }
+
+  @Test
+  void legacyTwoPartCursorResumesCleanlyAtEqualTimestamp() throws Exception {
+    giveCare(doctorPrac);
+    documents.use((pid, limit) -> List.of());
+
+    Instant ts = BASE.plus(45, ChronoUnit.MINUTES);
+    List<String> sortedIds = List.of(id(), id()).stream().sorted().toList();
+    String idA = sortedIds.get(0);
+    String idB = sortedIds.get(1);
+
+    for (String obsId : sortedIds) {
+      observations.create(
+          obsId,
+          patientId,
+          new Document("resourceType", "Observation")
+              .append("id", obsId)
+              .append("code", new Document("text", "Legacy cursor HR")),
+          new Document("encounterId", id()).append("effective", Date.from(ts)),
+          "seed");
+    }
+
+    String legacyCursor =
+        Base64.getUrlEncoder()
+            .withoutPadding()
+            .encodeToString((ts.toEpochMilli() + "|" + idA).getBytes(StandardCharsets.UTF_8));
+
+    var r =
+        call(
+            "GET",
+            path() + "?from=" + ts + "&to=" + ts + "&limit=10&cursor=" + legacyCursor,
+            token(doctor, "doctor"),
+            null);
+
+    assertThat(r.statusCode()).isEqualTo(200);
+    JsonNode body = json(r.body());
+    assertThat(body.get("items").valueStream().map(i -> i.get("id").asString()).toList())
+        .containsExactly(idB);
+    assertThat(body.has("nextCursor")).isFalse();
   }
 }

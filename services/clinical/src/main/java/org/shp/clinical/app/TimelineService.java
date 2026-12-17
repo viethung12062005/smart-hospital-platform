@@ -30,7 +30,7 @@ import org.springframework.stereotype.Service;
  * 09 C19: the chronological timeline of a patient, merged from encounters, observations,
  * conditions, allergies (four Mongo queries run in parallel) and the document service (300 ms
  * timeout, degrades to {@code partial: ["document"]}). Newest first, keyset paged by ({@code time}
- * desc, {@code type} desc, {@code id} desc).
+ * desc, {@code type} asc, {@code id} asc).
  */
 @Service
 public class TimelineService {
@@ -160,8 +160,8 @@ public class TimelineService {
     Comparator<Item> order =
         Comparator.comparing(Item::time)
             .reversed()
-            .thenComparing(Item::type, Comparator.reverseOrder())
-            .thenComparing(Item::id, Comparator.reverseOrder());
+            .thenComparing(Item::type)
+            .thenComparing(Item::id);
     List<Item> page =
         all.stream()
             .filter(i -> from == null || !i.time().isBefore(from))
@@ -381,14 +381,14 @@ public class TimelineService {
         clauses.add(Criteria.where(timeField).lte(cursorTime));
       } else {
         int kindCmp = after.kind() == null ? 0 : collectionKind.compareTo(after.kind());
-        if (kindCmp < 0) {
+        if (kindCmp > 0) {
           clauses.add(Criteria.where(timeField).lte(cursorTime));
         } else if (kindCmp == 0) {
           clauses.add(
               new Criteria()
                   .orOperator(
                       Criteria.where(timeField).lt(cursorTime),
-                      Criteria.where(timeField).is(cursorTime).and("_id").lt(after.id())));
+                      Criteria.where(timeField).is(cursorTime).and("_id").gt(after.id())));
         } else {
           clauses.add(Criteria.where(timeField).lt(cursorTime));
         }
@@ -396,7 +396,7 @@ public class TimelineService {
     }
     Query q =
         Query.query(new Criteria().andOperator(clauses.toArray(Criteria[]::new)))
-            .with(Sort.by(Sort.Direction.DESC, timeField).and(Sort.by(Sort.Direction.DESC, "_id")))
+            .with(Sort.by(Sort.Direction.DESC, timeField).and(Sort.by(Sort.Direction.ASC, "_id")))
             .limit(fetchLimit);
     return mongo.find(q, Document.class, collection);
   }
@@ -443,8 +443,8 @@ public class TimelineService {
   }
 
   /**
-   * Keyset position: ({@code time} desc, {@code kind} desc, {@code id} desc). Opaque base64url,
-   * never signed data.
+   * Keyset position: ({@code time} desc, {@code kind} asc, {@code id} asc). Opaque base64url, never
+   * signed data.
    */
   record Cursor(Instant timestamp, String kind, String id) {
     private static final Instant MIN_TIMESTAMP = Instant.parse("1900-01-01T00:00:00Z");
@@ -498,10 +498,10 @@ public class TimelineService {
       if (kind != null) {
         int cmpKind = i.type().compareTo(kind);
         if (cmpKind != 0) {
-          return cmpKind < 0;
+          return cmpKind > 0;
         }
       }
-      return i.id().compareTo(id) < 0;
+      return i.id().compareTo(id) > 0;
     }
   }
 
