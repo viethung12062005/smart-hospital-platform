@@ -20,5 +20,7 @@ shp:
     url: ${SHP_CLINICAL_URL:http://clinical}
   notification:
     url: ${SHP_NOTIFICATION_URL:http://notification}
+  document:
+    url: ${SHP_DOCUMENT_URL:http://document}
 server:
   port: 8080

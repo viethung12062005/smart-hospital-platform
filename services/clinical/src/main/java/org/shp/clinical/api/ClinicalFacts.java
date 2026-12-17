@@ -74,6 +74,18 @@ class ClinicalFacts {
     };
   }
 
+  /** C19: the patient of the {@code {id}} path variable, with the caller's care and break-glass. */
+  @Bean
+  ResourceContextResolver timelineFacts(ClinicalReads reads, Clock clock) {
+    return (req, vars, principal) -> {
+      String id = vars.get("id");
+      if (id == null || !ID.matcher(id).matches()) {
+        throw new ShpException("not-found");
+      }
+      return care(ResourceContext.builder().patientId(id), id, principal, reads, clock).build();
+    };
+  }
+
   /** The patient {@code patientQueryFacts} authorized: the service must search exactly that one. */
   static String searchedPatient(HttpServletRequest req) {
     return Objects.requireNonNull((String) req.getAttribute(SEARCH_PATIENT), "search facts");
