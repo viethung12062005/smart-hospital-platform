@@ -18,7 +18,7 @@ kubectl -n argocd describe application <app-name>
 ## Fix
 
 1. Check the diff or failing resource condition in `kubectl -n argocd describe application <app-name>`.
-2. If a workload pod is failing, inspect pod events and logs in its target namespace (`shp-apps`, `shp-data`, `shp-brokers`, `shp-iam`, `observability`).
+2. If a workload pod is failing, inspect pod events and logs in its target namespace (`shp-apps`, `data`, `shp-iam`, `monitoring`, `observability`).
 3. If `shp-gitops` has a bad commit, revert the commit in git via a PR rather than editing live cluster resources manually.
 4. Once fixed in git, wait for auto-sync (3 minutes) or trigger a refresh:
    ```bash

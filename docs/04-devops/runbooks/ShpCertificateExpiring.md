@@ -18,11 +18,11 @@ kubectl -n cert-manager logs deploy/cert-manager --tail=100
 
 ## Fix
 
-1. For public Let's Encrypt certificates: verify DNS points to the VM public IP, port 80 is reachable for HTTP-01 challenges, and the `ClusterIssuer` status is `Ready=True`.
-2. For in-cluster certificates (`shp-internal-ca`): verify the root CA secret in `cert-manager` exists and `ClusterIssuer/shp-internal-ca` is `Ready=True`.
-3. Trigger a manual renewal if stuck:
+1. For public Let's Encrypt certificates: verify DNS points to the VM public IP, port 80 is reachable for HTTP-01 challenges, and the `ClusterIssuer/letsencrypt` status is `Ready=True`.
+2. For in-cluster certificates (`shp-internal-ca`): verify the root CA Secret `shp-internal-root-ca` in the `cert-manager` namespace exists and `ClusterIssuer/shp-internal-ca` is `Ready=True`.
+3. Trigger a manual renewal once the cause is fixed, with the cert-manager CLI (`cmctl`, not installed by the bootstrap):
    ```bash
-   kubectl -n <namespace> annotate certificate <name> cert-manager.io/issue-temporary-certificate="true" --overwrite
+   cmctl renew -n <namespace> <name>
    ```
 
 ## Verify
@@ -31,4 +31,4 @@ kubectl -n cert-manager logs deploy/cert-manager --tail=100
 
 ## Rollback
 
-Never delete the root CA secret `shp-internal-ca-root` while workloads depend on it; rotate via dual-trust bundle instead.
+Never delete the root CA Secret `shp-internal-root-ca` while workloads depend on it; rotate via dual-trust bundle instead.

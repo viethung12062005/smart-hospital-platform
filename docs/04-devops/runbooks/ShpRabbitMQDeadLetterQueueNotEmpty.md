@@ -9,12 +9,12 @@ One or more domain events failed all consumer retries and landed in a RabbitMQ d
 ## Confirm (read only)
 
 ```bash
-kubectl -n shp-brokers exec deploy/rabbitmq -- rabbitmqctl list_queues name messages messages_ready consumers | grep dlq
+kubectl -n data exec statefulset/rabbitmq -- rabbitmqctl list_queues name messages messages_ready consumers | grep dlq
 ```
 
 ## Fix
 
-1. Inspect the failed message headers (`x-death`) via the RabbitMQ management API inside the cluster (`kubectl -n shp-brokers port-forward svc/rabbitmq 15672:15672`).
+1. Find the consumer from the queue name (`shp-events.<consumer>.dlq`, [13-events.md](../../03-architecture/detailed-design/13-events.md) section 1.1). The management plugin (port 15672) is not exposed by `shp-brokers`, so read the `x-death` headers from the consumer's logs rather than the management UI.
 2. Check the target consumer pod logs in `shp-apps` for the root cause (schema mismatch, transient downstream outage, or poison payload).
 3. Fix the consumer or downstream dependency first, then shovel or re-publish the dead-lettered messages back to the main exchange.
 

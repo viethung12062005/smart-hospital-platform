@@ -6,11 +6,11 @@ Covers alerts: `SLOAvailabilityBurnRateFast/Slow/Ticket`, `SLOP1FindSlotsBurnRat
 
 ## Impact
 
-The error budget for API availability (99.5%), slot search latency (NFR-P1), or appointment booking latency/success (NFR-P2) is burning faster than allowed.
+The error budget for API availability (NFR-A1, 99.9%), slot search latency (NFR-P1), or appointment booking latency/success (NFR-P2) is burning faster than allowed.
 
 ## Confirm (read only)
 
-1. Open the Grafana RED/SLO dashboard (`observability` namespace) and identify the affected service, route, and status codes.
+1. Open the Grafana dashboards `SHP - RED metrics by service` and `SHP - SLOs and error budget` (Grafana runs in the `monitoring` namespace) and identify the affected service, route, and status codes.
 2. Check pod health and resource pressure:
    ```bash
    kubectl -n shp-apps get pods
@@ -22,7 +22,7 @@ The error budget for API availability (99.5%), slot search latency (NFR-P1), or 
 ## Fix
 
 - **5xx spike after deploy**: roll back the offending service image tag in `shp-gitops` and let Argo CD sync.
-- **Database/broker saturation**: check PostgreSQL (`postgres-scheduling`), MongoDB, Redis, and RabbitMQ metrics in `shp-data` / `shp-brokers`.
+- **Database/broker saturation**: check the `postgresql-scheduling`, `mongodb`, `redis` and `rabbitmq` workloads and their metrics in the `data` namespace.
 - **Single-VM memory/CPU contention**: verify LearnGuard is stopped (`shp-up` exclusive mode) and no runaway batch job is running.
 
 ## Verify
