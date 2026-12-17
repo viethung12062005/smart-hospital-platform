@@ -44,12 +44,6 @@
       <groupId>org.flywaydb</groupId>
       <artifactId>flyway-database-postgresql</artifactId>
     </dependency>
-    <!-- Azure: log in to PostgreSQL with a Workload Identity token, no password (02-db-scheduling §5). Not used locally -->
-    <dependency>
-      <groupId>com.azure</groupId>
-      <artifactId>azure-identity-extensions</artifactId>
-      <scope>runtime</scope>
-    </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>

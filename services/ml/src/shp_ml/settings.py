@@ -2,8 +2,7 @@ from pydantic_settings import BaseSettings
 
 
 class Settings(BaseSettings):
-    """Configuration from environment variables (Helm values). No secrets: Mongo/Service Bus use workload identity in
-    the cloud."""
+    """Configuration from environment variables (Helm values). No secrets: Mongo uses workload identity in the cloud."""
 
     service_name: str = "ml"
     version: str = "0.1.0"
@@ -12,7 +11,6 @@ class Settings(BaseSettings):
     mongodb_uri: str = ""  # local: mongodb://localhost:27117/?directConnection=true
     mongodb_db: str = "ml"
     rabbitmq_url: str = ""  # local
-    servicebus_namespace: str = ""  # cloud: <ns>.servicebus.windows.net
     consumer_name: str = "ml"
 
     registry_dir: str = ""  # FileRegistry (local/CI)

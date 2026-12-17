@@ -1,6 +1,5 @@
-"""File store: Azure Blob (account URL + managed identity; local Azurite via connection string), an S3-compatible
-store (OCI Object Storage S3 Compatibility API, MinIO, AWS; ADR-0023) and an in-memory version. Which one is used is
-chosen by `BLOB_STORE_PROVIDER` (`azure` by default, or `s3`)."""
+"""File store: an S3-compatible store (OCI Object Storage S3 Compatibility API, MinIO, AWS; ADR-0023) and an
+in-memory fallback for unconfigured local/test runs."""
 
 import re
 from typing import TYPE_CHECKING, Any, Protocol
@@ -28,38 +27,6 @@ class MemoryBlobStore:
 
     def get(self, container: str, path: str) -> bytes:
         return self.items[(container, path)][0]
-
-
-class AzureBlobStore:  # pragma: no cover - needs Azurite/Azure; exercised on the local cluster
-    def __init__(self, connection_string: str = "", account_url: str = "") -> None:
-        from azure.storage.blob import BlobServiceClient
-
-        if connection_string:
-            self._svc = BlobServiceClient.from_connection_string(connection_string)
-        else:
-            from azure.identity import DefaultAzureCredential
-
-            self._svc = BlobServiceClient(account_url, credential=DefaultAzureCredential())
-        self._ready: set[str] = set()
-
-    def _container(self, name: str):  # type: ignore[no-untyped-def]
-        c = self._svc.get_container_client(name)
-        if name not in self._ready:
-            if not c.exists():
-                c.create_container()
-            self._ready.add(name)
-        return c
-
-    def put(self, container: str, path: str, data: bytes, content_type: str) -> None:
-        from azure.storage.blob import ContentSettings
-
-        self._container(container).upload_blob(
-            path, data, overwrite=False, content_settings=ContentSettings(content_type=content_type)
-        )
-
-    def get(self, container: str, path: str) -> bytes:
-        data: bytes = self._container(container).download_blob(path).readall()
-        return data
 
 
 _BUCKET = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}")  # lenient: OCI allows short names; the server checks more
@@ -162,7 +129,7 @@ class S3BlobStore:
             raise BlobStoreError(f"S3 head_object failed: {code or type(exc).__name__}") from exc
 
     def put(self, container: str, path: str, data: bytes, content_type: str) -> None:
-        """Write a new object. Like the Azure store it refuses to overwrite an existing one."""
+        """Write a new object; refuses to overwrite an existing one."""
         key = _check_key(path)
         bucket = self._bucket(container)
         if self._exists(bucket, key):
@@ -186,19 +153,20 @@ class S3BlobStore:
 
 
 def build_blob_store(s: "Settings") -> BlobStore:
-    """Pick the store from configuration. `azure` stays the default; an unknown provider is a startup error."""
+    """Pick the store from configuration: S3 when configured, in-memory otherwise; unknown provider is an error."""
     provider = s.blob_store_provider.strip().lower()
-    if provider == "s3":
+    if provider not in ("", "s3", "memory"):
+        raise ValueError("BLOB_STORE_PROVIDER must be 's3' or 'memory'")
+    if provider == "memory":
+        return MemoryBlobStore()
+    secret_key = s.s3_secret_access_key.get_secret_value()
+    if s.s3_endpoint_url or s.s3_access_key_id or secret_key:
         return S3BlobStore(
             endpoint_url=s.s3_endpoint_url,
             region=s.s3_region,
             access_key_id=s.s3_access_key_id,
-            secret_access_key=s.s3_secret_access_key.get_secret_value(),
+            secret_access_key=secret_key,
             path_style=s.s3_path_style,
             create_buckets=s.s3_create_buckets,
         )
-    if provider != "azure":
-        raise ValueError("BLOB_STORE_PROVIDER must be 'azure' or 's3'")
-    if s.azure_storage_connection_string or s.azure_storage_account_url:
-        return AzureBlobStore(s.azure_storage_connection_string, s.azure_storage_account_url)
     return MemoryBlobStore()

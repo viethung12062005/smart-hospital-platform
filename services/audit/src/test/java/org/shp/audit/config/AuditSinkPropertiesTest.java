@@ -6,8 +6,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 /**
- * The Log Analytics sink settings bind with an empty (disabled) default and enable only when both
- * are set.
+ * The Loki audit sink settings bind with an empty (disabled) default and enable when {@code
+ * loki-url} is set.
  */
 class AuditSinkPropertiesTest {
 
@@ -18,36 +18,31 @@ class AuditSinkPropertiesTest {
   void defaultsToDisabledWhenNothingIsSet() {
     runner.run(ctx -> {
       var props = ctx.getBean(AuditSinkProperties.class);
-      assertThat(props.workspaceId()).isEmpty();
-      assertThat(props.endpoint()).isEmpty();
-      assertThat(props.configured()).isFalse();
+      assertThat(props.lokiUrl()).isEmpty();
+      assertThat(props.lokiConfigured()).isFalse();
+      assertThat(props.enabled()).isFalse();
     });
   }
 
   @Test
-  void environmentOverridesAreBoundAndBothMustBeSet() {
+  void lokiUrlOverrideEnablesSink() {
     runner
-        .withPropertyValues(
-            "shp.audit-sink.workspace-id=workspace-1",
-            "shp.audit-sink.endpoint=https://logs.example",
-            "shp.audit-sink.dcr-id=dcr-1")
+        .withPropertyValues("shp.audit-sink.loki-url=http://loki:3100")
         .run(ctx -> {
           var props = ctx.getBean(AuditSinkProperties.class);
-          assertThat(props.workspaceId()).isEqualTo("workspace-1");
-          assertThat(props.endpoint()).isEqualTo("https://logs.example");
-          assertThat(props.configured()).isTrue();
+          assertThat(props.lokiUrl()).isEqualTo("http://loki:3100");
+          assertThat(props.lokiConfigured()).isTrue();
+          assertThat(props.enabled()).isTrue();
         });
   }
 
   @Test
-  void aPartialConfigurationStaysDisabled() {
-    assertThat(new AuditSinkProperties("workspace-1", "", "dcr-1", "", "").configured()).isFalse();
-    assertThat(
-            new AuditSinkProperties("workspace-1", "https://logs.example", "", "", "").configured())
-        .isFalse(); // no rule id
-    assertThat(new AuditSinkProperties("", "", "", "", "http://loki:3100").lokiConfigured())
-        .isTrue();
-    assertThat(new AuditSinkProperties("", "https://logs.example", "dcr-1", "", "").configured())
-        .isFalse();
+  void nullOrBlankLokiUrlStaysDisabled() {
+    assertThat(new AuditSinkProperties(null).lokiUrl()).isEmpty();
+    assertThat(new AuditSinkProperties(null).lokiConfigured()).isFalse();
+    assertThat(new AuditSinkProperties("   ").lokiConfigured()).isFalse();
+    assertThat(new AuditSinkProperties("   ").enabled()).isFalse();
+    assertThat(new AuditSinkProperties("http://loki:3100").lokiConfigured()).isTrue();
+    assertThat(new AuditSinkProperties("http://loki:3100").enabled()).isTrue();
   }
 }

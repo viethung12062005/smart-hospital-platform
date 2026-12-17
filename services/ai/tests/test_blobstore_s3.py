@@ -68,7 +68,7 @@ def test_put_then_get_roundtrip_and_content_type() -> None:
     assert fake.objects[("kb", "docs/a.md")] == (b"hello", "text/markdown")
 
 
-def test_put_refuses_to_overwrite_like_the_azure_store() -> None:
+def test_put_refuses_to_overwrite() -> None:
     s, fake = store()
     s.put("kb", "a.md", b"1", "text/plain")
     with pytest.raises(BlobStoreError, match="already exists"):
@@ -173,23 +173,14 @@ def test_half_configured_credentials_are_refused_without_echoing_them() -> None:
 # --- configuration --------------------------------------------------------------------------------------------------
 
 
-def test_default_provider_is_azure_and_nothing_changes() -> None:
+def test_default_provider_is_s3_with_memory_fallback() -> None:
     s = Settings()
-    assert s.blob_store_provider == "azure"
-    assert isinstance(build_blob_store(s), MemoryBlobStore)  # nothing configured: in-memory fallback as before
-
-
-def test_azure_provider_still_builds_the_azure_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[tuple[str, str]] = []
-
-    class StubAzure:
-        def __init__(self, connection_string: str = "", account_url: str = "") -> None:
-            seen.append((connection_string, account_url))
-
-    monkeypatch.setattr(blobstore, "AzureBlobStore", StubAzure)
-    built = build_blob_store(Settings(azure_storage_account_url="https://acct.blob.example"))
-    assert isinstance(built, StubAzure)
-    assert seen == [("", "https://acct.blob.example")]
+    assert s.blob_store_provider == "s3"
+    assert isinstance(build_blob_store(s), MemoryBlobStore)  # nothing configured: in-memory fallback
+    assert isinstance(
+        build_blob_store(Settings(blob_store_provider="memory", s3_endpoint_url="http://minio:9000")),
+        MemoryBlobStore,
+    )
 
 
 def test_s3_provider_passes_settings_through(monkeypatch: pytest.MonkeyPatch) -> None:

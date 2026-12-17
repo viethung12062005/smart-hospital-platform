@@ -78,16 +78,6 @@ class SchedulingApplicationTest {
   }
 
   @Test
-  void azurePasswordlessPluginIsPackaged() throws Exception {
-    // uat/prod log in to PostgreSQL with this plugin (02-db-scheduling §5); without it there is no
-    // DB
-    assertThat(
-            Class.forName(
-                "com.azure.identity.extensions.jdbc.postgresql.AzurePostgresqlAuthenticationPlugin"))
-        .isNotNull();
-  }
-
-  @Test
   void outboxEventsArePublishedToTheBus() {
     CloudEvent evt =
         CloudEvents.create(

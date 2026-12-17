@@ -44,15 +44,11 @@
     <hapi-fhir.version>9.0.0</hapi-fhir.version>
     <json-schema-validator.version>3.0.9</json-schema-validator.version>
     <cloudevents.version>5.1.0</cloudevents.version>
-    <!-- Messaging (13-events §1.1), checked on Maven Central on 2026-11-03: same Spring Cloud as the gateway (works with Boot 4.1);
-         Spring Cloud Azure 7.4.0 released 07/2026 -->
+    <!-- Messaging (13-events §1.1), checked on Maven Central on 2026-11-03: same Spring Cloud as the gateway (works with Boot 4.1) -->
     <spring-cloud.version>2025.1.4</spring-cloud.version>
-    <spring-cloud-azure.version>7.5.0</spring-cloud-azure.version>
     <!-- The Spring Cloud BOM pulls amqp-client 5.30.0 (4 HIGH CVEs with available patches: 63337/69219/69220/75516); the image scan blocks
          HIGH CVEs that have patches, so pin the latest patched version -->
     <amqp-client.version>5.38.0</amqp-client.version>
-    <!-- azure-core-amqp pulls proton-j 0.34.1 (CVE-2026-66274, patch 0.35.0); same reason, the image scan blocks it -->
-    <proton-j.version>0.35.0</proton-j.version>
     <archunit.version>1.5.1</archunit.version>
     <spotless.version>3.12.0</spotless.version>
     <jacoco.version>0.8.16</jacoco.version>
@@ -62,8 +58,6 @@
          build resolves libs/java from the reactor. Override with -Dshp.libs.version=<release> to consume the artifacts
          published to GitHub Packages instead (docs/04-devops/github-setup.md section 10). -->
     <shp.libs.version>${project.version}</shp.libs.version>
-    <!-- Checked on Maven Central on 2026-11-03 (06/10 build): JDBC plugin that obtains Entra tokens for PostgreSQL on Azure (02-db-scheduling §5) -->
-    <azure-identity-extensions.version>1.3.1</azure-identity-extensions.version>
     <!-- HAPI FHIR pulls guava 33.2.1-jre, which has CVE-2026-102554 (HIGH, DoS during deserialization; fixed in
          33.7.2). The image scan blocks every HIGH with a fix available, so pin the patched version. -->
     <guava.version>33.8.0-jre</guava.version>
@@ -81,11 +75,6 @@
         <groupId>com.google.auth</groupId>
         <artifactId>google-auth-library-oauth2-http</artifactId>
         <version>${google-auth-library.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>com.azure</groupId>
-        <artifactId>azure-identity-extensions</artifactId>
-        <version>${azure-identity-extensions.version}</version>
       </dependency>
       <dependency>
         <groupId>org.shp</groupId>
@@ -182,23 +171,11 @@
         <type>pom</type>
         <scope>import</scope>
       </dependency>
-      <dependency>
-        <groupId>com.azure.spring</groupId>
-        <artifactId>spring-cloud-azure-dependencies</artifactId>
-        <version>${spring-cloud-azure.version}</version>
-        <type>pom</type>
-        <scope>import</scope>
-      </dependency>
       <!-- Must be declared after the BOM to override the version managed by the BOM (see amqp-client.version) -->
       <dependency>
         <groupId>com.rabbitmq</groupId>
         <artifactId>amqp-client</artifactId>
         <version>${amqp-client.version}</version>
-      </dependency>
-      <dependency>
-        <groupId>org.apache.qpid</groupId>
-        <artifactId>proton-j</artifactId>
-        <version>${proton-j.version}</version>
       </dependency>
     </dependencies>
   </dependencyManagement>

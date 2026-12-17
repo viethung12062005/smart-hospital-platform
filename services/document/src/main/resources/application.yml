@@ -25,22 +25,13 @@ shp:
     # Pause between the 3 retries of a failed malware scan (US-036).
     retry-delay: ${SHP_SCAN_RETRY_DELAY:PT2S}
   blob:
-    provider: ${SHP_BLOB_PROVIDER:azure}
     s3:
       endpoint: ${SHP_BLOB_S3_ENDPOINT:http://localhost:9000}
       region: ${SHP_BLOB_S3_REGION:us-east-1}
       path-style: ${SHP_BLOB_S3_PATH_STYLE:true}
       request-checksum: ${SHP_BLOB_S3_REQUEST_CHECKSUM:WHEN_REQUIRED}
       response-checksum: ${SHP_BLOB_S3_RESPONSE_CHECKSUM:WHEN_REQUIRED}
-    # Connection string comes from the chart secret in the cloud (dev/chart/app-values-local.yaml
-    # for local Azurite). Container names follow 05-storage-audit-blob §2.
-    connection-string: ${AZURE_STORAGE_CONNECTION_STRING:}
-    # Cloud: account URL + DefaultAzureCredential (managed identity). The connection string wins when both are set.
-    account-url: ${AZURE_STORAGE_ACCOUNT_URL:}
-    # AUTO = account key with a connection string, user delegation with an account URL.
-    sas-mode: ${SHP_BLOB_SAS_MODE:AUTO}
-    # Create a missing container on first use: local Azurite only (cloud containers come from Terraform).
-    create-containers: ${SHP_BLOB_CREATE_CONTAINERS:false}
+    # Container names follow 05-storage-audit-blob §2.
     documents-container: ${SHP_BLOB_DOCUMENTS_CONTAINER:documents}
     quarantine-container: ${SHP_BLOB_QUARANTINE_CONTAINER:quarantine}
     kb-container: ${SHP_BLOB_KB_CONTAINER:kb}

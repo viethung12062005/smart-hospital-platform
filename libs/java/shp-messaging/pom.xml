@@ -9,7 +9,7 @@
     <relativePath>../../../pom.xml</relativePath>
   </parent>
   <artifactId>shp-messaging</artifactId>
-  <name>shp-messaging — publish and receive CloudEvents via Spring Cloud Stream (RabbitMQ local, Service Bus cloud)</name>
+  <name>shp-messaging — publish and receive CloudEvents via Spring Cloud Stream (RabbitMQ)</name>
 
   <dependencies>
     <dependency>
@@ -27,10 +27,6 @@
     <dependency>
       <groupId>org.springframework.cloud</groupId>
       <artifactId>spring-cloud-stream-binder-rabbit</artifactId>
-    </dependency>
-    <dependency>
-      <groupId>com.azure.spring</groupId>
-      <artifactId>spring-cloud-azure-stream-binder-servicebus</artifactId>
     </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
