@@ -355,6 +355,7 @@ function cond(id: string, patient: string, code: string, display: string, onset:
     ],
     code: { coding: [{ system: 'http://hl7.org/fhir/sid/icd-10', code, display }], text: display },
     onsetDateTime: onset,
+    recordedDate: `${onset}T02:30:00Z`,
   };
 }
 
@@ -365,6 +366,7 @@ function allergy(id: string, patient: string, text: string, criticality: 'low' |
     patient: { reference: `Patient/${patient}` },
     code: { text },
     criticality,
+    recordedDate: '2024-03-02T02:00:00Z',
   };
 }
 

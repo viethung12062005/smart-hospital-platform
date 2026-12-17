@@ -3,16 +3,16 @@ import { IconShieldExclamation } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import { ApiError } from '@/api/client';
 import { getPatient, getPatientSummary, searchEncounters } from '@/api/clinical';
-import { conceptText, formatDateTime } from '@/api/fhir';
 import { PatientBanner, PatientSummary } from '@/components/PatientSummary';
-import { Card, EmptyState, Loading, ProblemAlert, StatusChip } from '@/components/ui';
+import { Loading, ProblemAlert } from '@/components/ui';
 import { useAuth } from '@/auth/useAuth';
 import { BreakGlassBanner, BreakGlassDialog } from './BreakGlass';
+import { PatientTimeline } from './PatientTimeline';
 
-/** Patient record: banner, summary (allergies, diagnoses, vital signs) and the encounter timeline. */
+/** Patient record: banner, summary (allergies, diagnoses, vital signs) and the timeline (WEB-21). */
 export function PatientDetailPage() {
   const { t } = useTranslation();
   const { id = '' } = useParams();
@@ -56,30 +56,7 @@ export function PatientDetailPage() {
         <Stack gap="md">
           <PatientBanner patient={patient.data} />
           {summary.data && <PatientSummary {...summary.data} />}
-          <Card title={t('patient.encounters')} count={encounters.data?.length}>
-            {(encounters.data ?? []).length === 0 ? (
-              <EmptyState title={t('common.noData')} />
-            ) : (
-              <ol className="shp-timeline">
-                {(encounters.data ?? []).map((e) => (
-                  <li key={e.id}>
-                    <span className="v">{e.class?.code?.[0]}</span>
-                    <div>
-                      <div className="tt">
-                        <Link to={`/encounters/${e.id}`}>
-                          {conceptText(e.reasonCode?.[0]) || t('encounterForm.title')}
-                        </Link>{' '}
-                        <StatusChip status={e.status} />
-                      </div>
-                      <div className="td">
-                        {formatDateTime(e.period?.start)} · {e.participant?.[0]?.individual?.display}
-                      </div>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </Card>
+          <PatientTimeline patientId={id} encounters={encounters.data ?? []} />
         </Stack>
       )}
     </div>
