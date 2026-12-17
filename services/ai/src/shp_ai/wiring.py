@@ -7,7 +7,7 @@ from typing import Any
 
 from shp_ai import api_booking, api_summary, usage
 from shp_ai.assistant import conversations
-from shp_ai.blobstore import AzureBlobStore, BlobStore, MemoryBlobStore
+from shp_ai.blobstore import BlobStore, MemoryBlobStore, build_blob_store
 from shp_ai.deps import Deps
 from shp_ai.directory import ClinicalDirectory, Directory, StaticDirectory
 from shp_ai.kb.embedding import Embedder, HashingEmbedder, OllamaEmbedder
@@ -28,12 +28,9 @@ STARTERS: list[Any] = []  # (deps, bus, stop) -> None: each feature's consumer
 def from_settings(s: Settings) -> Deps:  # pragma: no cover - real infrastructure
     from pymongo import MongoClient
 
-    blobs: BlobStore
-    if s.azure_storage_connection_string or s.azure_storage_account_url:
-        blobs = AzureBlobStore(s.azure_storage_connection_string, s.azure_storage_account_url)
-    else:
+    blobs: BlobStore = build_blob_store(s)
+    if isinstance(blobs, MemoryBlobStore):
         LOG.warning("no Blob configured: using in-memory (dev only)")
-        blobs = MemoryBlobStore()
     index: SearchIndex
     if s.azure_search_endpoint:
         index = AzureSearchIndex(s.azure_search_endpoint, s.search_index, s.embedding_dimensions)

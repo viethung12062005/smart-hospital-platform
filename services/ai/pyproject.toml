@@ -21,6 +21,8 @@ dependencies = [
   "azure-identity>=1.19,<2",
   # knowledge base and extraction
   "azure-storage-blob>=12.24,<13",
+  # S3-compatible store (ADR-0023); >=1.36 for the request_checksum_calculation setting
+  "boto3>=1.36,<2",
   "python-multipart>=0.0.18,<1",
   "pyyaml>=6.0.2,<7",
   "pypdf>=5.1,<8",
@@ -65,7 +67,7 @@ packages = ["shp_ai"]
 mypy_path = "src"
 
 [[tool.mypy.overrides]]
-module = ["pika.*", "testcontainers.*", "docker.*", "docx.*"]
+module = ["pika.*", "testcontainers.*", "docker.*", "docx.*", "boto3.*", "botocore.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
