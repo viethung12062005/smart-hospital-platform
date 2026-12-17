@@ -1522,7 +1522,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/OperationOutcome'
   /fhir/Condition/{id}:
-    get:
+    put:
       operationId: C17-3
       summary: Diagnosis / underlying conditions
       tags:
@@ -1583,7 +1583,7 @@ paths:
         required: true
         schema:
           type: string
-    put:
+    get:
       operationId: C17-4
       summary: Diagnosis / underlying conditions
       tags:
