@@ -346,3 +346,26 @@ provider.
 The realm keeps the stock username-and-password form, so it still works on the stock image (the shp-security tests import it
 there). Signing in with a number written in national form (`0901 234 567`) would need a custom form and therefore the SHP image
 everywhere; it is left out of IAM-08 and should be decided with the image rollout (IAM-04) if patients need it.
+
+## OTP codes and identity audit (IAM-04, IAM-05, IAM-09)
+
+The provider JAR of `identity/keycloak` is configured with environment variables. Secrets come from the environment
+only.
+
+| Variable | Meaning (default) |
+|---|---|
+| `KC_SPI_SHP_OTP_PROVIDER` | `notification` (default) or `fake` (development and tests only: sends nothing) |
+| `KC_SPI_SHP_OTP_NOTIFICATION_BASE_URL` | Base URL of the notification service (N8, N9) |
+| `KC_SPI_SHP_OTP_NOTIFICATION_TOKEN_URL` | Token endpoint of the `shp` realm |
+| `KC_SPI_SHP_OTP_NOTIFICATION_CLIENT_ID` | Caller client (`svc-keycloak`) |
+| `KC_SPI_SHP_OTP_NOTIFICATION_CLIENT_SECRET` | Secret of that client |
+| `KC_SPI_SHP_OTP_NOTIFICATION_MAX_PER_DESTINATION`, `..._MAX_PER_IP`, `..._WINDOW_SECONDS` | Code request limits (5, 20, 3600) |
+| `KC_SPI_SHP_OTP_FAKE_CODE_DIR` | Fake provider: directory to write codes to (unset: not written) |
+| `KC_SPI_EVENTS_LISTENER_SHP_AUDIT_URI` | AMQP URI of RabbitMQ for `audit.recorded`; unset: identity events are not audited |
+
+- Without base URL, token URL and secret, sign-up reports that codes are unavailable.
+- The per-IP limit uses the address Keycloak sees, so the proxy headers must be configured behind a proxy.
+- A signed-in user changes the phone number or email with `kc_action=shp-change-contact`. N8 has no email-change
+  purpose, so both send `change-phone`.
+- Keycloak has no outbox: an audit event is lost if RabbitMQ stays unreachable through three attempts or Keycloak
+  stops while it is queued. Every loss is logged as an error with the event id.

@@ -60,6 +60,9 @@ public class OwnershipCodeStep extends StepAuthenticator {
     OtpVerification result;
     try {
       result = provider(context).verify(challengeId, code);
+    } catch (OtpRateLimitedException ignored) {
+      context.challenge(page(context).setError("shpCodeRateLimited").createForm(TEMPLATE));
+      return;
     } catch (OtpUnavailableException ignored) {
       // A provider exception can contain an upstream response. Do not risk logging a destination
       // or code from that response; the provider owns operational metrics without personal data.
