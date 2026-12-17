@@ -7,10 +7,11 @@ env:
   OIDC_AUDIENCE: svc-document
   OTEL_SERVICE_NAME: document
   SPRING_MONGODB_URI: mongodb://mongodb.shp-deps.svc.cluster.local:27017/?directConnection=true
-  # Blob container names (05-storage-audit-blob §2). The connection string itself comes from
-  # dev/chart/app-values-local.yaml (AZURE_STORAGE_CONNECTION_STRING, local Azurite).
+  # S3-compatible object storage (05-storage-audit-blob §2). Credentials are supplied via the AWS default
+  # credential chain (AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY from Secret, never committed here).
+  SHP_BLOB_S3_ENDPOINT: http://minio.shp-deps.svc.cluster.local:9000
+  SHP_BLOB_S3_REGION: us-east-1
+  SHP_BLOB_S3_PATH_STYLE: "true"
   SHP_BLOB_DOCUMENTS_CONTAINER: documents
   SHP_BLOB_QUARANTINE_CONTAINER: quarantine
   SHP_BLOB_KB_CONTAINER: kb
-  # Azurite starts with no containers; create them on first use (never set in the cloud).
-  SHP_BLOB_CREATE_CONTAINERS: "true"
