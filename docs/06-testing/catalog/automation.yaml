@@ -145,14 +145,20 @@ automation:
       - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aRevokedLinkIsDeniedAfterAnAllowedReadWithinSixtySeconds
       - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aHundredProbesCannotTellAnUnlinkedRecordFromAMissingOne
     gap: "Clinical refuses and audits visit results for a booking-scope link and allows them with records scope. Released documents (document service) are not covered."
+  TC-AC-LK.1:
+    status: automated
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/ProfileLinkApiTest.java::theRightCodeActivatesTheLinkForTwelveMonthsForEachScope
+      - services/clinical/src/test/java/org/shp/clinical/api/ProfileLinkApiTest.java::aWrongCodeIsRefusedAndAuditedAndFiveLockTheRequest
   TC-AC-LK.4:
     status: partial
     refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/ProfileLinkApiTest.java::theRightCodeActivatesTheLinkForTwelveMonthsForEachScope
       - services/clinical/src/test/java/org/shp/clinical/api/IdentityApiTest.java::aRevokedLinkDisappearsAtOnceAndALinkThatReachesItsExpiryIsIgnored
       - services/clinical/src/test/java/org/shp/clinical/api/IdentityApiTest.java::meAndTheInternalLookupListOnlyActiveUnexpiredLinks
       - services/clinical/src/test/java/org/shp/clinical/config/ClinicalIdentityLinksTest.java::theClientReturnsTheActiveLinksWithScopeAndExpiry
       - services/clinical/src/test/java/org/shp/clinical/config/ClinicalIdentityLinksTest.java::anExpiredLinkIsDroppedWhereItIsUsed
-    gap: "An expired or revoked profile link is dropped from linkedProfiles in /me, C30 and clinical's own resolver, and an expired one never passes Principal.linkTo (CLN-33). Rejection at the booking service and renewal (CLN-35) are not built yet."
+    gap: "OTP activation sets a 12-month expiry for both scopes (CLN-35). An expired or revoked profile link is dropped from linkedProfiles in /me, C30 and clinical's own resolver, and an expired one never passes Principal.linkTo (CLN-33). Booking-service rejection and renewal remain uncovered."
   TC-SEC-02:
     status: partial
     refs:

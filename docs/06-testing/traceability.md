@@ -7,16 +7,16 @@
 | Metric | Value |
 |---|---|
 | Test case | 207 |
-| Automated or partially automated | 118 (57%) |
-| Fully automated | 75 |
-| P0 (security, patient data, patient safety) | 126, automated at least partially: 73 |
+| Automated or partially automated | 119 (57%) |
+| Fully automated | 76 |
+| P0 (security, patient data, patient safety) | 126, automated at least partially: 74 |
 
 ## By module and status
 
 | Module | Total | Automated | Partial | Planned | Manual |
 |---|---|---|---|---|---|
 | ai | 16 | 9 | 0 | 7 | 0 |
-| clinical | 44 | 21 | 7 | 16 | 0 |
+| clinical | 44 | 22 | 7 | 15 | 0 |
 | documents | 10 | 4 | 4 | 2 | 0 |
 | nfr | 62 | 7 | 17 | 34 | 4 |
 | privacy-admin | 15 | 5 | 1 | 9 | 0 |
@@ -31,7 +31,7 @@
 | unit | 5 | 2 | 2 | 1 | 0 |
 | contract | 1 | 0 | 1 | 0 | 0 |
 | integration | 31 | 11 | 10 | 10 | 0 |
-| api | 91 | 38 | 15 | 38 | 0 |
+| api | 91 | 39 | 15 | 37 | 0 |
 | e2e | 10 | 1 | 3 | 6 | 0 |
 | security | 12 | 7 | 1 | 4 | 0 |
 | performance | 10 | 0 | 4 | 6 | 0 |
@@ -59,7 +59,6 @@
 | TC-AC-CS.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-FB.1 | Waiting for the corresponding feature or environment to be implemented. | 24021501-hunglk |
 | TC-AC-IS.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
-| TC-AC-LK.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-LK.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-LK.3 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-PG.1 | Waiting for the corresponding feature or environment to be implemented. | qnt124 |
@@ -190,7 +189,7 @@
 | AC-ID.4 | TC-AC-ID.4 (security, P0) | automated |
 | AC-IS.1 | TC-AC-IS.1 (api, P0) | planned |
 | AC-KB.1 | TC-AC-KB.1 (ai-eval, P1) | planned |
-| AC-LK.1 | TC-AC-LK.1 (api, P0) | planned |
+| AC-LK.1 | TC-AC-LK.1 (api, P0) | automated |
 | AC-LK.2 | TC-AC-LK.2 (api, P0) | planned |
 | AC-LK.3 | TC-AC-LK.3 (api, P0) | planned |
 | AC-LK.4 | TC-AC-LK.4 (api, P0) | partial |

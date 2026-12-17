@@ -123,8 +123,19 @@ public class LinkAttempts implements InitializingBean {
   /** Record a request; {@code patientId} and {@code challengeId} are null when no code was sent. */
   public void record(
       String accountSub, String kind, String phoneHash, String patientId, String challengeId) {
+    record(Uuids.v7(clock).toString(), accountSub, kind, phoneHash, patientId, challengeId);
+  }
+
+  /** As above with the caller's own id (C24 hands it back as the {@code requestId}). */
+  public void record(
+      String id,
+      String accountSub,
+      String kind,
+      String phoneHash,
+      String patientId,
+      String challengeId) {
     mongo.insert(
-        new Document("_id", Uuids.v7(clock).toString())
+        new Document("_id", id)
             .append("accountSub", accountSub)
             .append("kind", kind)
             .append("phoneHash", phoneHash)
@@ -151,6 +162,16 @@ public class LinkAttempts implements InitializingBean {
             .with(Sort.by(Sort.Direction.DESC, "at", "_id"))
             .limit(1);
     return Optional.ofNullable(mongo.findOne(q, Document.class, COLLECTION));
+  }
+
+  /** One request by its id and owner; empty when the id is unknown or another account's. */
+  public Optional<Document> find(String id, String accountSub, String kind) {
+    return Optional.ofNullable(
+        mongo.findOne(
+            Query.query(
+                Criteria.where("_id").is(id).and("accountSub").is(accountSub).and("kind").is(kind)),
+            Document.class,
+            COLLECTION));
   }
 
   /** Count one more wrong code; returns the new total. */
