@@ -4,7 +4,9 @@ import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 
-import { summarizePatient, SUMMARY_SECTIONS } from '@/api/ai';
+import { summarizePatient, SUMMARY_SECTIONS, type PatientAiSummaryResult, type PatientSummaryItem } from '@/api/ai';
+
+import { getPatientSummary, searchEncounters } from '@/api/clinical';
 
 import { isClientError, newIdempotencyKey } from '@/api/client';
 
@@ -51,7 +53,20 @@ export function PatientAiSummary({ patientId }: { readonly patientId: string }) 
     summary.mutate(requestKey.current);
   }
 
-  const result = summary.data;
+  const outage = summary.isError && !isClientError(summary.error);
+
+  const structured = useQuery({
+    queryKey: ['ai-summary-structured-fallback', patientId],
+    queryFn: () => loadStructuredFallback(patientId),
+    enabled: outage,
+    retry: false,
+    staleTime: 0,
+    gcTime: 0,
+  });
+
+  const result = outage ? structured.data : summary.data;
+  const showResult = Boolean(result) && !summary.isPending && (!summary.isError || outage);
+  const problem = outage ? structured.error : summary.error;
 
   const fallback = result?.mode === 'structured-timeline';
 
@@ -77,7 +92,7 @@ export function PatientAiSummary({ patientId }: { readonly patientId: string }) 
       }
     >
       <Stack gap="md">
-        <ProblemAlert error={summary.error} />
+        <ProblemAlert error={problem} />
 
         {!result && !summary.isPending && !summary.isError && (
           <Text size="sm" c="dimmed">
@@ -85,9 +100,9 @@ export function PatientAiSummary({ patientId }: { readonly patientId: string }) 
           </Text>
         )}
 
-        {summary.isPending && <Loading />}
+        {(summary.isPending || (outage && structured.isLoading)) && <Loading />}
 
-        {result && !summary.isPending && !summary.isError && (
+        {result && showResult && (
           <>
             <Alert
               color={fallback ? 'gray' : 'blue'}
@@ -112,7 +127,9 @@ export function PatientAiSummary({ patientId }: { readonly patientId: string }) 
                   <Stack gap="sm">
                     {items.map((item, index) => (
                       <div key={`${name}-${index}`}>
-                        <Text size="sm">{item.text}</Text>
+                        <Text size="sm">
+                          <CitedText item={item} onSelect={setSelected} />
+                        </Text>
 
                         {item.time && (
                           <Text size="xs" c="dimmed">
@@ -166,6 +183,80 @@ export function PatientAiSummary({ patientId }: { readonly patientId: string }) 
         />
       )}
     </Card>
+  );
+}
+
+/** Structured view built from records the user may already read, used when AI4 is unavailable. */
+async function loadStructuredFallback(patientId: string): Promise<PatientAiSummaryResult> {
+  const [records, encounters] = await Promise.all([
+    getPatientSummary(patientId),
+    searchEncounters({ patient: `Patient/${patientId}` }),
+  ]);
+
+  const item = (text: string, ref: string, time?: string): PatientSummaryItem => ({
+    text: text || ref,
+    sources: [ref],
+    ...(time ? { time } : {}),
+  });
+
+  return {
+    generatedAt: new Date().toISOString(),
+    label: '',
+    mode: 'structured-timeline',
+    sections: {
+      chronicConditions: records.conditions
+        .filter((c) => c.id)
+        .map((c) => item(conceptText(c.code), `Condition/${c.id}`, c.recordedDate)),
+      allergies: records.allergies
+        .filter((a) => a.id)
+        .map((a) => item(conceptText(a.code), `AllergyIntolerance/${a.id}`, a.recordedDate)),
+      recentVisits: encounters
+        .filter((e) => e.id)
+        .slice(0, 5)
+        .map((e) => item(conceptText(e.type?.[0]), `Encounter/${e.id}`, e.period?.start)),
+      abnormalResults: records.vitals
+        .filter((o) => o.id && (o.interpretation?.length ?? 0) > 0)
+        .map((o) => item(conceptText(o.code), `Observation/${o.id}`, o.effectiveDateTime ?? o.issued)),
+    },
+  };
+}
+
+/** Render [n] markers in the text as links or buttons to the matching validated source; never as HTML. */
+function CitedText({
+  item,
+  onSelect,
+}: {
+  readonly item: PatientSummaryItem;
+  readonly onSelect: (source: SummarySource) => void;
+}) {
+  const parts = item.text.split(/(\[\d{1,3}\])/);
+
+  return (
+    <>
+      {parts.map((part, i) => {
+        const marker = /^\[(\d{1,3})\]$/.exec(part);
+        const ref = marker ? item.sources[Number(marker[1]) - 1] : undefined;
+        const source = ref ? parseSummarySource(ref) : undefined;
+
+        if (!source) return part;
+
+        return source.type === 'Encounter' ? (
+          <Anchor key={i} component={Link} to={`/encounters/${source.id}`} aria-label={`${part} ${ref}`}>
+            {part}
+          </Anchor>
+        ) : (
+          <Anchor
+            key={i}
+            component="button"
+            type="button"
+            aria-label={`${part} ${ref}`}
+            onClick={() => onSelect(source)}
+          >
+            {part}
+          </Anchor>
+        );
+      })}
+    </>
   );
 }
 

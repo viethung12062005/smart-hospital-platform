@@ -256,4 +256,103 @@ describe('WEB-32 patient AI summary', () => {
 
     expect(card.queryByText(AI_LABEL)).not.toBeInTheDocument();
   });
+
+  it('opens the source of an inline numbered citation', async () => {
+    const user = userEvent.setup();
+
+    const condition = {
+      resourceType: 'Condition',
+      id: 'c-test',
+      subject: { reference: 'Patient/p-002' },
+      code: { text: 'Bản ghi gốc của trích dẫn' },
+    };
+
+    server.use(
+      http.post(URL, () =>
+        HttpResponse.json({
+          ...RESULT,
+          sections: {
+            ...RESULT.sections,
+            chronicConditions: [{ text: 'Tăng huyết áp [1], ghi chú [9]', sources: ['Condition/c-test'] }],
+          },
+        }),
+      ),
+      http.get('/fhir/Condition/c-test', () => HttpResponse.json(condition)),
+    );
+
+    renderApp('/patients/p-002', 'doctor');
+
+    const card = await summaryCard();
+
+    await user.click(card.getByRole('button', { name: 'Tạo tóm tắt' }));
+
+    const marker = await card.findByRole('button', { name: '[1] Condition/c-test' });
+    expect(card.queryByRole('button', { name: /^\[9\]/ })).not.toBeInTheDocument();
+
+    marker.focus();
+    await user.keyboard('{Enter}');
+
+    const dialog = await screen.findByRole('dialog');
+
+    expect(await within(dialog).findByText('Bản ghi gốc của trích dẫn')).toBeInTheDocument();
+  });
+
+  it('shows a structured view from clinical records when AI4 is unavailable', async () => {
+    const user = userEvent.setup();
+
+    const bundle = (resources: unknown[]) =>
+      HttpResponse.json({
+        resourceType: 'Bundle',
+        type: 'searchset',
+        entry: resources.map((resource) => ({ resource })),
+      });
+
+    server.use(
+      http.post(URL, () => HttpResponse.json({ code: 'ai-unavailable', detail: 'AI unavailable' }, { status: 503 })),
+      http.get('/fhir/Condition', () =>
+        bundle([
+          {
+            resourceType: 'Condition',
+            id: 'c-fb',
+            subject: { reference: 'Patient/p-002' },
+            code: { text: 'Đái tháo đường type 2' },
+          },
+        ]),
+      ),
+      http.get('/fhir/AllergyIntolerance', () => bundle([])),
+      http.get('/fhir/Observation', () => bundle([])),
+      http.get('/fhir/Encounter', () => bundle([])),
+    );
+
+    renderApp('/patients/p-002', 'doctor');
+
+    const card = await summaryCard();
+
+    await user.click(card.getByRole('button', { name: 'Tạo tóm tắt' }));
+
+    expect(await card.findByText(FALLBACK_LABEL)).toBeInTheDocument();
+    expect(card.getByText('Đái tháo đường type 2')).toBeInTheDocument();
+    expect(card.getByRole('button', { name: 'Condition/c-fb' })).toBeInTheDocument();
+    expect(card.queryByText('AI unavailable')).not.toBeInTheDocument();
+    expect(card.queryByText(AI_LABEL)).not.toBeInTheDocument();
+  });
+
+  it('keeps the permission error instead of a structured view on 403', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.post(URL, () =>
+        HttpResponse.json({ code: 'no-care-relationship', detail: 'Không có quyền tạo tóm tắt' }, { status: 403 }),
+      ),
+    );
+
+    renderApp('/patients/p-002', 'doctor');
+
+    const card = await summaryCard();
+
+    await user.click(card.getByRole('button', { name: 'Tạo tóm tắt' }));
+
+    expect(await card.findByText('Không có quyền tạo tóm tắt')).toBeInTheDocument();
+    expect(card.queryByText(FALLBACK_LABEL)).not.toBeInTheDocument();
+    expect(card.queryByText(AI_LABEL)).not.toBeInTheDocument();
+  });
 });
