@@ -53,8 +53,29 @@ EOF
 echo "kubectl $*" >>"${CALLS}"
 case "$*" in
   *"get nodes"*) echo "k3d-shp-server-0 Ready control-plane 1m v1" ;;
+  *"get namespace argocd"*) [[ -f "${ENVDIR}/ns-argocd" ]] || exit 1 ;;
+  *"create namespace argocd"*) touch "${ENVDIR}/ns-argocd" ;;
+  *"apply -f "*) printf '%s\n' "$*" >>"${ENVDIR}/applied" ;;
   *"get cronjob"* | *"get statefulset"* | *"get crd"*) exit 1 ;;
 esac
+exit 0
+EOF
+  cat >"${ENVDIR}/bin/helm" <<'EOF'
+#!/usr/bin/env bash
+echo "helm $*" >>"${CALLS}"
+exit 0
+EOF
+  cat >"${ENVDIR}/bin/git" <<'EOF'
+#!/usr/bin/env bash
+echo "git $*" >>"${CALLS}"
+if [[ "${1:-}" == "clone" ]]; then
+  dest="${!#}"
+  mkdir -p "${dest}/bootstrap"
+  if [[ "${GIT_CLONE_EMPTY:-0}" != "1" ]]; then
+    printf '# stub values\n' >"${dest}/bootstrap/argocd-values-oci.yaml"
+    printf '# stub root app\n' >"${dest}/bootstrap/root-oci.yaml"
+  fi
+fi
 exit 0
 EOF
   cat >"${ENVDIR}/bin/ss" <<'EOF'
@@ -70,9 +91,9 @@ EOF
   printf '#!/usr/bin/env bash\nexit 0\n' >"${ENVDIR}/bin/curl"
   chmod +x "${ENVDIR}"/bin/*
   export PATH="${ENVDIR}/bin:${ORIG_PATH}"
-  export SHP_ROOT="${ENVDIR}/shp" SHP_SKIP_DOCKER=1 SHP_SKIP_TOOLS=1 MIN_FREE_GB=1
+  export SHP_ROOT="${ENVDIR}/shp" SHP_SKIP_DOCKER=1 SHP_SKIP_TOOLS=1 SHP_SKIP_ARGOCD=1 MIN_FREE_GB=1
   export DOCKER_DAEMON_JSON="${ENVDIR}/daemon.json" SS_BUSY=""
-  unset SHP_PLAN
+  unset SHP_PLAN SHP_GITOPS_DIR
 }
 ORIG_PATH="${PATH}"
 
@@ -132,6 +153,69 @@ touch "${ENVDIR}/cluster"
 echo "deadbeef" >"${SHP_ROOT}/.config.sha256"
 "${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
 check "install refuses a changed configuration" test $? -ne 0
+
+# --- argocd: --plan logs git/helm/kubectl steps and mutates nothing
+new_env
+SHP_SKIP_ARGOCD=0 "${BOOT}/install-k3d.sh" --plan >"${ENVDIR}/out" 2>&1
+check "argocd --plan exits 0" test $? -eq 0
+check "argocd --plan logs git clone" grep -q "git clone" "${ENVDIR}/out"
+check "argocd --plan logs helm upgrade --install" grep -q "helm upgrade --install argocd argo-cd" "${ENVDIR}/out"
+check "argocd --plan logs kubectl apply" grep -q "kc apply -f .*bootstrap/root-oci.yaml" "${ENVDIR}/out"
+check "argocd --plan runs no git" calls_lack "^git "
+check "argocd --plan runs no helm" calls_lack "^helm "
+check "argocd --plan runs no kubectl" calls_lack "^kubectl "
+
+# --- argocd: local SHP_GITOPS_DIR (first run + idempotent second run)
+new_env
+GITOPS="${ENVDIR}/gitops"
+mkdir -p "${GITOPS}/bootstrap"
+printf '# values\n' >"${GITOPS}/bootstrap/argocd-values-oci.yaml"
+printf '# root\n' >"${GITOPS}/bootstrap/root-oci.yaml"
+SHP_SKIP_ARGOCD=0 SHP_GITOPS_DIR="${GITOPS}" "${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
+check "argocd local first run exits 0" test $? -eq 0
+check "argocd local does not call git" calls_lack "^git "
+check "argocd local creates argocd namespace" calls_have "^kubectl --context k3d-shp create namespace argocd$"
+check "argocd local runs helm upgrade --install with context k3d-shp and values" calls_have "^helm upgrade --install argocd argo-cd --kube-context k3d-shp .* -f ${GITOPS}/bootstrap/argocd-values-oci.yaml "
+check "argocd local applies root-oci.yaml with context k3d-shp" calls_have "^kubectl --context k3d-shp apply -f ${GITOPS}/bootstrap/root-oci.yaml$"
+check "argocd local tracks apply -f" grep -q "bootstrap/root-oci.yaml" "${ENVDIR}/applied"
+check "argocd local kubectl uses only context k3d-shp" bash -c "! grep '^kubectl ' '${CALLS}' | grep -v -- '--context k3d-shp '"
+: >"${CALLS}"
+SHP_SKIP_ARGOCD=0 SHP_GITOPS_DIR="${GITOPS}" "${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
+check "argocd local second run exits 0" test $? -eq 0
+check "argocd local second run skips create namespace" calls_lack "create namespace argocd"
+check "argocd local second run still runs helm upgrade --install" calls_have "^helm upgrade --install argocd argo-cd --kube-context k3d-shp "
+check "argocd local second run still applies root-oci.yaml" calls_have "^kubectl --context k3d-shp apply -f ${GITOPS}/bootstrap/root-oci.yaml$"
+
+# --- argocd: default git clone path when SHP_GITOPS_DIR is unset
+new_env
+SHP_SKIP_ARGOCD=0 "${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
+check "argocd git clone exits 0" test $? -eq 0
+check "argocd git clone fetches shp-gitops" calls_have "^git clone --depth 1 --branch main https://github.com/viethung12062005/shp-gitops.git "
+check "argocd git clone runs helm with cloned values" calls_have "^helm upgrade --install argocd argo-cd --kube-context k3d-shp .* -f .*/shp-gitops/bootstrap/argocd-values-oci.yaml "
+check "argocd git clone applies cloned root-oci.yaml" calls_have "^kubectl --context k3d-shp apply -f .*/shp-gitops/bootstrap/root-oci.yaml$"
+cloned_dir="$(awk '$1=="git" && $2=="clone" {print $NF}' "${CALLS}")"
+check "argocd git clone cleans up temp dir" test -n "${cloned_dir}" -a ! -d "${cloned_dir}"
+
+# --- argocd: missing gitops files fail cleanly
+new_env
+GITOPS="${ENVDIR}/gitops-missing-values"
+mkdir -p "${GITOPS}/bootstrap"
+printf '# root\n' >"${GITOPS}/bootstrap/root-oci.yaml"
+SHP_SKIP_ARGOCD=0 SHP_GITOPS_DIR="${GITOPS}" "${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
+check "argocd missing values exits non-zero" test $? -ne 0
+check "argocd missing values reports missing file" grep -q "missing .*bootstrap/argocd-values-oci.yaml" "${ENVDIR}/out"
+check "argocd missing values runs no helm" calls_lack "^helm "
+check "argocd missing values runs no apply" calls_lack "apply -f"
+
+new_env
+GITOPS="${ENVDIR}/gitops-missing-root"
+mkdir -p "${GITOPS}/bootstrap"
+printf '# values\n' >"${GITOPS}/bootstrap/argocd-values-oci.yaml"
+SHP_SKIP_ARGOCD=0 SHP_GITOPS_DIR="${GITOPS}" "${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
+check "argocd missing root-oci exits non-zero" test $? -ne 0
+check "argocd missing root-oci reports missing file" grep -q "missing .*bootstrap/root-oci.yaml" "${ENVDIR}/out"
+check "argocd missing root-oci runs no helm" calls_lack "^helm "
+check "argocd missing root-oci runs no apply" calls_lack "apply -f"
 
 # --- uninstall: deletes only cluster shp; data kept unless purge
 new_env

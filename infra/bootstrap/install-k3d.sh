@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install Docker, k3d, kubectl, helm and create the SHP k3d cluster on Ubuntu arm64.
+# Install Docker, k3d, kubectl, helm, create the SHP k3d cluster, and bootstrap Argo CD on Ubuntu arm64.
 # Idempotent: a second run changes nothing. Stops on the first failure.
 # Usage: install-k3d.sh [--plan]     (--plan prints the steps, changes nothing)
 # docs/04-devops/oci-k3d-runtime.md section 2.
@@ -13,6 +13,13 @@ source "${HERE}/lib.sh"
 K3D_VERSION="${K3D_VERSION:-v5.8.3}"
 KUBECTL_VERSION="${KUBECTL_VERSION:-v1.31.4}"
 HELM_VERSION="${HELM_VERSION:-v3.16.4}"
+ARGOCD_CHART_VERSION="${ARGOCD_CHART_VERSION:-10.11.5}"
+ARGOCD_CHART_REPO="${ARGOCD_CHART_REPO:-https://argoproj.github.io/argo-helm}"
+ARGO_NS="${SHP_ARGO_NS:-argocd}"
+SHP_GITOPS_DIR="${SHP_GITOPS_DIR:-}"
+SHP_GITOPS_REPO="${SHP_GITOPS_REPO:-https://github.com/viethung12062005/shp-gitops.git}"
+SHP_GITOPS_REF="${SHP_GITOPS_REF:-main}"
+SHP_SKIP_ARGOCD="${SHP_SKIP_ARGOCD:-0}"
 DOCKER_MAJOR="${DOCKER_MAJOR:-27}"
 MIN_FREE_GB="${MIN_FREE_GB:-20}"
 CONFIG_FILE="${CONFIG_FILE:-${HERE}/k3d-shp.yaml}"
@@ -160,8 +167,58 @@ create_cluster() {
   fi
 }
 
+ARGOCD_TMP_DIR=""
+cleanup_argocd_tmp() {
+  if [[ -n "${ARGOCD_TMP_DIR}" ]]; then
+    rm -rf "${ARGOCD_TMP_DIR}"
+  fi
+}
+
 argocd_step() {
-  log "step 6: Argo CD app-of-apps is installed by GOP-17; skipped here (no workloads from this script)"
+  log "step 6: Argo CD ${ARGOCD_CHART_VERSION} and OCI root app-of-apps"
+  if [[ "${SHP_SKIP_ARGOCD}" == "1" ]]; then
+    log "Argo CD bootstrap skipped (SHP_SKIP_ARGOCD=1)"
+    return 0
+  fi
+
+  local gitops_dir="${SHP_GITOPS_DIR}"
+  if [[ -z "${gitops_dir}" ]]; then
+    if [[ "${SHP_PLAN}" == "1" ]]; then
+      gitops_dir="<shp-gitops>"
+      run git clone --depth 1 --branch "${SHP_GITOPS_REF}" "${SHP_GITOPS_REPO}" "${gitops_dir}"
+    else
+      ARGOCD_TMP_DIR="$(mktemp -d)"
+      trap cleanup_argocd_tmp EXIT
+      gitops_dir="${ARGOCD_TMP_DIR}/shp-gitops"
+      run git clone --depth 1 --branch "${SHP_GITOPS_REF}" "${SHP_GITOPS_REPO}" "${gitops_dir}"
+    fi
+  fi
+
+  local argocd_values="${gitops_dir}/bootstrap/argocd-values-oci.yaml"
+  local root_app="${gitops_dir}/bootstrap/root-oci.yaml"
+  if [[ "${SHP_PLAN}" != "1" ]]; then
+    [[ -f "${argocd_values}" ]] || die "missing ${argocd_values}"
+    [[ -f "${root_app}" ]] || die "missing ${root_app}"
+  fi
+
+  if [[ "${SHP_PLAN}" == "1" ]] || ! kc get namespace "${ARGO_NS}" >/dev/null 2>&1; then
+    run kc create namespace "${ARGO_NS}"
+  fi
+
+  run helm upgrade --install argocd argo-cd \
+    --kube-context "${SHP_CTX}" \
+    --repo "${ARGOCD_CHART_REPO}" \
+    --version "${ARGOCD_CHART_VERSION}" \
+    --namespace "${ARGO_NS}" \
+    --create-namespace \
+    -f "${argocd_values}" \
+    --wait \
+    --timeout 5m
+
+  run kc apply -f "${root_app}"
+
+  cleanup_argocd_tmp
+  ARGOCD_TMP_DIR=""
 }
 
 self_test() {
