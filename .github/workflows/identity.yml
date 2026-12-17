@@ -2,6 +2,7 @@
 # The realm job fails when a generated file drifts from its source or the cluster realm contains development content.
 # The second job compares the copy that Argo CD deploys in shp-gitops with the generated prod realm (cross-repo drift, N6).
 # Keycloak extensions (IAM-03): identity/keycloak is built and tested against a real Keycloak (mvn verify runs its *IT tests).
+# The cluster image is built, checked, published and signed by img-keycloak.yml (CIT-15).
 name: identity
 on:
   pull_request:
@@ -55,67 +56,6 @@ jobs:
         with: { python-version: "3.12" }
       - name: Deployed realm copy matches identity/realm/ (shp-gitops)
         run: python -I tools/identity/realm.py --check --gitops shp-gitops
-
-  # The cluster image on the architecture of the OCI VM (IAM-01, ADR-0026): builds `--target optimized`, starts it with
-  # `start --optimized` on PostgreSQL with the memory limit of the deployment, and imports the prod realm. It publishes
-  # nothing itself; the publish-arm64 job below publishes and signs it on main (CIT-14).
-  image-arm64:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    env:
-      # Trivy 0.58.1 pinned by digest, as in the shared container workflow.
-      TRIVY_IMAGE: ghcr.io/aquasecurity/trivy@sha256:ab70a02200597efa04748f210f793936eb647cbcdb0ea69cc30b226d6f5a22c7
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - name: Build the optimized image
-        run: docker build --target optimized -t shp-keycloak:ci -f identity/keycloak/Dockerfile .
-      - name: Start it as the cluster does and check readiness and the shp realm
-        run: tools/identity/smoke-optimized.sh shp-keycloak:ci
-      - name: Vulnerability scan (block fixable HIGH/CRITICAL)
-        run: >-
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE" image
-          --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --no-progress shp-keycloak:ci
-
-  # Publishes the optimized image to GHCR on main and signs it keyless (CIT-14, ADR-0026). Runs only after the arm64 checks.
-  publish-arm64:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: image-arm64
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      packages: write # push to GHCR
-      id-token: write # keyless signing (OIDC)
-    env:
-      REGISTRY_IMAGE: ghcr.io/${{ github.repository_owner }}/shp-keycloak
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
-      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - name: Log in to GHCR
-        env:
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GHCR_USER: ${{ github.actor }}
-        run: echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
-      - name: Build and push the optimized image (linux/arm64)
-        run: >-
-          docker buildx build --platform linux/arm64 --target optimized
-          --provenance=false --sbom=false
-          -t "${REGISTRY_IMAGE,,}:sha-${GITHUB_SHA}"
-          --metadata-file "$RUNNER_TEMP/build-metadata.json" --push
-          -f identity/keycloak/Dockerfile .
-      - name: Read the digest
-        id: digest
-        run: |
-          digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/build-metadata.json")
-          case "$digest" in sha256:*) ;; *) echo "no image digest in build metadata" >&2; exit 1 ;; esac
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          echo "Published ${REGISTRY_IMAGE,,}@$digest"
-      - name: Sign the image (keyless)
-        env:
-          DIGEST: ${{ steps.digest.outputs.digest }}
-        run: cosign sign --yes "${REGISTRY_IMAGE,,}@${DIGEST}"
 
   extensions:
     uses: viethung12062005/shp-platform-templates/.github/workflows/java-ci.yml@v0.1.9
