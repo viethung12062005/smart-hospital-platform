@@ -151,7 +151,7 @@ paths:
       summary: Read metadata
       tags:
       - document
-      x-permission: P (own + released), D (Care/BG), N
+      x-permission: P (own or linked profile with scope `records`/`full`, + released), D (Care/BG), N
       x-roles:
       - patient
       - doctor
@@ -274,8 +274,11 @@ paths:
       summary: Find documents
       tags:
       - document
-      x-permission: as in D3
-      x-roles: []
+      x-permission: P (own + released), D (Care/BG), N
+      x-roles:
+      - patient
+      - doctor
+      - nurse
       x-doc: detailed-design/10-api-document.md
       responses:
         '200':
