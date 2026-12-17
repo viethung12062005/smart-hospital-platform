@@ -81,13 +81,13 @@ public class NationalIdRules {
             "Patient.identifier[cccd] does not match gender or birth year: a reason is required.");
       }
     }
-    String hash = vault.hash(number);
-    if (patients.nationalIdHeldByAnother(hash, patientId)) {
+    if (patients.nationalIdHeldByAnother(vault.hashes(number), patientId)) {
       throw duplicate();
     }
     return new Document("nationalIdEnc", vault.encrypt(number))
         .append("nationalIdLast4", number.substring(8))
-        .append("nationalIdHash", hash);
+        .append("nationalIdHash", vault.hash(number))
+        .append("nationalIdKeyVersion", vault.keyVersion());
   }
 
   /**
