@@ -146,6 +146,12 @@ automation:
       - identity/keycloak/src/test/java/org/shp/identity/keycloak/LoginThemeIT.java::unknownAccountWrongPasswordAndLockedAccountGetTheSameAnswer
       - identity/keycloak/src/test/java/org/shp/identity/keycloak/LoginThemeIT.java::forgotPasswordAnswersTheSameAndMailsOnlyAnExistingAccount
     gap: "Sign-in side on a real Keycloak 26.8 (IAM-03): lock after 5 failures, and the same answer for an unknown account, a wrong password, a locked account and forgot password. The API rate limit (429) and the bulk-search rule are not tested here (gateway, clinical)."
+  TC-NFR-P3:
+    status: partial
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/infra/ClinicalResourceIndexesTest.java::aTimelineQueryExaminesOnlyThePatientsDocuments
+      - services/clinical/src/test/java/org/shp/clinical/api/TimelineLoadTest.java::timelineP95OnYearOneData
+    gap: "CI checks that the timeline queries use their indexes. The p95 was measured by hand on year-1 data on one laptop (70-83 ms, docs/06-testing/timeline-p95.md); the k6 run on UAT (tests/performance/k6/timeline.js) has not been done."
   TC-NFR-U1:
     status: partial
     refs:
