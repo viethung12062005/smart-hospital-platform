@@ -380,7 +380,7 @@ public class TimelineService {
         // strictly before a sub-millisecond cursor timestamp.
         clauses.add(Criteria.where(timeField).lte(cursorTime));
       } else {
-        int kindCmp = collectionKind.compareTo(after.kind());
+        int kindCmp = after.kind() == null ? 0 : collectionKind.compareTo(after.kind());
         if (kindCmp < 0) {
           clauses.add(Criteria.where(timeField).lte(cursorTime));
         } else if (kindCmp == 0) {
@@ -447,6 +447,9 @@ public class TimelineService {
    * never signed data.
    */
   record Cursor(Instant timestamp, String kind, String id) {
+    private static final Instant MIN_TIMESTAMP = Instant.parse("1900-01-01T00:00:00Z");
+    private static final Instant MAX_TIMESTAMP = Instant.parse("9999-12-31T23:59:59.999Z");
+
     static String encode(Item last) {
       String raw = last.time().toString() + "|" + last.type() + "|" + last.id();
       return Base64.getUrlEncoder()
@@ -458,13 +461,26 @@ public class TimelineService {
       try {
         String raw = new String(Base64.getUrlDecoder().decode(token), StandardCharsets.UTF_8);
         String[] parts = raw.split("\\|", -1);
-        if (parts.length != 3) {
+        final Instant timestamp;
+        final String kind;
+        final String id;
+        if (parts.length == 3) {
+          timestamp = Instant.parse(parts[0]);
+          kind = parts[1];
+          id = parts[2];
+          if (!TYPES.contains(kind)) {
+            throw new IllegalArgumentException();
+          }
+        } else if (parts.length == 2) {
+          timestamp = Instant.ofEpochMilli(Long.parseLong(parts[0]));
+          kind = null;
+          id = parts[1];
+        } else {
           throw new IllegalArgumentException();
         }
-        Instant timestamp = Instant.parse(parts[0]);
-        String kind = parts[1];
-        String id = parts[2];
-        if (!TYPES.contains(kind) || !id.matches("^[A-Za-z0-9-]{1,64}$")) {
+        if (timestamp.isBefore(MIN_TIMESTAMP)
+            || timestamp.isAfter(MAX_TIMESTAMP)
+            || !id.matches("^[A-Za-z0-9-]{1,64}$")) {
           throw new IllegalArgumentException();
         }
         return new Cursor(timestamp, kind, id);
@@ -479,9 +495,11 @@ public class TimelineService {
       if (cmpTime != 0) {
         return cmpTime < 0;
       }
-      int cmpKind = i.type().compareTo(kind);
-      if (cmpKind != 0) {
-        return cmpKind < 0;
+      if (kind != null) {
+        int cmpKind = i.type().compareTo(kind);
+        if (cmpKind != 0) {
+          return cmpKind < 0;
+        }
       }
       return i.id().compareTo(id) < 0;
     }
