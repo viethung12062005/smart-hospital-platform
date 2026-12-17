@@ -47,7 +47,7 @@ public class TimelineService {
 
   /** The fields the {@code to...Item} methods read, over the four collections. */
   private static final String[] ENTRY_FIELDS = {
-    "search", "resource.code", "resource.reasonCode", "resource.valueQuantity"
+    "search", "resource.code", "resource.reasonCode", "resource.valueQuantity", "resource.component"
   };
 
   /** Upper bound of the rows read from the document service (or non-Mongo fallback) per request. */
