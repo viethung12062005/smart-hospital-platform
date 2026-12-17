@@ -4,6 +4,7 @@ import {
   IconCalendarTime,
   IconClipboardHeart,
   IconHome,
+  IconShieldCheck,
   IconCoin,
   IconFileText,
   IconListCheck,
@@ -77,6 +78,17 @@ export const MENU: readonly MenuGroup[] = [
       { href: '/assistant', label: 'assistant', icon: <IconMessageChatbot />, roles: ['doctor', 'nurse'] },
       { href: '/knowledge', label: 'knowledge', icon: <IconBooks />, roles: ['doctor', 'admin'] },
       { href: '/ai-usage', label: 'aiUsage', icon: <IconCoin />, roles: ['admin'] },
+    ],
+  },
+  {
+    title: 'groupAudit',
+    links: [
+      {
+        href: '/audit',
+        label: 'audit',
+        icon: <IconShieldCheck />,
+        roles: ['admin', 'dpo'],
+      },
     ],
   },
 ];

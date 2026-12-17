@@ -38,6 +38,7 @@ import {
   maskCccd,
 } from '@/api/nationalId';
 import { aiHandlers, resetAiMock } from './ai';
+import { auditHandlers, resetAuditMock } from './audit';
 import { createDb, type MockDb } from './data';
 import { seedDocuments, toDocumentReference, type MockDocument, type MockUpload } from './documents';
 
@@ -154,6 +155,7 @@ export function resetMockDb(): void {
   documents = seedDocuments();
   uploads.clear();
   resetAiMock();
+  resetAuditMock();
 }
 
 export function mockDb(): MockDb {
@@ -455,6 +457,7 @@ function isFutureBooked(a: Appointment): boolean {
 
 export const handlers = [
   ...aiHandlers,
+  ...auditHandlers,
 
   http.get(
     '/api/v1/me',
