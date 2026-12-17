@@ -7,6 +7,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.UUID;
@@ -459,7 +460,8 @@ class TimelineApiTest extends ClinicalApiTestBase {
             .append("effective", Date.from(BASE.minus(3, ChronoUnit.HOURS))),
         "seed");
 
-    // Two observations sharing the exact same older timestamp to exercise (time desc, id asc).
+    // Two observations sharing the exact same older timestamp to exercise (time desc, kind desc, id
+    // desc).
     Instant tiedAt = BASE.minus(90, ChronoUnit.MINUTES);
     String tieA = id();
     String tieB = id();
@@ -473,7 +475,8 @@ class TimelineApiTest extends ClinicalApiTestBase {
           new Document("encounterId", id()).append("effective", Date.from(tiedAt)),
           "seed");
     }
-    List<String> tiedSorted = List.of(tieA, tieB).stream().sorted().toList();
+    List<String> tiedSorted =
+        List.of(tieA, tieB).stream().sorted(Comparator.reverseOrder()).toList();
 
     // Oldest in-range item right on the inclusive `from` boundary.
     String oldestEncId = id();
@@ -535,5 +538,59 @@ class TimelineApiTest extends ClinicalApiTestBase {
     assertThat(collectedIds.get(3)).isEqualTo(inRangeDocId);
     assertThat(collectedIds.subList(5, 7)).containsExactlyElementsOf(tiedSorted);
     assertThat(collectedIds.get(7)).isEqualTo(oldestEncId);
+  }
+
+  @Test
+  void crossCollectionSameTimestampAndIdNeverDropsItem() throws Exception {
+    giveCare(doctorPrac);
+    documents.use((pid, limit) -> List.of());
+
+    Instant sharedAt = BASE.plus(30, ChronoUnit.MINUTES);
+    String sharedId = id();
+
+    encounters.create(
+        sharedId,
+        patientId,
+        new Document("resourceType", "Encounter")
+            .append("id", sharedId)
+            .append("reasonCode", List.of(new Document("text", "Shared timestamp encounter"))),
+        new Document("status", "finished")
+            .append("appointmentId", id())
+            .append("practitionerId", doctorPrac)
+            .append("periodStart", Date.from(sharedAt))
+            .append("serviceType", "cardiology"),
+        "seed");
+
+    observations.create(
+        sharedId,
+        patientId,
+        new Document("resourceType", "Observation")
+            .append("id", sharedId)
+            .append("code", new Document("text", "Shared timestamp observation")),
+        new Document("encounterId", sharedId).append("effective", Date.from(sharedAt)),
+        "seed");
+
+    String t = token(doctor, "doctor");
+    String baseQuery = path() + "?from=" + sharedAt + "&to=" + sharedAt + "&limit=1";
+
+    var page1Resp = call("GET", baseQuery, t, null);
+    assertThat(page1Resp.statusCode()).isEqualTo(200);
+    JsonNode page1 = json(page1Resp.body());
+    assertThat(page1.get("items").size()).isEqualTo(1);
+    assertThat(page1.has("nextCursor")).isTrue();
+    String cursor = page1.get("nextCursor").asString();
+
+    var page2Resp = call("GET", baseQuery + "&cursor=" + cursor, t, null);
+    assertThat(page2Resp.statusCode()).isEqualTo(200);
+    JsonNode page2 = json(page2Resp.body());
+    assertThat(page2.get("items").size()).isEqualTo(1);
+    assertThat(page2.has("nextCursor")).isFalse();
+
+    JsonNode item1 = page1.get("items").get(0);
+    JsonNode item2 = page2.get("items").get(0);
+    assertThat(List.of(item1.get("type").asString(), item2.get("type").asString()))
+        .containsExactly("observation", "encounter");
+    assertThat(List.of(item1.get("id").asString(), item2.get("id").asString()))
+        .containsExactly(sharedId, sharedId);
   }
 }

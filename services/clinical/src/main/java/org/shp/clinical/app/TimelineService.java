@@ -30,7 +30,7 @@ import org.springframework.stereotype.Service;
  * 09 C19: the chronological timeline of a patient, merged from encounters, observations,
  * conditions, allergies (four Mongo queries run in parallel) and the document service (300 ms
  * timeout, degrades to {@code partial: ["document"]}). Newest first, keyset paged by ({@code time}
- * desc, {@code id} asc).
+ * desc, {@code type} desc, {@code id} desc).
  */
 @Service
 public class TimelineService {
@@ -157,7 +157,11 @@ public class TimelineService {
       partial.add("document"); // controlled degradation: never log the cause (may carry data)
     }
 
-    Comparator<Item> order = Comparator.comparing(Item::time).reversed().thenComparing(Item::id);
+    Comparator<Item> order =
+        Comparator.comparing(Item::time)
+            .reversed()
+            .thenComparing(Item::type, Comparator.reverseOrder())
+            .thenComparing(Item::id, Comparator.reverseOrder());
     List<Item> page =
         all.stream()
             .filter(i -> from == null || !i.time().isBefore(from))
@@ -186,7 +190,14 @@ public class TimelineService {
       String patientId, Instant from, Instant to, Cursor after, int fetchLimit) {
     if (mongo != null) {
       return queryMongo(
-              ENCOUNTERS_COLLECTION, "search.periodStart", patientId, from, to, after, fetchLimit)
+              ENCOUNTERS_COLLECTION,
+              "encounter",
+              "search.periodStart",
+              patientId,
+              from,
+              to,
+              after,
+              fetchLimit)
           .stream()
           .map(d ->
               toEncounterItem(
@@ -223,7 +234,14 @@ public class TimelineService {
       String patientId, Instant from, Instant to, Cursor after, int fetchLimit) {
     if (mongo != null) {
       return queryMongo(
-              OBSERVATIONS_COLLECTION, "search.effective", patientId, from, to, after, fetchLimit)
+              OBSERVATIONS_COLLECTION,
+              "observation",
+              "search.effective",
+              patientId,
+              from,
+              to,
+              after,
+              fetchLimit)
           .stream()
           .map(d ->
               toObservationItem(
@@ -252,7 +270,14 @@ public class TimelineService {
       String patientId, Instant from, Instant to, Cursor after, int fetchLimit) {
     if (mongo != null) {
       return queryMongo(
-              CONDITIONS_COLLECTION, "search.recordedDate", patientId, from, to, after, fetchLimit)
+              CONDITIONS_COLLECTION,
+              "condition",
+              "search.recordedDate",
+              patientId,
+              from,
+              to,
+              after,
+              fetchLimit)
           .stream()
           .map(d ->
               toConditionItem(
@@ -287,7 +312,14 @@ public class TimelineService {
       String patientId, Instant from, Instant to, Cursor after, int fetchLimit) {
     if (mongo != null) {
       return queryMongo(
-              ALLERGIES_COLLECTION, "search.recordedDate", patientId, from, to, after, fetchLimit)
+              ALLERGIES_COLLECTION,
+              "allergy",
+              "search.recordedDate",
+              patientId,
+              from,
+              to,
+              after,
+              fetchLimit)
           .stream()
           .map(d ->
               toAllergyItem(
@@ -320,6 +352,7 @@ public class TimelineService {
 
   private List<Document> queryMongo(
       String collection,
+      String collectionKind,
       String timeField,
       String patientId,
       Instant from,
@@ -341,16 +374,29 @@ public class TimelineService {
       clauses.add(Criteria.where(timeField).lte(Date.from(to)));
     }
     if (after != null) {
-      Date cursorTime = new Date(after.millis());
-      clauses.add(
-          new Criteria()
-              .orOperator(
-                  Criteria.where(timeField).lt(cursorTime),
-                  Criteria.where(timeField).is(cursorTime).and("_id").gt(after.id())));
+      Date cursorTime = Date.from(after.timestamp());
+      if (after.timestamp().getNano() % 1_000_000 != 0) {
+        // MongoDB BSON Date has millisecond precision; any stored Date <= floor_ms(timestamp) is
+        // strictly before a sub-millisecond cursor timestamp.
+        clauses.add(Criteria.where(timeField).lte(cursorTime));
+      } else {
+        int kindCmp = collectionKind.compareTo(after.kind());
+        if (kindCmp < 0) {
+          clauses.add(Criteria.where(timeField).lte(cursorTime));
+        } else if (kindCmp == 0) {
+          clauses.add(
+              new Criteria()
+                  .orOperator(
+                      Criteria.where(timeField).lt(cursorTime),
+                      Criteria.where(timeField).is(cursorTime).and("_id").lt(after.id())));
+        } else {
+          clauses.add(Criteria.where(timeField).lt(cursorTime));
+        }
+      }
     }
     Query q =
         Query.query(new Criteria().andOperator(clauses.toArray(Criteria[]::new)))
-            .with(Sort.by(Sort.Direction.DESC, timeField).and(Sort.by(Sort.Direction.ASC, "_id")))
+            .with(Sort.by(Sort.Direction.DESC, timeField).and(Sort.by(Sort.Direction.DESC, "_id")))
             .limit(fetchLimit);
     return mongo.find(q, Document.class, collection);
   }
@@ -396,10 +442,13 @@ public class TimelineService {
     return null;
   }
 
-  /** Keyset position: ({@code time} desc, {@code id} asc). Opaque base64url, never signed data. */
-  record Cursor(long millis, String id) {
+  /**
+   * Keyset position: ({@code time} desc, {@code kind} desc, {@code id} desc). Opaque base64url,
+   * never signed data.
+   */
+  record Cursor(Instant timestamp, String kind, String id) {
     static String encode(Item last) {
-      String raw = last.time().toEpochMilli() + "|" + last.id();
+      String raw = last.time().toString() + "|" + last.type() + "|" + last.id();
       return Base64.getUrlEncoder()
           .withoutPadding()
           .encodeToString(raw.getBytes(StandardCharsets.UTF_8));
@@ -408,12 +457,17 @@ public class TimelineService {
     static Cursor decode(String token) {
       try {
         String raw = new String(Base64.getUrlDecoder().decode(token), StandardCharsets.UTF_8);
-        int bar = raw.indexOf('|');
-        String id = raw.substring(bar + 1);
-        if (bar < 1 || !id.matches("^[A-Za-z0-9-]{1,64}$")) {
+        String[] parts = raw.split("\\|", -1);
+        if (parts.length != 3) {
           throw new IllegalArgumentException();
         }
-        return new Cursor(Long.parseLong(raw.substring(0, bar)), id);
+        Instant timestamp = Instant.parse(parts[0]);
+        String kind = parts[1];
+        String id = parts[2];
+        if (!TYPES.contains(kind) || !id.matches("^[A-Za-z0-9-]{1,64}$")) {
+          throw new IllegalArgumentException();
+        }
+        return new Cursor(timestamp, kind, id);
       } catch (RuntimeException e) {
         throw new ShpException("validation-failed", "cursor is not a valid timeline cursor.");
       }
@@ -421,8 +475,15 @@ public class TimelineService {
 
     /** Whether {@code i} sorts strictly after this position. */
     boolean precedes(Item i) {
-      long t = i.time().toEpochMilli();
-      return t < millis || (t == millis && i.id().compareTo(id) > 0);
+      int cmpTime = i.time().compareTo(timestamp);
+      if (cmpTime != 0) {
+        return cmpTime < 0;
+      }
+      int cmpKind = i.type().compareTo(kind);
+      if (cmpKind != 0) {
+        return cmpKind < 0;
+      }
+      return i.id().compareTo(id) < 0;
     }
   }
 
