@@ -54,6 +54,7 @@ const AssistantPage = lazy(() => import('@/pages/staff/AssistantPage').then((m) 
 const KnowledgeBasePage = lazy(() =>
   import('@/pages/staff/KnowledgeBasePage').then((m) => ({ default: m.KnowledgeBasePage })),
 );
+const AuditPage = lazy(() => import('@/pages/staff/AuditPage').then((m) => ({ default: m.AuditPage })));
 const AiUsagePage = lazy(() => import('@/pages/staff/AiUsagePage').then((m) => ({ default: m.AiUsagePage })));
 const QueuePage = lazy(() => import('@/pages/staff/QueuePage').then((m) => ({ default: m.QueuePage })));
 const SchedulePage = lazy(() => import('@/pages/staff/SchedulePage').then((m) => ({ default: m.SchedulePage })));
@@ -111,6 +112,7 @@ export function AppRoutes() {
               <Route path="assistant" element={route(['doctor', 'nurse'], <AssistantPage />)} />
               <Route path="knowledge" element={route(['doctor', 'admin'], <KnowledgeBasePage />)} />
               <Route path="ai-usage" element={route(['admin'], <AiUsagePage />)} />
+              <Route path="audit" element={route(['admin', 'dpo'], <AuditPage />)} />
               <Route path="*" element={<NotFound />} />
             </Routes>
           </Protected>

@@ -35,12 +35,18 @@ describe('menu by role', () => {
     expect(hrefs(['patient'])).not.toContain('/registration');
   });
 
-  it('an administrator sees the schedule, the knowledge base and AI cost', () => {
-    expect(hrefs(['admin'])).toEqual(['/', '/schedule', '/knowledge', '/ai-usage']);
+  it('an administrator sees the schedule, knowledge base, AI cost and audit', () => {
+    expect(hrefs(['admin'])).toEqual(['/', '/schedule', '/knowledge', '/ai-usage', '/audit']);
   });
 
-  it('the DPO has no business menu besides the home page', () => {
-    expect(hrefs(['dpo'])).toEqual(['/']);
+  it('the DPO sees the home page and audit management', () => {
+    expect(hrefs(['dpo'])).toEqual(['/', '/audit']);
+  });
+
+  it('does not expose audit management to clinical or patient roles', () => {
+    expect(hrefs(['patient'])).not.toContain('/audit');
+    expect(hrefs(['doctor'])).not.toContain('/audit');
+    expect(hrefs(['nurse'])).not.toContain('/audit');
   });
 
   it('picks the longest matching link', () => {

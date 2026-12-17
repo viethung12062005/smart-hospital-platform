@@ -196,7 +196,12 @@ automation:
       - services/scheduling/src/test/java/org/shp/scheduling/api/SchedulingAuthzMatrixTest.java::rolesWithoutARuleAreRefusedOnEveryEndpointWithAnAudit
       - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::doctorIsForbiddenAndTheDenialIsAudited
       - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::nurseAndPatientAreForbidden
-    gap: "Scheduling and clinical call every real endpoint per role; the audit search (A1) refuses and audits doctor, nurse and patient; the other services and audit operations are not covered yet. Need tests generated from OpenAPI + the matrix calling every endpoint per role (once services have endpoints)."
+      - web/src/layout/menus.test.ts::does not expose audit management to clinical or patient roles
+      - web/src/pages/staff/AuditPage.test.tsx::rejects direct access for the %s role
+      - web/src/pages/staff/AuditPage.test.tsx::does not expose patient filters or audit reasons to an admin
+      - web/src/pages/staff/AuditPage.test.tsx::lets an admin list pending sessions without reasons or review actions
+      - web/src/pages/staff/auditValidation.test.ts::keeps the restricted view for mixed admin and DPO roles
+    gap: "Scheduling and clinical call every real endpoint per role; the audit search (A1) refuses and audits doctor, nurse and patient; the other services and audit operations are not covered yet. Need tests generated from OpenAPI + the matrix calling every endpoint per role (once services have endpoints). WEB-26 additionally verifies restricted navigation, route access and reason redaction in the frontend using mocked responses."
 
   # ---- Audit, events, idempotency, inbox ----
   TC-AC-03.2:
@@ -550,16 +555,25 @@ automation:
     status: automated
     refs:
       - services/audit/src/test/java/org/shp/audit/AuditExportApiTest.java::exportIsAuditedWithEnteredPurpose
+      - web/src/api/audit.test.ts::submits an A2 CSV export with the entered purpose
+      - web/src/pages/staff/AuditPage.test.tsx::requires a purpose before creating a CSV export
+      - web/src/pages/staff/AuditPage.test.tsx::creates an admin CSV export without a patient filter and reads its status
   TC-AC-09.1:
     status: partial
     refs:
       - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::dpoCanQueryByPatientAndActor
       - services/audit/src/test/java/org/shp/audit/infra/AuditCopyFieldsTest.java::dpoSeesEveryFieldOfTheRecord
       - services/audit/src/test/java/org/shp/audit/infra/LokiRealQueryTest.java::aShippedRecordIsQueriedBackWithEveryColumn
-    gap: "Only the API search and the fields of the query copy are checked (real Loki for the local copy). That each operation of the listed use cases writes exactly one record is not cross-checked; Azure Log Analytics and the 3 second response time are not exercised."
+      - web/src/pages/staff/AuditPage.test.tsx::allows a DPO to search audit records by patient and see the reason
+      - web/src/pages/staff/AuditPage.test.tsx::does not expose patient filters or audit reasons to an admin
+      - web/src/pages/staff/AuditPage.test.tsx::loads the next page using the cursor and the same filters
+      - web/src/api/audit.test.ts::sends A1 filters, pagination cursor and authentication
+    gap: "Only the API search and the fields of the query copy are checked (real Loki for the local copy). That each operation of the listed use cases writes exactly one record is not cross-checked; Azure Log Analytics and the 3 second response time are not exercised. WEB-26 additionally checks the frontend search, cursor pagination and role-specific presentation against mocked API responses."
   TC-AC-09.2:
-    status: planned
-    blocked_by: "No WORM audit store and query API yet (AUD-02, AUD-06)."
+    status: partial
+    refs:
+      - web/src/pages/staff/AuditPage.test.tsx::keeps audit records read-only for administrators
+    gap: "WEB-26 verifies that the administrator's audit records are read-only in the UI against mocked API responses. Rejection of modification and deletion through the real API and locked storage remains to be verified."
     owner: D2
   TC-SEC-26:
     status: partial
@@ -569,7 +583,8 @@ automation:
       - services/audit/src/test/java/org/shp/audit/app/AuditIntegrityCheckTest.java::removedNewestBatchesAreReportedFromTheAnchorAndStayReported
       - services/audit/src/test/java/org/shp/audit/api/AuditIntegrityApiTest.java::dpoAndAdminReadWhereTheChainBroke
       - services/audit/src/test/java/org/shp/audit/AuditVerifyToolTest.java::exitsZeroForAnIntactChainAndOneWithTheLocationOfABreak
-    gap: "Detection of altered and missing batches is checked on Azurite. Rejection of delete/overwrite by the immutability policy is not (IAC-12, AUD-08)."
+      - web/src/pages/staff/AuditPage.test.tsx::keeps audit records read-only for administrators
+    gap: "Detection of altered and missing batches is checked on Azurite. Rejection of delete/overwrite by the immutability policy is not (IAC-12, AUD-08). WEB-26 additionally checks that audit records expose no editing controls in the administrator UI."
     owner: D2
   TC-SEC-11:
     status: partial
