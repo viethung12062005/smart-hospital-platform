@@ -371,10 +371,10 @@ automation:
       - services/clinical/src/test/java/org/shp/clinical/api/BreakGlassApiTest.java::aStartedSessionIsAuditedWithTheReasonAndEtreat
     gap: "Sessions end at startedAt + 60 minutes and only unexpired ones count (CLN-24; a TTL index removes them); no test reopens the timeline after 60 minutes over HTTP (the timeline is CLN-23). Owner: D2."
   TC-AC-BG.2:
-    status: partial
+    status: automated
     refs:
       - services/clinical/src/test/java/org/shp/clinical/app/BreakGlassServiceTest.java::theReasonIs20To500Characters
-    gap: "A reason under 20 characters is rejected and no session is stored (CLN-24); the screen error is WEB work. Owner: D2."
+      - web/src/pages/clinical/BreakGlass.test.tsx::needs a reason of at least 20 characters before the session can start
 
   # ---- Clinical: version history ----
   TC-SEC-03:
