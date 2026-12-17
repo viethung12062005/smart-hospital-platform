@@ -9,6 +9,7 @@ import java.util.Comparator;
 import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -18,6 +19,11 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 import org.bson.Document;
 import org.shp.web.errors.ShpException;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
 
 /**
@@ -34,7 +40,12 @@ public class TimelineService {
   public static final int DEFAULT_LIMIT = 20;
   static final Duration DOCUMENT_TIMEOUT = Duration.ofMillis(300);
 
-  /** Upper bound of the rows read from each collection for one request. */
+  private static final String ENCOUNTERS_COLLECTION = "encounters";
+  private static final String OBSERVATIONS_COLLECTION = "observations";
+  private static final String CONDITIONS_COLLECTION = "conditions";
+  private static final String ALLERGIES_COLLECTION = "allergy_intolerances";
+
+  /** Upper bound of the rows read from the document service (or non-Mongo fallback) per request. */
   private static final int SOURCE_CAP = 1_000;
 
   private static final ExecutorService POOL = Executors.newVirtualThreadPerTaskExecutor();
@@ -52,11 +63,22 @@ public class TimelineService {
   /** A page: {@code partial} lists the sources that could not be read. */
   public record Page(List<Item> items, String nextCursor, List<String> partial) {}
 
+  private final MongoTemplate mongo;
   private final Encounters encounters;
   private final Observations observations;
   private final Conditions conditions;
   private final Allergies allergies;
   private final TimelineDocuments documents;
+
+  @Autowired
+  public TimelineService(MongoTemplate mongo, TimelineDocuments documents) {
+    this.mongo = mongo;
+    this.encounters = null;
+    this.observations = null;
+    this.conditions = null;
+    this.allergies = null;
+    this.documents = documents;
+  }
 
   public TimelineService(
       Encounters encounters,
@@ -64,6 +86,7 @@ public class TimelineService {
       Conditions conditions,
       Allergies allergies,
       TimelineDocuments documents) {
+    this.mongo = null;
     this.encounters = encounters;
     this.observations = observations;
     this.conditions = conditions;
@@ -91,11 +114,17 @@ public class TimelineService {
   public Page timeline(
       String patientId, Set<String> types, Instant from, Instant to, int limit, String cursor) {
     Cursor after = cursor == null || cursor.isBlank() ? null : Cursor.decode(cursor);
+    int fetchLimit = limit + 1;
 
-    var enc = start(types, "encounter", () -> encounterItems(patientId));
-    var obs = start(types, "observation", () -> observationItems(patientId));
-    var con = start(types, "condition", () -> conditionItems(patientId));
-    var alg = start(types, "allergy", () -> allergyItems(patientId));
+    var enc =
+        start(types, "encounter", () -> encounterItems(patientId, from, to, after, fetchLimit));
+    var obs =
+        start(types, "observation", () -> observationItems(patientId, from, to, after, fetchLimit));
+    var con =
+        start(types, "condition", () -> conditionItems(patientId, from, to, after, fetchLimit));
+    var alg = start(types, "allergy", () -> allergyItems(patientId, from, to, after, fetchLimit));
+    long deadlineNanos =
+        System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(DOCUMENT_TIMEOUT.toMillis());
     var doc =
         start(
             types,
@@ -120,8 +149,12 @@ public class TimelineService {
     }
     List<String> partial = new ArrayList<>();
     try {
-      all.addAll(doc.get(DOCUMENT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
+      long remainingNanos = Math.max(1L, deadlineNanos - System.nanoTime());
+      all.addAll(doc.get(remainingNanos, TimeUnit.NANOSECONDS));
     } catch (Exception e) {
+      if (e instanceof InterruptedException) {
+        Thread.currentThread().interrupt();
+      }
       doc.cancel(true);
       partial.add("document"); // controlled degradation: never log the cause (may carry data)
     }
@@ -151,88 +184,177 @@ public class TimelineService {
     return CompletableFuture.supplyAsync(source, POOL);
   }
 
-  private List<Item> encounterItems(String patientId) {
+  private List<Item> encounterItems(
+      String patientId, Instant from, Instant to, Cursor after, int fetchLimit) {
+    if (mongo != null) {
+      return queryMongo(
+              ENCOUNTERS_COLLECTION, "search.periodStart", patientId, from, to, after, fetchLimit)
+          .stream()
+          .map(d ->
+              toEncounterItem(
+                  d.getString("_id"),
+                  d.get("resource", Document.class),
+                  d.get("search", Document.class)))
+          .filter(Objects::nonNull)
+          .toList();
+    }
     return encounters.byPatient(patientId, null, SOURCE_CAP).stream()
-        .map(s -> {
-          Document r = s.resource();
-          Document search = s.search();
-          Instant at = instant(search, "periodStart");
-          if (at == null) {
-            return null;
-          }
-          String specialty = search.getString("serviceType");
-          String reason = firstText(r, "reasonCode");
-          return new Item(
-              at,
-              "encounter",
-              s.id(),
-              specialty == null ? "Visit" : "Visit: " + specialty,
-              reason != null ? reason : search.getString("status"),
-              search.getString("practitionerId"),
-              "Encounter/" + s.id());
-        })
-        .filter(java.util.Objects::nonNull)
+        .map(s -> toEncounterItem(s.id(), s.resource(), s.search()))
+        .filter(Objects::nonNull)
         .toList();
   }
 
-  private List<Item> observationItems(String patientId) {
+  private static Item toEncounterItem(String id, Document resource, Document search) {
+    Instant at = instant(search, "periodStart");
+    if (at == null) {
+      return null;
+    }
+    String specialty = search.getString("serviceType");
+    String reason = firstText(resource, "reasonCode");
+    return new Item(
+        at,
+        "encounter",
+        id,
+        specialty == null ? "Visit" : "Visit: " + specialty,
+        reason != null ? reason : search.getString("status"),
+        search.getString("practitionerId"),
+        "Encounter/" + id);
+  }
+
+  private List<Item> observationItems(
+      String patientId, Instant from, Instant to, Cursor after, int fetchLimit) {
+    if (mongo != null) {
+      return queryMongo(
+              OBSERVATIONS_COLLECTION, "search.effective", patientId, from, to, after, fetchLimit)
+          .stream()
+          .map(d ->
+              toObservationItem(
+                  d.getString("_id"),
+                  d.get("resource", Document.class),
+                  d.get("search", Document.class)))
+          .filter(Objects::nonNull)
+          .toList();
+    }
     return observations.byPatient(patientId, null, null, null, SOURCE_CAP).stream()
-        .map(s -> {
-          Instant at = instant(s.search(), "effective");
-          if (at == null) {
-            return null;
-          }
-          return new Item(
-              at,
-              "observation",
-              s.id(),
-              codeText(s.resource()),
-              quantity(s.resource()),
-              null,
-              "Observation/" + s.id());
-        })
-        .filter(java.util.Objects::nonNull)
+        .map(s -> toObservationItem(s.id(), s.resource(), s.search()))
+        .filter(Objects::nonNull)
         .toList();
   }
 
-  private List<Item> conditionItems(String patientId) {
+  private static Item toObservationItem(String id, Document resource, Document search) {
+    Instant at = instant(search, "effective");
+    if (at == null) {
+      return null;
+    }
+    return new Item(
+        at, "observation", id, codeText(resource), quantity(resource), null, "Observation/" + id);
+  }
+
+  private List<Item> conditionItems(
+      String patientId, Instant from, Instant to, Cursor after, int fetchLimit) {
+    if (mongo != null) {
+      return queryMongo(
+              CONDITIONS_COLLECTION, "search.recordedDate", patientId, from, to, after, fetchLimit)
+          .stream()
+          .map(d ->
+              toConditionItem(
+                  d.getString("_id"),
+                  d.get("resource", Document.class),
+                  d.get("search", Document.class)))
+          .filter(Objects::nonNull)
+          .toList();
+    }
     return conditions.byPatient(patientId, SOURCE_CAP).stream()
-        .map(s -> {
-          Instant at = instant(s.search(), "recordedDate");
-          if (at == null) {
-            return null;
-          }
-          return new Item(
-              at,
-              "condition",
-              s.id(),
-              codeText(s.resource()),
-              s.search().getString("clinicalStatus"),
-              null,
-              "Condition/" + s.id());
-        })
-        .filter(java.util.Objects::nonNull)
+        .map(s -> toConditionItem(s.id(), s.resource(), s.search()))
+        .filter(Objects::nonNull)
         .toList();
   }
 
-  private List<Item> allergyItems(String patientId) {
+  private static Item toConditionItem(String id, Document resource, Document search) {
+    Instant at = instant(search, "recordedDate");
+    if (at == null) {
+      return null;
+    }
+    return new Item(
+        at,
+        "condition",
+        id,
+        codeText(resource),
+        search.getString("clinicalStatus"),
+        null,
+        "Condition/" + id);
+  }
+
+  private List<Item> allergyItems(
+      String patientId, Instant from, Instant to, Cursor after, int fetchLimit) {
+    if (mongo != null) {
+      return queryMongo(
+              ALLERGIES_COLLECTION, "search.recordedDate", patientId, from, to, after, fetchLimit)
+          .stream()
+          .map(d ->
+              toAllergyItem(
+                  d.getString("_id"),
+                  d.get("resource", Document.class),
+                  d.get("search", Document.class)))
+          .filter(Objects::nonNull)
+          .toList();
+    }
     return allergies.byPatient(patientId, SOURCE_CAP).stream()
-        .map(s -> {
-          Instant at = instant(s.search(), "recordedDate");
-          if (at == null) {
-            return null;
-          }
-          return new Item(
-              at,
-              "allergy",
-              s.id(),
-              codeText(s.resource()),
-              s.search().getString("criticality"),
-              null,
-              "AllergyIntolerance/" + s.id());
-        })
-        .filter(java.util.Objects::nonNull)
+        .map(s -> toAllergyItem(s.id(), s.resource(), s.search()))
+        .filter(Objects::nonNull)
         .toList();
+  }
+
+  private static Item toAllergyItem(String id, Document resource, Document search) {
+    Instant at = instant(search, "recordedDate");
+    if (at == null) {
+      return null;
+    }
+    return new Item(
+        at,
+        "allergy",
+        id,
+        codeText(resource),
+        search.getString("criticality"),
+        null,
+        "AllergyIntolerance/" + id);
+  }
+
+  private List<Document> queryMongo(
+      String collection,
+      String timeField,
+      String patientId,
+      Instant from,
+      Instant to,
+      Cursor after,
+      int fetchLimit) {
+    List<Criteria> clauses = new ArrayList<>();
+    clauses.add(Criteria.where("patientId").is(patientId));
+    clauses.add(Criteria.where("deleted").ne(true));
+    clauses.add(Criteria.where(timeField).ne(null));
+    if (from != null) {
+      if (from.getNano() % 1_000_000 == 0) {
+        clauses.add(Criteria.where(timeField).gte(Date.from(from)));
+      } else {
+        clauses.add(Criteria.where(timeField).gt(Date.from(from)));
+      }
+    }
+    if (to != null) {
+      clauses.add(Criteria.where(timeField).lte(Date.from(to)));
+    }
+    if (after != null) {
+      Date cursorTime = new Date(after.millis());
+      clauses.add(
+          new Criteria()
+              .orOperator(
+                  Criteria.where(timeField).lt(cursorTime),
+                  Criteria.where(timeField).is(cursorTime).and("_id").gt(after.id())));
+    }
+    Query q =
+        Query.query(new Criteria().andOperator(clauses.toArray(Criteria[]::new)))
+            .with(Sort.by(Sort.Direction.DESC, timeField).and(Sort.by(Sort.Direction.ASC, "_id")))
+            .limit(fetchLimit);
+    return mongo.find(q, Document.class, collection);
   }
 
   private static Instant instant(Document search, String field) {
