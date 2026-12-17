@@ -309,14 +309,17 @@ describe('audit export (WEB-26, A2/A3)', () => {
       await user.click(await screen.findByRole('button', { name: 'Tải CSV' }));
 
       await waitFor(() => expect(click).toHaveBeenCalledTimes(1));
-      const blob = createObjectURL.mock.calls[0]![0];
+      const blob = createObjectURL.mock.calls[0]![0] as Blob;
       expect(blob.type).toMatch(/^text\/csv/);
-      const csv = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(reader.error);
-        reader.readAsText(blob);
-      });
+      const csv =
+        typeof blob.text === 'function'
+          ? await blob.text()
+          : await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result));
+              reader.onerror = () => reject(reader.error);
+              reader.readAsText(blob);
+            });
 
       expect(csv).toContain('synthetic-doctor-001');
       expect(csv).toContain(role === 'dpo' ? REASON : 'synthetic-nurse-001');
