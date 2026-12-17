@@ -8,6 +8,7 @@ import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
 import org.shp.events.EventSchemas;
 import org.springframework.messaging.Message;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Build consumers for Spring Cloud Stream per 13-events §1.1: parse + validate the schema, skip
@@ -25,8 +26,27 @@ import org.springframework.messaging.Message;
 public final class EventConsumers {
   private EventConsumers() {}
 
+  /**
+   * Tracks the highest processed event version per subject so stale out-of-order events can be
+   * skipped.
+   */
+  public interface VersionTracker {
+    long lastProcessedVersion(String subject);
+
+    void recordVersion(String subject, long version);
+  }
+
   public static Consumer<Message<byte[]>> idempotent(
       String consumer, Set<String> types, Inbox inbox, Consumer<CloudEvent> handler) {
+    return idempotent(consumer, types, inbox, null, handler);
+  }
+
+  public static Consumer<Message<byte[]>> idempotent(
+      String consumer,
+      Set<String> types,
+      Inbox inbox,
+      VersionTracker versionTracker,
+      Consumer<CloudEvent> handler) {
     Set<String> accepted = Set.copyOf(types);
     return message -> {
       CloudEvent event = parse(message.getPayload());
@@ -40,8 +60,36 @@ public final class EventConsumers {
       if (!errors.isEmpty()) {
         throw new PoisonEventException(event.id(), event.type(), locations(errors));
       }
-      inbox.handleOnce(consumer, event, () -> handler.accept(event));
+      inbox.handleOnce(
+          consumer,
+          event,
+          () -> {
+            if (versionTracker != null && event.subject() != null) {
+              Long version = extractVersion(event);
+              if (version != null) {
+                if (version <= versionTracker.lastProcessedVersion(event.subject())) {
+                  return;
+                }
+                handler.accept(event);
+                versionTracker.recordVersion(event.subject(), version);
+                return;
+              }
+            }
+            handler.accept(event);
+          });
     };
+  }
+
+  private static Long extractVersion(CloudEvent event) {
+    JsonNode data = event.data();
+    if (data == null) {
+      return null;
+    }
+    JsonNode versionNode = data.get("version");
+    if (versionNode == null || !versionNode.isNumber()) {
+      return null;
+    }
+    return versionNode.longValue();
   }
 
   private static CloudEvent parse(byte[] payload) {
