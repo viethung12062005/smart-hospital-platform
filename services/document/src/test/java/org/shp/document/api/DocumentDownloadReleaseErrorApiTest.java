@@ -226,6 +226,8 @@ class DocumentDownloadReleaseErrorApiTest {
   private List<CloudEvent> events() {
     return mongo.findAll(Document.class, "outbox").stream()
         .map(d -> CloudEvents.parse(d.get("payload", Document.class).toJson()))
+        // DOC-12: every emitted event matches its schema under contracts/events/.
+        .peek(e -> assertThat(org.shp.events.EventSchemas.validate(e)).as(e.type()).isEmpty())
         .toList();
   }
 
@@ -412,6 +414,8 @@ class DocumentDownloadReleaseErrorApiTest {
     assertThat(stored(UNRELEASED_A).get("resource", Document.class).getString("status"))
         .isEqualTo("current");
     assertThat(stored(UNRELEASED_A).get("versionId", Number.class).longValue()).isEqualTo(1L);
+    // The matrix allowed the call, the uploader check refused it: audited as error, not success.
+    assertThat(AUDIT.records()).extracting(AuditRecord::outcome).containsExactly("error");
   }
 
   @Test
