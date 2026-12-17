@@ -123,6 +123,10 @@ class DocumentUploadApiTest {
               "https://blob.test/" + c + "/" + p + "?sig=test", Instant.now().plusSeconds(600));
         }
 
+        public SignedUrl downloadUrl(String c, String p, String f, java.time.Duration ttl) {
+          return new SignedUrl("https://blob.test/" + p, Instant.now().plus(ttl));
+        }
+
         public SignedUrl downloadUrl(String c, String p, String f) {
           throw new UnsupportedOperationException();
         }

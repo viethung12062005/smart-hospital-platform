@@ -61,6 +61,10 @@ class DocumentApplicationTest {
           return new SignedUrl("https://blob.test/" + c + "/" + p, Instant.now().plusSeconds(600));
         }
 
+        public SignedUrl downloadUrl(String c, String p, String f, java.time.Duration ttl) {
+          throw new UnsupportedOperationException();
+        }
+
         public SignedUrl downloadUrl(String c, String p, String f) {
           throw new UnsupportedOperationException();
         }

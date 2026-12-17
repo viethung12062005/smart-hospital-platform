@@ -111,10 +111,15 @@ public class AzureBlobStore implements BlobStore {
 
   @Override
   public SignedUrl downloadUrl(String container, String path, String fileName) {
+    return downloadUrl(container, path, fileName, DOWNLOAD_TTL);
+  }
+
+  @Override
+  public SignedUrl downloadUrl(String container, String path, String fileName, Duration ttl) {
     var permission = new BlobSasPermission().setReadPermission(true);
     String disposition =
         "attachment; filename=\"" + fileName.replaceAll("[\"\\\\\r\n]", "_") + "\"";
-    return sign(container, path, permission, DOWNLOAD_TTL, disposition);
+    return sign(container, path, permission, ttl, disposition);
   }
 
   private SignedUrl sign(
