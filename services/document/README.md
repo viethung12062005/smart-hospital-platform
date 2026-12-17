@@ -24,28 +24,29 @@ Docs: `docs/03-architecture/detailed-design/` (the service's API, DB, events) an
 
 ## Blob storage (`BlobStore`)
 
-Use cases inject `org.shp.document.domain.BlobStore` (implementation `infra/AzureBlobStore`, Azure Blob SDK): `put`, `get`,
-`stat`, `delete`, `uploadUrl` (create+write, one blob, 10 minutes) and `downloadUrl` (read, one blob, 5 minutes,
-attachment). The same code runs on Azurite and on Azure; configuration (`shp.blob.*`) picks the credential and the SAS method:
+Use cases inject `org.shp.document.domain.BlobStore` (implementation `infra/S3BlobStore`, AWS SDK v2 S3 client and
+presigner): `put`, `get`, `stat`, `delete`, `uploadUrl` (presigned `PUT`, one blob, 10 minutes) and `downloadUrl`
+(presigned `GET`, one blob, 5 minutes, attachment). The same code runs against local MinIO and any S3-compatible object
+store (such as OCI Object Storage), configured via `shp.blob.*`:
 
-| Environment | Set | SAS signing |
+| Variable | Default | Purpose |
 |---|---|---|
-| Local Azurite, or shared-key workaround | `AZURE_STORAGE_CONNECTION_STRING` (+ `SHP_BLOB_CREATE_CONTAINERS=true` for an empty Azurite) | account key |
-| Cloud | `AZURE_STORAGE_ACCOUNT_URL` (identity via `DefaultAzureCredential`, needs `Storage Blob Delegator` + data role) | user delegation |
+| `SHP_BLOB_S3_ENDPOINT` | `http://localhost:9000` | S3-compatible endpoint URL |
+| `SHP_BLOB_S3_REGION` | `us-east-1` | Signing region |
+| `SHP_BLOB_S3_PATH_STYLE` | `true` | Path-style (`true`) vs virtual-hosted-style addressing |
+| `SHP_BLOB_S3_REQUEST_CHECKSUM` | `WHEN_REQUIRED` | Request checksum calculation (`WHEN_REQUIRED` or `WHEN_SUPPORTED`) |
+| `SHP_BLOB_S3_RESPONSE_CHECKSUM` | `WHEN_REQUIRED` | Response checksum validation (`WHEN_REQUIRED` or `WHEN_SUPPORTED`) |
+| `SHP_BLOB_DOCUMENTS_CONTAINER` | `documents` | Private bucket for clean clinical documents |
+| `SHP_BLOB_QUARANTINE_CONTAINER` | `quarantine` | Private bucket for uploads awaiting malware scan |
+| `SHP_BLOB_KB_CONTAINER` | `kb` | Bucket for knowledge-base files |
 
-`SHP_BLOB_SAS_MODE` (`AUTO`, `ACCOUNT_KEY`, `USER_DELEGATION`) overrides the automatic choice. A SAS cannot enforce the upload
-`Content-Type`; the complete step (DOC-04) verifies type, size and magic bytes after the upload.
-
-### S3-compatible storage
-
-Set `SHP_BLOB_PROVIDER=s3`, `SHP_BLOB_S3_ENDPOINT` and `SHP_BLOB_S3_REGION` to use the S3 adapter.
 The AWS default credential chain obtains credentials from the environment or workload identity; inject secrets from the
-secret store and never commit them. Provision separate private documents and quarantine buckets using
-`SHP_BLOB_DOCUMENTS_CONTAINER` and `SHP_BLOB_QUARANTINE_CONTAINER`. Bucket provisioning and CORS are managed on the
-object store: allow the web origin and the PUT and GET methods with the headers required by the chosen SDK settings.
-Set `SHP_BLOB_S3_PATH_STYLE` for the endpoint's addressing style and `SHP_BLOB_S3_REQUEST_CHECKSUM` /
-`SHP_BLOB_S3_RESPONSE_CHECKSUM` to `WHEN_REQUIRED` or `WHEN_SUPPORTED` to match the provider. OCI CORS, addressing
-and checksum compatibility require verification against a real bucket.
+secret store and never commit them. A presigned upload URL cannot enforce the upload `Content-Type`; the complete step
+(DOC-04) verifies type, size and magic bytes after the upload.
+
+Bucket provisioning and CORS are managed on the object store: provision separate private documents and quarantine buckets,
+and allow the web origin and the `PUT` and `GET` methods with the headers required by the chosen SDK settings. OCI CORS,
+addressing and checksum compatibility require verification against a real bucket.
 
 The container test `S3BlobStoreContainerTest` runs only with `SHP_TEST_S3_CONTAINER=true` and Docker. It uses
 `bitnamilegacy/minio:2025.5.24` (MinIO `2025-05-24T17-08-30Z` repackaged by Bitnami, digest

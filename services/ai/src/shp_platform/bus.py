@@ -1,11 +1,8 @@
 """Event bus for Python services (PY-03; 13-events §1).
 
-- Local: RabbitMQ topic exchange `shp-events`, routing key = `type`. Each consumer has one quorum queue
-  `<consumer>`, `x-delivery-limit` = 4 (5 deliveries total); exceeding the limit or a permanent error →
-  dead-letter exchange `shp-events.dlx` → queue `<consumer>.dlq`.
-- Cloud: Azure Service Bus, topic `shp-events`, subscription = consumer name (filter on `type` created by Terraform);
-  retry via abandon; more than 5 times → the subscription's dead-letter queue.
-  Authenticate with workload identity (no secrets).
+RabbitMQ topic exchange `shp-events`, routing key = `type`. Each consumer has one quorum queue
+`<consumer>`, `x-delivery-limit` = 4 (5 deliveries total); exceeding the limit or a permanent error →
+dead-letter exchange `shp-events.dlx` → queue `<consumer>.dlq`.
 Outcome decisions (done, duplicate, retry, DLQ) live in `shp_platform.events.consume`; this module only transports.
 """
 
@@ -20,7 +17,6 @@ from shp_platform.events import MAX_ATTEMPTS, Outcome
 
 EXCHANGE = "shp-events"
 DLX = "shp-events.dlx"
-TOPIC = "shp-events"
 CONTENT_TYPE = "application/cloudevents+json"
 LOG = logging.getLogger("shp.bus")
 
@@ -131,41 +127,6 @@ class RabbitBus:
     def close(self) -> None:
         with self._lock:
             self._close_publisher()
-
-
-class ServiceBus:  # pragma: no cover - requires Azure Service Bus; exercised in UAT (data/queue IaC)
-    def __init__(self, namespace: str) -> None:
-        from azure.identity import DefaultAzureCredential
-        from azure.servicebus import ServiceBusClient
-
-        self._client = ServiceBusClient(namespace, credential=DefaultAzureCredential())
-        self._sender = self._client.get_topic_sender(TOPIC)
-        self._lock = threading.Lock()
-
-    def publish(self, event: dict[str, Any]) -> None:
-        from azure.servicebus import ServiceBusMessage
-
-        msg = ServiceBusMessage(
-            _body(event),
-            content_type=CONTENT_TYPE,
-            message_id=event["id"],
-            subject=event["type"],
-            application_properties={"type": event["type"]},  # subscription filter on `type`
-        )
-        with self._lock:
-            self._sender.send_messages(msg)
-
-    def consume(self, consumer: str, types: Sequence[str], handler: Handler, stop: threading.Event) -> None:
-        with self._client.get_subscription_receiver(TOPIC, consumer, max_wait_time=5) as receiver:
-            while not stop.is_set():
-                for msg in receiver.receive_messages(max_message_count=10, max_wait_time=5):
-                    outcome = handler(b"".join(msg.body), int(msg.delivery_count or 0) + 1)
-                    if outcome in (Outcome.PROCESSED, Outcome.DUPLICATE):
-                        receiver.complete_message(msg)
-                    elif outcome is Outcome.RETRY:
-                        receiver.abandon_message(msg)
-                    else:
-                        receiver.dead_letter_message(msg, reason="shp-consumer", error_description=outcome.value)
 
 
 def start_consumer(

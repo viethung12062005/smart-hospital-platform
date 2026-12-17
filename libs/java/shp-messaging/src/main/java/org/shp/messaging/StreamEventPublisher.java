@@ -1,6 +1,5 @@
 package org.shp.messaging;
 
-import com.azure.spring.messaging.servicebus.support.ServiceBusMessageHeaders;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -19,10 +18,9 @@ import org.springframework.messaging.support.MessageBuilder;
 
 /**
  * Publish CloudEvents to the {@code shp-events} topic via Spring Cloud Stream (13-events §1.1). The
- * {@code type} header is used for the subscription filter (Service Bus) and routing key (RabbitMQ);
- * Service Bus uses {@code id} as MessageId (deduplication) and {@code subject} as SessionId
- * (ordering). When RabbitMQ publisher confirms are enabled, each publish awaits the broker's
- * correlated ack before returning so the outbox relay never marks an unconfirmed row sent.
+ * {@code type} header is used as the RabbitMQ routing key. When RabbitMQ publisher confirms are
+ * enabled, each publish awaits the broker's correlated ack before returning so the outbox relay
+ * never marks an unconfirmed row sent.
  */
 public final class StreamEventPublisher implements EventPublisher {
   /** Publishing binding; destination set in {@code META-INF/shp/messaging.properties}. */
@@ -89,13 +87,10 @@ public final class StreamEventPublisher implements EventPublisher {
   }
 
   static Message<byte[]> toMessage(CloudEvent event, @Nullable CorrelationData correlation) {
-    String session = event.subject() != null ? event.subject() : event.id();
     MessageBuilder<byte[]> builder =
         MessageBuilder.withPayload(CloudEvents.toJson(event).getBytes(StandardCharsets.UTF_8))
             .setHeader(MessageHeaders.CONTENT_TYPE, CONTENT_TYPE)
-            .setHeader(TYPE_HEADER, event.type())
-            .setHeader(ServiceBusMessageHeaders.MESSAGE_ID, event.id())
-            .setHeader(ServiceBusMessageHeaders.SESSION_ID, session);
+            .setHeader(TYPE_HEADER, event.type());
     if (correlation != null) {
       builder.setHeader(AmqpHeaders.PUBLISH_CONFIRM_CORRELATION, correlation);
     }

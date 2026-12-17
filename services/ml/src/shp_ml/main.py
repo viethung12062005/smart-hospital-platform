@@ -25,7 +25,7 @@ from shp_ml.serving import ModelHolder, start_poller
 from shp_ml.settings import Settings
 from shp_ml.store import ensure_schema
 from shp_platform import audit, events, mongo
-from shp_platform.bus import Bus, RabbitBus, ServiceBus, start_consumer
+from shp_platform.bus import Bus, RabbitBus, start_consumer
 from shp_platform.errors import ShpError, install_error_handlers
 from shp_platform.security import Authenticator, AuthSettings, Principal
 from shp_platform.telemetry import install_tracing
@@ -55,8 +55,6 @@ def make_registry(s: Settings) -> Registry | None:
 
 
 def make_bus(s: Settings) -> Bus | None:
-    if s.servicebus_namespace:
-        return ServiceBus(s.servicebus_namespace)
     if s.rabbitmq_url:
         return RabbitBus(s.rabbitmq_url)
     return None

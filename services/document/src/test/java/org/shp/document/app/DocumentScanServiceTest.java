@@ -89,7 +89,7 @@ class DocumentScanServiceTest {
       mongo.dropCollection(c);
       mongo.createCollection(c);
     }
-    var props = new BlobStoreProperties(null, null, null, false, null, null, null);
+    var props = new BlobStoreProperties(null, null, null);
     service =
         new DocumentScanService(
             mongo,

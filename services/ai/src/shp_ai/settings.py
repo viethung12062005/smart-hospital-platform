@@ -13,25 +13,21 @@ class Settings(BaseSettings):
     mongodb_uri: str = ""
     mongodb_db: str = "ai"
     rabbitmq_url: str = ""
-    servicebus_namespace: str = ""
     consumer_name: str = "ai"
 
-    # search: OpenSearch locally, Azure AI Search in the cloud (managed identity)
+    # search: OpenSearch
     opensearch_url: str = ""
-    azure_search_endpoint: str = ""
     search_index: str = "kb-chunks-v1"
     # embedding + LLM local
     ollama_url: str = ""
     embedding_model: str = "bge-m3"
     embedding_dimensions: int = 1024
-    # Blob: local Azurite (connection string), cloud account URL + managed identity
-    azure_storage_connection_string: str = ""
-    azure_storage_account_url: str = ""
+    # Blob storage buckets
     kb_container: str = "kb"
     ocr_container: str = "ai-ocr"
-    # Blob provider (ADR-0023): "azure" (default) or "s3" (OCI Object Storage S3 compatibility API, MinIO, AWS).
+    # Blob provider (ADR-0023): "s3" (OCI Object Storage S3 compatibility API, MinIO, AWS).
     # For S3 the containers above are private bucket names. The key pair is an OCI Customer Secret Key from Vault.
-    blob_store_provider: str = "azure"
+    blob_store_provider: str = "s3"
     s3_endpoint_url: str = ""  # e.g. https://<namespace>.compat.objectstorage.<region>.oraclecloud.com
     s3_region: str = "us-east-1"
     s3_path_style: bool = True
@@ -39,7 +35,7 @@ class Settings(BaseSettings):
     s3_secret_access_key: SecretStr = SecretStr("")
     s3_create_buckets: bool = False  # local MinIO only; cloud buckets come from Terraform
 
-    # LLM providers outside Azure (ADR-0013); with an empty key the provider is not used
+    # External LLM providers (ADR-0013); with an empty key the provider is not used
     deepseek_api_key: str = ""
     deepseek_base_url: str = "https://api.deepseek.com/v1"
     gemini_api_key: str = ""

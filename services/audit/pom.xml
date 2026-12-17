@@ -11,6 +11,19 @@
   <artifactId>audit</artifactId>
   <name>audit — Receive and query audits, immutable hash chain</name>
 
+  <dependencyManagement>
+    <dependencies>
+      <!-- Scoped to audit only for the WORM audit Blob writer/export (azure-storage-blob, azure-identity). -->
+      <dependency>
+        <groupId>com.azure</groupId>
+        <artifactId>azure-sdk-bom</artifactId>
+        <version>1.3.10</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+    </dependencies>
+  </dependencyManagement>
+
   <dependencies>
     <dependency>
       <groupId>org.shp</groupId>

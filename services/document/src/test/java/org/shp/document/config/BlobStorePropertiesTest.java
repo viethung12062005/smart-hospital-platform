@@ -9,16 +9,12 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 class BlobStorePropertiesTest {
 
   private final ApplicationContextRunner runner =
-      new ApplicationContextRunner().withUserConfiguration(BlobStorageConfig.class);
+      new ApplicationContextRunner().withUserConfiguration(S3BlobStorageConfig.class);
 
   @Test
-  void bindsTheDesignedContainerDefaultsAndAnEmptyConnectionString() {
+  void bindsTheDesignedContainerDefaults() {
     runner.run(ctx -> {
       var props = ctx.getBean(BlobStoreProperties.class);
-      assertThat(props.connectionString()).isEmpty();
-      assertThat(props.accountUrl()).isEmpty();
-      assertThat(props.configured()).isFalse();
-      assertThat(props.createContainers()).isFalse();
       assertThat(props.documentsContainer()).isEqualTo("documents");
       assertThat(props.quarantineContainer()).isEqualTo("quarantine");
       assertThat(props.kbContainer()).isEqualTo("kb");
@@ -26,16 +22,14 @@ class BlobStorePropertiesTest {
   }
 
   @Test
-  void environmentOverridesTheConnectionStringAndContainerNames() {
+  void environmentOverridesContainerNames() {
     runner
         .withPropertyValues(
-            "shp.blob.connection-string=UseDevelopmentStorage=true",
             "shp.blob.documents-container=docs",
             "shp.blob.quarantine-container=quar",
             "shp.blob.kb-container=knowledge")
         .run(ctx -> {
           var props = ctx.getBean(BlobStoreProperties.class);
-          assertThat(props.connectionString()).isEqualTo("UseDevelopmentStorage=true");
           assertThat(props.documentsContainer()).isEqualTo("docs");
           assertThat(props.quarantineContainer()).isEqualTo("quar");
           assertThat(props.kbContainer()).isEqualTo("knowledge");

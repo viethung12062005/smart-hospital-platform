@@ -4,7 +4,7 @@ import java.net.URI;
 import org.shp.document.domain.BlobStore;
 import org.shp.document.infra.S3BlobStore;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Lazy;
@@ -18,7 +18,7 @@ import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 @Configuration
-@ConditionalOnProperty(name = "shp.blob.provider", havingValue = "s3")
+@EnableConfigurationProperties(BlobStoreProperties.class)
 public class S3BlobStorageConfig {
   @Bean
   @Lazy

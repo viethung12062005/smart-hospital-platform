@@ -11,13 +11,13 @@ from shp_ai.blobstore import BlobStore, MemoryBlobStore, build_blob_store
 from shp_ai.deps import Deps
 from shp_ai.directory import ClinicalDirectory, Directory, StaticDirectory
 from shp_ai.kb.embedding import Embedder, HashingEmbedder, OllamaEmbedder
-from shp_ai.kb.index import AzureSearchIndex, MemoryIndex, OpenSearchIndex, SearchIndex
+from shp_ai.kb.index import MemoryIndex, OpenSearchIndex, SearchIndex
 from shp_ai.kb.service import ensure_indexes
 from shp_ai.llm_config import build_router, load_config, providers_from
 from shp_ai.settings import Settings
 from shp_ai.usage import MongoTokenBudget
 from shp_platform import idempotency, mongo
-from shp_platform.bus import Bus, RabbitBus, ServiceBus
+from shp_platform.bus import Bus, RabbitBus
 from shp_platform.service_token import ServiceTokenProvider, StaticToken
 from shp_platform.token_exchange import ExchangeSettings, TokenExchanger
 
@@ -32,9 +32,7 @@ def from_settings(s: Settings) -> Deps:  # pragma: no cover - real infrastructur
     if isinstance(blobs, MemoryBlobStore):
         LOG.warning("no Blob configured: using in-memory (dev only)")
     index: SearchIndex
-    if s.azure_search_endpoint:
-        index = AzureSearchIndex(s.azure_search_endpoint, s.search_index, s.embedding_dimensions)
-    elif s.opensearch_url:
+    if s.opensearch_url:
         index = OpenSearchIndex(s.opensearch_url, s.search_index, s.embedding_dimensions)
     else:
         LOG.warning("no search index configured: using in-memory (dev only)")
@@ -77,8 +75,6 @@ def offline_deps(s: Settings) -> Deps:
 
 
 def make_bus(s: Settings) -> Bus | None:  # pragma: no cover
-    if s.servicebus_namespace:
-        return ServiceBus(s.servicebus_namespace)
     if s.rabbitmq_url:
         return RabbitBus(s.rabbitmq_url)
     return None
