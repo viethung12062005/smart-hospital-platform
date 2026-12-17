@@ -1,5 +1,6 @@
 package org.shp.clinical.app;
 
+import com.mongodb.client.result.UpdateResult;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -441,18 +442,29 @@ public class AdultRelativeLinks {
     String profileId;
     if (existing != null) {
       profileId = existing.getString("_id");
-      mongo.updateFirst(
-          Query.query(Criteria.where("_id").is(profileId)),
-          new Update()
-              .set("relationship", "proxy")
-              .set("scope", req.scope())
-              .set("status", "active")
-              .set("establishedBy", "counter")
-              .set("consentRef", consentRef)
-              .set("expiresAt", Date.from(expires))
-              .set("createdAt", Date.from(now))
-              .set("revokedAt", null),
-          MongoProfileLinks.COLLECTION);
+      UpdateResult result =
+          mongo.updateFirst(
+              Query.query(
+                  Criteria.where("_id")
+                      .is(profileId)
+                      .orOperator(
+                          Criteria.where("status").ne("active"),
+                          Criteria.where("expiresAt").lte(Date.from(now)))),
+              new Update()
+                  .set("relationship", "proxy")
+                  .set("scope", req.scope())
+                  .set("status", "active")
+                  .set("establishedBy", "counter")
+                  .set("consentRef", consentRef)
+                  .set("expiresAt", Date.from(expires))
+                  .set("createdAt", Date.from(now))
+                  .set("revokedAt", null),
+              MongoProfileLinks.COLLECTION);
+      if (result.getModifiedCount() == 0) {
+        throw new ShpException(
+            "invalid-state-transition",
+            "An active link already exists for this account and patient.");
+      }
     } else {
       profileId = Uuids.v7(clock).toString();
       try {
