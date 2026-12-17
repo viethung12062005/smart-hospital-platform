@@ -647,6 +647,140 @@ class RescheduleApiTest {
   }
 
   @Test
+  @DisplayName("AC-LK.2: a booking-scope proxy books, views, reschedules and cancels; all audited")
+  void aBookingScopeProxyManagesTheRelativesAppointments() throws Exception {
+    identityLinks.links.put(
+        "proxy-1",
+        new IdentityLink(
+            "Patient",
+            PATIENT_A.toString(),
+            false,
+            List.of(
+                new LinkedProfile(
+                    PATIENT_B.toString(),
+                    "proxy",
+                    "booking",
+                    clock.instant().plus(30, ChronoUnit.DAYS)))));
+    String proxy = token("proxy-1", List.of("patient"));
+
+    UUID booked = bookedIn(proxy, PATIENT_B, 3 * 24 * 60L);
+    var viewed = send(proxy, "GET", "/fhir/Appointment/" + booked, null, null, null);
+    assertThat(viewed.statusCode()).isEqualTo(200);
+    assertThat(viewed.body()).contains("Patient/" + PATIENT_B);
+
+    var moved =
+        reschedule(
+            proxy,
+            "key-proxy-move",
+            booked,
+            "W/\"1\"",
+            "application/json",
+            plainBody(freeSlot(5), null));
+    assertThat(moved.statusCode()).isEqualTo(201);
+    String newId = JSON.readTree(moved.body()).path("id").asString();
+
+    var cancelled =
+        send(
+            proxy,
+            "POST",
+            "/fhir/Appointment/" + newId + "/$cancel",
+            "key-proxy-cancel",
+            "W/\"1\"",
+            "{\"resourceType\":\"Parameters\",\"parameter\":[{\"name\":\"reason\",\"valueCode\":\"patient-request\"}]}");
+    assertThat(cancelled.statusCode()).as(cancelled.body()).isEqualTo(200);
+
+    // every step names the acting account and the record it acted on
+    await()
+        .atMost(Duration.ofSeconds(10))
+        .untilAsserted(() -> {
+          List<JsonNode> audits = auditsOf("proxy-1");
+          assertThat(audits)
+              .extracting(a -> a.path("action").asString())
+              .containsExactlyInAnyOrder(
+                  "create", "read", "reschedule", "update"); // $cancel = update
+          assertThat(audits)
+              .allSatisfy(a -> {
+                assertThat(a.path("outcome").asString()).isEqualTo("success");
+                assertThat(a.path("onBehalfOf").asString()).isEqualTo("Patient/" + PATIENT_B);
+                assertThat(a.path("relationship").asString()).isEqualTo("proxy");
+              });
+        });
+  }
+
+  @Test
+  @DisplayName("AC-LK.2: an expired link or no link reads no appointment and changes none")
+  void withoutAnActiveLinkTheRelativesAppointmentIsHidden() throws Exception {
+    UUID expired = bookedIn(nurseToken, EXPIRED_CHILD, 3 * 24 * 60L);
+    UUID unlinked = bookedIn(nurseToken, PATIENT_B, 3 * 24 * 60L);
+    String guardian = token("guardian-1", List.of("patient"));
+    String cancelBody =
+        "{\"resourceType\":\"Parameters\",\"parameter\":[{\"name\":\"reason\",\"valueCode\":\"patient-request\"}]}";
+
+    for (UUID id : List.of(expired, unlinked)) {
+      assertThat(send(guardian, "GET", "/fhir/Appointment/" + id, null, null, null).statusCode())
+          .isEqualTo(404);
+      assertThat(
+              send(
+                      guardian,
+                      "POST",
+                      "/fhir/Appointment/" + id + "/$cancel",
+                      "key-deny-" + id,
+                      "W/\"1\"",
+                      cancelBody)
+                  .statusCode())
+          .isEqualTo(403);
+      assertThat(slotStatus(slotOfAppointment(id))).isEqualTo("busy");
+    }
+    await()
+        .atMost(Duration.ofSeconds(10))
+        .untilAsserted(() ->
+            assertThat(auditsOf("guardian-1"))
+                .hasSize(4)
+                .allSatisfy(a -> assertThat(a.path("outcome").asString()).isEqualTo("denied")));
+  }
+
+  private List<JsonNode> auditsOf(String subject) {
+    return jdbc
+        .sql(
+            """
+            SELECT payload::text FROM outbox
+             WHERE event_type = 'shp.audit.recorded.v1'
+               AND payload->'data'->'actor'->>'subject' = ?
+            """)
+        .param(subject)
+        .query(String.class)
+        .list()
+        .stream()
+        .map(a -> JSON.readTree(a).path("data"))
+        .toList();
+  }
+
+  private HttpResponse<String> send(
+      String bearer, String method, String path, String key, String ifMatch, String body)
+      throws Exception {
+    var b =
+        HttpRequest.newBuilder(url(path))
+            .header(HttpHeaders.AUTHORIZATION, "Bearer " + bearer)
+            .method(
+                method,
+                body == null
+                    ? HttpRequest.BodyPublishers.noBody()
+                    : HttpRequest.BodyPublishers.ofString(body));
+    if (body != null) {
+      b.header(HttpHeaders.CONTENT_TYPE, "application/fhir+json");
+    }
+    if (key != null) {
+      b.header("Idempotency-Key", key);
+    }
+    if (ifMatch != null) {
+      b.header(HttpHeaders.IF_MATCH, ifMatch);
+    }
+    try (var client = HttpClient.newHttpClient()) {
+      return client.send(b.build(), HttpResponse.BodyHandlers.ofString());
+    }
+  }
+
+  @Test
   @DisplayName("BR-04: new slot > 30 days ahead returns 422 outside-booking-window and keeps old")
   void newSlotBeyondBookingWindowIsRejected() throws Exception {
     UUID oldId = bookedIn(3 * 24 * 60L);

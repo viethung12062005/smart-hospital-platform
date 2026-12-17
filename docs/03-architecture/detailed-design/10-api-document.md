@@ -9,8 +9,8 @@ Permissions: **P** Patient, **D** Doctor, **N** Nurse. Care/own as in [15-author
 |---|---|---|---|---|
 | D1 | `POST /api/v1/documents/uploads` | Start an upload, receive a SAS | D (Care), N | UC-05 |
 | D2 | `POST /api/v1/documents/uploads/{uploadId}/complete` | Confirm the upload is finished | the upload creator | UC-05 |
-| D3 | `GET /fhir/DocumentReference/{id}` | Read metadata | P (own + released), D (Care/BG), N | UC-05 |
-| D4 | `GET /fhir/DocumentReference` | Find documents | as in D3 | UC-05, UC-06 |
+| D3 | `GET /fhir/DocumentReference/{id}` | Read metadata | P (own or linked profile with scope `records`/`full`, + released), D (Care/BG), N | UC-05 |
+| D4 | `GET /fhir/DocumentReference` | Find documents | P (own + released), D (Care/BG), N | UC-05, UC-06 |
 | D5 | `POST /api/v1/documents/{id}/download-url` | Issue a 5-minute download link | as in D3 | UC-05 |
 | D6 | `POST /api/v1/documents/{id}/release` | Release to the patient | D (Care) | UC-05 |
 | D7 | `PUT /fhir/DocumentReference/{id}` | Mark as entered in error (`entered-in-error`) | D (Care, uploader) | UC-05 |
@@ -81,7 +81,8 @@ The client polls with `GET /fhir/DocumentReference/{id}` (no `content` is return
 
 ### D3 `GET /fhir/DocumentReference/{id}`
 Returns metadata, **with no download URL**. `content[0].attachment` has `contentType`, `size`, `hash`, `title`. A Patient only sees it when
-`released-to-patient` is set and it is their own document, otherwise 404. For a `quarantined`/`pending-upload` document, only the uploader and the Security Admin can see the status.
+`released-to-patient` is set and it is their own document, or that of a linked profile whose scope is `records` or `full`
+(`DOC-DL-LINKED`, ADR-0018; audited with `onBehalfOf`), otherwise 404. For a `quarantined`/`pending-upload` document, only the uploader and the Security Admin can see the status.
 
 ### D4 `GET /fhir/DocumentReference`
 Parameters: `patient` (**required**), `encounter`, `type`, `date` (ge/le), `status`, `_count`, `_page_token`. Patient is forced to

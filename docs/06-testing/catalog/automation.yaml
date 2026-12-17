@@ -154,18 +154,24 @@ automation:
       - identity/keycloak/src/test/java/org/shp/identity/keycloak/ThemeContrastTest.java::textMeetsWcagAa
     gap: "Web screens: axe-core in the E2E tests (web/e2e/quality.spec.ts). Keycloak sign-in pages (IAM-03): language and colour contrast are automated; the axe-core scan of those pages was run by hand against a Keycloak container (0 violations, vi and en) and is not in CI."
   TC-AC-PX.1:
-    status: partial
+    status: automated
     refs:
       - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aBookingScopeLinkReadsNoResults
       - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aProxyWithRecordsScopeReadsTheResults
       - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aRevokedLinkIsDeniedAfterAnAllowedReadWithinSixtySeconds
       - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aHundredProbesCannotTellAnUnlinkedRecordFromAMissingOne
-    gap: "Clinical refuses and audits visit results for a booking-scope link and allows them with records scope. Released documents (document service) are not covered."
+      - services/document/src/test/java/org/shp/document/api/DocumentDownloadReleaseErrorApiTest.java::aBookingScopeLinkCannotOpenTheRelativesDocuments
+      - services/document/src/test/java/org/shp/document/api/DocumentDownloadReleaseErrorApiTest.java::aRecordsOrFullScopeLinkOpensReleasedDocumentsOnly
   TC-AC-LK.1:
     status: automated
     refs:
       - services/clinical/src/test/java/org/shp/clinical/api/ProfileLinkApiTest.java::theRightCodeActivatesTheLinkForTwelveMonthsForEachScope
       - services/clinical/src/test/java/org/shp/clinical/api/ProfileLinkApiTest.java::aWrongCodeIsRefusedAndAuditedAndFiveLockTheRequest
+  TC-AC-LK.2:
+    status: automated
+    refs:
+      - services/scheduling/src/test/java/org/shp/scheduling/api/RescheduleApiTest.java::aBookingScopeProxyManagesTheRelativesAppointments
+      - services/scheduling/src/test/java/org/shp/scheduling/api/RescheduleApiTest.java::withoutAnActiveLinkTheRelativesAppointmentIsHidden
   TC-AC-LK.4:
     status: partial
     refs:
@@ -174,7 +180,9 @@ automation:
       - services/clinical/src/test/java/org/shp/clinical/api/IdentityApiTest.java::meAndTheInternalLookupListOnlyActiveUnexpiredLinks
       - services/clinical/src/test/java/org/shp/clinical/config/ClinicalIdentityLinksTest.java::theClientReturnsTheActiveLinksWithScopeAndExpiry
       - services/clinical/src/test/java/org/shp/clinical/config/ClinicalIdentityLinksTest.java::anExpiredLinkIsDroppedWhereItIsUsed
-    gap: "OTP activation sets a 12-month expiry for both scopes (CLN-35). An expired or revoked profile link is dropped from linkedProfiles in /me, C30 and clinical's own resolver, and an expired one never passes Principal.linkTo (CLN-33). Booking-service rejection and renewal remain uncovered."
+      - services/scheduling/src/test/java/org/shp/scheduling/api/RescheduleApiTest.java::withoutAnActiveLinkTheRelativesAppointmentIsHidden
+      - services/document/src/test/java/org/shp/document/api/DocumentDownloadReleaseErrorApiTest.java::anExpiredLinkOpensNoDocument
+    gap: "OTP activation sets a 12-month expiry for both scopes (CLN-35). An expired or revoked profile link is dropped from linkedProfiles in /me, C30 and clinical's own resolver, and an expired one never passes Principal.linkTo (CLN-33). Scheduling and document refuse an expired link (CLN-37). Renewal of an expired link is not covered."
   TC-SEC-02:
     status: partial
     refs:
