@@ -7,18 +7,18 @@
 | Metric | Value |
 |---|---|
 | Test case | 207 |
-| Automated or partially automated | 119 (57%) |
-| Fully automated | 76 |
-| P0 (security, patient data, patient safety) | 126, automated at least partially: 74 |
+| Automated or partially automated | 122 (58%) |
+| Fully automated | 78 |
+| P0 (security, patient data, patient safety) | 126, automated at least partially: 76 |
 
 ## By module and status
 
 | Module | Total | Automated | Partial | Planned | Manual |
 |---|---|---|---|---|---|
 | ai | 16 | 9 | 0 | 7 | 0 |
-| clinical | 44 | 22 | 7 | 15 | 0 |
+| clinical | 44 | 24 | 7 | 13 | 0 |
 | documents | 10 | 4 | 4 | 2 | 0 |
-| nfr | 62 | 7 | 17 | 34 | 4 |
+| nfr | 62 | 7 | 18 | 33 | 4 |
 | privacy-admin | 15 | 5 | 1 | 9 | 0 |
 | scheduling | 21 | 17 | 2 | 2 | 0 |
 | security | 29 | 8 | 10 | 11 | 0 |
@@ -31,10 +31,10 @@
 | unit | 5 | 2 | 2 | 1 | 0 |
 | contract | 1 | 0 | 1 | 0 | 0 |
 | integration | 31 | 11 | 10 | 10 | 0 |
-| api | 91 | 39 | 15 | 37 | 0 |
+| api | 91 | 41 | 15 | 35 | 0 |
 | e2e | 10 | 1 | 3 | 6 | 0 |
 | security | 12 | 7 | 1 | 4 | 0 |
-| performance | 10 | 0 | 4 | 6 | 0 |
+| performance | 10 | 0 | 5 | 5 | 0 |
 | resilience | 10 | 0 | 1 | 9 | 0 |
 | ai-eval | 24 | 13 | 3 | 8 | 0 |
 | monitoring | 2 | 1 | 0 | 0 | 1 |
@@ -49,7 +49,6 @@
 | TC-AC-04.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-04.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-05.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
-| TC-AC-06.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-09.2 | No WORM audit store and query API yet (AUD-02, AUD-06). | D2 |
 | TC-AC-10.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-10.1-break-glass-alert | Waiting for the corresponding feature or environment to be implemented. | qnt124 |
@@ -69,7 +68,6 @@
 | TC-AC-SM.2 | Waiting for the corresponding feature or environment to be implemented. | 24021501-hunglk |
 | TC-AC-SP.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-TL.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
-| TC-AC-TL.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-VD.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-NFR-A4 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
 | TC-NFR-A5 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
@@ -123,7 +121,7 @@
 | AC-05.3 | TC-AC-05.3 (api, P0) | partial |
 | AC-05.3 | TC-AC-05.3-download-document (api, P0) | partial |
 | AC-06.1 | TC-AC-06.1 (api, P1) | automated |
-| AC-06.2 | TC-AC-06.2 (api, P0) | planned |
+| AC-06.2 | TC-AC-06.2 (api, P0) | automated |
 | AC-07.1 | TC-AC-07.1 (api, P1) | planned |
 | AC-07.1 | TC-AC-07.1-cancel-reminders (integration, P1) | planned |
 | AC-07.2 | TC-AC-07.2 (integration, P1) | partial |
@@ -217,7 +215,7 @@
 | AC-SR.1 | TC-AC-SR.1 (integration, P1) | automated |
 | AC-ST.1 | TC-AC-ST.1 (api, P1) | automated |
 | AC-TL.1 | TC-AC-TL.1 (api, P0) | planned |
-| AC-TL.2 | TC-AC-TL.2 (api, P0) | planned |
+| AC-TL.2 | TC-AC-TL.2 (api, P0) | automated |
 | AC-UD.1 | TC-AC-UD.1 (api, P0) | partial |
 | AC-UD.2 | TC-AC-UD.2 (integration, P0) | partial |
 | AC-UP.1 | TC-AC-UP.1 (api, P0) | automated |
@@ -256,7 +254,7 @@
 | NFR-O4 | TC-SEC-11 (integration, P0) | partial |
 | NFR-P1 | TC-NFR-P1 (performance, P1) | partial |
 | NFR-P2 | TC-NFR-P2 (performance, P1) | partial |
-| NFR-P3 | TC-NFR-P3 (performance, P1) | planned |
+| NFR-P3 | TC-NFR-P3 (performance, P1) | partial |
 | NFR-P4 | TC-NFR-P4 (performance, P1) | planned |
 | NFR-P5 | TC-NFR-P5 (ai-eval, P1) | partial |
 | NFR-P6 | TC-NFR-P6 (ai-eval, P1) | planned |
