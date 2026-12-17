@@ -1,10 +1,12 @@
 # ADR-0023: Documents and the AI knowledge base on OCI Object Storage through an S3-compatible adapter; audit copy under a retention lock
 
 ## Status
-**Proposed (2026-12-08)**: task ARC-24. The user accepted the S3-compatible adapter for documents and the knowledge base on
-2026-12-08. The audit path below still needs the Solution Architect's decision. Depends on
-[ADR-0021](0021-single-oci-vm-k3s.md). When Accepted it replaces the Azure Blob rows of
-[ADR-0008](0008-polyglot-persistence.md).
+**Accepted (2026-12-17)**, decided by the AI agent under delegation from the repository owner. No human Solution Architect
+review took place. Task ARC-24. The owner accepted the S3-compatible adapter for documents and the knowledge base on
+2026-12-08. **Audit path decided:** keep the current writer (append blobs on Azurite with a persistent volume) plus the locked
+bucket copy; writing directly to the locked bucket stays an option for a later task. Depends on
+[ADR-0021](0021-single-oci-vm-k3s.md). It replaces the Azure Blob rows of [ADR-0008](0008-polyglot-persistence.md).
+The Azurite volume lives under `/srv/shp/storage` on the k3d host ([ADR-0021](0021-single-oci-vm-k3s.md)).
 
 ## Context
 - `document` reaches storage through the `BlobStore` port and `ai` through its `BlobStore` protocol; both have one real
@@ -29,7 +31,7 @@
 - Unchanged writer for now: `audit` keeps its append blobs and hash chain on **Azurite with a persistent volume**, and a job
   copies each sealed batch to an Object Storage bucket with a **locked retention rule** within 15 minutes (GOP-19).
   The bucket copy is the immutable original; overwrite and delete must be rejected, and the chain must verify from it.
-- Open for the Solution Architect: write audit batches to the locked bucket directly through the same adapter (each batch is
+- Later option (not decided now): write audit batches to the locked bucket directly through the same adapter (each batch is
   already planned in full before it is written, so one object per batch is enough). That would remove Azurite from the cloud
   environment and needs its own task.
 

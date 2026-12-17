@@ -6,6 +6,38 @@
 # `refs`: "path/to/file::name" (name is a string present in the file). The traceability tool checks that the file and the name exist.
 # E2E tests carry the TC-... code in the title so they are detected automatically; no need to list them here.
 automation:
+  # ---- Documents: uploaded file signature validation (DOC-04) ----
+  TC-AC-05.1:
+    status: automated
+    refs:
+      - services/document/src/test/java/org/shp/document/api/DocumentUploadApiTest.java::executableRenamedToPdfIsRejectedAfterSignatureCheck
+  TC-AC-05.1-complete-upload:
+    status: automated
+    refs:
+      - services/document/src/test/java/org/shp/document/api/DocumentUploadApiTest.java::validUploadCompletesWith202
+  TC-AC-UD.2:
+    status: partial
+    refs:
+      - services/document/src/test/java/org/shp/document/app/DocumentScanServiceTest.java::infectedFileIsQuarantinedAuditedAndEmitsNoDocumentEvent
+    gap: "Result handling only, with a fake verdict; scanning the EICAR string with clamd is DOC-13. Owner: D3."
+  TC-DOC-SCAN-clean:
+    status: automated
+    refs:
+      - services/document/src/test/java/org/shp/document/app/DocumentScanServiceTest.java::cleanFileBecomesAvailableAndEmitsDocumentUploaded
+  TC-DOC-SCAN-error:
+    status: automated
+    refs:
+      - services/document/src/test/java/org/shp/document/app/DocumentScanServiceTest.java::scanErrorIsRetriedThreeTimesThenKeepsScanning
+  TC-AC-05.3:
+    status: partial
+    refs:
+      - services/document/src/test/java/org/shp/document/api/DocumentReadApiTest.java::patientCannotSeeAnUnreleasedDocument
+    gap: "Metadata read and search (D3, D4) hide an unreleased document; the download link (D5) is not built yet. Owner: D3."
+  TC-AC-05.3-download-document:
+    status: partial
+    refs:
+      - services/document/src/test/java/org/shp/document/api/DocumentReadApiTest.java::patientCannotSeeAnotherPatientsDocument
+    gap: "Patient A gets 404 on patient B's metadata (D3); the link request and its deny audit record need D5. Owner: D3."
   # ---- Authorization, identity ----
   TC-NFR-SEC2:
     status: partial
@@ -90,7 +122,8 @@ automation:
     refs:
       - libs/java/shp-web/src/test/java/org/shp/web/UnitTest.java::linkedProfilesAreCachedForSixtySecondsAndAnExpiredOneIsDropped
       - libs/java/shp-web/src/test/java/org/shp/web/UnitTest.java::staleIdentityDuringOutageDoesNotExtendDelegatedAccess
-    gap: "Only the consumer side is checked (callers hold linkedProfiles for at most 60 seconds, including during a clinical outage, and an expired link is dropped at once); no API test of the revoke endpoint and its audit record yet."
+      - services/clinical/src/test/java/org/shp/clinical/config/ClinicalIdentityLinksTest.java::clinicalsResolverCarriesTheLinkedProfiles
+    gap: "Checked: callers hold linkedProfiles for at most 60 seconds (also during a clinical outage), an expired link is dropped at once, and clinical's own resolver returns no revoked link (CLN-33). No API test of the revoke endpoint (C26) and its audit record yet (CLN-38)."
   TC-SEC-15:
     status: partial
     refs:
@@ -104,18 +137,30 @@ automation:
       - identity/keycloak/src/test/java/org/shp/identity/keycloak/LoginThemeIT.java::loginPageIsEnglishWhenTheBrowserAsksForIt
       - identity/keycloak/src/test/java/org/shp/identity/keycloak/ThemeContrastTest.java::textMeetsWcagAa
     gap: "Web screens: axe-core in the E2E tests (web/e2e/quality.spec.ts). Keycloak sign-in pages (IAM-03): language and colour contrast are automated; the axe-core scan of those pages was run by hand against a Keycloak container (0 violations, vi and en) and is not in CI."
+  TC-AC-PX.1:
+    status: partial
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aBookingScopeLinkReadsNoResults
+      - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aProxyWithRecordsScopeReadsTheResults
+      - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aRevokedLinkIsDeniedAfterAnAllowedReadWithinSixtySeconds
+      - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aHundredProbesCannotTellAnUnlinkedRecordFromAMissingOne
+    gap: "Clinical refuses and audits visit results for a booking-scope link and allows them with records scope. Released documents (document service) are not covered."
   TC-AC-LK.4:
     status: partial
     refs:
       - services/clinical/src/test/java/org/shp/clinical/api/IdentityApiTest.java::aRevokedLinkDisappearsAtOnceAndALinkThatReachesItsExpiryIsIgnored
       - services/clinical/src/test/java/org/shp/clinical/api/IdentityApiTest.java::meAndTheInternalLookupListOnlyActiveUnexpiredLinks
-    gap: "Only the clinical side is tested: an expired or revoked profile link is dropped from linkedProfiles. Rejection at the booking service and renewal (CLN-35) are not built yet."
+      - services/clinical/src/test/java/org/shp/clinical/config/ClinicalIdentityLinksTest.java::theClientReturnsTheActiveLinksWithScopeAndExpiry
+      - services/clinical/src/test/java/org/shp/clinical/config/ClinicalIdentityLinksTest.java::anExpiredLinkIsDroppedWhereItIsUsed
+    gap: "An expired or revoked profile link is dropped from linkedProfiles in /me, C30 and clinical's own resolver, and an expired one never passes Principal.linkTo (CLN-33). Rejection at the booking service and renewal (CLN-35) are not built yet."
   TC-SEC-02:
     status: partial
     refs:
       - libs/java/shp-authz/src/test/java/org/shp/authz/MatrixDrivenTest.java::unknownResourceOrActionIsDenied
       - services/scheduling/src/test/java/org/shp/scheduling/api/SchedulingAuthzMatrixTest.java::rolesWithoutARuleAreRefusedOnEveryEndpointWithAnAudit
-    gap: "Scheduling and clinical call every real endpoint per role; the other services are not covered yet. Need tests generated from OpenAPI + the matrix calling every endpoint per role (once services have endpoints)."
+      - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::doctorIsForbiddenAndTheDenialIsAudited
+      - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::nurseAndPatientAreForbidden
+    gap: "Scheduling and clinical call every real endpoint per role; the audit search (A1) refuses and audits doctor, nurse and patient; the other services and audit operations are not covered yet. Need tests generated from OpenAPI + the matrix calling every endpoint per role (once services have endpoints)."
 
   # ---- Audit, events, idempotency, inbox ----
   TC-AC-03.2:
@@ -452,14 +497,33 @@ automation:
       - services/audit/src/test/java/org/shp/audit/app/AuditSinkShipperTest.java::aRecordReachesTheSinkOnTheFirstPollWithoutWaitingForTheBatch
       - services/audit/src/test/java/org/shp/audit/app/AuditSinkShipperTest.java::aSinkErrorKeepsTheRecordsAndTheNextPollSendsThem
       - services/audit/src/test/java/org/shp/audit/app/AuditSinkShipperTest.java::aSinkOutageNeverLetsTheBatchFlusherRemoveRecordsTheSinkHasNotAccepted
-    gap: "Allowed and denied audit is checked in the library; the audit service ships records to the query sink on the first poll and retries on a sink error (against a local Loki stand-in; Log Analytics not exercised). Not yet cross-checked against 100% of operations in each service."
+      - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::dpoCanQueryByPatientAndActor
+      - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::adminPatientFilterIsForbiddenAndAudited
+    gap: "Allowed and denied audit is checked in the library; the audit service ships records to the query sink on the first poll and retries on a sink error (against a local Loki stand-in; Log Analytics not exercised). The query API (A1) audits the lookup and a refused patient filter (fake query backend; the lookup is recorded as action read because the event contract has no audit-query; the 1 minute latency is not measured). Not yet cross-checked against 100% of operations in each service."
+  TC-AC-EA.1:
+    status: automated
+    refs:
+      - services/audit/src/test/java/org/shp/audit/AuditExportApiTest.java::exportIsAuditedWithEnteredPurpose
+  TC-AC-09.1:
+    status: partial
+    refs:
+      - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::dpoCanQueryByPatientAndActor
+      - services/audit/src/test/java/org/shp/audit/infra/AuditCopyFieldsTest.java::dpoSeesEveryFieldOfTheRecord
+      - services/audit/src/test/java/org/shp/audit/infra/LokiRealQueryTest.java::aShippedRecordIsQueriedBackWithEveryColumn
+    gap: "Only the API search and the fields of the query copy are checked (real Loki for the local copy). That each operation of the listed use cases writes exactly one record is not cross-checked; Azure Log Analytics and the 3 second response time are not exercised."
   TC-AC-09.2:
     status: planned
     blocked_by: "No WORM audit store and query API yet (AUD-02, AUD-06)."
     owner: D2
   TC-SEC-26:
-    status: planned
-    blocked_by: "Requires audit-verify and Blob WORM (AUD-02, AUD-06, IAC-12)."
+    status: partial
+    refs:
+      - services/audit/src/test/java/org/shp/audit/app/AuditIntegrityCheckTest.java::anAlteredRecordIsReportedAtItsBatch
+      - services/audit/src/test/java/org/shp/audit/app/AuditIntegrityCheckTest.java::aMissingBatchInTheMiddleIsReportedWithTheBatchThatPointsToIt
+      - services/audit/src/test/java/org/shp/audit/app/AuditIntegrityCheckTest.java::removedNewestBatchesAreReportedFromTheAnchorAndStayReported
+      - services/audit/src/test/java/org/shp/audit/api/AuditIntegrityApiTest.java::dpoAndAdminReadWhereTheChainBroke
+      - services/audit/src/test/java/org/shp/audit/AuditVerifyToolTest.java::exitsZeroForAnIntactChainAndOneWithTheLocationOfABreak
+    gap: "Detection of altered and missing batches is checked on Azurite. Rejection of delete/overwrite by the immutability policy is not (IAC-12, AUD-08)."
     owner: D2
   TC-SEC-11:
     status: partial

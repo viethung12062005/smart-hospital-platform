@@ -22,7 +22,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 /**
- * IAM-10 against a real Keycloak 26.8.2 with the <b>cluster</b> realm (identity/realm/dist, built
+ * IAM-10 against a real Keycloak 26.8.3 with the <b>cluster</b> realm (identity/realm/dist, built
  * from the same source): staff (doctor, nurse, admin, dpo) must present a TOTP code, the access
  * token then carries {@code amr} containing {@code mfa} (Keycloak's own AMR mapper, reference value
  * set on the OTP step), and {@link ShpJwt} accepts it as staff. A staff user with no second factor

@@ -7,7 +7,7 @@ from pathlib import Path
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import validate_authz  # noqa: E402
+import validate_authz
 
 DOC = yaml.safe_load((Path(__file__).resolve().parents[2] / "contracts/authz/matrix.yaml").read_text(encoding="utf-8"))
 
@@ -30,6 +30,20 @@ class AuthzMatrix(unittest.TestCase):
 
     def test_dpo_limited_to_audit(self):
         self.assertTrue(any("dpo" in e for e in mutated({"id": "X", "resource": "Slot", "action": "read", "role": "dpo", "when": []})))
+
+    def test_audit_read_patient_is_dpo_only(self):
+        for role in set(DOC["roles"]) - {"dpo"}:
+            with self.subTest(role=role):
+                rule = {"id": "X", "resource": "Audit", "action": "read-patient", "role": role, "when": []}
+                self.assertIn("X: Audit/read-patient is only for dpo", mutated(rule))
+
+    def test_audit_read_patient_requires_a_grant(self):
+        self.assertIn("(Audit,read-patient): no rule and not in denyAll", mutated(drop="AUDIT-READ-PATIENT-DPO"))
+
+        doc = copy.deepcopy(DOC)
+        doc["rules"] = [rule for rule in doc["rules"] if rule["id"] != "AUDIT-READ-PATIENT-DPO"]
+        doc["denyAll"].append({"resource": "Audit", "action": "read-patient"})
+        self.assertIn("Audit/read-patient must grant dpo access", validate_authz.validate(doc))
 
     def test_audit_delete_is_forbidden(self):
         self.assertTrue(any("denyAll" in e for e in mutated({"id": "X", "resource": "Audit", "action": "delete", "role": "dpo", "when": []})))

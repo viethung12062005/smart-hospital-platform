@@ -1,0 +1,116 @@
+name: PR reviewers
+# pull_request, not pull_request_target: GitHub blocks pull_request_target in public
+# repositories by default, so every run ended in startup_failure.
+# Fork pull requests get a read-only token there, so they are handled by the workflow_run
+# event after pr-title, which runs this file from the default branch with a write token.
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+  workflow_run:
+    workflows: [pr-title]
+    types: [completed]
+permissions:
+  contents: read
+concurrency:
+  group: pr-reviewers-${{ github.event.pull_request.number || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+jobs:
+  assign:
+    if: >-
+      ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft
+      && github.event.pull_request.head.repo.full_name == github.repository)
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.head_repository.full_name != github.repository) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      # Allow GitHub's automatic CODEOWNERS requests to arrive first.
+      - run: sleep 30
+      - uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        with:
+          script: |
+            const owner = 'viethung12062005';
+            const developers = ['qnt124', 'Her55chers', '24021501-hunglk'];
+            const { owner: repoOwner, repo } = context.repo;
+            let pull_number = context.payload.pull_request?.number;
+            const run = context.payload.workflow_run;
+            if (run) {
+              let candidates;
+              if (run.pull_requests?.length) {
+                candidates = await Promise.all(run.pull_requests.map(async ({ number }) =>
+                  (await github.rest.pulls.get({ owner: repoOwner, repo, pull_number: number })).data));
+                candidates = candidates.filter(p => p.state === 'open' && p.head.sha === run.head_sha && p.head.repo?.full_name === run.head_repository.full_name);
+              } else {
+                const open = await github.paginate(github.rest.pulls.list, { owner: repoOwner, repo, state: 'open', per_page: 100 });
+                candidates = open.filter(p => p.head.sha === run.head_sha && p.head.repo?.full_name === run.head_repository.full_name && p.head.ref === run.head_branch);
+              }
+              if (candidates.length !== 1) {
+                core.info(`Skipping reviewer assignment: found ${candidates.length} matching open pull requests for workflow run ${run.id}.`);
+                return;
+              }
+              pull_number = candidates[0].number;
+            }
+            if (!pull_number) return;
+            const args = { owner: repoOwner, repo, pull_number };
+            const { data: pr } = await github.rest.pulls.get(args);
+            if (pr.draft || pr.state !== 'open') return;
+
+            // CODEOWNERS uses gitignore-style patterns; the last matching rule wins.
+            function matches(pattern, path) {
+              const anchored = pattern.startsWith('/');
+              pattern = pattern.replace(/^\//, '');
+              const directory = pattern.endsWith('/');
+              pattern = pattern.replace(/\/$/, '');
+              let regex = '';
+              for (let i = 0; i < pattern.length; i++) {
+                const c = pattern[i];
+                if (c === '*') {
+                  if (pattern[i + 1] === '*') {
+                    i++;
+                    if (pattern[i + 1] === '/') { regex += '(?:.*/)?'; i++; }
+                    else regex += '.*';
+                  } else regex += '[^/]*';
+                } else if (c === '?') regex += '[^/]';
+                else regex += c.replace(/[\^$+.()|{}\[\]\\]/g, '\\$&');
+              }
+              const prefix = anchored || pattern.includes('/') ? '^' : '(^|/)';
+              return new RegExp(prefix + regex + (directory ? '/' : '($|/)')).test(path);
+            }
+            function select(codeowners, paths) {
+              const rules = codeowners.split(/\r?\n/).map(line => line.trim())
+                .filter(line => line && !line.startsWith('#'))
+                .map(line => line.split(/\s+/));
+              const counts = developers.map(() => 0);
+              for (const path of paths) {
+                let owners = [];
+                for (const [pattern, ...users] of rules) {
+                  if (matches(pattern, path)) owners = users;
+                }
+                developers.forEach((dev, i) => {
+                  if (owners.some(user => user.toLowerCase() === '@' + dev.toLowerCase())) counts[i]++;
+                });
+              }
+              return developers[counts.indexOf(Math.max(...counts))];
+            }
+
+            let desired = owner;
+            if (pr.user.login.toLowerCase() === owner.toLowerCase()) {
+              const [contents, files, reviews] = await Promise.all([
+                github.rest.repos.getContent({ owner: repoOwner, repo, path: '.github/CODEOWNERS', ref: pr.base.sha }),
+                github.paginate(github.rest.pulls.listFiles, { ...args, per_page: 100 }),
+                github.paginate(github.rest.pulls.listReviews, { ...args, per_page: 100 })
+              ]);
+              if (Array.isArray(contents.data) || contents.data.encoding !== 'base64') throw new Error('Cannot read base CODEOWNERS');
+              desired = select(Buffer.from(contents.data.content, 'base64').toString('utf8'), files.map(file => file.filename));
+              if (reviews.some(review => review.user && developers.some(dev => dev.toLowerCase() === review.user.login.toLowerCase()) && review.state !== 'PENDING')) desired = null;
+            }
+            const { data: requested } = await github.rest.pulls.listRequestedReviewers(args);
+            const current = requested.users.map(user => user.login);
+            const remove = current.filter(login => developers.some(dev => dev.toLowerCase() === login.toLowerCase()) && (!desired || login.toLowerCase() !== desired.toLowerCase()));
+            if (remove.length) await github.rest.pulls.removeRequestedReviewers({ ...args, reviewers: remove });
+            if (desired && !current.some(login => login.toLowerCase() === desired.toLowerCase())) {
+              await github.rest.pulls.requestReviewers({ ...args, reviewers: [desired] });
+            }

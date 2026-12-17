@@ -4,14 +4,19 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.shp.authz.Principal;
+import org.shp.document.app.UploadCompleteService;
 import org.shp.document.app.UploadService;
+import org.shp.events.audit.AuditActions;
 import org.shp.web.auth.IdentityInterceptor;
+import org.shp.web.authz.AuditContext;
 import org.shp.web.authz.RequireShpAuthz;
+import org.shp.web.errors.ShpException;
 import org.shp.web.precondition.PreconditionInterceptor;
 import org.shp.web.precondition.RequireIdempotencyKey;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -19,9 +24,11 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 public class DocumentUploadController {
   private final UploadService service;
+  private final UploadCompleteService completeService;
 
-  public DocumentUploadController(UploadService service) {
+  public DocumentUploadController(UploadService service, UploadCompleteService completeService) {
     this.service = service;
+    this.completeService = completeService;
   }
 
   /**
@@ -65,5 +72,37 @@ public class DocumentUploadController {
     return ResponseEntity.status(result.replayed() ? HttpStatus.OK : HttpStatus.CREATED)
         .header("Cache-Control", "no-store")
         .body(out);
+  }
+
+  /**
+   * D2: verify the uploaded object and move it to scanning. {@code @RequireShpAuthz} applies the
+   * upload rule to the patient of the session; only the upload creator may then complete it.
+   */
+  @PostMapping(
+      value = "/api/v1/documents/uploads/{uploadId}/complete",
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  @RequireShpAuthz(resource = "Document", action = "upload", context = "completeUploadFacts")
+  public ResponseEntity<Map<String, Object>> complete(
+      @PathVariable("uploadId") String uploadId, HttpServletRequest request) {
+
+    Principal principal = IdentityInterceptor.principal(request);
+    UploadCompleteService.Result result;
+    try {
+      result =
+          completeService.complete(
+              CompleteUploadFactsResolver.uploadId(uploadId), principal.subject());
+    } catch (ShpException e) {
+      if ("forbidden".equals(e.info().code())) {
+        AuditContext.outcome(request, AuditActions.ERROR); // not the creator: nothing was accessed
+      }
+      throw e;
+    }
+
+    return ResponseEntity.status(HttpStatus.ACCEPTED)
+        .header("Cache-Control", "no-store")
+        .body(
+            Map.of(
+                "documentId", result.documentId(),
+                "state", result.state()));
   }
 }

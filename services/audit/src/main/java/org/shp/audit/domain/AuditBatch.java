@@ -6,6 +6,7 @@ import java.security.NoSuchAlgorithmException;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -119,6 +120,25 @@ public final class AuditBatch {
         && records.stream().noneMatch(String::isEmpty)
         && genesis == GENESIS_HASH.equals(prevHash)
         && hash(prevHash, records).equals(expectedBatchHash);
+  }
+
+  /** The chain link a stored batch declares in its header line. */
+  public record Header(String prevBatch, String prevHash) {}
+
+  /** Reads the header of stored NDJSON, empty when the first line is not a readable header. */
+  public static Optional<Header> readHeader(String ndjson) {
+    int end = ndjson == null ? -1 : ndjson.indexOf('\n');
+    if (end < 0) {
+      return Optional.empty();
+    }
+    Matcher header = HEADER.matcher(ndjson.substring(0, end));
+    if (!header.matches()) {
+      return Optional.empty();
+    }
+    String prev = header.group(1);
+    return Optional.of(
+        new Header(
+            "null".equals(prev) ? null : prev.substring(1, prev.length() - 1), header.group(2)));
   }
 
   /** The header line (no trailing newline). */

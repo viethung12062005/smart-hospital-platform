@@ -227,7 +227,7 @@ class ReminderSenderTest {
         claimed(1).append("kind", "t-6h").append("dueAt", Date.from(NOW.minusSeconds(90)));
     sender.sendClaimed(doc, List.of("push"), ReminderSenderTest::message);
 
-    assertTrue(registry.find("shp.notification.send.latency").timers().isEmpty());
+    assertNoLatencyRecorded(registry);
   }
 
   @Test
@@ -282,12 +282,16 @@ class ReminderSenderTest {
         claimed(5).append("kind", "t-2h").append("dueAt", Date.from(NOW.minusSeconds(90)));
     assertTrue(sender.sendClaimed(doc, List.of("sms"), ReminderSenderTest::message));
 
-    var failed = registry.get("shp.notification.send.failed").counter();
+    var failed =
+        registry
+            .get("shp.notification.send.failed")
+            .tags("channel", "sms", "kind", "t-2h")
+            .counter();
     assertEquals(1.0, failed.count(), 0.0);
     assertEquals("sms", failed.getId().getTag("channel"));
     assertEquals("t-2h", failed.getId().getTag("kind"));
     assertEquals(2, failed.getId().getTags().size());
-    assertTrue(registry.find("shp.notification.send.latency").timers().isEmpty());
+    assertNoLatencyRecorded(registry);
   }
 
   @Test
@@ -308,7 +312,7 @@ class ReminderSenderTest {
             Clock.fixed(NOW, ZoneOffset.UTC));
     transientSender.sendClaimed(
         claimed(1).append("kind", "t-24h"), List.of("push"), ReminderSenderTest::message);
-    assertTrue(registry.find("shp.notification.send.failed").counters().isEmpty());
+    assertNoFailureRecorded(registry);
 
     ReminderSender permanentSender =
         new ReminderSender(
@@ -330,5 +334,33 @@ class ReminderSenderTest {
             .counter()
             .count(),
         0.0);
+  }
+
+  @Test
+  void appointmentReminderSeriesExistAtZeroBeforeAnySend() {
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+
+    new ReminderSender(ownedQueue(), List.of(), registry, Clock.fixed(NOW, ZoneOffset.UTC));
+
+    for (String kind : List.of("t-24h", "t-6h-risk", "t-2h")) {
+      for (String channel : List.of("push", "email", "sms")) {
+        String[] tags = {"channel", channel, "kind", kind};
+        assertEquals(0, registry.get("shp.notification.send.latency").tags(tags).timer().count());
+        assertEquals(
+            0.0, registry.get("shp.notification.send.failed").tags(tags).counter().count(), 0.0);
+      }
+    }
+  }
+
+  private static void assertNoLatencyRecorded(SimpleMeterRegistry registry) {
+    assertTrue(
+        registry.find("shp.notification.send.latency").timers().stream()
+            .allMatch(timer -> timer.count() == 0));
+  }
+
+  private static void assertNoFailureRecorded(SimpleMeterRegistry registry) {
+    assertTrue(
+        registry.find("shp.notification.send.failed").counters().stream()
+            .allMatch(counter -> counter.count() == 0));
   }
 }

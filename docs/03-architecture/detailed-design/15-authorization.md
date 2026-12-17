@@ -76,11 +76,17 @@ rules:
   - { id: DOC-DL-DOC,     resource: Document,    action: download, role: doctor,  when: [care] }
   - { id: DOC-REL-DOC,    resource: Document,    action: release,  role: doctor,  when: [care] }
   - { id: AUDIT-READ-DPO, resource: Audit,       action: read,   role: dpo,     when: [], purpose: HOPERAT }
+  - { id: AUDIT-READ-PATIENT-DPO, resource: Audit, action: read-patient, role: dpo, when: [], purpose: HOPERAT }
   - { id: AUDIT-READ-ADM, resource: Audit,       action: read,   role: admin,   when: [], hide: [reason] }
   - { id: BG-START-DOC,   resource: BreakGlass,  action: start,  role: doctor,  when: [not-care] }
 ```
 Beyond the rows above: **admin has no row for clinical data** (`AppointmentHistory` is declared `clinical: false`, see
 below), `dpo` only has rows for `Audit`. `Appointment/reschedule` has its own rules (`APPT-RESCHED-PAT`, `APPT-RESCHED-LINKED`, `APPT-RESCHED-NUR`) and records audit action `reschedule` rather than reusing `cancel`.
+
+**Patient-filtered audit queries (GOV-22).** `Audit` is `clinical: false`. A1 queries with a patient filter
+require a separate `Audit/read-patient` decision in addition to `Audit/read`. Only the DPO has a grant.
+Record the allow or deny decision with audit action `audit-query`. The `hide: [reason]` obligation controls
+response redaction.
 
 **Appointment history and admin (SA decision, SCH-21).** `Appointment` is `clinical: true`, so there is no `admin` rule for
 `Appointment/read`: an admin cannot read an appointment directly. The change history is a **separate resource**,
@@ -126,11 +132,14 @@ A doctor has `care` with a patient when **a valid source** exists in `care_relat
 4. Every read is audited with `purposeOfUse = ETREAT` and `reason`; the audit service notifies the DPO within ≤ 5 minutes (AC-10.1); the DPO marks
    it justified/unjustified (A5). The `unjustified` rate is a monitored indicator.
 5. No automatic extension; after expiry it must be started again with a new reason.
+6. A doctor may list their **own** live sessions (`BG-READ-DOC`, 09 C31: patient id and expiry, never the reason), so a
+   client need not store them. The other roles have no rule.
 
 ## 6. Patients accessing their own data
 
 - `own` matches `fhirUser` with the resource's `patientId`; **never** take `patientId` from the client's body/query.
-- Search is always **forced** with the filter `patient = fhirUser` (do not report an error if the client sends a different value; override it and write audit).
+- Search is always **forced** with the filter `patient = fhirUser` (do not report an error if the client sends a different value; override it and write audit). The one exception is the clinical searches (C12, C16, C17, C18) for a linked profile, below.
+- **Linked profiles** (ADR-0018; matrix `*-READ-LINKED`; SA decision, CLN-33, taken by the implementing agent under the repository owner's delegation): when the `patient` parameter of a clinical search names a profile in the caller's `linkedProfiles` whose link is active, unexpired and of scope `records` or `full`, the search is filtered to that profile, with the same finished-visit restriction, and audited with `onBehalfOf`. Without the parameter, or with any other value (scope `booking`, expired or unknown link, another patient), the filter stays `patient = fhirUser`. Reads by id (`Encounter`, `Observation`, `Condition`) follow the same link facts; a link never grants a clinical write.
 - You only see: records, appointments, `Encounter`/`Observation`/`Condition` belonging to a **finished** visit, **released** documents (AC-05.3).
 - Accessing a resource that is not yours → **404** (does not reveal existence).
 

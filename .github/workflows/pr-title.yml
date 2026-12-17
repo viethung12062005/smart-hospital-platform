@@ -3,9 +3,9 @@
 name: pr-title
 on:
   pull_request:
-    types: [opened, edited, synchronize, reopened]
+    types: [opened, edited, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
 jobs:
   title:
-    uses: viethung12062005/shp-platform-templates/.github/workflows/pr-title.yml@v0.1.7
+    uses: viethung12062005/shp-platform-templates/.github/workflows/pr-title.yml@v0.1.9

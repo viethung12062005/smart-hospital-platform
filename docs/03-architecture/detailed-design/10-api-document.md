@@ -64,11 +64,17 @@ The server checks that the blob actually exists, that **`size` and SHA-256 match
 | Result | |
 |---|---|
 | 202 | `processing.state = scanning`; returns `{ "documentId", "state": "scanning" }` |
+| 403 `forbidden` / `no-care-relationship` | The `Document/upload` rule (15 §3) is checked again for the patient of the session, and only the user who started the upload may complete it |
 | 422 `upload-incomplete` | No blob yet, or size/hash/type mismatch (the blob was deleted) |
 | 409 | Session already `completed` or expired (`expired`) |
 
-When the scanner returns a result: clean → `available`, `docStatus = final`, emits `shp.document.document-uploaded.v1`;
+When the scanner returns a result: clean → the scanned bytes are written to a `released/` path that no upload link is signed for,
+`blob.path` moves there ([05 §2](05-storage-audit-blob.md)), then `available`, `docStatus = final`, emits `shp.document.document-uploaded.v1`;
 infected → move the blob to the `quarantine` container, `quarantined`, emit audit and an alert (does not emit `document-uploaded`).
+A scanner error or timeout is retried 3 times (pause `shp.scan.retry-delay`); if it still fails, or the object no longer has the
+declared SHA-256, the document stays `scanning`. The handling is `DocumentScanService`; the ClamAV adapter and the consumer
+that calls it are task DOC-13 (ADR-0023), so until then no document leaves `scanning`.
+The alert is an error log and the counter `shp.document.scan` (`outcome` = `clean`, `infected`, `failed`).
 The client polls with `GET /fhir/DocumentReference/{id}` (no `content` is returned until `available`).
 
 ## 3. Read and search
