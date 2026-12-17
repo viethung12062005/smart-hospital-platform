@@ -2,8 +2,10 @@
 # MLflow tracking server and model registry (CIT-15, ADR-0026): PostgreSQL backend store, S3-compatible artifact store.
 # Build context = this directory. Connection settings are given at run time, never baked in.
 FROM mirror.gcr.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS build
+# requirements.txt is the hashed lock generated from requirements.in: every package, transitive ones included, is pinned
+# and verified, and only wheels are accepted (no source builds).
 COPY requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir --prefix=/install -r /tmp/requirements.txt
+RUN pip install --no-cache-dir --require-hashes --only-binary=:all: --no-deps --prefix=/install -r /tmp/requirements.txt
 
 FROM mirror.gcr.io/library/python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 # Fixed OS packages the pinned base does not carry yet (the image scan blocks HIGH findings that have a fix).
