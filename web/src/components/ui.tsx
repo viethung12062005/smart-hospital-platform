@@ -112,12 +112,24 @@ export function Loading() {
   );
 }
 
-/** Show an API error: the server message (already in the right language) and the trace ID for reporting. */
-export function ProblemAlert({ error }: { readonly error: unknown }) {
+/**
+ * Show an API error: the server message, or the localized `messages[code]` when the caller maps known codes
+ * (the clinical API returns English `detail`). and the trace ID for reporting. */
+export function ProblemAlert({
+  error,
+  messages,
+}: {
+  readonly error: unknown;
+  readonly messages?: Readonly<Record<string, string>>;
+}) {
   const { t } = useTranslation();
   if (!error) return null;
   const message =
-    error instanceof ApiError ? error.message : error instanceof NetworkError ? t('error.network') : t('error.title');
+    error instanceof ApiError
+      ? (messages?.[error.code] ?? error.message)
+      : error instanceof NetworkError
+        ? t('error.network')
+        : t('error.title');
   return (
     <Alert color="red" icon={<IconAlertTriangle size={18} />} title={t('error.title')} mb="md">
       {message}

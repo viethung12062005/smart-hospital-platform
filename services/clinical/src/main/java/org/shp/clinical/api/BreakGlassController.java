@@ -2,6 +2,7 @@ package org.shp.clinical.api;
 
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import org.bson.Document;
 import org.shp.authz.Principal;
@@ -23,6 +24,7 @@ import org.springframework.data.mongodb.core.index.CompoundIndexDefinition;
 import org.springframework.data.mongodb.core.index.Index;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 import tools.jackson.databind.JsonNode;
@@ -33,6 +35,9 @@ import tools.jackson.databind.JsonNode;
  * break-glass-start} audit record (purpose ETREAT) naming the patient and carrying the reason (via
  * {@link AuditContext}), which the audit service uses to notify the DPO. A refused start (400, 404,
  * 409) is audited with outcome {@code error}.
+ *
+ * <p>09 C31 {@code GET} on the same path lists the calling doctor's live sessions (patient id and
+ * expiry only). Authorized and audited by {@code BG-READ-DOC}.
  */
 @RestController
 public class BreakGlassController {
@@ -61,6 +66,18 @@ public class BreakGlassController {
     }
     return ResponseEntity.status(HttpStatus.CREATED)
         .body(Map.of("expiresAt", expiresAt.toString()));
+  }
+
+  @GetMapping(path = "/api/v1/clinical/break-glass", produces = "application/json")
+  @RequireShpAuthz(resource = "BreakGlass", action = "read")
+  public Map<String, List<Map<String, String>>> live(HttpServletRequest req) {
+    Principal p = IdentityInterceptor.principal(req);
+    String doctor = p.roles().contains("doctor") ? p.fhirUserId() : null;
+    return Map.of(
+        "items",
+        service.live(doctor).stream()
+            .map(s -> Map.of("patientId", s.patientId(), "expiresAt", s.expiresAt().toString()))
+            .toList());
   }
 
   /** The JSON body, read once (the facts resolver reads it first, see RequestBodies). */

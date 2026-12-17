@@ -59,11 +59,11 @@ external_systems:
       Generates answers, summaries and document classifications. All data sent to external providers has personally identifiable
       information redacted; embeddings run locally in the cluster.
   - key: malware
-    name: Malware scanning service (Microsoft Defender for Storage / ClamAV)
+    name: Malware scanning service (ClamAV)
     description: Scans every uploaded file before the document is used.
   - key: cloud
-    name: Azure platform
-    description: File storage (Blob, WORM for audit), event queue (Service Bus), secret keys (Key Vault), monitoring (Azure Monitor).
+    name: Cloud platform (OCI)
+    description: File storage (Object Storage, with a retention lock for the audit copy), secrets and keys (Vault), outgoing mail (Email Delivery). The event broker and monitoring run in the cluster.
 
 objects:
   - key: patient
@@ -231,5 +231,5 @@ requirements:
   - {id: UC-13, title: Extract data from documents, description: "OCR, classification, field extraction; always requires human confirmation before writing to the record.", priority: Should, source: "BP-6, BR-10"}
   - {id: UC-14, title: Booking chatbot, description: "The bot proposes slots and books/cancels only after explicit patient confirmation; on failure it falls back to the form.", priority: Could, source: BP-1}
   - {id: UC-15, title: No-show risk prediction, description: "Compute probability at booking time; add a reminder for high risk; ML failure does not affect reminders.", priority: Should, source: BP-2}
-  - {id: UC-16, title: Backup and restore, description: "Restore to any point within the last 7 days; drills measure time against the RTO.", priority: Must, source: Assignment brief}
+  - {id: UC-16, title: Backup and restore, description: "Restore from a backup taken within the last 7 days; drills measure time against the RTO.", priority: Must, source: Assignment brief}
   - {id: UC-17, title: Data subject rights, description: "Patients manage consent to AI data processing and request an export of their personal data (Personal Data Protection Law No. 91/2025/QH15).", priority: Should, source: "NFR-SEC, Personal Data Protection Law 91/2025/QH15"}

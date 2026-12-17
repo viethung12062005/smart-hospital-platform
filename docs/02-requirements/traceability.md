@@ -11,8 +11,8 @@ The "Verification" column is filled in progressively in Phases 4-6 (test names, 
 | BP-4 Slow protocol lookup | UC-11, NFR-P5, AI1-AI3, AI7 | ADR-0006 (LLM router + fallback), ADR-0008 (AI Search) | RAG eval report; prompt injection test |
 | BP-5 No audit trail | UC-09, UC-10, NFR-SEC2, SEC5 | ADR-0008 (WORM audit + KQL), [access control matrix](access-control-matrix.md) | Access control matrix tests; "who viewed record X" demo |
 | BP-6 Manual paper data entry | UC-13, NFR-P7, AI4 | ADR-0006, asynchronous processing + dead-letter | F1 report; OCR failure test |
-| Assignment: backup/recovery | UC-16, NFR-A4, A5 | ADR-0008 (PITR, Blob GZRS/WORM) | Restore drill report |
-| Assignment: cloud ops | NFR-D1-D4, O1-O4, SEC6, SEC7 | ADR-0004 (AKS, GitOps), ADR-0009 (CI/CD, ephemeral environments, approvals), ADR-0010 (4 repos) | Pipeline runs for real; rollback demo |
+| Assignment: backup/recovery | UC-16, NFR-A4, A5 | ADR-0022 (backups), ADR-0023 (documents, audit copy) | Restore drill report |
+| Assignment: cloud ops | NFR-D1-D4, O1-O4, SEC6, SEC7 | ADR-0021 (k3s on one OCI VM, GitOps), ADR-0009 (CI/CD, approvals), ADR-0026 (supply chain), ADR-0010 (4 repos) | Pipeline runs for real; rollback demo |
 | Assignment: cost awareness | NFR-C1-C3 | ADR-0008 (cost consequences), ADR-0004 | FinOps report |
 
 ## Traceability down to user stories and tasks

@@ -19,15 +19,16 @@ Notation: **P** Patient, **D** Doctor, **N** Nurse, **A** Admin, **DPO**. **Care
 | C9 | `GET /fhir/Practitioner`, `GET /fhir/Practitioner/{id}`, `GET /fhir/PractitionerRole` | Doctor directory | any authenticated user | UC-03 |
 | C10 | `POST /fhir/Practitioner`, `POST /fhir/PractitionerRole`, `PUT /fhir/Practitioner/{id}`, `PUT /fhir/PractitionerRole/{id}` | Staff management | A | UC-08 |
 | C11 | `POST /fhir/Encounter/{id}/$start` | Doctor opens the visit | D (Care) | UC-04 |
-| C12 | `GET /fhir/Encounter/{id}`, `GET /fhir/Encounter` | Read/find visits | P (own, `finished`), D (Care/BG), N | UC-04 |
+| C12 | `GET /fhir/Encounter/{id}`, `GET /fhir/Encounter` | Read/find visits | P (own or linked with records, `finished`), D (Care/BG), N | UC-04 |
 | C13 | `PUT /fhir/Encounter/{id}` | Record history/reason for visit | D (Care, before `finished`) | UC-04 |
 | C14 | `POST /fhir/Encounter/{id}/$finish` | End the visit | D (Care) | UC-04 |
 | C15 | `POST /fhir/Encounter/{id}/$addendum` | Addendum after the visit ends | D (Care) | UC-04 |
-| C16 | `POST /fhir/Observation`, `GET /fhir/Observation`, `GET /fhir/Observation/{id}` | Vital signs / results | write: D (Care), N; read: P (own), D (Care/BG), N | UC-04 |
-| C17 | `POST /fhir/Condition`, `GET /fhir/Condition`, `PUT /fhir/Condition/{id}` | Diagnosis / underlying conditions | write: D (Care); read: P (own), D (Care/BG), N | UC-04 |
+| C16 | `POST /fhir/Observation`, `GET /fhir/Observation`, `GET /fhir/Observation/{id}` | Vital signs / results | write: D (Care), N; read: P (own or linked with records), D (Care/BG), N | UC-04 |
+| C17 | `POST /fhir/Condition`, `GET /fhir/Condition`, `PUT /fhir/Condition/{id}`, `GET /fhir/Condition/{id}` | Diagnosis / underlying conditions | write: D (Care); read: P (own or linked with records), D (Care/BG), N | UC-04 |
 | C18 | `POST /fhir/AllergyIntolerance`, `GET /fhir/AllergyIntolerance`, `PUT /fhir/AllergyIntolerance/{id}` | Allergy | write: D (Care), N; read as above | UC-04 |
 | C19 | `GET /api/v1/clinical/patients/{id}/timeline` | Patient timeline | D (Care/BG), N | UC-06 |
 | C20 | `POST /api/v1/clinical/break-glass` | Emergency access | D | UC-10 |
+| C31 | `GET /api/v1/clinical/break-glass` | Own live break-glass sessions | D | UC-10 |
 | C21 | `GET /api/v1/admin/users`, `POST /api/v1/admin/users`, `PUT /api/v1/admin/users/{subject}` | Link/lock accounts | A | UC-08 |
 | C22 | `GET /api/v1/me/profiles` | Profiles managed by the account (self, children, relatives) | P | UC-01 |
 | C23 | `POST /api/v1/me/profiles/dependents` | Create a profile for a person under 16 | P | UC-01 |
@@ -110,7 +111,7 @@ Only when `finished`; 409 if the visit has not ended.
 match the table; values within the plausible ranges of the SRS business rule BR vital-ranges (UC-04): temperature 30–43 °C, pulse
 20–250 /min, SpO2 50–100 %, systolic blood pressure 50–260 / diastolic 30–160 mm[Hg], weight 0.5–300 kg, height 30–250 cm.
 Outside the range → 422 `value-out-of-range`. `interpretation` is computed by the server. Vital signs: N or D (Care); manual
-lab tests: D (Care). Search: `patient`, `encounter`, `category`, `code`, `date`; a Patient sees only observations belonging to their own `finished` Encounter.
+lab tests: D (Care). Search: `patient`, `encounter`, `category`, `code`, `date`; a Patient sees only observations belonging to a `finished` Encounter, of their own record or of a linked profile with records scope ([15](15-authorization.md) §6).
 
 ### C17 Condition
 Only D with Care (`recorder` = caller) → 403 `no-care-relationship` (AC-04.1). `code` must be a valid ICD-10 code (checked
@@ -142,6 +143,18 @@ Body `{ "patientId": "0192...", "reason": "Emergency in the department, patient 
 Only D **without** Care. Creates a 60-minute session (`break_glass_sessions`); 201 `{ "expiresAt" }`. Emits `audit-recorded` for action
 `break-glass-start` (purpose `ETREAT`) → the audit service notifies the DPO within ≤ 5 minutes (AC-10.1). Every read in the session is audited as
 `ETREAT`. 400 if `reason` is too short; 409 if Care already exists or a session is still valid.
+
+### C31 `GET /api/v1/clinical/break-glass`
+The calling doctor's **live** break-glass sessions, so that a client does not have to keep them itself. Only D; the server
+filters by the caller's own `practitionerId` (there is no parameter), so another doctor's sessions are never visible.
+200, soonest expiry first, not paged (a session lasts 60 minutes):
+```json
+{ "items": [ { "patientId": "0192...", "expiresAt": "2026-11-20T03:15:00Z" } ] }
+```
+The `reason` is never returned. A session whose `expiresAt` has passed is excluded, even while it still awaits MongoDB's
+asynchronous TTL cleanup. Like every authorization decision ([15](15-authorization.md) §1), allow and deny are audited:
+action `read` on `BreakGlass`, with no single `patientId` and no purpose of use (no clinical data is returned). It does
+not notify the DPO. Rule `BG-READ-DOC`.
 
 ## 4. Internal API (not through the gateway)
 

@@ -7,7 +7,7 @@ images:
   redis: redis:7-alpine
   rabbitmq: rabbitmq:4-management
   azurite: mcr.microsoft.com/azure-storage/azurite:3.37.0
-  # Keycloak 26.8.2 plus the SHP theme and extensions (identity/keycloak/Dockerfile); scripts/up.sh builds it and loads it into kind.
+  # Keycloak 26.8.3 plus the SHP theme and extensions (identity/keycloak/Dockerfile); scripts/up.sh builds it and loads it into kind.
   keycloak: localhost/shp-keycloak:dev
   mailpit: axllent/mailpit:v1.33.1
 # Set by scripts/up.sh to the id of the image it built, so that a rebuilt localhost/shp-keycloak:dev rolls the Keycloak pod.

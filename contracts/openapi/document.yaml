@@ -24,7 +24,7 @@ paths:
       - nurse
       x-doc: detailed-design/10-api-document.md
       responses:
-        '200':
+        '201':
           description: Success
         '400':
           description: Bad request
@@ -68,6 +68,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+        '200':
+          description: 'Same Idempotency-Key and body as an earlier request: same ids, new link'
   /api/v1/documents/uploads/{uploadId}/complete:
     post:
       operationId: D2
@@ -78,8 +80,23 @@ paths:
       x-roles: []
       x-doc: detailed-design/10-api-document.md
       responses:
-        '200':
-          description: Success
+        '202':
+          description: Upload verified; the document is being scanned
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - documentId
+                - state
+                properties:
+                  documentId:
+                    type: string
+                    format: uuid
+                  state:
+                    type: string
+                    enum:
+                    - scanning
         '400':
           description: Bad request
           content:

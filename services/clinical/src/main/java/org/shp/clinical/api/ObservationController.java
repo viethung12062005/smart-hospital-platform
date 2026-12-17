@@ -84,7 +84,7 @@ public class ObservationController {
     Map<String, List<String>> params =
         org.shp.fhir.search.SearchParser.fromServlet(req.getParameterMap());
     int count = EncounterController.count(params, SEARCH_PARAMS);
-    String patientId = ClinicalFacts.searchPatient(req, IdentityInterceptor.principal(req));
+    String patientId = ClinicalFacts.searchedPatient(req);
     boolean patientCaller = IdentityInterceptor.principal(req).roles().contains("patient");
     List<Observation> page =
         service.byPatient(
@@ -152,6 +152,7 @@ public class ObservationController {
                     .map(e -> "finished".equals(e.search().getString("status")))
                     .orElse(false);
         var b = ResourceContext.builder().patientId(stored.patientId()).encounterFinished(finished);
+        ClinicalFacts.linked(b, stored.patientId(), principal, clock.instant());
         return care(b, stored.patientId(), principal, reads, clock).build();
       };
     }

@@ -17,6 +17,9 @@ def validate(doc: dict) -> list[str]:
     ids: set[str] = set()
     covered: set[tuple[str, str]] = set()
     deny = {(d["resource"], d["action"]) for d in doc.get("denyAll", [])}
+    patient_audit = ("Audit", "read-patient")
+    if patient_audit[1] not in resources.get("Audit", {}).get("actions", []):
+        errs.append("Audit must declare read-patient")
 
     for r in doc["rules"]:
         rid = r.get("id", "?")
@@ -43,6 +46,8 @@ def validate(doc: dict) -> list[str]:
             errs.append(f"{rid}: admin/dpo may not touch clinical data")
         if r["role"] == "dpo" and r["resource"] != "Audit":
             errs.append(f"{rid}: dpo may only have rules for Audit")
+        if (r["resource"], r["action"]) == patient_audit and r["role"] != "dpo":
+            errs.append(f"{rid}: Audit/read-patient is only for dpo")
         if "breakglass" in r.get("when", []) and r["role"] != "doctor":
             errs.append(f"{rid}: break-glass is only for doctor")
         if "own" in r.get("when", []) and r["role"] != "patient":
@@ -52,6 +57,8 @@ def validate(doc: dict) -> list[str]:
         for a in spec["actions"]:
             if (res, a) not in covered and (res, a) not in deny:
                 errs.append(f"({res},{a}): no rule and not in denyAll")
+    if patient_audit in deny:
+        errs.append("Audit/read-patient must grant dpo access")
     return errs
 
 

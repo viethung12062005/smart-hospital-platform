@@ -6,9 +6,8 @@ import org.shp.events.CloudEvent;
 import org.shp.messaging.PoisonEventException;
 
 /**
- * Takes one validated {@code shp.audit.recorded.v1} event and puts its record in the spool. Runs
- * inside the inbox transaction (see {@code AuditConsumerConfig}), so the inbox marker and the
- * spooled record are committed together or not at all.
+ * Takes a validated audit event and puts its record in the spool. The spool and break-glass review
+ * join the inbox transaction.
  */
 public class AuditIntake {
 
@@ -17,17 +16,23 @@ public class AuditIntake {
 
   private final AuditSpool spool;
   private final String instance;
+  private final BreakGlassReviewService reviews;
 
-  public AuditIntake(AuditSpool spool, String instance) {
+  public AuditIntake(AuditSpool spool, String instance, BreakGlassReviewService reviews) {
+
     this.spool = spool;
     this.instance = instance;
+    this.reviews = reviews;
   }
 
   public void onRecorded(CloudEvent event) {
     if (event.data() == null || !event.id().equals(event.data().path("eventId").asString(""))) {
-      // 05 §1.1: record.eventId = CloudEvents id, the key for deduplication.
+
       throw new PoisonEventException(event.id(), event.type(), List.of("data /eventId"));
     }
+
     spool.add(event.id(), instance, event.data().toString());
+
+    reviews.onRecorded(event);
   }
 }

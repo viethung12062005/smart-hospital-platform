@@ -12,10 +12,10 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * Facts for {@code Appointment/cancel} (S14). A patient who owns the appointment (or manages its
- * profile) and cancels with less than 2 hours left gets 422 {@code cancellation-too-late} (BR-02,
- * AC-03.5), not a plain denial; another patient's appointment stays a 403; a nurse may always
- * cancel. An unknown appointment is 404 for patient and nurse.
+ * Facts for {@code Appointment/cancel} (S14) and {@code Appointment/reschedule} (S15). A patient
+ * who owns the appointment (or manages its profile) and acts with less than 2 hours left gets 422
+ * {@code cancellation-too-late} (BR-02, AC-03.5), not a plain denial; another patient's appointment
+ * stays a 403; a nurse may always act. An unknown appointment is 404 for patient and nurse.
  */
 @Configuration
 public class CancelFactsResolver {

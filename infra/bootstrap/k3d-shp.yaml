@@ -1,0 +1,43 @@
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: shp
+servers: 1
+agents: 0
+image: rancher/k3s:v1.31.4-k3s1 # arm64 manifest; bump only through a reviewed change
+kubeAPI:
+  host: 127.0.0.1
+  hostIP: 127.0.0.1
+  hostPort: "6443"
+ports:
+  - port: "80:80"
+    nodeFilters: [loadbalancer]
+  - port: "443:443"
+    nodeFilters: [loadbalancer]
+volumes:
+  - volume: /srv/shp/k3s-server:/var/lib/rancher/k3s/server
+    nodeFilters: [server:0]
+  - volume: /srv/shp/containerd:/var/lib/rancher/k3s/agent/containerd
+    nodeFilters: [server:0]
+  - volume: /srv/shp/storage:/var/lib/rancher/k3s/storage
+    nodeFilters: [server:0]
+options:
+  k3d:
+    wait: true
+    timeout: 180s
+  k3s:
+    extraArgs:
+      - arg: --disable=traefik
+        nodeFilters: [server:*]
+      - arg: --secrets-encryption
+        nodeFilters: [server:*]
+      - arg: --kubelet-arg=image-gc-high-threshold=70
+        nodeFilters: [server:*]
+      - arg: --kubelet-arg=image-gc-low-threshold=55
+        nodeFilters: [server:*]
+      - arg: --kubelet-arg=eviction-hard=memory.available<500Mi
+        nodeFilters: [server:*]
+  runtime:
+    labels:
+      - label: app=shp
+        nodeFilters: [all]

@@ -45,6 +45,31 @@ def test_medical_numbers_are_not_redacted() -> None:
     assert redact(text).text == text
 
 
+@pytest.mark.parametrize(
+    "written",
+    ["000085067890", "0000 8506 7890", "0000.8506.7890", "0000-8506-7890", "000 085 067 890", "000.085.067.890"],
+)
+def test_a_national_id_is_redacted_however_it_is_written(written: str) -> None:
+    """CLN-32: "0000 8506 7890" used to reach external models unredacted."""
+    r = redact(f"Bệnh nhân đọc số CCCD {written} khi tiếp đón")
+    assert written not in r.text
+    assert "[NATIONAL_ID_1]" in r.text
+    assert r.restore(r.text) == f"Bệnh nhân đọc số CCCD {written} khi tiếp đón"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Sinh hiệu 120 80 98 36.5 75 18 lúc khám",  # a row of values, not a number written in groups
+        "mã 1234 5678 9012 3456",  # 16 digits in groups of 4 (longer than a CCCD)
+        "2026 1120 0215 9",  # the groups go on
+        "SĐT 0912 345 678",  # a phone number (4-3-3)
+    ],
+)
+def test_grouped_numbers_that_are_not_a_national_id_are_left_alone(text: str) -> None:
+    assert "[NATIONAL_ID" not in redact(text).text
+
+
 TASKS = {
     "rag-answer": TaskConfig(
         chain=[

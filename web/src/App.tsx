@@ -12,6 +12,7 @@ import type { Role } from '@/auth/roles';
 import { EmptyState, Loading } from '@/components/ui';
 import { AppShell } from '@/layout/AppShell';
 import { AuthCallbackPage } from '@/pages/AuthCallbackPage';
+import { BreakGlassGuard } from '@/pages/clinical/BreakGlass';
 import { HomePage } from '@/pages/HomePage';
 import { LoginPage } from '@/pages/LoginPage';
 import { createQueryClient } from '@/queryClient';
@@ -27,6 +28,10 @@ const PatientDetailPage = lazy(() =>
 );
 const PatientsPage = lazy(() => import('@/pages/clinical/PatientsPage').then((m) => ({ default: m.PatientsPage })));
 const ProfilePage = lazy(() => import('@/pages/patient/ProfilePage').then((m) => ({ default: m.ProfilePage })));
+const ClaimRecordPage = lazy(() =>
+  import('@/pages/patient/ClaimRecordPage').then((m) => ({ default: m.ClaimRecordPage })),
+);
+const RelativesPage = lazy(() => import('@/pages/patient/RelativesPage').then((m) => ({ default: m.RelativesPage })));
 const RegisterPatientPage = lazy(() =>
   import('@/pages/staff/RegisterPatientPage').then((m) => ({ default: m.RegisterPatientPage })),
 );
@@ -86,11 +91,13 @@ export function AppRoutes() {
             <Routes>
               <Route index element={<HomePage />} />
               <Route path="profile" element={route(['patient'], <ProfilePage />)} />
+              <Route path="claim-record" element={route(['patient'], <ClaimRecordPage />)} />
               <Route path="registration" element={route(['nurse'], <RegisterPatientPage />)} />
               <Route path="doctors" element={route(['patient', 'nurse'], <FindDoctorPage />)} />
               <Route path="slots" element={route(['patient', 'nurse'], <SlotSearchPage />)} />
               <Route path="book" element={route(['patient'], <BookAppointmentPage />)} />
               <Route path="appointments" element={route(['patient'], <MyAppointmentsPage />)} />
+              <Route path="relatives" element={route(['patient'], <RelativesPage />)} />
               <Route path="queue" element={route(['nurse', 'doctor'], <QueuePage />)} />
               <Route path="schedule" element={route(['doctor', 'nurse', 'admin'], <SchedulePage />)} />
               <Route path="patients" element={route(['doctor', 'nurse'], <PatientsPage />)} />
@@ -118,7 +125,10 @@ export function Providers(props: { readonly children: ReactNode; readonly queryC
       <DatesProvider settings={{ locale: i18n.language, firstDayOfWeek: 1 }}>
         <Notifications position="top-right" />
         <QueryClientProvider client={client}>
-          <AuthProvider>{props.children}</AuthProvider>
+          <AuthProvider>
+            <BreakGlassGuard />
+            {props.children}
+          </AuthProvider>
         </QueryClientProvider>
       </DatesProvider>
     </MantineProvider>

@@ -146,6 +146,17 @@ class MatrixDrivenTest {
   }
 
   @Test
+  void auditReviewIsAllowedOnlyForDpo() {
+    for (String role : ROLES) {
+      var c = ctx(Set.copyOf(ALL_PREDICATES), false);
+
+      assertThat(ENGINE.decide(principal(role), "Audit", "review", c).allowed())
+          .as("Audit review permission for %s", role)
+          .isEqualTo("dpo".equals(role));
+    }
+  }
+
+  @Test
   void unknownResourceOrActionIsDenied() {
     var c = ctx(Set.copyOf(ALL_PREDICATES), false);
     assertThat(ENGINE.decide(principal("nurse"), "Nope", "read", c).denyReason())
