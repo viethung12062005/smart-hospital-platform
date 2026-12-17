@@ -30,6 +30,16 @@ export function vnDay(value: string | undefined): string {
   return value ? dayjs(value).tz(VN_TIMEZONE).format('YYYY-MM-DD') : '';
 }
 
+/** First instant of a `YYYY-MM-DD` day in Vietnam, for an inclusive range filter. */
+export function vnDayStart(day: string): string {
+  return dayjs.tz(day, VN_TIMEZONE).toISOString();
+}
+
+/** Last millisecond of a `YYYY-MM-DD` day in Vietnam, for an inclusive range filter. */
+export function vnDayEnd(day: string): string {
+  return dayjs.tz(day, VN_TIMEZONE).add(1, 'day').subtract(1, 'millisecond').toISOString();
+}
+
 /** Long label of a `YYYY-MM-DD` day, for a group heading. */
 export function vnDayLabel(day: string): string {
   return dayjs(day).format('dddd, DD/MM/YYYY');
