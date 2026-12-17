@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.GCMParameterSpec;
@@ -45,6 +46,7 @@ public class NationalIdVault {
   private static final Logger LOG = LoggerFactory.getLogger(NationalIdVault.class);
   static final int KEY_BYTES = 32;
   static final String DEFAULT_KEY_VERSION = "v1";
+  private static final Pattern KEY_VERSION_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,32}$");
   private static final int IV_BYTES = 12;
   private static final int TAG_BITS = 128;
 
@@ -72,7 +74,11 @@ public class NationalIdVault {
           "shp.clinical.national-id.key-version must not be blank"
               + " (SHP_CLINICAL_NATIONAL_ID_KEY_VERSION)");
     }
-    this.keyVersion = keyVersion.strip();
+    if (!KEY_VERSION_PATTERN.matcher(keyVersion).matches()) {
+      throw new IllegalStateException(
+          "shp.clinical.national-id.key-version has invalid national ID key version format");
+    }
+    this.keyVersion = keyVersion;
     boolean randomAllowed = env.acceptsProfiles(Profiles.of("dev", "test"));
     this.encKey = new SecretKeySpec(key(encKey, "enc-key", randomAllowed), "AES");
     this.hashKey = new SecretKeySpec(key(hashKey, "hash-key", randomAllowed), "HmacSHA256");
@@ -125,44 +131,61 @@ public class NationalIdVault {
     }
     Map<String, SecretKeySpec> parsed = new LinkedHashMap<>();
     String[] entries = configured.split(",", -1);
-    for (String rawEntry : entries) {
-      String entry = rawEntry.strip();
+    for (int idx = 0; idx < entries.length; idx++) {
+      String entry = entries[idx].strip();
       int eq = entry.indexOf('=');
       if (eq <= 0 || eq == entry.length() - 1) {
         throw new IllegalStateException(
-            "shp.clinical.national-id." + name + " entries must be formatted as version=base64");
+            "shp.clinical.national-id."
+                + name
+                + " entry at index "
+                + idx
+                + " must be formatted as version=base64");
       }
-      String version = entry.substring(0, eq).strip();
+      String version = entry.substring(0, eq);
       String encoded = entry.substring(eq + 1).strip();
       if (version.isEmpty() || encoded.isEmpty()) {
         throw new IllegalStateException(
-            "shp.clinical.national-id." + name + " entries must be formatted as version=base64");
+            "shp.clinical.national-id."
+                + name
+                + " entry at index "
+                + idx
+                + " must be formatted as version=base64");
+      }
+      if (!KEY_VERSION_PATTERN.matcher(version).matches()) {
+        throw new IllegalStateException(
+            "shp.clinical.national-id."
+                + name
+                + " entry at index "
+                + idx
+                + " has invalid national ID key version format");
       }
       if (version.equals(activeKeyVersion)) {
         throw new IllegalStateException(
             "shp.clinical.national-id."
                 + name
-                + " must not collide with active key-version: "
-                + activeKeyVersion);
+                + " entry at index "
+                + idx
+                + " must not collide with active key-version");
       }
       if (parsed.containsKey(version)) {
         throw new IllegalStateException(
-            "shp.clinical.national-id." + name + " contains duplicate key version: " + version);
+            "shp.clinical.national-id."
+                + name
+                + " entry at index "
+                + idx
+                + " contains duplicate key version");
       }
       byte[] rawKey;
       try {
         rawKey = Base64.getDecoder().decode(encoded);
       } catch (IllegalArgumentException e) {
         throw new IllegalStateException(
-            "shp.clinical.national-id." + name + " has invalid base64 for version " + version, e);
+            "shp.clinical.national-id." + name + " entry at index " + idx + " has invalid base64");
       }
       if (rawKey.length != KEY_BYTES) {
         throw new IllegalStateException(
-            "shp.clinical.national-id."
-                + name
-                + " entry for version "
-                + version
-                + " must be 32 bytes");
+            "shp.clinical.national-id." + name + " entry at index " + idx + " must be 32 bytes");
       }
       parsed.put(version, new SecretKeySpec(rawKey, algorithm));
     }
