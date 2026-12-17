@@ -123,25 +123,24 @@ public class TimelineService {
     var con =
         start(types, "condition", () -> conditionItems(patientId, from, to, after, fetchLimit));
     var alg = start(types, "allergy", () -> allergyItems(patientId, from, to, after, fetchLimit));
-    long deadlineNanos =
-        System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(DOCUMENT_TIMEOUT.toMillis());
     var doc =
         start(
-            types,
-            "document",
-            () ->
-                documents.list(patientId, SOURCE_CAP).stream()
-                    .filter(d -> d.uploadedAt() != null && d.id() != null)
-                    .map(d ->
-                        new Item(
-                            d.uploadedAt(),
-                            "document",
-                            d.id(),
-                            d.title(),
-                            d.summary(),
-                            null,
-                            "DocumentReference/" + d.id()))
-                    .toList());
+                types,
+                "document",
+                () ->
+                    documents.list(patientId, SOURCE_CAP).stream()
+                        .filter(d -> d.uploadedAt() != null && d.id() != null)
+                        .map(d ->
+                            new Item(
+                                d.uploadedAt(),
+                                "document",
+                                d.id(),
+                                d.title(),
+                                d.summary(),
+                                null,
+                                "DocumentReference/" + d.id()))
+                        .toList())
+            .orTimeout(DOCUMENT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
 
     List<Item> all = new ArrayList<>();
     for (var f : List.of(enc, obs, con, alg)) {
@@ -149,8 +148,7 @@ public class TimelineService {
     }
     List<String> partial = new ArrayList<>();
     try {
-      long remainingNanos = Math.max(1L, deadlineNanos - System.nanoTime());
-      all.addAll(doc.get(remainingNanos, TimeUnit.NANOSECONDS));
+      all.addAll(doc.get());
     } catch (Exception e) {
       if (e instanceof InterruptedException) {
         Thread.currentThread().interrupt();
