@@ -282,6 +282,60 @@ export async function getConversation(id: string): Promise<Conversation> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// AI4: patient record summary
+// ---------------------------------------------------------------------------------------------------------------
+
+export const SUMMARY_SECTIONS = ['chronicConditions', 'allergies', 'recentVisits', 'abnormalResults'] as const;
+
+export type SummarySection = (typeof SUMMARY_SECTIONS)[number];
+
+export interface PatientSummaryItem {
+  readonly text: string;
+  readonly sources: readonly string[];
+  readonly time?: string;
+}
+
+export interface PatientAiSummaryResult {
+  readonly generatedAt: string;
+  readonly label: string;
+  readonly mode?: 'ai' | 'structured-timeline';
+  readonly sections: Readonly<Record<SummarySection, readonly PatientSummaryItem[]>>;
+  readonly model?: {
+    readonly provider: string;
+    readonly name: string;
+    readonly fallbackLevel: number;
+  };
+  readonly dataVersion?: string;
+  readonly droppedItems?: number;
+  readonly promptVersion?: string;
+}
+
+export interface PatientAiSummaryRequest {
+  readonly scope?: {
+    readonly from?: string;
+  };
+}
+
+/** AI4: summarize a patient record using the doctor's current permissions. */
+export async function summarizePatient(
+  patientId: string,
+  idempotencyKey: string,
+  body: PatientAiSummaryRequest = {},
+  signal?: AbortSignal,
+): Promise<PatientAiSummaryResult> {
+  const { data } = await apiRequest<PatientAiSummaryResult>(
+    `/api/v1/ai/patients/${encodeURIComponent(patientId)}/summary`,
+    {
+      method: 'POST',
+      body,
+      idempotencyKey,
+      signal,
+    },
+  );
+  return data;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
 // AI9: knowledge base management
 // ---------------------------------------------------------------------------------------------------------------
 

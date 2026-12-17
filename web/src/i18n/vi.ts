@@ -583,6 +583,26 @@ export const vi = {
     releaseNote: 'Ghi chú (không bắt buộc)',
     releaseConflict: 'Tài liệu đã được phát hành trước đó hoặc chưa sẵn sàng.',
   },
+
+  aiSummary: {
+    title: 'Tóm tắt hồ sơ bằng AI',
+    generate: 'Tạo tóm tắt',
+    refresh: 'Tạo lại tóm tắt',
+    hint: 'Tạo bản tóm tắt từ các dữ liệu hồ sơ được phép truy cập.',
+    aiLabel: 'Do AI tạo, cần bác sĩ kiểm tra',
+    reviewHint: 'Đối chiếu nội dung với các bản ghi gốc trước khi sử dụng.',
+    fallbackLabel: 'Danh sách có cấu trúc từ hồ sơ (không qua AI)',
+    fallbackHint: 'Hiển thị dữ liệu trực tiếp từ hồ sơ thay cho bản tóm tắt AI.',
+    generatedAt: 'Thời điểm tạo',
+    sources: 'Nguồn',
+    sourceTitle: 'Bản ghi nguồn',
+    sections: {
+      chronicConditions: 'Bệnh nền',
+      allergies: 'Dị ứng',
+      recentVisits: 'Các lần khám gần đây',
+      abnormalResults: 'Kết quả bất thường',
+    },
+  },
   timeline: {
     title: 'Dòng thời gian',
     types: 'Loại thông tin',

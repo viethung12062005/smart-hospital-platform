@@ -12,6 +12,7 @@ import { useAuth } from '@/auth/useAuth';
 import { BreakGlassBanner, BreakGlassDialog } from './BreakGlass';
 import { PatientDocuments } from './PatientDocuments';
 import { PatientTimeline } from './PatientTimeline';
+import { PatientAiSummary } from './PatientAiSummary';
 
 /** Patient record: banner, summary (allergies, diagnoses, vital signs), the timeline (WEB-21) and the documents (WEB-25). */
 export function PatientDetailPage() {
@@ -57,6 +58,7 @@ export function PatientDetailPage() {
         <Stack gap="md">
           <PatientBanner patient={patient.data} />
           {summary.data && <PatientSummary {...summary.data} />}
+          {user?.roles.includes('doctor') && <PatientAiSummary key={`${user.sub}:${id}`} patientId={id} />}
           <PatientTimeline patientId={id} encounters={encounters.data ?? []} />
           <PatientDocuments patientId={id} />
         </Stack>
