@@ -375,6 +375,10 @@ class DocumentScanServiceTest {
         throw new UnsupportedOperationException();
       }
 
+      public SignedUrl downloadUrl(String c, String p, String f, java.time.Duration ttl) {
+        throw new UnsupportedOperationException();
+      }
+
       public SignedUrl downloadUrl(String c, String p, String f) {
         throw new UnsupportedOperationException();
       }

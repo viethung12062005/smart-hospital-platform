@@ -70,12 +70,16 @@ public class S3BlobStore implements BlobStore {
   }
 
   public SignedUrl downloadUrl(String container, String path, String fileName) {
+    return downloadUrl(container, path, fileName, Duration.ofMinutes(5));
+  }
+
+  public SignedUrl downloadUrl(String container, String path, String fileName, Duration ttl) {
     String disposition =
         "attachment; filename=\"" + fileName.replaceAll("[\"\\\\\r\n]", "_") + "\"";
     var signed =
         presigner.presignGetObject(
             GetObjectPresignRequest.builder()
-                .signatureDuration(Duration.ofMinutes(5))
+                .signatureDuration(ttl)
                 .getObjectRequest(
                     GetObjectRequest.builder()
                         .bucket(container)

@@ -1,5 +1,6 @@
 package org.shp.document.domain;
 
+import java.time.Duration;
 import java.util.Optional;
 
 /**
@@ -32,6 +33,9 @@ public interface BlobStore {
    * served as an attachment with the given file name.
    */
   SignedUrl downloadUrl(String container, String path, String fileName);
+
+  /** Read-only link with the requested lifetime. */
+  SignedUrl downloadUrl(String container, String path, String fileName, Duration ttl);
 
   /** Blob properties the service needs after an upload. */
   record BlobInfo(long size, String contentType) {}

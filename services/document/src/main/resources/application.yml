@@ -3,6 +3,14 @@
 spring:
   application:
     name: document
+  cloud:
+    function:
+      definition: clinicalEvents
+    stream:
+      bindings:
+        clinicalEvents-in-0:
+          destination: shp-events
+          group: document
   mongodb:
     uri: ${SPRING_MONGODB_URI:mongodb://localhost:27117/?directConnection=true}
     database: document
