@@ -633,4 +633,57 @@ class TimelineApiTest extends ClinicalApiTestBase {
         .containsExactly(idB);
     assertThat(body.has("nextCursor")).isFalse();
   }
+
+  @Test
+  void bloodPressureComponentObservationFormatsPairedSummary() throws Exception {
+    giveCare(doctorPrac);
+    documents.use((pid, limit) -> List.of());
+
+    String bpId = id();
+    Instant bpAt = BASE.plus(15, ChronoUnit.MINUTES);
+    observations.create(
+        bpId,
+        patientId,
+        new Document("resourceType", "Observation")
+            .append("id", bpId)
+            .append(
+                "code",
+                new Document("text", "Blood pressure")
+                    .append(
+                        "coding",
+                        List.of(
+                            new Document("system", "http://loinc.org").append("code", "85354-9"))))
+            .append(
+                "component",
+                List.of(
+                    new Document(
+                            "code",
+                            new Document(
+                                "coding",
+                                List.of(
+                                    new Document("system", "http://loinc.org")
+                                        .append("code", "8480-6"))))
+                        .append("valueQuantity", new Document("value", 120).append("unit", "mmHg")),
+                    new Document(
+                            "code",
+                            new Document(
+                                "coding",
+                                List.of(
+                                    new Document("system", "http://loinc.org")
+                                        .append("code", "8462-4"))))
+                        .append(
+                            "valueQuantity", new Document("value", 80).append("unit", "mmHg")))),
+        new Document("encounterId", id()).append("effective", Date.from(bpAt)),
+        "seed");
+
+    var r = call("GET", path(), token(doctor, "doctor"), null);
+
+    assertThat(r.statusCode()).isEqualTo(200);
+    JsonNode body = json(r.body());
+    JsonNode bpItem = body.get("items").get(0);
+    assertThat(bpItem.get("id").asString()).isEqualTo(bpId);
+    assertThat(bpItem.get("type").asString()).isEqualTo("observation");
+    assertThat(bpItem.get("title").asString()).isEqualTo("Blood pressure");
+    assertThat(bpItem.get("summary").asString()).isEqualTo("120/80 mmHg");
+  }
 }
