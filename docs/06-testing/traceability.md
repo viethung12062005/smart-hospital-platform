@@ -7,7 +7,7 @@
 | Metric | Value |
 |---|---|
 | Test case | 207 |
-| Automated or partially automated | 124 (59%) |
+| Automated or partially automated | 125 (60%) |
 | Fully automated | 83 |
 | P0 (security, patient data, patient safety) | 126, automated at least partially: 78 |
 
@@ -18,7 +18,7 @@
 | ai | 16 | 9 | 0 | 7 | 0 |
 | clinical | 44 | 29 | 5 | 10 | 0 |
 | documents | 10 | 4 | 4 | 2 | 0 |
-| nfr | 62 | 7 | 17 | 34 | 4 |
+| nfr | 62 | 7 | 18 | 33 | 4 |
 | privacy-admin | 15 | 5 | 1 | 9 | 0 |
 | scheduling | 21 | 17 | 2 | 2 | 0 |
 | security | 29 | 8 | 10 | 11 | 0 |
@@ -34,7 +34,7 @@
 | api | 91 | 45 | 14 | 32 | 0 |
 | e2e | 10 | 1 | 3 | 6 | 0 |
 | security | 12 | 8 | 0 | 4 | 0 |
-| performance | 10 | 0 | 4 | 6 | 0 |
+| performance | 10 | 0 | 5 | 5 | 0 |
 | resilience | 10 | 0 | 1 | 9 | 0 |
 | ai-eval | 24 | 13 | 3 | 8 | 0 |
 | monitoring | 2 | 1 | 0 | 0 | 1 |
@@ -252,7 +252,7 @@
 | NFR-O4 | TC-SEC-11 (integration, P0) | partial |
 | NFR-P1 | TC-NFR-P1 (performance, P1) | partial |
 | NFR-P2 | TC-NFR-P2 (performance, P1) | partial |
-| NFR-P3 | TC-NFR-P3 (performance, P1) | planned |
+| NFR-P3 | TC-NFR-P3 (performance, P1) | partial |
 | NFR-P4 | TC-NFR-P4 (performance, P1) | planned |
 | NFR-P5 | TC-NFR-P5 (ai-eval, P1) | partial |
 | NFR-P6 | TC-NFR-P6 (ai-eval, P1) | planned |
