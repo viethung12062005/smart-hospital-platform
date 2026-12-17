@@ -13,6 +13,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.Duration;
+import java.util.Base64;
+import java.util.List;
 import org.jacoco.agent.rt.RT;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.Network;
@@ -42,6 +44,15 @@ final class KeycloakEnvironment implements AutoCloseable {
           .withNetworkAliases("mailpit")
           .withExposedPorts(8025)
           .waitingFor(Wait.forHttp("/readyz").forPort(8025));
+  final GenericContainer<?> rabbit =
+      new GenericContainer<>(DockerImageName.parse("rabbitmq:4-management"))
+          .withNetwork(network)
+          .withNetworkAliases("rabbitmq")
+          .withEnv("RABBITMQ_DEFAULT_USER", "shp-test")
+          .withEnv("RABBITMQ_DEFAULT_PASS", "test-only")
+          .withExposedPorts(15672)
+          .waitingFor(Wait.forLogMessage(".*Server startup complete.*", 1));
+
   final GenericContainer<?> keycloak;
 
   KeycloakEnvironment() {
@@ -62,9 +73,11 @@ final class KeycloakEnvironment implements AutoCloseable {
             .withCopyFileToContainer(
                 MountableFile.forHostPath(providerJar()),
                 "/opt/keycloak/providers/shp-keycloak.jar")
-            .withCopyFileToContainer(
-                MountableFile.forHostPath(testOtpJar()),
-                "/opt/keycloak/providers/shp-keycloak-test-otp.jar")
+            .withEnv("KC_SPI_SHP_OTP_PROVIDER", "fake")
+            .withEnv("KC_SPI_SHP_OTP_FAKE_CODE_DIR", "/opt/keycloak/data/test-otp")
+            .withEnv("KC_SPI_SHP_OTP_FAKE_MAX_PER_IP", "1000")
+            .withEnv(
+                "KC_SPI_EVENTS_LISTENER_SHP_AUDIT_URI", "amqp://shp-test:test-only@rabbitmq:5672")
             .withCopyFileToContainer(
                 MountableFile.forHostPath(
                     repoFile("dev/chart/shp-local-deps/files/realm-shp.json")),
@@ -81,6 +94,18 @@ final class KeycloakEnvironment implements AutoCloseable {
 
   KeycloakEnvironment start() {
     mailpit.start();
+    rabbit.start();
+    try {
+      // bound before Keycloak starts, so that no audit event is missed
+      rabbit("PUT", "/exchanges/%2F/shp-events", "{\"type\":\"topic\",\"durable\":true}");
+      rabbit("PUT", "/queues/%2F/audit-it", "{\"durable\":true}");
+      rabbit(
+          "POST",
+          "/bindings/%2F/e/shp-events/q/audit-it",
+          "{\"routing_key\":\"shp.audit.recorded.v1\"}");
+    } catch (Exception e) {
+      throw new IllegalStateException("cannot prepare RabbitMQ", e);
+    }
     keycloak.start();
     return this;
   }
@@ -101,6 +126,7 @@ final class KeycloakEnvironment implements AutoCloseable {
     } finally {
       keycloak.stop();
       mailpit.stop();
+      rabbit.stop();
       network.close();
     }
   }
@@ -151,15 +177,40 @@ final class KeycloakEnvironment implements AutoCloseable {
   }
 
   /** The test-only OTP provider (testotp package), built next to the provider JAR. */
-  static Path testOtpJar() {
-    Path jar = Path.of("target", "shp-keycloak-test-otp.jar").toAbsolutePath();
-    if (!Files.exists(jar)) {
-      throw new IllegalStateException(jar + " missing: integration tests run after `mvn package`");
-    }
-    return jar;
+  private String rabbit(String method, String path, String body) throws Exception {
+    var res =
+        HTTP.send(
+            HttpRequest.newBuilder(
+                    URI.create(
+                        "http://"
+                            + rabbit.getHost()
+                            + ":"
+                            + rabbit.getMappedPort(15672)
+                            + "/api"
+                            + path))
+                .header(
+                    "Authorization",
+                    "Basic "
+                        + Base64.getEncoder()
+                            .encodeToString("shp-test:test-only".getBytes(StandardCharsets.UTF_8)))
+                .header("Content-Type", "application/json")
+                .method(method, HttpRequest.BodyPublishers.ofString(body))
+                .build(),
+            HttpResponse.BodyHandlers.ofString());
+    assertThat(res.statusCode()).as(res.body()).isLessThan(300);
+    return res.body();
   }
 
-  /** The last code the test OTP provider sent to a destination: "purpose channel locale code". */
+  /** The audit events published so far, as JSON strings; they stay in the queue. */
+  List<String> auditEvents() throws Exception {
+    return JsonPath.read(
+        rabbit(
+            "POST",
+            "/queues/%2F/audit-it/get",
+            "{\"count\":500,\"ackmode\":\"ack_requeue_true\",\"encoding\":\"auto\"}"),
+        "$[*].payload");
+  }
+
   String lastCode(String destination) {
     return keycloak.copyFileFromContainer(
         "/opt/keycloak/data/test-otp/" + enc(destination),

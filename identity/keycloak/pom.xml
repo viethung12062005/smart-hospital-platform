@@ -28,6 +28,17 @@
       <groupId>org.keycloak</groupId>
       <artifactId>keycloak-services</artifactId>
     </dependency>
+    <!-- Bundled into the provider JAR (see the shade plugin) -->
+    <dependency>
+      <groupId>com.rabbitmq</groupId>
+      <artifactId>amqp-client</artifactId>
+    </dependency>
+    <dependency>
+      <!-- Only to validate the emitted events against contracts/events -->
+      <groupId>org.shp</groupId>
+      <artifactId>shp-events</artifactId>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-test</artifactId>
@@ -54,21 +65,30 @@
     <finalName>shp-keycloak</finalName>
     <plugins>
       <plugin>
-        <!-- A second, test-only provider JAR (shp-keycloak-test-otp.jar): an OTP provider that records codes in the container
-             instead of calling notification, so the integration tests can complete a sign-up. Never in the image. -->
+        <!-- Keycloak has no AMQP client: bundle it, relocated so it cannot clash with the server's classpath -->
         <groupId>org.apache.maven.plugins</groupId>
-        <artifactId>maven-jar-plugin</artifactId>
+        <artifactId>maven-shade-plugin</artifactId>
         <executions>
           <execution>
-            <id>test-otp-provider</id>
             <phase>package</phase>
-            <goals><goal>test-jar</goal></goals>
+            <goals><goal>shade</goal></goals>
             <configuration>
-              <classifier>test-otp</classifier>
-              <includes>
-                <include>org/shp/identity/keycloak/testotp/**</include>
-                <include>META-INF/services/org.shp.identity.keycloak.otp.OtpProviderFactory</include>
-              </includes>
+              <createDependencyReducedPom>false</createDependencyReducedPom>
+              <artifactSet>
+                <includes><include>com.rabbitmq:amqp-client</include></includes>
+              </artifactSet>
+              <relocations>
+                <relocation>
+                  <pattern>com.rabbitmq</pattern>
+                  <shadedPattern>org.shp.identity.keycloak.shaded.rabbitmq</shadedPattern>
+                </relocation>
+              </relocations>
+              <filters>
+                <filter>
+                  <artifact>com.rabbitmq:amqp-client</artifact>
+                  <excludes><exclude>META-INF/**</exclude></excludes>
+                </filter>
+              </filters>
             </configuration>
           </execution>
         </executions>
