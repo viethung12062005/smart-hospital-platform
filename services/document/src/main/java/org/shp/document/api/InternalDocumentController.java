@@ -26,7 +26,8 @@ public class InternalDocumentController {
   public record Listing(List<Item> items) {}
 
   public Listing list(String patient, int limit) {
-    if (patient.isBlank() || limit < 1 || limit > 100) throw new ShpException("validation-failed");
+    if (patient.isBlank() || limit < 1 || limit > 1_000)
+      throw new ShpException("validation-failed");
     Query query =
         Query.query(
                 Criteria.where("patientId")
@@ -35,7 +36,8 @@ public class InternalDocumentController {
                     .is("available")
                     .and("releasedToPatient")
                     .is(true))
-            .with(Sort.by(Sort.Direction.DESC, "createdAt").and(Sort.by(Sort.Direction.ASC, "_id")))
+            .with(
+                Sort.by(Sort.Direction.DESC, "search.date").and(Sort.by(Sort.Direction.ASC, "_id")))
             .limit(limit);
     return new Listing(
         mongo.find(query, Document.class, "document_references").stream()

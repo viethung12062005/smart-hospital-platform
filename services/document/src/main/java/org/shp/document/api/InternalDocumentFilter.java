@@ -7,6 +7,8 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.Clock;
 import java.util.List;
+import java.util.UUID;
+import java.util.regex.Pattern;
 import org.shp.events.audit.AuditActions;
 import org.shp.events.audit.AuditRecord;
 import org.shp.events.audit.AuditRecordBuilder;
@@ -23,6 +25,8 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 /** Authorizes and audits workload identity calls after token validation. */
 public final class InternalDocumentFilter extends OncePerRequestFilter {
+  private static final Pattern SAFE_ID = Pattern.compile("[A-Za-z0-9-]{1,64}");
+
   private final AuditSink audit;
   private final Clock clock;
   private final InternalDocumentController documents;
@@ -48,7 +52,16 @@ public final class InternalDocumentFilter extends OncePerRequestFilter {
     var jwt = auth instanceof JwtAuthenticationToken token ? token.getToken() : null;
     List<String> roles = jwt == null ? null : jwt.getClaimAsStringList("roles");
     String client = jwt == null ? null : jwt.getClaimAsString("azp");
-    boolean list = req.getRequestURI().equals("/internal/v1/documents");
+    String path = req.getRequestURI();
+    boolean list = path.equals("/internal/v1/documents");
+    String docId =
+        list
+            ? null
+            : path.substring(
+                "/internal/v1/documents/".length(), path.length() - "/read-url".length());
+    String resource =
+        docId != null && SAFE_ID.matcher(docId).matches() ? "Document/" + docId : "Document";
+    UUID patientId = list ? parseUuid(req.getParameter("patient")) : null;
     boolean allowed =
         roles != null
             && roles.contains("internal.document")
@@ -61,8 +74,8 @@ public final class InternalDocumentFilter extends OncePerRequestFilter {
             AuditActions.READ,
             allowed ? AuditActions.SUCCESS : AuditActions.DENIED,
             new AuditRecord.Actor(subject, "system", null),
-            "Document",
-            null,
+            resource,
+            patientId,
             "HOPERAT",
             null,
             null,
@@ -84,11 +97,7 @@ public final class InternalDocumentFilter extends OncePerRequestFilter {
       } else {
         if (!"GET".equals(req.getMethod()) && !"POST".equals(req.getMethod()))
           throw new org.shp.web.errors.ShpException("validation-failed");
-        String path = req.getRequestURI();
-        String id =
-            path.substring(
-                "/internal/v1/documents/".length(), path.length() - "/read-url".length());
-        body = documents.readUrl(id);
+        body = documents.readUrl(docId);
       }
       res.setContentType("application/json");
       res.setCharacterEncoding("UTF-8");
@@ -98,6 +107,17 @@ public final class InternalDocumentFilter extends OncePerRequestFilter {
       ErrorWriter.write(req, res, ex.info(), ex.detail(), ex.retryAfter());
     } catch (NumberFormatException ex) {
       ErrorWriter.write(req, res, ErrorCatalog.get("validation-failed"), null, null);
+    }
+  }
+
+  private static UUID parseUuid(String raw) {
+    if (raw == null || raw.isEmpty()) {
+      return null;
+    }
+    try {
+      return UUID.fromString(raw);
+    } catch (IllegalArgumentException e) {
+      return null;
     }
   }
 

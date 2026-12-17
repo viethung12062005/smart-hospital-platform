@@ -14,10 +14,13 @@ import java.net.http.HttpResponse;
 import java.time.Instant;
 import java.util.Date;
 import java.util.List;
+import java.util.UUID;
 import org.bson.Document;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.shp.document.domain.BlobStore;
+import org.shp.events.audit.AuditActions;
+import org.shp.events.audit.AuditRecord;
 import org.shp.events.audit.InMemoryAuditSink;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -60,6 +63,9 @@ class InternalDocumentApiTest {
   @Autowired Environment env;
   @Autowired BlobStore blobs;
 
+  static final String PATIENT = DocumentUploadApiTest.PATIENT;
+  static final UUID PATIENT_ID = UUID.fromString(PATIENT);
+
   @BeforeEach
   void reset() {
     AUDIT.clear();
@@ -71,14 +77,15 @@ class InternalDocumentApiTest {
   }
 
   void seed(String id, boolean released, String state, String at) {
+    Instant createdAt = Instant.parse(at);
     mongo.insert(
         new Document("_id", id)
-            .append("patientId", "patient-1")
+            .append("patientId", PATIENT)
             .append("processing", new Document("state", state))
             .append("releasedToPatient", released)
             .append("resource", new Document("description", id))
-            .append("search", new Document("type", "test"))
-            .append("createdAt", Date.from(Instant.parse(at)))
+            .append("search", new Document("type", "test").append("date", Date.from(createdAt)))
+            .append("createdAt", Date.from(createdAt))
             .append("blob", new Document("container", "documents").append("path", "test.pdf")),
         "document_references");
   }
@@ -114,21 +121,45 @@ class InternalDocumentApiTest {
 
   @Test
   void timelineFiltersOrdersAndAudits() throws Exception {
-    var r =
+    var full =
         get(
-            "/internal/v1/documents?patient=patient-1&limit=1",
+            "/internal/v1/documents?patient=" + PATIENT + "&limit=1000",
             "svc-clinical",
             "internal.document");
-    assertThat(r.statusCode()).isEqualTo(200);
-    assertThat(r.body()).contains("\"id\":\"b\"").doesNotContain("\"id\":\"a\"");
+    assertThat(full.statusCode()).isEqualTo(200);
+    var items = DocumentUploadApiTest.JSON.readTree(full.body()).get("items");
+    assertThat(items.size()).isEqualTo(2);
+    assertThat(items.get(0).get("id").asString()).isEqualTo("b");
+    assertThat(items.get(0).get("title").asString()).isEqualTo("b");
+    assertThat(items.get(0).get("category").asString()).isEqualTo("test");
+    assertThat(items.get(0).get("uploadedAt").asString()).isEqualTo("2026-02-01T00:00:00Z");
+    assertThat(items.get(1).get("id").asString()).isEqualTo("a");
+    assertThat(items.get(1).get("title").asString()).isEqualTo("a");
+    assertThat(items.get(1).get("category").asString()).isEqualTo("test");
+    assertThat(items.get(1).get("uploadedAt").asString()).isEqualTo("2026-01-01T00:00:00Z");
+
+    var limited =
+        get(
+            "/internal/v1/documents?patient=" + PATIENT + "&limit=1",
+            "svc-clinical",
+            "internal.document");
+    assertThat(limited.statusCode()).isEqualTo(200);
+    assertThat(limited.body()).contains("\"id\":\"b\"").doesNotContain("\"id\":\"a\"");
+
     assertThat(
-            get("/internal/v1/documents?patient=patient-1", "svc-ai", "internal.document")
+            get("/internal/v1/documents?patient=" + PATIENT, "svc-ai", "internal.document")
                 .statusCode())
         .isEqualTo(403);
     assertThat(
-            get("/internal/v1/documents?patient=patient-1", "svc-clinical", "wrong").statusCode())
+            get("/internal/v1/documents?patient=" + PATIENT, "svc-clinical", "wrong").statusCode())
         .isEqualTo(403);
-    assertThat(AUDIT.records()).hasSize(3);
+
+    List<AuditRecord> records = AUDIT.records();
+    assertThat(records).hasSize(4);
+    assertAudit(records.get(0), AuditActions.SUCCESS, PATIENT_ID, "Document");
+    assertAudit(records.get(1), AuditActions.SUCCESS, PATIENT_ID, "Document");
+    assertAudit(records.get(2), AuditActions.DENIED, PATIENT_ID, "Document");
+    assertAudit(records.get(3), AuditActions.DENIED, PATIENT_ID, "Document");
   }
 
   @Test
@@ -139,16 +170,38 @@ class InternalDocumentApiTest {
         Instant.parse(
             DocumentUploadApiTest.JSON.readTree(allowed.body()).get("expiresAt").asString());
     assertThat(java.time.Duration.between(Instant.now(), expiry).getSeconds()).isBetween(55L, 60L);
+
     assertThat(
             get("/internal/v1/documents/a/read-url", "svc-clinical", "internal.document")
                 .statusCode())
         .isEqualTo(403);
-    assertThat(get("/internal/v1/documents/d/read-url", "svc-ai", "internal.document").statusCode())
-        .isEqualTo(409);
+
+    var conflict = get("/internal/v1/documents/d/read-url", "svc-ai", "internal.document");
+    assertThat(conflict.statusCode()).isEqualTo(409);
+    assertThat(conflict.headers().firstValue("Content-Type").orElse(""))
+        .startsWith("application/problem+json");
+    assertThat(DocumentUploadApiTest.JSON.readTree(conflict.body()).get("code").asString())
+        .isEqualTo("invalid-state-transition");
+
     assertThat(
             get("/internal/v1/documents/missing/read-url", "svc-ai", "internal.document")
                 .statusCode())
         .isEqualTo(404);
-    assertThat(AUDIT.records()).hasSize(4);
+
+    List<AuditRecord> records = AUDIT.records();
+    assertThat(records).hasSize(4);
+    assertAudit(records.get(0), AuditActions.SUCCESS, null, "Document/a");
+    assertAudit(records.get(1), AuditActions.DENIED, null, "Document/a");
+    assertAudit(records.get(2), AuditActions.SUCCESS, null, "Document/d");
+    assertAudit(records.get(3), AuditActions.SUCCESS, null, "Document/missing");
+  }
+
+  private static void assertAudit(
+      AuditRecord record, String expectedOutcome, UUID expectedPatientId, String expectedResource) {
+    assertThat(record.outcome()).isEqualTo(expectedOutcome);
+    assertThat(record.actor().role()).isEqualTo("system");
+    assertThat(record.purposeOfUse()).isEqualTo("HOPERAT");
+    assertThat(record.patientId()).isEqualTo(expectedPatientId);
+    assertThat(record.resource()).isEqualTo(expectedResource);
   }
 }
