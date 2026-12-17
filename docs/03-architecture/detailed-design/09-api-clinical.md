@@ -24,7 +24,7 @@ Notation: **P** Patient, **D** Doctor, **N** Nurse, **A** Admin, **DPO**. **Care
 | C14 | `POST /fhir/Encounter/{id}/$finish` | End the visit | D (Care) | UC-04 |
 | C15 | `POST /fhir/Encounter/{id}/$addendum` | Addendum after the visit ends | D (Care) | UC-04 |
 | C16 | `POST /fhir/Observation`, `GET /fhir/Observation`, `GET /fhir/Observation/{id}` | Vital signs / results | write: D (Care), N; read: P (own or linked with records), D (Care/BG), N | UC-04 |
-| C17 | `POST /fhir/Condition`, `GET /fhir/Condition`, `PUT /fhir/Condition/{id}` | Diagnosis / underlying conditions | write: D (Care); read: P (own or linked with records), D (Care/BG), N | UC-04 |
+| C17 | `POST /fhir/Condition`, `GET /fhir/Condition`, `PUT /fhir/Condition/{id}`, `GET /fhir/Condition/{id}` | Diagnosis / underlying conditions | write: D (Care); read: P (own or linked with records), D (Care/BG), N | UC-04 |
 | C18 | `POST /fhir/AllergyIntolerance`, `GET /fhir/AllergyIntolerance`, `PUT /fhir/AllergyIntolerance/{id}` | Allergy | write: D (Care), N; read as above | UC-04 |
 | C19 | `GET /api/v1/clinical/patients/{id}/timeline` | Patient timeline | D (Care/BG), N | UC-06 |
 | C20 | `POST /api/v1/clinical/break-glass` | Emergency access | D | UC-10 |

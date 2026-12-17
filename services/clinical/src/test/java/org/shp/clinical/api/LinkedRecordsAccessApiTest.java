@@ -3,7 +3,11 @@ package org.shp.clinical.api;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.http.HttpResponse;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
 import java.util.List;
@@ -12,15 +16,59 @@ import org.bson.Document;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.shp.clinical.ClinicalApiTestBase;
+import org.shp.web.auth.IdentityResolver;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 
 /**
  * US-076, US-077 (CLN-33; 15 §3, §6, matrix ENC/OBS/COND/ALG-READ-LINKED): a link of scope {@code
  * records} or {@code full} reads the linked profile's visit results; every other link, and every
  * write, is denied. Real HTTP, real interceptors, real MongoDB. Fake data only.
  */
+@Import(LinkedRecordsAccessApiTest.TestClock.class)
 class LinkedRecordsAccessApiTest extends ClinicalApiTestBase {
   private static final List<String> TYPES =
       List.of("Encounter", "Observation", "Condition", "AllergyIntolerance");
+
+  /** A clock the test advances to cross the 60-second identity cache window. */
+  static final class MovableClock extends Clock {
+    private volatile Duration offset = Duration.ZERO;
+
+    void advance(Duration d) {
+      offset = offset.plus(d);
+    }
+
+    void reset() {
+      offset = Duration.ZERO;
+    }
+
+    @Override
+    public ZoneId getZone() {
+      return ZoneOffset.UTC;
+    }
+
+    @Override
+    public Clock withZone(ZoneId zone) {
+      return this;
+    }
+
+    @Override
+    public Instant instant() {
+      return Instant.now().plus(offset);
+    }
+  }
+
+  @TestConfiguration
+  static class TestClock {
+    @Bean
+    MovableClock movableClock() {
+      return new MovableClock();
+    }
+  }
+
+  @Autowired private MovableClock clock;
 
   private String self;
   private String child;
@@ -48,6 +96,7 @@ class LinkedRecordsAccessApiTest extends ClinicalApiTestBase {
 
   @BeforeEach
   void records() {
+    clock.reset();
     self = id();
     child = id();
     sub = "linked-" + id();
@@ -210,6 +259,62 @@ class LinkedRecordsAccessApiTest extends ClinicalApiTestBase {
   @Test
   void anAccountWithoutALinkReadsNoResults() throws Exception {
     assertCannotReadTheChild();
+  }
+
+  /**
+   * AC-LK.4: access ends within 60 seconds of a revoke. {@link IdentityResolver} caches the
+   * identity and its linked profiles for {@link IdentityResolver#LINK_TTL} (60 s), so once the
+   * clock reaches the 60-second deadline the revoked link is re-read and denied.
+   */
+  @Test
+  void aRevokedLinkIsDeniedAfterAnAllowedReadWithinSixtySeconds() throws Exception {
+    profileLink("guardian", "full", "active", null);
+    for (String type : List.of("Encounter", "Observation", "Condition")) {
+      assertThat(get("/fhir/" + type + "/" + finished.of(type)).statusCode()).isEqualTo(200);
+    }
+
+    mongo.updateFirst(
+        new org.springframework.data.mongodb.core.query.Query(
+            org.springframework.data.mongodb.core.query.Criteria.where("accountSub").is(sub)),
+        new org.springframework.data.mongodb.core.query.Update().set("status", "revoked"),
+        "profile_links");
+
+    clock.advance(IdentityResolver.LINK_TTL);
+    assertThat(IdentityResolver.LINK_TTL).isLessThanOrEqualTo(Duration.ofSeconds(60));
+
+    for (String type : List.of("Encounter", "Observation", "Condition")) {
+      assertThat(get("/fhir/" + type + "/" + finished.of(type)).statusCode())
+          .as("after revoke " + type)
+          .isEqualTo(404);
+    }
+  }
+
+  /**
+   * 100 probes: a resource of an existing patient the caller is not linked to, and an id that does
+   * not exist, answer with the same status and the same error body (ids and times masked), so a
+   * caller cannot tell whether a record exists.
+   */
+  @Test
+  void aHundredProbesCannotTellAnUnlinkedRecordFromAMissingOne() throws Exception {
+    java.util.Set<String> answers = new java.util.HashSet<>();
+    List<String> readTypes = List.of("Encounter", "Observation", "Condition");
+    for (int i = 0; i < 100; i++) {
+      String type = readTypes.get(i % readTypes.size());
+      String target = (i % 2 == 0) ? finished.of(type) : id();
+      var res = get("/fhir/" + type + "/" + target);
+      answers.add(type + "|" + res.statusCode() + "|" + mask(res.body(), target));
+    }
+    // one distinct answer per resource type only: existing and missing ids never differ
+    assertThat(answers).hasSize(readTypes.size());
+    assertThat(answers).allSatisfy(a -> assertThat(a).contains("|404|"));
+  }
+
+  private static String mask(String body, String target) {
+    return body == null
+        ? ""
+        : body.replace(target, "<id>")
+            .replaceAll("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", "<uuid>")
+            .replaceAll("\\d{4}-\\d{2}-\\d{2}T[0-9:.]+Z?", "<time>");
   }
 
   @Test

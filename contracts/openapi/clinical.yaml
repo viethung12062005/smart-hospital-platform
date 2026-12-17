@@ -1583,6 +1583,67 @@ paths:
         required: true
         schema:
           type: string
+    get:
+      operationId: C17-4
+      summary: Diagnosis / underlying conditions
+      tags:
+      - clinical
+      x-permission: 'write: D (Care); read: P (own or linked with records), D (Care/BG), N'
+      x-roles:
+      - doctor
+      - nurse
+      x-doc: detailed-design/09-api-clinical.md
+      responses:
+        '200':
+          description: Success
+        '400':
+          description: Bad request
+          content:
+            application/fhir+json:
+              schema:
+                $ref: '#/components/schemas/OperationOutcome'
+        '401':
+          description: Not authenticated
+          content:
+            application/fhir+json:
+              schema:
+                $ref: '#/components/schemas/OperationOutcome'
+        '403':
+          description: Insufficient permission (audited)
+          content:
+            application/fhir+json:
+              schema:
+                $ref: '#/components/schemas/OperationOutcome'
+        '404':
+          description: Not found
+          content:
+            application/fhir+json:
+              schema:
+                $ref: '#/components/schemas/OperationOutcome'
+        '409':
+          description: Conflict (version/idempotency)
+          content:
+            application/fhir+json:
+              schema:
+                $ref: '#/components/schemas/OperationOutcome'
+        '422':
+          description: Invalid data
+          content:
+            application/fhir+json:
+              schema:
+                $ref: '#/components/schemas/OperationOutcome'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/fhir+json:
+              schema:
+                $ref: '#/components/schemas/OperationOutcome'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
   /fhir/AllergyIntolerance:
     post:
       operationId: C18-1

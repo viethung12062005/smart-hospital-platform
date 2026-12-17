@@ -142,6 +142,8 @@ automation:
     refs:
       - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aBookingScopeLinkReadsNoResults
       - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aProxyWithRecordsScopeReadsTheResults
+      - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aRevokedLinkIsDeniedAfterAnAllowedReadWithinSixtySeconds
+      - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aHundredProbesCannotTellAnUnlinkedRecordFromAMissingOne
     gap: "Clinical refuses and audits visit results for a booking-scope link and allows them with records scope. Released documents (document service) are not covered."
   TC-AC-LK.4:
     status: partial
