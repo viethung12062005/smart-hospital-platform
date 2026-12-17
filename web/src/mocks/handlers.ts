@@ -15,6 +15,7 @@ import dayjs from 'dayjs';
 import { http, HttpResponse, type HttpResponseResolver } from 'msw';
 import type { ManagedProfile, ProfileRelationship, ProfileScope } from '@/api/clinical';
 import type { ScheduleTemplateInput } from '@/api/scheduling';
+import type { TimelineItem, TimelineType } from '@/api/clinical';
 import { SPECIALTIES } from '@/api/terminology';
 import { vnToday } from '@/api/vnTime';
 import { decodeJwtPayload, rolesFromClaims, type Role } from '@/auth/roles';
@@ -158,6 +159,82 @@ export function mockDb(): MockDb {
 
 /** Patients a mock doctor has no care relationship with (AC-06.2). */
 const NO_CARE_PATIENTS = ['p-003'];
+/**
+ * The types C19 accepts. Not imported from api/clinical: the mocks load before each test file, and a value import would
+ * load the API client ahead of the tests that replace its session module.
+ */
+const TIMELINE_TYPES: readonly TimelineType[] = ['encounter', 'observation', 'condition', 'allergy', 'document'];
+/** Patients for whom the document service never answers, to see the timeline without its documents (C19 `partial`). */
+const DOCUMENTS_DOWN_PATIENTS = ['p-004'];
+/** What D8 lists for the timeline: shortened metadata, by patient id. */
+const TIMELINE_DOCUMENTS: Record<string, { id: string; title: string; time: string }[]> = {
+  'p-002': [
+    { id: 'd-001', title: 'Kết quả xét nghiệm máu (mẫu)', time: '2025-06-12T03:30:00Z' },
+    { id: 'd-002', title: 'Điện tâm đồ (mẫu)', time: '2024-11-05T08:15:00Z' },
+  ],
+};
+
+/** The items C19 merges, shaped as the server sends them (codes, no doctor name); newest first. */
+function timelineItems(patientId: string): TimelineItem[] {
+  const of = (ref: string | undefined) => ref === `Patient/${patientId}`;
+  const items: (Omit<TimelineItem, 'time'> & { time: string | undefined })[] = [
+    ...db.encounters
+      .filter((e) => of(e.subject?.reference))
+      .map((e) => {
+        const doctor = e.participant?.[0]?.individual?.reference?.split('/')[1];
+        const specialty = db.roles.find((r) => r.practitioner?.reference === `Practitioner/${doctor}`)?.specialty?.[0]
+          ?.coding?.[0]?.code;
+        return {
+          time: e.period?.start,
+          type: 'encounter' as const,
+          id: e.id!,
+          title: specialty ? `Visit: ${specialty}` : 'Visit',
+          summary: e.reasonCode?.[0]?.text ?? e.status,
+          practitioner: doctor ? { id: doctor } : undefined,
+          ref: `Encounter/${e.id}`,
+        };
+      }),
+    ...db.observations
+      .filter((o) => of(o.subject?.reference))
+      .map((o) => ({
+        time: o.effectiveDateTime,
+        type: 'observation' as const,
+        id: o.id!,
+        title: o.code?.text ?? o.code?.coding?.[0]?.display ?? o.code?.coding?.[0]?.code,
+        summary: o.valueQuantity ? `${o.valueQuantity.value} ${o.valueQuantity.unit}` : undefined,
+        ref: `Observation/${o.id}`,
+      })),
+    ...db.conditions
+      .filter((c) => of(c.subject?.reference))
+      .map((c) => ({
+        time: c.recordedDate ?? c.onsetDateTime,
+        type: 'condition' as const,
+        id: c.id!,
+        title: c.code?.text ?? c.code?.coding?.[0]?.display ?? c.code?.coding?.[0]?.code,
+        summary: c.clinicalStatus?.coding?.[0]?.code,
+        ref: `Condition/${c.id}`,
+      })),
+    ...db.allergies
+      .filter((a) => of(a.patient?.reference))
+      .map((a) => ({
+        time: a.recordedDate,
+        type: 'allergy' as const,
+        id: a.id!,
+        title: a.code?.text,
+        summary: a.criticality,
+        ref: `AllergyIntolerance/${a.id}`,
+      })),
+    ...(DOCUMENTS_DOWN_PATIENTS.includes(patientId) ? [] : (TIMELINE_DOCUMENTS[patientId] ?? [])).map((d) => ({
+      ...d,
+      type: 'document' as const,
+      ref: `DocumentReference/${d.id}`,
+    })),
+  ];
+  return items
+    .filter((i): i is TimelineItem => !!i.time)
+    .map((i) => ({ ...i, time: dayjs(i.time).toISOString() }))
+    .sort((a, b) => b.time.localeCompare(a.time) || a.id.localeCompare(b.id));
+}
 /** Minutes a C20 session lasts (09 §3). */
 const BREAK_GLASS_MINUTES = 60;
 
@@ -1486,6 +1563,37 @@ export const handlers = [
       const until = Date.now() + BREAK_GLASS_MINUTES * 60_000;
       breakGlass.set(`${me.sub}|${body.patientId}`, until);
       return HttpResponse.json({ expiresAt: new Date(until).toISOString() }, { status: 201 });
+    }),
+  ),
+
+  // C19: the merged timeline, newest first, with types, from/to, limit and cursor; `partial` without documents.
+  http.get(
+    '/api/v1/clinical/patients/:id/timeline',
+    authed(({ request, params, me }) => {
+      const id = params['id'] ?? '';
+      if (!me.roles.includes('doctor') && !me.roles.includes('nurse')) return problemJson(request, 403, 'forbidden');
+      if (me.roles.includes('doctor') && NO_CARE_PATIENTS.includes(id) && !inBreakGlass(me, id)) {
+        return problemJson(request, 403, 'no-care-relationship');
+      }
+      if (!db.patients.some((p) => p.id === id)) return problemJson(request, 404, 'not-found');
+      const qs = new URL(request.url).searchParams;
+      const types = qs.get('types')?.split(',') ?? [...TIMELINE_TYPES];
+      const limit = Number(qs.get('limit') ?? '20');
+      const [from, to] = [qs.get('from'), qs.get('to')];
+      if (types.some((x) => !TIMELINE_TYPES.includes(x as TimelineType)) || !(limit >= 1 && limit <= 50)) {
+        return problemJson(request, 400, 'validation-failed');
+      }
+      const all = timelineItems(id).filter(
+        (i) =>
+          types.includes(i.type) && (!from || !dayjs(i.time).isBefore(from)) && (!to || !dayjs(i.time).isAfter(to)),
+      );
+      // opaque like the server's: the ref of the last item of the page before
+      const cursor = qs.get('cursor');
+      const start = cursor ? all.findIndex((i) => i.ref === atob(cursor)) + 1 : 0;
+      const items = all.slice(start, start + limit);
+      const more = start + limit < all.length;
+      const partial = types.includes('document') && DOCUMENTS_DOWN_PATIENTS.includes(id) ? ['document'] : undefined;
+      return HttpResponse.json({ items, nextCursor: more ? btoa(items.at(-1)!.ref) : undefined, partial });
     }),
   ),
 
