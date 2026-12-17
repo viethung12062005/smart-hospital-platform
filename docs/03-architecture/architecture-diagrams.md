@@ -1,6 +1,7 @@
 # Detailed architecture diagrams — Smart Hospital Platform
 
-> Task: ARC-04. Adds the **views** that [overview.md](overview.md) does not draw: C4 Context/Container, deployment on Azure,
+> Tasks: ARC-04, updated by ARC-30 (ADR-0021..0026; the OCI environment is not built yet). Adds the **views** that
+> [overview.md](overview.md) does not draw: C4 Context/Container, deployment on OCI,
 > network trust zones, identity and authorization, data protection, CI/CD and GitOps, environments, observability, AI/ML.
 >
 > - Detailed business flows (booking, reminders, visit, documents, RAG, break-glass): [14-sequences.md](detailed-design/14-sequences.md).
@@ -10,7 +11,7 @@
 Table of contents:
 [1. C4 — Context](#1-c4-level-1--system-context) ·
 [2. C4 — Container](#2-c4-level-2--container) ·
-[3. Deployment on Azure](#3-deployment-view-on-azure) ·
+[3. Deployment on OCI](#3-deployment-view-on-oci) ·
 [4. Network trust zones](#4-trust-zones-and-network-flow) ·
 [5. Identity and authorization](#5-identity-authentication-and-authorization) ·
 [6. Data protection](#6-protecting-health-data) ·
@@ -35,17 +36,17 @@ flowchart TB
 
   SHP["Smart Hospital Platform<br/>web PWA + 8 microservices on Kubernetes<br/>FHIR-native, event-driven"]
 
-  IDP["OIDC identity provider<br/>Keycloak (local) · Entra ID (cloud)"]
+  IDP["OIDC identity provider<br/>Keycloak, run by the platform"]
   LLM["External LLM<br/>DeepSeek API → Gemini free tier"]
   MSG["Messaging channels<br/>Push FCM/APNs · SMS · Email"]
-  AZ["Azure managed services<br/>DB, Blob, Service Bus, AI Search,<br/>Key Vault, Monitor"]
+  OCI["OCI services<br/>Object Storage · Vault<br/>· Email Delivery"]
 
   PAT & STF & ADM -- "HTTPS (browser)" --> SHP
   PAT & STF & ADM -. "OIDC sign-in + PKCE" .-> IDP
   SHP -- "verify JWT with JWKS" --> IDP
   SHP -- "PII-redacted text only" --> LLM
   SHP -- "reminders, DPO alerts" --> MSG
-  SHP -- "private endpoint" --> AZ
+  SHP -- "TLS" --> OCI
 ```
 
 | External party | Data exchanged | Control |
@@ -53,7 +54,7 @@ flowchart TB
 | IdP | OIDC token; no clinical data | PKCE, token ≤ 15 minutes, staff must use MFA (`amr` contains `mfa`) |
 | LLM | Question/context **with PII redacted** | Only the `ai` service has egress; every call goes through the redactor (ADR-0013) |
 | Messaging channels | Minimal reminder content, phone number/email | Only the `notification` service has egress; content contains no diagnosis |
-| Azure managed | All stored data | Private endpoint, encryption at rest, Workload Identity (no keys) |
+| OCI services | Documents, knowledge base, audit copy, encrypted backups, secrets, outgoing mail | Private buckets, key from Vault, instance principal (read-only secrets), TLS |
 
 ## 2. C4 level 2 — Container
 
@@ -72,7 +73,7 @@ flowchart TB
       direction LR
       SCH["scheduling<br/>slots, booking, check-in"]
       CLI["clinical<br/>FHIR record, identity link,<br/>care relationship, break-glass"]
-      DOC["document<br/>metadata, SAS, malware scan"]
+      DOC["document<br/>metadata, pre-signed URLs, scan"]
       NTF["notification<br/>reminder worker, retry, DLQ"]
       AUD["audit<br/>append-only, hash chain"]
     end
@@ -83,7 +84,7 @@ flowchart TB
       ML["ml<br/>no-show scoring,<br/>drift, retrain"]
     end
 
-    BUS[["Message bus<br/>topic shp-events · CloudEvents"]]
+    BUS[["RabbitMQ<br/>exchange shp-events · CloudEvents"]]
 
     PG[("PostgreSQL<br/>scheduling")]
     RD[("Redis<br/>slot cache")]
@@ -93,16 +94,16 @@ flowchart TB
     MGA[("MongoDB<br/>audit inbox")]
     MGI[("MongoDB<br/>ai")]
     MGM[("MongoDB<br/>ml")]
-    BLOB[("Blob<br/>documents · kb · audit WORM · Parquet")]
-    SRCH[("AI Search<br/>kb-chunks-v1")]
-    LAW[("Log Analytics<br/>SHPAudit_CL")]
+    AZR[("Azurite<br/>audit append blobs")]
+    SRCH[("OpenSearch<br/>kb-chunks-v1")]
     MLF[("MLflow<br/>model registry")]
-    OLL["Ollama in the cluster<br/>bge-m3 embedding · qwen2.5"]
+    OLL["Ollama in the cluster<br/>bge-m3 embedding"]
   end
+  OBJ[("OCI Object Storage<br/>documents · quarantine · kb<br/>locked audit copy")]
 
   USR -- "/" --> WEB
   USR -- "/fhir, /api (same origin)" --> GW
-  USR -. "direct PUT/GET with SAS" .-> BLOB
+  USR -. "direct PUT/GET with pre-signed URL" .-> OBJ
 
   GW --> SCH & CLI & DOC & NTF & AUD & AI & ML
 
@@ -113,11 +114,12 @@ flowchart TB
 
   SCH --> PG & RD
   CLI --> MGC
-  DOC --> MGD & BLOB
+  DOC --> MGD & OBJ
   NTF --> MGN
-  AUD --> MGA & BLOB & LAW
-  AI --> MGI & SRCH & OLL
-  ML --> MGM & BLOB & MLF
+  AUD --> MGA & AZR
+  AZR -- "sealed batches" --> OBJ
+  AI --> MGI & SRCH & OLL & OBJ
+  ML --> MGM & MLF
 
   SCH & CLI & DOC & ML -- "outbox → publish" --> BUS
   BUS -- "inbox → consume" --> NTF & AUD & AI & ML & CLI & SCH
@@ -129,90 +131,53 @@ flowchart TB
 | api-gateway | Spring Cloud Gateway (WebFlux) | HTTPS `/fhir`, `/api` | REST to services | — |
 | scheduling | Java | REST, events E6, E7 | REST clinical, events E1–E5 | Schedule, Slot, Appointment |
 | clinical | Java | REST, `/internal`, events E1/E4/E5 | events E6, E7 | Patient, Practitioner, Encounter, Observation, Condition… |
-| document | Java | REST, `/internal` | Blob, events E8, E9 | DocumentReference + file |
+| document | Java | REST, `/internal` | Object Storage, events E8, E9 | DocumentReference + file |
 | notification | Java worker | REST (optional message intake), events | Push/SMS/Email | reminder, delivery attempt |
-| audit | Java worker | event E11 | Blob WORM, Log Analytics | AuditEvent |
-| ai | Python | REST, event E8 | external LLM, Ollama, AI Search, clinical (OBO) | kb, conversations, extraction job |
+| audit | Java worker | event E11 | Azurite, locked bucket copy | AuditEvent |
+| ai | Python | REST, event E8 | external LLM, Ollama, OpenSearch, Object Storage, clinical (OBO) | kb, conversations, extraction job |
 | ml | Python | REST, events E1/E5 | event E10, MLflow | feature state, prediction log, model |
 
-## 3. Deployment view on Azure
+## 3. Deployment view on OCI
 
-One cloud environment (`uat` or `prod`) = **one Terraform stack** (`shp-infra/envs/<env>`), one resource group, one AKS cluster. The two environments
-use separate subscriptions/identities (NFR-D4). The only always-on resources are the `bootstrap` stack.
+One cloud environment replaces UAT and prod: **one OCI Ampere A1 VM** (4 OCPU / 24 GB, arm64) running **one k3d cluster
+`shp`** with a single server node ([ADR-0021](adr/0021-single-oci-vm-k3s.md), [oci-k3d-runtime.md](../04-devops/oci-k3d-runtime.md)).
+Terraform (`shp-infra`) creates the OCI resources SHP owns and can reuse an existing VM; the owner runs `apply` and the
+bootstrap script. LearnGuard shares the account and possibly the VM, and the two systems take turns on 80/443.
 
 ```mermaid
 flowchart TB
   NET(["Internet"])
+  PROBE["GitHub Actions<br/>external probe"]
 
-  subgraph BOOT["Stack bootstrap — always on, contains no patient data"]
-    direction LR
-    TFS[("Terraform state<br/>Storage")]
-    ACR[("Azure Container Registry<br/>signed images + OCI chart")]
-    GHID["Managed identity<br/>GitHub OIDC federated"]
-  end
-
-  subgraph ENV["Stack envs/&lt;uat|prod&gt; — ephemeral, created by env-provision"]
+  subgraph VM["OCI Ampere A1 VM, Ubuntu arm64 (NSG: 80, 443 public; 22 admin_cidrs)"]
     direction TB
-    FD["Front Door + WAF<br/>(OWASP rule set)"]
-
-    subgraph VNET["VNet vnet-&lt;env&gt;"]
-      direction TB
-
-      subgraph SAKS["Subnet snet-aks"]
-        direction TB
-        subgraph AKS["AKS — 3 availability zones"]
-          direction LR
-          NPS["Node pool system<br/>CoreDNS, Argo CD,<br/>platform add-ons"]
-          NPA["Node pool apps<br/>gateway, web,<br/>5 Java services, ml"]
-          NPI["Node pool ai<br/>taint workload=ai<br/>ai, Ollama"]
-        end
-      end
-
-      subgraph SPE["Subnet snet-private-endpoints"]
-        direction LR
-        PE1["PE MongoDB vCore"]
-        PE2["PE Redis"]
-        PE3["PE Service Bus"]
-        PE4["PE Blob"]
-        PE5["PE AI Search"]
-        PE6["PE Key Vault"]
-      end
-
-      subgraph SPG["Subnet snet-postgres (delegated)"]
-        PGF[("PostgreSQL Flexible<br/>VNet integration, PITR")]
-      end
+    subgraph DOCKER["Docker"]
+      LB["k3d-shp-serverlb :80 :443"]
+      NODE["k3d-shp-server-0<br/>k3s; API on 127.0.0.1:6443"]
     end
-
-    MG[("Cosmos DB for MongoDB vCore")]
-    RDS[("Azure Cache for Redis")]
-    SB[["Azure Service Bus"]]
-    ST[("Storage: documents, kb,<br/>audit WORM, ml Parquet")]
-    AIS[("Azure AI Search")]
-    KV[("Key Vault")]
-    MON["Azure Monitor<br/>managed Prometheus + Grafana,<br/>Log Analytics"]
-    DNS["Private DNS zones"]
+    DISK[("/srv/shp<br/>server · containerd · storage · backup")]
+    LG["LearnGuard containers<br/>(another project)"]
   end
 
-  NET --> FD --> AKS
-  AKS -- "pull image (AcrPull)" --> ACR
-  NPA & NPI --> PE1 & PE2 & PE3 & PE4 & PE5 & PE6
-  NPA --> PGF
-  PE1 --> MG
-  PE2 --> RDS
-  PE3 --> SB
-  PE4 --> ST
-  PE5 --> AIS
-  PE6 --> KV
-  VNET -. "name resolution" .-> DNS
-  AKS -- "OTLP / metric / log" --> MON
-  GHID -. "terraform apply<br/>(after approval)" .-> ENV
+  OBJ[("Object Storage<br/>private buckets")]
+  VAULT["OCI Vault"]
+  MAIL["OCI Email Delivery"]
+  GHCR[("GHCR<br/>signed arm64 images")]
+
+  NET --> LB --> NODE
+  PROBE --> LB
+  NODE --- DISK
+  NODE -- "S3 API" --> OBJ
+  NODE -- "instance principal" --> VAULT
+  NODE -- "SMTP" --> MAIL
+  NODE -- "pull by digest" --> GHCR
 ```
 
 **Inside the cluster** (repo `shp-gitops`): Argo CD creates the add-ons first (sync wave `-3`), then the baseline, then the services.
 
 ```mermaid
 flowchart LR
-  subgraph K8S["AKS cluster"]
+  subgraph K8S["k3d cluster shp (one node)"]
     direction TB
     subgraph PLAT["Platform add-ons (platform/addons)"]
       direction LR
@@ -222,14 +187,18 @@ flowchart LR
       RO["argo-rollouts<br/>canary"]
       KE["keda<br/>scale by queue/cron"]
       EG["envoy-gateway-system<br/>Gateway API"]
-      OT["observability<br/>OTel Collector"]
+      OT["observability<br/>OTel · Loki · Tempo ·<br/>Prometheus · Grafana"]
+      ESO["external-secrets<br/>OCI Vault sync"]
+    end
+    subgraph DATAS["data stores (local-path volumes)"]
+      STORES[("PostgreSQL x2 · MongoDB · Redis<br/>RabbitMQ · OpenSearch · Azurite")]
     end
     subgraph APPS["namespace shp-apps (shp-baseline)"]
       direction LR
       GWY["Gateway shp-gateway<br/>HTTPS listener"]
       NP["NetworkPolicy<br/>default-deny-ingress"]
       SVCS["9 Deployment/Rollout<br/>microservice chart<br/>HPA · PDB · probe"]
-      CSI["Key Vault CSI<br/>+ Workload Identity"]
+      SEC["Kubernetes Secrets<br/>(encrypted at rest)"]
     end
   end
   ARGO -- "sync from shp-gitops" --> PLAT & APPS
@@ -237,15 +206,19 @@ flowchart LR
   KY -. "block violating pods" .-> SVCS
   KE -. "scale" .-> SVCS
   RO -. "control canary" .-> SVCS
-  CSI -. "mount secrets" .-> SVCS
+  ESO -. "write" .-> SEC
+  SEC -. "env / files" .-> SVCS
+  SVCS -- "TLS (internal CA)" --> STORES
 ```
 
 | Kyverno policy | Purpose |
 |---|---|
-| `shp-restrict-registry` | Allow images only from the project's ACR |
+| `shp-restrict-registry` | Allow images only from the project's GHCR path |
 | `shp-verify-signature` | Images must have a cosign keyless signature from the CI pipeline (NFR-SEC6) |
 | `shp-disallow-latest` | Forbid the `latest` tag, require a fixed tag/digest |
 | `shp-require-resources-probes` | Require requests/limits and readiness/liveness probes |
+
+Kyverno runs in Audit mode first, then Enforce (ADR-0021).
 
 ## 4. Trust zones and network flow
 
@@ -260,8 +233,7 @@ flowchart LR
 
   subgraph Z1["Z1 — Edge"]
     direction TB
-    WAF["Front Door + WAF<br/>TLS 1.2+, OWASP, rate limit"]
-    GWY["Envoy Gateway<br/>TLS (cert-manager)"]
+    GWY["Envoy Gateway<br/>TLS (Let's Encrypt)<br/>no WAF"]
   end
 
   subgraph Z2["Z2 — Application (shp-apps, default-deny)"]
@@ -270,25 +242,27 @@ flowchart LR
     GW["api-gateway<br/>layer 1 JWT check"]
     SVC["business services<br/>re-check JWT + ABAC"]
     INT["/internal/v1/**<br/>only the listed services"]
+    IDP["Keycloak"]
   end
 
-  subgraph Z3["Z3 — Data (private endpoint, not public)"]
-    DATA[("DB · Blob · Bus · Search · Key Vault")]
+  subgraph Z3["Z3 — Data (in cluster, no host port)"]
+    DATA[("DB · RabbitMQ · OpenSearch · Azurite")]
   end
 
   subgraph Z4["Z4 — Controlled external"]
     direction TB
     LLM["LLM API"]
     MSGP["Push/SMS/Email"]
-    IDP["IdP"]
+    OCIS["OCI Object Storage · Vault"]
   end
 
-  BR -- "HTTPS" --> WAF --> GWY
+  BR -- "HTTPS" --> GWY
   GWY -- "/" --> WEB
   GWY -- "/fhir, /api" --> GW --> SVC
   SVC -- "NetworkPolicy + app role internal.*" --> INT
-  SVC -- "Workload Identity, TLS" --> DATA
-  BR -. "SAS for 1 blob, ≤ 5–10 minutes" .-> DATA
+  SVC -- "credential from Vault, TLS" --> DATA
+  SVC -- "S3 API" --> OCIS
+  BR -. "pre-signed URL, 5–10 minutes" .-> OCIS
   SVC -- "egress only ai → LLM<br/>(after PII redaction)" --> LLM
   SVC -- "egress only notification" --> MSGP
   GW & SVC -. "JWKS" .-> IDP
@@ -296,13 +270,17 @@ flowchart LR
 
 | Boundary | Control | If it is crossed |
 |---|---|---|
-| Z0 → Z1 | WAF, TLS, rate limiting | Request is blocked at the edge, never enters the cluster |
+| Z0 → Z1 | OCI security rules (80/443; 22 from `admin_cidrs`), TLS, rate limiting | Other ports are not reachable; there is no WAF |
 | Z1 → Z2 | Only routes `/`, `/fhir`, `/api`; **there is no `/internal` route** | 404 at the gateway |
 | Gateway → service | Services **do not trust** headers added by the gateway; they verify the token themselves | Forged/expired token → 401 right at the service |
 | Service → service | Label-based NetworkPolicy + workload token with `aud` = target service | Blocked at the network layer **and** the application layer |
-| Z2 → Z3 | Private endpoint, public network access disabled, Blob shared key disabled | DB/Blob cannot be reached from the Internet |
-| Z2 → Z4 | Egress NetworkPolicy opened only for `ai` and `notification` (uat/prod) | Other services cannot call out to the Internet |
-| Browser → Blob | User delegation SAS: 1 blob, 1 permission, expires in 5 minutes (read) / 10 minutes (write) | A leaked link works only for a short time, and every issuance is audited |
+| Z2 → Z3 | No NodePort or host port, NetworkPolicy, per-store credential, in-cluster TLS (GOP-23) | Stores cannot be reached from the Internet |
+| Z2 → Z4 | Egress NetworkPolicy narrowed per service (GOP-13); only `ai` reaches the LLM and `notification` the message providers | Other services cannot call those providers |
+| Pod → instance metadata | Egress deny except External Secrets Operator, plus a host rule on the `k3d-shp` network | A pod cannot act as the VM |
+| Browser → Object Storage | Pre-signed URL: 1 object, 1 operation, 5 minutes (read) / 10 minutes (write) | A disclosed link works only for a short time, and every download URL is audited |
+
+The VM host is a further boundary: its kernel and Docker daemon are shared with LearnGuard
+([threat model](threat-model.md) DF-15, accepted residual risk).
 
 ## 5. Identity, authentication and authorization
 
@@ -313,7 +291,7 @@ sequenceDiagram
     autonumber
     actor U as User
     participant W as web (SPA)
-    participant IDP as IdP (Keycloak / Entra)
+    participant IDP as IdP (Keycloak)
     participant GW as api-gateway
     participant S as Service (e.g. clinical)
     participant C as clinical /internal identity
@@ -380,8 +358,8 @@ flowchart TB
 AI **has no permissions of its own** to read records: if a doctor is not allowed to view a patient, AI calling on the doctor's behalf is denied as well. Every write
 from AI (creating an `Observation` from extraction, booking via the chatbot) runs **only after the user confirms**.
 
-> ADR-0017 (under review) proposes using Keycloak for all environments instead of Entra ID in the cloud. If accepted, only the IdP box in the diagrams
-> above changes; the PKCE flow, token exchange and control layers stay the same.
+Keycloak is the identity provider in every environment ([ADR-0017](adr/0017-keycloak-identity-everywhere.md)); service
+tokens come from its client credentials, which are held in OCI Vault.
 
 ## 6. Protecting health data
 
@@ -406,9 +384,9 @@ flowchart LR
 
   R1 --> MGC[("MongoDB clinical<br/>encrypted at rest, private")]
   P1 --> MGC
-  R2 --> BL[("Blob documents<br/>private, versioning,<br/>malware scan")]
-  O1 --> WORM[("Blob audit WORM<br/>+ Log Analytics")]
-  O2 --> MON[("Azure Monitor")]
+  R2 --> BL[("Object Storage documents<br/>private bucket<br/>ClamAV optional")]
+  O1 --> WORM[("Azurite + locked<br/>Object Storage copy")]
+  O2 --> MON[("Loki · Tempo · Prometheus<br/>3-day retention")]
 ```
 
 | Rule | Where it is enforced |
@@ -418,7 +396,7 @@ flowchart LR
 | Logs/traces contain no PII; IP addresses in the audit are masked | `shp-service-defaults`, `AuditRecordBuilder` |
 | All text sent to an LLM outside the cluster must go through PII redaction | The `ai` LLM router (PY-06); there is no off switch for DeepSeek/Gemini |
 | Patients only see finished visits and released documents | Authorization layers 4–5 |
-| Encryption: TLS in transit, at rest for every store; secrets only in Key Vault | Terraform + Key Vault CSI |
+| TLS in transit; secrets mastered in OCI Vault; off-VM backups encrypted with age | cert-manager, External Secrets Operator, backup CronJobs (ADR-0022, ADR-0025) |
 
 ### 6.2 Tamper-proof audit
 
@@ -426,13 +404,14 @@ flowchart LR
 flowchart LR
   ANY["Every service<br/>(allow + deny)"] -- "E11 audit.recorded<br/>via outbox" --> BUS[["Bus"]]
   BUS --> AUD["audit service<br/>inbox (exactly once)"]
-  AUD -- "batch 60 s / 5,000 records<br/>NDJSON appended to blob" --> WORM[("Blob audit<br/>immutability policy")]
-  AUD -- "Logs Ingestion API" --> LAW[("Log Analytics<br/>SHPAudit_CL — KQL queries")]
+  AUD -- "batch 60 s / 5,000 records<br/>NDJSON appended to blob" --> AZR[("Azurite<br/>persistent volume")]
+  AZR -- "sealed batch, ≤ 15 min (GOP-19)" --> WORM[("Object Storage<br/>locked retention rule")]
   WORM -. "header of each batch:<br/>prevHash → SHA-256 chain" .-> VER["audit-verify<br/>detects a broken chain"]
-  LAW --> DPO(["DPO: look up, review<br/>break-glass, alerts"])
+  AUD --> DPO(["DPO: look up, review<br/>break-glass, alerts"])
 ```
 
-No one (not even the Owner) can delete audit blobs during the retention period in prod. Log Analytics serves fast queries; Blob WORM is the original for cross-checking.
+The locked bucket copy is the immutable original: overwrite and delete must be rejected (not verified on a real bucket
+yet). The query store for audit search on OCI is not decided ([threat model](threat-model.md) G17).
 
 ## 7. Reliability of the event flow
 
@@ -474,14 +453,14 @@ sequenceDiagram
 flowchart LR
   APP["smart-hospital-platform<br/>services, libs, web, contracts, docs<br/>caller svc-*.yml"]
   TPL["shp-platform-templates<br/>reusable workflows<br/>microservice chart (OCI)"]
-  INF["shp-infra<br/>Terraform bootstrap/modules/envs<br/>env-provision · env-destroy · cost-guard"]
-  OPS["shp-gitops<br/>Argo CD root, add-ons, policy,<br/>per-service values by env"]
+  INF["shp-infra<br/>Terraform OCI root<br/>k3d bootstrap scripts"]
+  OPS["shp-gitops<br/>Argo CD root, add-ons, policy,<br/>per-service values"]
 
   APP -- "uses …@vX.Y.Z (pinned version)" --> TPL
   INF -- "uses terraform-checks" --> TPL
   APP -- "bot: PR changing the image tag/digest" --> OPS
-  OPS -- "microservice chart from ACR" --> TPL
-  INF -- "create the cluster + install Argo CD pointed at it" --> OPS
+  OPS -- "microservice chart (OCI artifact)" --> TPL
+  INF -- "bootstrap: create k3d + install Argo CD pointed at it" --> OPS
 ```
 
 ### 8.2 Pipeline of a service
@@ -502,61 +481,51 @@ flowchart LR
   MAIN --> IMG
   subgraph IMG["container.yml"]
     direction TB
-    I1["build image"] --> I2["Trivy: block High/Critical with a fix"]
-    I2 --> I3["SBOM"] --> I4["cosign keyless (OIDC)"] --> I5["push ACR (digest)"]
+    I1["build linux/arm64 image<br/>GitHub arm runner"] --> I2["scan: block High/Critical with a fix"]
+    I2 --> I3["SBOM"] --> I4["cosign keyless (GitHub OIDC)"] --> I5["push GHCR (digest)"]
   end
-  IMG --> G1{"Environment<br/>deploy-uat"}
-  G1 -- "approve" --> P1["gitops-promote:<br/>PR envs/uat"]
-  P1 --> A1["Argo CD sync UAT"]
-  A1 --> G2{"Environment deploy-prod<br/>+ CODEOWNERS envs/prod"}
-  G2 -- "approve" --> P2["promote-prod:<br/>PR envs/prod"]
-  P2 --> A2["Argo CD sync prod<br/>Argo Rollouts canary"]
-  A2 --> G3{"promote canary<br/>manually"}
+  IMG --> P1["PR to shp-gitops<br/>(new digest)"]
+  P1 --> G1{"human review"}
+  G1 -- "merge" --> A1["Argo CD sync → k3d<br/>Argo Rollouts canary"]
 ```
 
-There is no manual `kubectl apply` or `helm install`: Argo CD is the only path that changes the cluster. **Rollback = revert the commit** in `shp-gitops`.
-GitHub signs in to Azure with an OIDC federated credential, one identity per environment, with no client secret stored.
+There is no manual `kubectl apply` or `helm install` of workloads: Argo CD is the only path that changes them. **Rollback = revert the commit** in `shp-gitops`.
+CI holds no OCI credential and no self-hosted runner runs on the VM ([ADR-0026](adr/0026-arm64-supply-chain.md)).
 
 ### 8.3 Approval gates
 
 | Action | Mechanism | Approver |
 |---|---|---|
 | Merge code | PR + green CI + CODEOWNERS | Service owner or PM |
-| Deploy UAT | Environment `deploy-uat` + GitOps PR | DevOps |
-| Promote prod | Environment `deploy-prod` + GitOps PR + promote canary | DevOps + Architect |
-| Create / destroy an environment | `env-provision` / `env-destroy` + Environment `infra-<env>` | DevOps |
+| Deploy | GitOps PR in `shp-gitops` | DevOps |
+| Change OCI resources | Reviewed Terraform plan | Repository owner applies |
+| Bootstrap, upgrade, rebuild, `shp-up` / `shp-down` | Scripts in `shp-infra/bootstrap/` | Repository owner runs on the VM |
 
 ## 9. Environments and lifecycle
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Khongton: default (nothing provisioned)
-    Khongton --> Dang_dung: env-provision (plan → approve infra-<env> → apply)
-    Dang_dung --> Bootstrap: AKS + managed data (~20–30 minutes)
-    Bootstrap --> Hoat_dong: install Argo CD → sync add-ons → sync services → seed synthetic data
-    Hoat_dong --> Hoat_dong: deploy via GitOps PR
-    Hoat_dong --> Qua_TTL: alive longer than ttl-hours
-    Qua_TTL --> Hoat_dong: cost-guard only warns
-    Hoat_dong --> Dang_huy: env-destroy (type the env name + approve infra-<env>-destroy)
-    Qua_TTL --> Dang_huy: env-destroy
-    Dang_huy --> Khongton: delete the whole resource group
-    Khongton: Not created
-    Dang_dung: Provisioning
-    Hoat_dong: Running
-    Qua_TTL: TTL exceeded
-    Dang_huy: Destroying
+    [*] --> NotCreated
+    NotCreated --> Running: terraform apply + install-k3d.sh (owner)
+    Running --> Stopped: shp-down (backup, scale stores to 0, stop k3d)
+    Stopped --> Running: shp-up (start k3d, wait Healthy, smoke test)
+    Running --> Running: deploy via GitOps PR
+    Running --> NotCreated: uninstall-k3d.sh (--purge-data removes /srv/shp)
+    NotCreated: Not created
+    Stopped: Stopped (data kept, ports 80/443 free)
 ```
 
-| | local | uat | prod |
-|---|---|---|---|
-| Runs on | kind on the dev machine | Ephemeral AKS | Ephemeral AKS |
-| Purpose | writing code, testing with all dependencies | integration, acceptance, load/failure testing | demo/protection only |
-| IdP | Keycloak | Entra ID | Entra ID |
-| Bus | RabbitMQ | Service Bus | Service Bus |
-| Blob | Azurite | Azure Storage | Azure Storage (GZRS, locked WORM) |
-| Search | OpenSearch (profile `full`) | AI Search | AI Search |
-| Policy | NetworkPolicy disabled | enabled | enabled |
-| Provisioned by | dev (`make -C dev …`) | DevOps, after approval | DevOps, after approval |
+| | local | OCI |
+|---|---|---|
+| Runs on | kind on the dev machine | k3d on one Ampere A1 VM |
+| Purpose | writing code, testing with all dependencies | integration, acceptance, load testing, demo |
+| IdP | Keycloak | Keycloak |
+| Bus | RabbitMQ | RabbitMQ |
+| Object storage | Azurite today; S3-compatible store planned | OCI Object Storage (audit: Azurite + locked copy) |
+| Search | OpenSearch (profile `full`) | OpenSearch |
+| Secrets | env / Kubernetes Secrets | OCI Vault + External Secrets Operator |
+| Policy | NetworkPolicy disabled | enabled |
+| Provisioned by | dev (`make -C dev …`) | repository owner |
 
 The **local cluster** (`dev/`) uses the **same `microservice` chart** as the cloud:
 
@@ -598,17 +567,19 @@ flowchart LR
   end
   OT1 -- "OTLP" --> COL["OTel Collector<br/>namespace observability<br/>PII filtering, env/service labels"]
   ACT -- "scrape" --> PROM
-  COL --> AM["App Insights<br/>(distributed tracing)"]
-  COL --> LAW[("Log Analytics")]
-  COL --> PROM[("Managed Prometheus")]
-  PROM --> GRAF["Managed Grafana<br/>SLO, DLQ,<br/>LLM cost, model metrics dashboards"]
-  PROM --> ALR["Alert rules<br/>error rate, p95, DLQ,<br/>drift, break-glass"]
+  COL --> TEMPO[("Tempo<br/>traces, 3 days")]
+  COL --> LOKI[("Loki<br/>logs, 3 days")]
+  COL --> PROM[("Prometheus<br/>3 days, 2 GB")]
+  PROM & LOKI & TEMPO --> GRAF["Grafana (SSH tunnel only)<br/>RED, SLO, DLQ, backup,<br/>platform dashboards"]
+  PROM --> ALR["Alertmanager<br/>SLO burn, disk, DLQ,<br/>backup, cert"]
   PROM --> RO["Argo Rollouts<br/>AnalysisTemplate"]
-  ALR --> ONC(["DevOps / DPO"])
+  ALR -- "SMTP, OCI Email Delivery" --> ONC(["Owner"])
+  EXT["GitHub Actions probe<br/>every 5 minutes"] -- "HTTPS /healthz, TLS expiry" --> EDGE["public gateway"]
+  EXT -- "failed run email" --> ONC
 ```
 
-`traceparent` is included in every CloudEvent, so a trace crosses REST and events (e.g. booking → reminder → no-show scoring). Locally, Azure Monitor is replaced by
-Grafana + Tempo + Prometheus + Loki (profile `full`).
+`traceparent` is included in every CloudEvent, so a trace crosses REST and events (e.g. booking → reminder → no-show scoring). The stack is specified in
+[oci-observability.md](../04-devops/oci-observability.md); locally the same tools run in profile `full`.
 
 ## 11. AI and ML
 
@@ -625,7 +596,8 @@ stateDiagram-v2
     DeepSeek --> KiemKetQua: OK
     DeepSeek --> Gemini: timeout / 5xx / 429 / circuit open
     Gemini --> KiemKetQua: OK
-    Gemini --> Ollama: error
+    Gemini --> Ollama: error (local only, profile full)
+    Gemini --> RetrievalOnly: error (OCI: no local generative model)
     Ollama --> KiemKetQua: OK
     Ollama --> RetrievalOnly: error
     KiemKetQua --> TraLoi: valid schema, citations match chunks, no diagnosis
@@ -677,14 +649,14 @@ flowchart LR
 | Diagram | Decision / source document |
 |---|---|
 | §1, §2 C4 | [ADR-0001](adr/0001-microservice-boundaries.md), [ADR-0008](adr/0008-polyglot-persistence.md), [ADR-0014](adr/0014-database-per-service-review.md), [ADR-0015](adr/0015-java-for-all-services.md), [ADR-0016](adr/0016-frontend-web-app.md) |
-| §3 Deployment | [ADR-0004](adr/0004-azure-first-portable.md), [ADR-0011](adr/0011-two-environments-local-kubernetes.md); repos `shp-infra`, `shp-gitops` |
-| §4 Network | ADR-0004 (NetworkPolicy, Kyverno, private endpoint); [overview §1](overview.md#1-overall-architecture-diagram) |
+| §3 Deployment | [ADR-0021](adr/0021-single-oci-vm-k3s.md), [ADR-0022](adr/0022-in-cluster-data-stores-and-backup.md), [oci-k3d-runtime.md](../04-devops/oci-k3d-runtime.md); repos `shp-infra`, `shp-gitops` |
+| §4 Network | ADR-0021, [ADR-0023](adr/0023-documents-kb-audit-storage.md), [ADR-0025](adr/0025-secrets-and-keys-oci-vault.md); [overview §1](overview.md#1-overall-architecture-diagram) |
 | §5 Identity | [15-authorization.md](detailed-design/15-authorization.md), [07-api-conventions.md](detailed-design/07-api-conventions.md) |
 | §6 Data | [05-storage-audit-blob.md](detailed-design/05-storage-audit-blob.md), [ADR-0013](adr/0013-llm-deepseek-gemini-local-embedding.md) |
 | §7 Events | [13-events.md](detailed-design/13-events.md), [ADR-0005](adr/0005-booking-consistency.md) |
-| §8 CI/CD | [ADR-0009](adr/0009-cicd-ephemeral-environments.md), [ADR-0010](adr/0010-repository-strategy.md) |
+| §8 CI/CD | [ADR-0009](adr/0009-cicd-ephemeral-environments.md), [ADR-0026](adr/0026-arm64-supply-chain.md), [ADR-0010](adr/0010-repository-strategy.md) |
 | §9 Environments | ADR-0009, ADR-0011, [dev/README.md](../../dev/README.md) |
-| §10 Observability | ADR-0004 (Observability) |
+| §10 Observability | [oci-observability.md](../04-devops/oci-observability.md) |
 | §11 AI/ML | [ADR-0006](adr/0006-llm-router-fallback.md), ADR-0013, [ADR-0007](adr/0007-no-show-ml-mlops.md), [06-data-ai.md](detailed-design/06-data-ai.md), [16-mlops.md](detailed-design/16-mlops.md) |
 
 When the architecture changes: update the ADR first, then update the corresponding diagram here and in [overview.md](overview.md) in the same PR.
