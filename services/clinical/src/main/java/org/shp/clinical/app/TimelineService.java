@@ -425,12 +425,66 @@ public class TimelineService {
   }
 
   private static String quantity(Document resource) {
-    Object q = resource == null ? null : resource.get("valueQuantity");
-    if (q instanceof Document d && d.get("value") instanceof Number n) {
-      String unit = d.getString("unit");
-      return unit == null ? n.toString() : n + " " + unit;
+    if (resource == null) {
+      return null;
     }
-    return null;
+    Document direct = quantityDoc(resource.get("valueQuantity"));
+    if (direct != null) {
+      return formatQuantity(direct);
+    }
+    if (!(resource.get("component") instanceof List<?> components) || components.isEmpty()) {
+      return null;
+    }
+    Document systolic = null;
+    Document diastolic = null;
+    List<String> formatted = new ArrayList<>();
+    for (Object item : components) {
+      if (!(item instanceof Document comp)) {
+        continue;
+      }
+      Document q = quantityDoc(comp.get("valueQuantity"));
+      if (q == null) {
+        continue;
+      }
+      formatted.add(formatQuantity(q));
+      if (hasCoding(comp, "8480-6")) {
+        systolic = q;
+      } else if (hasCoding(comp, "8462-4")) {
+        diastolic = q;
+      }
+    }
+    if (systolic != null && diastolic != null && formatted.size() == 2) {
+      String unit = systolic.getString("unit");
+      if (Objects.equals(unit, diastolic.getString("unit"))) {
+        String pair = systolic.get("value") + "/" + diastolic.get("value");
+        return unit == null ? pair : pair + " " + unit;
+      }
+      return formatQuantity(systolic) + " / " + formatQuantity(diastolic);
+    }
+    return formatted.isEmpty() ? null : String.join(" / ", formatted);
+  }
+
+  private static Document quantityDoc(Object q) {
+    return q instanceof Document d && d.get("value") instanceof Number ? d : null;
+  }
+
+  private static String formatQuantity(Document d) {
+    Number n = (Number) d.get("value");
+    String unit = d.getString("unit");
+    return unit == null ? n.toString() : n + " " + unit;
+  }
+
+  private static boolean hasCoding(Document component, String targetCode) {
+    if (!(component.get("code") instanceof Document code)
+        || !(code.get("coding") instanceof List<?> codings)) {
+      return false;
+    }
+    for (Object item : codings) {
+      if (item instanceof Document coding && targetCode.equals(coding.getString("code"))) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static String firstText(Document resource, String field) {

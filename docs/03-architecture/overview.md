@@ -1,16 +1,17 @@
 # Architecture Overview — Smart Hospital Platform
 
-> Status: **Approved — G3 passed on 2026-10-26**.
+> Status: **Approved — G3 passed on 2026-10-26**. The platform sections were updated for OCI (ARC-30, ADR-0021..0026)
+> after that gate and have not had a human architecture review. The OCI environment is **not built or measured yet**.
 >
-> Project 5 — Cloud Application Development. A concise, FHIR-native microservice system, running on Azure but not tightly locked to Azure.
-> Uses only **synthetic patient data**.
+> Project 5 — Cloud Application Development. A concise, FHIR-native microservice system, running on one OCI Ampere A1 VM
+> (k3d) and portable to other Kubernetes. Uses only **synthetic patient data**.
 >
-> Detailed diagrams per view (C4, Azure deployment, network trust zones, identity, data protection, CI/CD, environments, observability, AI/ML):
+> Detailed diagrams per view (C4, OCI deployment, network trust zones, identity, data protection, CI/CD, environments, observability, AI/ML):
 > [architecture-diagrams.md](architecture-diagrams.md).
 
 Contents: [1. Overall architecture diagram](#1-overall-architecture-diagram) · [2. Communication between modules](#2-communication-between-modules) ·
 [3. Source modules](#3-source-modules) · [4. Inside a Java service](#4-inside-a-java-service) · [5. Business flows](#5-end-to-end-business-flow-main-vertical-slice) ·
-[6. Service catalog](#6-service-catalog) · [7. Infrastructure mapping: Azure ↔ portable](#7-infrastructure-mapping-azure--portable) · [8. Security](#8-security-summary--details-in-the-p3-threat-model)
+[6. Service catalog](#6-service-catalog) · [7. Infrastructure mapping: OCI ↔ local](#7-infrastructure-mapping-oci--local) · [8. Security](#8-security-summary--details-in-the-p3-threat-model)
 
 ## 1. Overall architecture diagram
 
@@ -37,7 +38,7 @@ flowchart LR
 
   subgraph EDGE["Edge"]
     direction TB
-    WAF["Front Door + WAF<br/>(cloud only)"] --> ING["TLS Ingress"]
+    ING["Envoy Gateway<br/>TLS (Let's Encrypt)"]
   end
 
   WEBAPP["web — SPA on nginx<br/>React · TypeScript · Mantine<br/>HTTPRoute /"]
@@ -47,7 +48,7 @@ flowchart LR
     direction TB
     SCH["scheduling<br/>schedules, slots, booking"]
     CLI["clinical<br/>FHIR records, account linking"]
-    DOC["document<br/>documents, SAS"]
+    DOC["document<br/>documents, pre-signed URLs"]
     NTF["notification<br/>reminders, message delivery"]
     AUD["audit<br/>immutable log"]
   end
@@ -58,16 +59,16 @@ flowchart LR
     ML["ml — FastAPI + LightGBM<br/>no-show prediction"]
   end
 
-  BUS[["Message bus — CloudEvents<br/>RabbitMQ (local) · Service Bus (cloud)"]]
+  BUS[["Message bus — CloudEvents<br/>RabbitMQ (every environment)"]]
 
   subgraph DATA["Data stores (one database per service)"]
     direction TB
     PG[("PostgreSQL<br/>scheduling")]
     RD[("Redis<br/>free slot cache")]
     MG[("MongoDB<br/>clinical · document · notification<br/>audit · ai · ml")]
-    BL[("Blob Storage<br/>documents · WORM audit · Parquet")]
-    LA[("Log Analytics<br/>audit query (KQL)")]
-    SR[("AI Search / OpenSearch<br/>RAG knowledge base")]
+    BL[("OCI Object Storage<br/>documents · kb · locked audit copy")]
+    AZR[("Azurite<br/>audit append blobs")]
+    SR[("OpenSearch<br/>RAG knowledge base")]
     MF[("MLflow<br/>model registry")]
   end
 
@@ -78,7 +79,7 @@ flowchart LR
     MSG["Push FCM/APNs · SMS · Email"]
   end
 
-  USERS --> WAF
+  USERS --> ING
   USERS -. login .-> IDP
   ING -- "/" --> WEBAPP
   ING -- "/fhir, /api" --> GW
@@ -91,10 +92,11 @@ flowchart LR
   SCH --> PG & RD
   CLI & DOC & NTF & AUD --> MG
   DOC --> BL
-  AUD --> BL & LA
-  AI --> MG & SR
-  ML --> MG & BL & MF
-  USERS -. "direct upload/download via SAS ≤ 5 minutes" .-> BL
+  AUD --> AZR
+  AZR -- "sealed batches ≤ 15 min" --> BL
+  AI --> MG & SR & BL
+  ML --> MG & MF
+  USERS -. "direct upload/download via pre-signed URL" .-> BL
 
   AI --> LLM & OLL
   NTF --> MSG
@@ -103,14 +105,14 @@ flowchart LR
 Notes on the diagram:
 - **Web interface** ([ADR-0016](adr/0016-frontend-web-app.md)): `web` only serves static files (SPA). The browser loads the SPA from `/`, logs in with OIDC (PKCE) against Keycloak (the same registration UI by phone number or email in every environment),
   then calls same-origin APIs through `/fhir`, `/api` → gateway (no CORS needed). Role-based menus are navigation only; actual permissions are enforced by the backend.
-- **Trust boundary.** Every external request passes through WAF (cloud), Ingress, then the gateway.
+- **Trust boundary.** Every external request passes through Envoy Gateway, then `api-gateway`. There is no WAF.
   - The gateway validates the token at the edge.
   - Each service **re-validates the token** and enforces detailed authorization per the [matrix](detailed-design/15-authorization.md).
   - The `/internal/**` path has no route at the gateway; only services inside the cluster can call it.
 - **Data leaving the cluster.**
   - Only `ai` calls external LLMs, and must mask PII before sending.
   - Only `notification` calls messaging providers.
-  - Rule for uat/prod values: only these two services may open egress to the Internet (the `microservice` chart has `networkPolicy.egress`).
+  - Rule for the cloud values: besides the storage, secret and telemetry paths designed in the ADRs, only these two services may open egress to the Internet (the `microservice` chart has `networkPolicy.egress`).
     Local (kind) disables NetworkPolicy.
 - **Observability.** All services export traces/metrics/logs via OpenTelemetry (not drawn for brevity), see §7.
 
@@ -216,7 +218,7 @@ flowchart TB
     WEB["shp-web<br/>standard errors (Problem/OperationOutcome)<br/>@RequireShpAuthz · identity · SecurityFilterChain"]
     SEC["shp-security<br/>JWT: issuer · audience · staff MFA"]
     EV["shp-events<br/>CloudEvents · schema validation · audit record"]
-    MSG["shp-messaging<br/>Spring Cloud Stream: publish · idempotent receive · DLQ<br/>RabbitMQ (local) · Service Bus (cloud)"]
+    MSG["shp-messaging<br/>Spring Cloud Stream: publish · idempotent receive · DLQ<br/>RabbitMQ"]
     AZ["shp-authz<br/>matrix + authorization engine"]
     SD["shp-service-defaults<br/>health · info · OTel · virtual threads"]
   end
@@ -310,7 +312,7 @@ Patient searches for a free slot ──► books (idempotent, prevents double-bo
         │                   notification-service schedules reminders (T-24h, T-2h)
         │                              │  ml-service: no-show risk score → extra reminder if high
         ▼                              ▼
-Doctor sees patient ──► Encounter ──► uploads results (PDF/image) ──► document-service (Blob)
+Doctor sees patient ──► Encounter ──► uploads results (PDF/image) ──► document-service (Object Storage)
                                                   │ DocumentUploaded
                                                   ▼
                                     ai-service: extracts fields (OCR + LLM, human review)
@@ -325,10 +327,10 @@ Every read/write of sensitive data ──► audit-service (append-only)
 | `api-gateway` | Java (Spring Cloud Gateway) | — | Routing, JWT authentication, rate limit | SA |
 | `clinical-service` | Java | Patient, Practitioner, PractitionerRole, Encounter, Observation, Condition, AllergyIntolerance + account links + care relationships | REST FHIR; listens to appointment events | D2 |
 | `scheduling-service` | Java | Schedule, Slot, Appointment | REST FHIR + outbox; listens to `encounter-finished` | D1 |
-| `document-service` | Java | DocumentReference + files on Blob | REST + `document-uploaded`, `document-released` events | D2 |
+| `document-service` | Java | DocumentReference + files in Object Storage | REST + `document-uploaded`, `document-released` events | D2 |
 | `notification-service` | Java worker | Reminders (`reminder`), delivery attempts, notification preferences | Consume events, retry + DLQ | D1 |
 | `audit-service` | Java worker | AuditEvent (append-only) | Consume events | D2 |
-| `ai-service` | Python (FastAPI) | RAG knowledge base (AI Search) | REST; calls other services with the user's token | SA |
+| `ai-service` | Python (FastAPI) | RAG knowledge base (OpenSearch) | REST; calls other services with the user's token | SA |
 | `ml-service` | Python (LightGBM, MLflow) | Features, predictions, model registry (MLflow) | Consume events, emit `no-show-scored` | SA |
 
 Principle: **each service owns its own data store, chosen by load characteristics**
@@ -338,12 +340,12 @@ via FHIR `Reference` (`Patient/123`).
 | Service | Data store |
 |---|---|
 | scheduling | PostgreSQL (ACID, prevents double-booking) + Redis (free slot cache) |
-| clinical | MongoDB API / Cosmos DB for MongoDB vCore (FHIR documents, partitioned by patient) |
+| clinical | MongoDB (FHIR documents, partitioned by patient) |
 | notification | MongoDB (reminders: atomic work fetch + `lockedUntil`, TTL) — ADR-0014 |
-| document | MongoDB (metadata) + Azure Blob Storage (short-lived SAS, Hot→Cool lifecycle) |
-| audit | Blob immutable (WORM) + Log Analytics (KQL); MongoDB only for inbox/outbox |
-| ai | Azure AI Search (hybrid + rerank) + MongoDB (conversations, extraction jobs) |
-| ml | MongoDB (feature state, prediction log) + Parquet on Blob + MLflow — ADR-0014 |
+| document | MongoDB (metadata) + OCI Object Storage (pre-signed URLs, private buckets) — ADR-0023 |
+| audit | Append blobs on Azurite + retention-locked Object Storage copy; MongoDB only for inbox/outbox |
+| ai | OpenSearch (hybrid retrieval) + MongoDB (conversations, extraction jobs) + Object Storage `kb` |
+| ml | MongoDB (feature state, prediction log) + Parquet files (cloud location not decided) + MLflow — ADR-0014 |
 
 Detailed design of each data store, API, event, and authorization: [detailed-design](detailed-design/README.md).
 
@@ -352,26 +354,32 @@ individual resource: scheduling has write contention (concurrency), document has
 AI has latency/token cost and external provider dependencies, notification must tolerate
 provider failures. See [ADR-0001](adr/0001-microservice-boundaries.md).
 
-## 7. Infrastructure mapping: Azure ↔ portable
+## 7. Infrastructure mapping: OCI ↔ local
 
-| Capability | Azure (production) | Portable / local (docker-compose, any K8s) | Abstraction layer |
+One cloud environment replaces UAT and prod: an OCI Ampere A1 VM (4 OCPU / 24 GB, arm64) running one k3d cluster.
+Images go `GHCR → Argo CD → k3d` (the node pulls by digest).
+
+| Capability | OCI environment | Local (kind) | Abstraction layer |
 |---|---|---|---|
-| Compute | AKS (2 clusters: nonprod, prod) + Argo CD + KEDA | kind / any K8s, same Helm chart | OCI containers + Helm |
-| Relational DB | Azure Database for PostgreSQL Flexible (PITR) | PostgreSQL 16 | Spring JDBC/Flyway (`shp-data-postgres`) |
-| Document DB | Cosmos DB for MongoDB vCore | MongoDB 8 | Spring Data MongoDB (`shp-data-mongo`, `FhirStore` — SHR-10) |
-| Search/vector | Azure AI Search | OpenSearch | `Retriever` (Python, ai) |
-| Audit | Blob immutable + Log Analytics | Azurite (no WORM) + Loki (`full` profile) | `AuditSink` (`shp-events`) |
-| Message bus | Azure Service Bus | RabbitMQ | Spring Cloud Stream (Java) · AMQP client (Python) |
-| Object storage | Azure Blob Storage | Azurite (Azure Blob emulator, same SDK) — ADR-0012 | Azure Storage SDK (`BlobStore`) |
-| Cache | Azure Cache for Redis | Redis | Spring Data Redis |
-| Identity (application users) | Keycloak (OIDC), ADR-0017 | Keycloak (OIDC) | OIDC-standard JWT Bearer |
-| Identity (Azure administration, workload) | Microsoft Entra ID, managed identity | not used | Azure SDK `DefaultAzureCredential` |
-| Secret | Key Vault (CSI) + Workload Identity | env / K8s Secret | environment variables → Spring `Environment` |
-| Observability | Azure Monitor / App Insights | Grafana + Tempo + Prometheus | OpenTelemetry (OTLP) |
-| LLM | DeepSeek API → Gemini free tier → Ollama in cluster (bge-m3 embeddings) — ADR-0013 | Ollama | `ai` router |
-| ML | Azure ML / MLflow | MLflow | MLflow model format |
+| Compute | k3d on one VM + Argo CD, Argo Rollouts, KEDA, Kyverno | kind, same Helm chart | OCI containers + Helm |
+| Edge and TLS | Envoy Gateway + cert-manager (Let's Encrypt; internal CA in cluster) | Envoy Gateway / ingress | Gateway API |
+| Relational DB | PostgreSQL StatefulSets (scheduling, Keycloak) | PostgreSQL | Spring JDBC/Flyway (`shp-data-postgres`) |
+| Document DB | MongoDB one-member replica set | MongoDB | Spring Data MongoDB (`shp-data-mongo`, `FhirStore` — SHR-10) |
+| Search/vector | OpenSearch | OpenSearch | `Retriever` (Python, ai) |
+| Audit | Azurite append blobs + locked Object Storage copy | Azurite (no retention lock) | `AuditSink` (`shp-events`) |
+| Message bus | RabbitMQ (ADR-0024) | RabbitMQ | Spring Cloud Stream (Java) · AMQP client (Python) |
+| Object storage | OCI Object Storage, S3 Compatibility API (ADR-0023) | S3-compatible store (planned) | `BlobStore` port / protocol |
+| Cache | Redis | Redis | Spring Data Redis |
+| Identity | Keycloak (OIDC), ADR-0017 | Keycloak (OIDC) | OIDC-standard JWT Bearer |
+| Secret | OCI Vault + External Secrets Operator (ADR-0025) | env / K8s Secret | environment variables → Spring `Environment` |
+| Email | OCI Email Delivery (SMTP) | fake / SMTP | notification channel config |
+| Observability | OTel Collector, Loki, Tempo, Prometheus, Alertmanager, Grafana + external probe | Grafana + Tempo + Prometheus + Loki | OpenTelemetry (OTLP) |
+| LLM | DeepSeek API → Gemini free tier; Ollama for bge-m3 embeddings — ADR-0013 | Ollama | `ai` router |
+| ML | MLflow | MLflow | MLflow model format |
 
-See [ADR-0004](adr/0004-azure-first-portable.md).
+The code migration behind this design (S3 adapters DOC-14 and AI-35, removal of the legacy cloud dependencies SHR-36)
+is not finished. See [ADR-0021](adr/0021-single-oci-vm-k3s.md) to [ADR-0026](adr/0026-arm64-supply-chain.md) and
+[oci-k3d-runtime.md](../04-devops/oci-k3d-runtime.md).
 
 ## 8. Security (summary — details in the [P3 threat model](threat-model.md))
 
@@ -380,7 +388,8 @@ Per-data-flow STRIDE analysis, mitigations and their NFR-SEC traceability: [thre
 - OIDC + JWT; roles: `patient`, `practitioner`, `nurse`, `admin`. Claim `fhir_user`
   (`Patient/123`) is used for object-level authorization (patients see only their own data).
 - The authorization matrix is automatically tested (see `tests/`).
-- Documents are accessible only via short-lived SAS URLs (≤ 5 minutes), no public blobs.
-- Encryption at rest (Postgres, Blob) and TLS in transit; secrets only in Key Vault.
-- AI: redact PII before sending to providers outside Azure, prevent prompt injection, limit
+- Documents are accessible only via pre-signed URLs (upload 10 minutes, download 5 minutes), private buckets.
+- TLS in transit (in-cluster internal CA, GOP-23); off-VM backups encrypted with age; secrets mastered in OCI Vault.
+- One public VM shared with LearnGuard: the owner accepts the single-host residual risk (threat model §6.1).
+- AI: redact PII before sending to external providers, prevent prompt injection, limit
   tools by caller permissions.
