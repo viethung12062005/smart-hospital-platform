@@ -30,7 +30,7 @@ import org.springframework.stereotype.Service;
  * 09 C19: the chronological timeline of a patient, merged from encounters, observations,
  * conditions, allergies (four Mongo queries run in parallel) and the document service (300 ms
  * timeout, degrades to {@code partial: ["document"]}). Newest first, keyset paged by ({@code time}
- * desc, {@code type} asc, {@code id} asc).
+ * desc, {@code id} asc, {@code type} asc).
  */
 @Service
 public class TimelineService {
@@ -160,8 +160,8 @@ public class TimelineService {
     Comparator<Item> order =
         Comparator.comparing(Item::time)
             .reversed()
-            .thenComparing(Item::type)
-            .thenComparing(Item::id);
+            .thenComparing(Item::id)
+            .thenComparing(Item::type);
     List<Item> page =
         all.stream()
             .filter(i -> from == null || !i.time().isBefore(from))
@@ -379,19 +379,18 @@ public class TimelineService {
         // MongoDB BSON Date has millisecond precision; any stored Date <= floor_ms(timestamp) is
         // strictly before a sub-millisecond cursor timestamp.
         clauses.add(Criteria.where(timeField).lte(cursorTime));
+      } else if (after.kind() != null && collectionKind.compareTo(after.kind()) > 0) {
+        clauses.add(
+            new Criteria()
+                .orOperator(
+                    Criteria.where(timeField).lt(cursorTime),
+                    Criteria.where(timeField).is(cursorTime).and("_id").gte(after.id())));
       } else {
-        int kindCmp = after.kind() == null ? 0 : collectionKind.compareTo(after.kind());
-        if (kindCmp > 0) {
-          clauses.add(Criteria.where(timeField).lte(cursorTime));
-        } else if (kindCmp == 0) {
-          clauses.add(
-              new Criteria()
-                  .orOperator(
-                      Criteria.where(timeField).lt(cursorTime),
-                      Criteria.where(timeField).is(cursorTime).and("_id").gt(after.id())));
-        } else {
-          clauses.add(Criteria.where(timeField).lt(cursorTime));
-        }
+        clauses.add(
+            new Criteria()
+                .orOperator(
+                    Criteria.where(timeField).lt(cursorTime),
+                    Criteria.where(timeField).is(cursorTime).and("_id").gt(after.id())));
       }
     }
     Query q =
@@ -443,7 +442,7 @@ public class TimelineService {
   }
 
   /**
-   * Keyset position: ({@code time} desc, {@code kind} asc, {@code id} asc). Opaque base64url, never
+   * Keyset position: ({@code time} desc, {@code id} asc, {@code kind} asc). Opaque base64url, never
    * signed data.
    */
   record Cursor(Instant timestamp, String kind, String id) {
@@ -495,13 +494,14 @@ public class TimelineService {
       if (cmpTime != 0) {
         return cmpTime < 0;
       }
-      if (kind != null) {
-        int cmpKind = i.type().compareTo(kind);
-        if (cmpKind != 0) {
-          return cmpKind > 0;
-        }
+      int cmpId = i.id().compareTo(id);
+      if (cmpId != 0) {
+        return cmpId > 0;
       }
-      return i.id().compareTo(id) > 0;
+      if (kind == null) {
+        return false;
+      }
+      return i.type().compareTo(kind) > 0;
     }
   }
 
