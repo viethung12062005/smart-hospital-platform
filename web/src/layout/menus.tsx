@@ -5,6 +5,7 @@ import {
   IconClipboardHeart,
   IconHome,
   IconCoin,
+  IconFileText,
   IconListCheck,
   IconBooks,
   IconMessageChatbot,
@@ -42,6 +43,7 @@ export const MENU: readonly MenuGroup[] = [
     title: 'groupRecord',
     links: [
       { href: '/profile', label: 'profile', icon: <IconUserEdit />, roles: ['patient'] },
+      { href: '/documents', label: 'myDocuments', icon: <IconFileText />, roles: ['patient'] },
       { href: '/registration', label: 'registerPatient', icon: <IconUserPlus />, roles: ['nurse'] },
     ],
   },
