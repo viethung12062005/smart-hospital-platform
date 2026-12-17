@@ -1,0 +1,8 @@
+# Direct dependencies of the MLflow tracking server image (CIT-15).
+# Uses MLflow 3.18+ (wire-compatible with MLflow 2.x tracking REST clients) so all known CVEs are patched.
+# The image installs requirements.txt, the fully pinned lock with hashes for linux/aarch64 and CPython 3.12; regenerate it
+# with the command at its top after every change here.
+mlflow>=3.18.0,<4
+psycopg2-binary>=2.9.13,<3
+boto3>=1.45.2,<2
+pyarrow>=23.0.1,<27

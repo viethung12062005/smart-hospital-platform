@@ -433,7 +433,6 @@ export const en: Messages = {
     conditions: 'Conditions',
     allergies: 'Allergies',
     vitals: 'Latest vital signs',
-    encounters: 'Encounters',
     none: 'None',
     startSearch: 'Type to search for a patient.',
     noCareTitle: 'You are not treating this patient',
@@ -526,6 +525,27 @@ export const en: Messages = {
     bannerTitle: 'Emergency access: {{time}} left',
     bannerText:
       'The record is read-only. Every view in this session is audited as emergency treatment and the DPO has been notified.',
+  },
+  timeline: {
+    title: 'Timeline',
+    types: 'Kinds of item',
+    type: {
+      encounter: 'Visits',
+      observation: 'Measurements',
+      condition: 'Diagnoses',
+      allergy: 'Allergies',
+      document: 'Documents',
+    },
+    visit: 'Visit',
+    condition: { active: 'Active', resolved: 'Resolved' },
+    dates: 'Date range',
+    datesAny: 'Any date',
+    clear: 'Clear filters',
+    loadMore: 'Show more',
+    noMatch: 'Nothing matches the filters.',
+    partialTitle: 'This list is incomplete: documents are missing',
+    partialHint:
+      "The document service did not answer, so the patient's documents may not be shown here. Everything else is complete.",
   },
   clinical: {
     diagnoses: 'Diagnoses',
