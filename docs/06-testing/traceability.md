@@ -8,7 +8,7 @@
 |---|---|
 | Test case | 207 |
 | Automated or partially automated | 123 (59%) |
-| Fully automated | 80 |
+| Fully automated | 81 |
 | P0 (security, patient data, patient safety) | 126, automated at least partially: 77 |
 
 ## By module and status
@@ -16,7 +16,7 @@
 | Module | Total | Automated | Partial | Planned | Manual |
 |---|---|---|---|---|---|
 | ai | 16 | 9 | 0 | 7 | 0 |
-| clinical | 44 | 26 | 7 | 11 | 0 |
+| clinical | 44 | 27 | 6 | 11 | 0 |
 | documents | 10 | 4 | 4 | 2 | 0 |
 | nfr | 62 | 7 | 17 | 34 | 4 |
 | privacy-admin | 15 | 5 | 1 | 9 | 0 |
@@ -31,7 +31,7 @@
 | unit | 5 | 2 | 2 | 1 | 0 |
 | contract | 1 | 0 | 1 | 0 | 0 |
 | integration | 31 | 11 | 10 | 10 | 0 |
-| api | 91 | 43 | 15 | 33 | 0 |
+| api | 91 | 44 | 14 | 33 | 0 |
 | e2e | 10 | 1 | 3 | 6 | 0 |
 | security | 12 | 7 | 1 | 4 | 0 |
 | performance | 10 | 0 | 4 | 6 | 0 |
@@ -155,7 +155,7 @@
 | AC-AS.1 | TC-AC-AS.1 (ai-eval, P1) | planned |
 | AC-BG.1 | TC-AC-BG.1 (api, P0) | partial |
 | AC-BG.1 | TC-SEC-25 (api, P0) | planned |
-| AC-BG.2 | TC-AC-BG.2 (api, P0) | partial |
+| AC-BG.2 | TC-AC-BG.2 (api, P0) | automated |
 | AC-BG.3 | TC-AC-BG.3 (api, P0) | planned |
 | AC-BG.3 | TC-SEC-25 (api, P0) | planned |
 | AC-BK.1 | TC-AC-BK.1 (integration, P0) | automated |
