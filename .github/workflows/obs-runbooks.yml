@@ -1,0 +1,62 @@
+# OBS-07: every Prometheus alert has a runbook in docs/04-devops/runbooks/. The alert rules live in two places: the
+# reminder-latency copy in this repo (docs/04-devops/observability/) and the deployed rules in shp-gitops
+# (platform/observability/rules/, envs/oci/addons/). shp-gitops is checked out read-only with the existing gitops
+# GitHub App (same pattern as the gitops-realm job in identity.yml). The daily schedule catches alerts added in
+# shp-gitops without a runbook here; shp-gitops/tools/validate.sh checks that each alert carries a runbook_url.
+name: obs-runbooks
+on:
+  pull_request:
+    paths:
+      - "docs/04-devops/**"
+      - "tools/ci/check-alert-runbooks.py"
+      - ".github/workflows/obs-runbooks.yml"
+  push:
+    branches: [main]
+    paths:
+      - "docs/04-devops/**"
+      - "tools/ci/check-alert-runbooks.py"
+      - ".github/workflows/obs-runbooks.yml"
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: obs-runbooks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-runbooks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - id: app
+        if: vars.GITOPS_APP_ID != ''
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.GITOPS_APP_ID }}
+          private-key: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: shp-gitops
+          permission-contents: read
+      - if: vars.GITOPS_APP_ID != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.repository_owner }}/shp-gitops
+          path: shp-gitops
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with: { python-version: "3.12" }
+      - name: Install PyYAML
+        run: python -m pip install --disable-pip-version-check "pyyaml==6.0.2"
+      - name: Every alert has an existing runbook (with shp-gitops)
+        if: vars.GITOPS_APP_ID != ''
+        run: python tools/ci/check-alert-runbooks.py --root docs/04-devops/observability --root shp-gitops
+      - name: Every alert has an existing runbook (app repo)
+        if: vars.GITOPS_APP_ID == ''
+        run: python tools/ci/check-alert-runbooks.py --root docs/04-devops/observability
