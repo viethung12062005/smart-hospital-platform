@@ -5,7 +5,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
 import java.net.URI;
+import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.shp.document.domain.BlobStore.BlobEntry;
 import org.shp.document.domain.BlobStore.BlobNotFoundException;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
@@ -14,7 +17,12 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
+import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.model.S3Object;
+import software.amazon.awssdk.services.s3.paginators.ListObjectsV2Iterable;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 class S3BlobStoreTest {
@@ -47,5 +55,25 @@ class S3BlobStoreTest {
     assertTrue(store.stat("documents", "missing").isEmpty());
     assertFalse(store.delete("documents", "missing"));
     assertThrows(BlobNotFoundException.class, () -> store.get("documents", "missing"));
+  }
+
+  @Test
+  void listReturnsPathsWithTimestampsAndToleratesAMissingBucket() {
+    var client = mock(S3Client.class);
+    var modified = Instant.parse("2026-12-01T00:00:00Z");
+    when(client.listObjectsV2Paginator(any(ListObjectsV2Request.class)))
+        .thenAnswer(call -> new ListObjectsV2Iterable(client, call.getArgument(0)));
+    when(client.listObjectsV2(any(ListObjectsV2Request.class)))
+        .thenReturn(
+            ListObjectsV2Response.builder()
+                .contents(S3Object.builder().key("patients/a").lastModified(modified).build())
+                .isTruncated(false)
+                .build())
+        .thenThrow(NoSuchBucketException.builder().statusCode(404).build());
+    var store = new S3BlobStore(client, mock(S3Presigner.class));
+
+    assertEquals(
+        List.of(new BlobEntry("patients/a", modified)), store.list("documents", "patients/"));
+    assertTrue(store.list("documents", "patients/").isEmpty());
   }
 }

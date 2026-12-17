@@ -1,0 +1,4 @@
+# Added on top of the main application.yml: tests drive the jobs by hand, so no scheduler runs them.
+shp:
+  jobs:
+    enabled: false

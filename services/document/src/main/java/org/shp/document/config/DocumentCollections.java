@@ -51,6 +51,13 @@ class DocumentCollections {
               new Index()
                   .on("search.encounterId", Sort.Direction.ASC)
                   .named(SearchIndexes.IX_DOCUMENT_REFERENCES_ENCOUNTER_ID));
+      mongo
+          .indexOps("document_references")
+          .createIndex(
+              new Index()
+                  .on("processing.state", Sort.Direction.ASC)
+                  .on("createdAt", Sort.Direction.ASC)
+                  .named("ix_document_processing_state_created_at"));
     };
   }
 }

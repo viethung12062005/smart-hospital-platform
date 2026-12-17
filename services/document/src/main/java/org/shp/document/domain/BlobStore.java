@@ -1,6 +1,8 @@
 package org.shp.document.domain;
 
 import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -22,6 +24,11 @@ public interface BlobStore {
   /** Deletes the blob; returns false when it did not exist. */
   boolean delete(String container, String path);
 
+  /** Lists blobs in the container whose path starts with the given prefix. */
+  default List<BlobEntry> list(String container, String prefix) {
+    return List.of();
+  }
+
   /**
    * Link for one direct upload of exactly this blob: create and write permission only, valid for 10
    * minutes (05 §2).
@@ -39,6 +46,9 @@ public interface BlobStore {
 
   /** Blob properties the service needs after an upload. */
   record BlobInfo(long size, String contentType) {}
+
+  /** Path and last-modified timestamp of a blob returned by {@link #list(String, String)}. */
+  record BlobEntry(String path, Instant lastModified) {}
 
   /** The blob to read does not exist. */
   class BlobNotFoundException extends RuntimeException {
