@@ -345,6 +345,16 @@ automation:
     status: automated
     refs:
       - services/scheduling/src/test/java/org/shp/scheduling/app/SlotGeneratorTest.java::regeneratingSameDayCreatesNoDuplicates
+  # ---- Clinical: timeline (CLN-23) ----
+  TC-AC-06.2:
+    status: automated
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/TimelineApiTest.java::aDoctorWithoutCareOrBreakGlassIsDeniedAndAudited
+      - services/clinical/src/test/java/org/shp/clinical/api/TimelineApiTest.java::aDoctorWithAnActiveBreakGlassReadsAndItIsAuditedAsEtreat
+  TC-AC-TL.2:
+    status: automated
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/TimelineApiTest.java::patientAdminDpoAndReceptionistAreDenied
   # ---- Clinical: break-glass ----
   TC-AC-BG.1:
     status: partial
