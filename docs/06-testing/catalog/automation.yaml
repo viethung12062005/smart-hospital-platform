@@ -137,6 +137,12 @@ automation:
       - identity/keycloak/src/test/java/org/shp/identity/keycloak/LoginThemeIT.java::loginPageIsEnglishWhenTheBrowserAsksForIt
       - identity/keycloak/src/test/java/org/shp/identity/keycloak/ThemeContrastTest.java::textMeetsWcagAa
     gap: "Web screens: axe-core in the E2E tests (web/e2e/quality.spec.ts). Keycloak sign-in pages (IAM-03): language and colour contrast are automated; the axe-core scan of those pages was run by hand against a Keycloak container (0 violations, vi and en) and is not in CI."
+  TC-AC-PX.1:
+    status: partial
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aBookingScopeLinkReadsNoResults
+      - services/clinical/src/test/java/org/shp/clinical/api/LinkedRecordsAccessApiTest.java::aProxyWithRecordsScopeReadsTheResults
+    gap: "Clinical refuses and audits visit results for a booking-scope link and allows them with records scope. Released documents (document service) are not covered."
   TC-AC-LK.4:
     status: partial
     refs:

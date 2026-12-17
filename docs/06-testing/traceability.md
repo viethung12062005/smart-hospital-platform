@@ -7,16 +7,16 @@
 | Metric | Value |
 |---|---|
 | Test case | 207 |
-| Automated or partially automated | 117 (56%) |
+| Automated or partially automated | 118 (57%) |
 | Fully automated | 75 |
-| P0 (security, patient data, patient safety) | 126, automated at least partially: 72 |
+| P0 (security, patient data, patient safety) | 126, automated at least partially: 73 |
 
 ## By module and status
 
 | Module | Total | Automated | Partial | Planned | Manual |
 |---|---|---|---|---|---|
 | ai | 16 | 9 | 0 | 7 | 0 |
-| clinical | 44 | 21 | 6 | 17 | 0 |
+| clinical | 44 | 21 | 7 | 16 | 0 |
 | documents | 10 | 4 | 4 | 2 | 0 |
 | nfr | 62 | 7 | 17 | 34 | 4 |
 | privacy-admin | 15 | 5 | 1 | 9 | 0 |
@@ -33,7 +33,7 @@
 | integration | 31 | 11 | 10 | 10 | 0 |
 | api | 91 | 38 | 15 | 38 | 0 |
 | e2e | 10 | 1 | 3 | 6 | 0 |
-| security | 12 | 7 | 0 | 5 | 0 |
+| security | 12 | 7 | 1 | 4 | 0 |
 | performance | 10 | 0 | 4 | 6 | 0 |
 | resilience | 10 | 0 | 1 | 9 | 0 |
 | ai-eval | 24 | 13 | 3 | 8 | 0 |
@@ -63,7 +63,6 @@
 | TC-AC-LK.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-LK.3 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-PG.1 | Waiting for the corresponding feature or environment to be implemented. | qnt124 |
-| TC-AC-PX.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-RE.1 | Waiting for the corresponding feature or environment to be implemented. | 24021501-hunglk |
 | TC-AC-RG.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-RG.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
@@ -201,7 +200,7 @@
 | AC-NP.1 | TC-AC-NP.1 (api, P1) | planned |
 | AC-NS.1 | TC-AC-NS.1 (integration, P1) | automated |
 | AC-PG.1 | TC-AC-PG.1 (integration, P0) | planned |
-| AC-PX.1 | TC-AC-PX.1 (security, P0) | planned |
+| AC-PX.1 | TC-AC-PX.1 (security, P0) | partial |
 | AC-RE.1 | TC-AC-RE.1 (api, P0) | planned |
 | AC-RG.1 | TC-AC-RG.1 (api, P0) | planned |
 | AC-RG.2 | TC-AC-RG.2 (api, P0) | planned |

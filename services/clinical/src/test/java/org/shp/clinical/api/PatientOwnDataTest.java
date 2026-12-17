@@ -123,8 +123,9 @@ class PatientOwnDataTest {
   void aPatientSearchIsForcedToTheirOwnRecord() {
     var req = new MockHttpServletRequest("GET", "/fhir/Observation");
     req.addParameter("patient", OTHER);
-    assertThat(ClinicalFacts.searchPatient(req, PATIENT)).isEqualTo(PAT);
-    assertThat(ClinicalFacts.searchPatient(new MockHttpServletRequest(), PATIENT)).isEqualTo(PAT);
+    assertThat(ClinicalFacts.searchPatient(req, PATIENT, CLOCK.instant())).isEqualTo(PAT);
+    assertThat(ClinicalFacts.searchPatient(new MockHttpServletRequest(), PATIENT, CLOCK.instant()))
+        .isEqualTo(PAT);
 
     var facts = new ClinicalFacts().patientQueryFacts(reads, CLOCK).resolve(req, Map.of(), PATIENT);
     assertThat(facts.patientId()).isEqualTo(PAT);
@@ -134,7 +135,8 @@ class PatientOwnDataTest {
   @Test
   void aPatientAccountWithoutARecordIs404() {
     var noRecord = new Principal("new-sub", Set.of("patient"), null);
-    assertThatThrownBy(() -> ClinicalFacts.searchPatient(new MockHttpServletRequest(), noRecord))
+    assertThatThrownBy(() ->
+            ClinicalFacts.searchPatient(new MockHttpServletRequest(), noRecord, CLOCK.instant()))
         .isInstanceOfSatisfying(
             ShpException.class, e -> assertThat(e.info().code()).isEqualTo("not-found"));
   }
@@ -144,8 +146,9 @@ class PatientOwnDataTest {
     var nurse = new Principal("n", Set.of("nurse"), "n1");
     var req = new MockHttpServletRequest();
     req.addParameter("patient", "Patient/" + OTHER);
-    assertThat(ClinicalFacts.searchPatient(req, nurse)).isEqualTo(OTHER);
-    assertThatThrownBy(() -> ClinicalFacts.searchPatient(new MockHttpServletRequest(), nurse))
+    assertThat(ClinicalFacts.searchPatient(req, nurse, CLOCK.instant())).isEqualTo(OTHER);
+    assertThatThrownBy(
+            () -> ClinicalFacts.searchPatient(new MockHttpServletRequest(), nurse, CLOCK.instant()))
         .isInstanceOf(ShpException.class);
   }
 }

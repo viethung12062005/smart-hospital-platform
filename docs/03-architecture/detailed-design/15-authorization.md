@@ -138,7 +138,8 @@ A doctor has `care` with a patient when **a valid source** exists in `care_relat
 ## 6. Patients accessing their own data
 
 - `own` matches `fhirUser` with the resource's `patientId`; **never** take `patientId` from the client's body/query.
-- Search is always **forced** with the filter `patient = fhirUser` (do not report an error if the client sends a different value; override it and write audit).
+- Search is always **forced** with the filter `patient = fhirUser` (do not report an error if the client sends a different value; override it and write audit). The one exception is the clinical searches (C12, C16, C17, C18) for a linked profile, below.
+- **Linked profiles** (ADR-0018; matrix `*-READ-LINKED`; SA decision, CLN-33, taken by the implementing agent under the repository owner's delegation): when the `patient` parameter of a clinical search names a profile in the caller's `linkedProfiles` whose link is active, unexpired and of scope `records` or `full`, the search is filtered to that profile, with the same finished-visit restriction, and audited with `onBehalfOf`. Without the parameter, or with any other value (scope `booking`, expired or unknown link, another patient), the filter stays `patient = fhirUser`. Reads by id (`Encounter`, `Observation`, `Condition`) follow the same link facts; a link never grants a clinical write.
 - You only see: records, appointments, `Encounter`/`Observation`/`Condition` belonging to a **finished** visit, **released** documents (AC-05.3).
 - Accessing a resource that is not yours → **404** (does not reveal existence).
 
