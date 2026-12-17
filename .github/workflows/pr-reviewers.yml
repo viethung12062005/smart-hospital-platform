@@ -1,15 +1,26 @@
 name: PR reviewers
+# pull_request, not pull_request_target: GitHub blocks pull_request_target in public
+# repositories by default, so every run ended in startup_failure.
+# Fork pull requests get a read-only token there, so they are handled by the workflow_run
+# event after pr-title, which runs this file from the default branch with a write token.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, ready_for_review, synchronize]
+  workflow_run:
+    workflows: [pr-title]
+    types: [completed]
 permissions:
   contents: read
 concurrency:
-  group: pr-reviewers-${{ github.event.pull_request.number }}
+  group: pr-reviewers-${{ github.event.pull_request.number || github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 jobs:
   assign:
-    if: ${{ !github.event.pull_request.draft }}
+    if: >-
+      ${{ (github.event_name == 'pull_request' && !github.event.pull_request.draft
+      && github.event.pull_request.head.repo.full_name == github.repository)
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.head_repository.full_name != github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -24,7 +35,25 @@ jobs:
             const owner = 'viethung12062005';
             const developers = ['qnt124', 'Her55chers', '24021501-hunglk'];
             const { owner: repoOwner, repo } = context.repo;
-            const pull_number = context.issue.number;
+            let pull_number = context.payload.pull_request?.number;
+            const run = context.payload.workflow_run;
+            if (run) {
+              let candidates;
+              if (run.pull_requests?.length) {
+                candidates = await Promise.all(run.pull_requests.map(async ({ number }) =>
+                  (await github.rest.pulls.get({ owner: repoOwner, repo, pull_number: number })).data));
+                candidates = candidates.filter(p => p.state === 'open' && p.head.sha === run.head_sha && p.head.repo?.full_name === run.head_repository.full_name);
+              } else {
+                const open = await github.paginate(github.rest.pulls.list, { owner: repoOwner, repo, state: 'open', per_page: 100 });
+                candidates = open.filter(p => p.head.sha === run.head_sha && p.head.repo?.full_name === run.head_repository.full_name && p.head.ref === run.head_branch);
+              }
+              if (candidates.length !== 1) {
+                core.info(`Skipping reviewer assignment: found ${candidates.length} matching open pull requests for workflow run ${run.id}.`);
+                return;
+              }
+              pull_number = candidates[0].number;
+            }
+            if (!pull_number) return;
             const args = { owner: repoOwner, repo, pull_number };
             const { data: pr } = await github.rest.pulls.get(args);
             if (pr.draft || pr.state !== 'open') return;
