@@ -45,6 +45,11 @@ public class TimelineService {
   private static final String CONDITIONS_COLLECTION = "conditions";
   private static final String ALLERGIES_COLLECTION = "allergy_intolerances";
 
+  /** The fields the {@code to...Item} methods read, over the four collections. */
+  private static final String[] ENTRY_FIELDS = {
+    "search", "resource.code", "resource.reasonCode", "resource.valueQuantity", "resource.component"
+  };
+
   /** Upper bound of the rows read from the document service (or non-Mongo fallback) per request. */
   private static final int SOURCE_CAP = 1_000;
 
@@ -397,6 +402,8 @@ public class TimelineService {
         Query.query(new Criteria().andOperator(clauses.toArray(Criteria[]::new)))
             .with(Sort.by(Sort.Direction.DESC, timeField).and(Sort.by(Sort.Direction.ASC, "_id")))
             .limit(fetchLimit);
+    // only what an entry shows: a visit note can be many times larger than the rest of the document
+    q.fields().include(ENTRY_FIELDS);
     return mongo.find(q, Document.class, collection);
   }
 
