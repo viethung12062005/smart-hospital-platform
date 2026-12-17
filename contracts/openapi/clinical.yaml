@@ -2408,14 +2408,8 @@ paths:
       - nurse
       x-doc: detailed-design/09-api-clinical.md
       responses:
-        '200':
-          description: Success
-        '400':
-          description: Bad request
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
+        '204':
+          description: No Content
         '401':
           description: Not authenticated
           content:
@@ -2430,24 +2424,6 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '404':
           description: Not found
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '409':
-          description: Conflict (version/idempotency)
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '422':
-          description: Invalid data
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '429':
-          description: Rate limit exceeded
           content:
             application/problem+json:
               schema:
@@ -2578,9 +2554,60 @@ paths:
       x-roles:
       - nurse
       x-doc: detailed-design/09-api-clinical.md
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - scope
+              - consentDeclaration
+              properties:
+                phone:
+                  type: string
+                email:
+                  type: string
+                  format: email
+                scope:
+                  type: string
+                  enum:
+                  - booking
+                  - records
+                consentDeclaration:
+                  type: boolean
+                consentRef:
+                  type: string
+              additionalProperties: false
       responses:
-        '200':
-          description: Success
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - profileId
+                - patientId
+                - scope
+                - status
+                - expiresAt
+                properties:
+                  profileId:
+                    type: string
+                  patientId:
+                    type: string
+                  scope:
+                    type: string
+                    enum:
+                    - booking
+                    - records
+                  status:
+                    type: string
+                  expiresAt:
+                    type: string
+                    format: date-time
+                additionalProperties: false
         '400':
           description: Bad request
           content:
@@ -2613,12 +2640,6 @@ paths:
                 $ref: '#/components/schemas/Problem'
         '422':
           description: Invalid data
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '429':
-          description: Rate limit exceeded
           content:
             application/problem+json:
               schema:
