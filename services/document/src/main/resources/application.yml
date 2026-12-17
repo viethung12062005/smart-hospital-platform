@@ -24,6 +24,19 @@ shp:
   scan:
     # Pause between the 3 retries of a failed malware scan (US-036).
     retry-delay: ${SHP_SCAN_RETRY_DELAY:PT2S}
+    poll-interval: ${SHP_SCAN_POLL_INTERVAL:PT5S}
+    batch-size: ${SHP_SCAN_BATCH_SIZE:20}
+  jobs:
+    enabled: ${SHP_JOBS_ENABLED:true}
+  cleanup:
+    cron: ${SHP_CLEANUP_CRON:0 0 * * * *}
+    pending-upload-ttl: ${SHP_CLEANUP_PENDING_UPLOAD_TTL:PT24H}
+    orphan-min-age: ${SHP_CLEANUP_ORPHAN_MIN_AGE:PT30M}
+  document:
+    clamav:
+      enabled: ${SHP_DOCUMENT_CLAMAV_ENABLED:false}
+      host: ${SHP_DOCUMENT_CLAMAV_HOST:localhost}
+      port: ${SHP_DOCUMENT_CLAMAV_PORT:3310}
   blob:
     s3:
       endpoint: ${SHP_BLOB_S3_ENDPOINT:http://localhost:9000}

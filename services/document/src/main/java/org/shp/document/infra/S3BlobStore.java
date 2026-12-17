@@ -1,6 +1,7 @@
 package org.shp.document.infra;
 
 import java.time.Duration;
+import java.util.List;
 import java.util.Optional;
 import org.shp.document.domain.BlobStore;
 import org.shp.document.domain.SignedUrl;
@@ -9,6 +10,8 @@ import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
@@ -57,6 +60,21 @@ public class S3BlobStore implements BlobStore {
     if (stat(container, path).isEmpty()) return false;
     client.deleteObject(DeleteObjectRequest.builder().bucket(container).key(path).build());
     return true;
+  }
+
+  @Override
+  public List<BlobEntry> list(String container, String prefix) {
+    try {
+      var request = ListObjectsV2Request.builder().bucket(container).prefix(prefix).build();
+      return client.listObjectsV2Paginator(request).contents().stream()
+          .map(obj -> new BlobEntry(obj.key(), obj.lastModified()))
+          .toList();
+    } catch (NoSuchBucketException e) {
+      return List.of();
+    } catch (S3Exception e) {
+      if (e.statusCode() == 404) return List.of();
+      throw e;
+    }
   }
 
   public SignedUrl uploadUrl(String container, String path) {
