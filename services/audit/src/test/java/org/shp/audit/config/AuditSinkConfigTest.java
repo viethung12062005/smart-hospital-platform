@@ -2,6 +2,7 @@ package org.shp.audit.config;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import org.junit.jupiter.api.Test;
 import org.shp.audit.infra.AuditSink;
@@ -21,7 +22,9 @@ class AuditSinkConfigTest {
     new ApplicationContextRunner()
         .withUserConfiguration(AuditSinkConfig.class)
         .run(ctx -> {
-          assertThat(ctx.getBean(AuditSink.class)).isNotInstanceOf(LokiAuditSink.class);
+          assertThatThrownBy(() -> ctx.getBean(AuditSink.class))
+              .hasRootCauseInstanceOf(IllegalStateException.class)
+              .hasRootCauseMessage("No audit query sink is configured");
           runStatusLine(ctx.getBean(ApplicationRunner.class));
         });
   }

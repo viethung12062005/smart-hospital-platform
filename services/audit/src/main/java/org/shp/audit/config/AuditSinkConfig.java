@@ -20,14 +20,14 @@ public class AuditSinkConfig {
 
   private static final Logger log = LoggerFactory.getLogger(AuditSinkConfig.class);
 
-  /** The query sink: Loki when configured, else a no-op sink. */
+  /** The query sink: Loki when configured, otherwise fail closed. */
   @Bean
   @Lazy
   AuditSink auditQuerySink(AuditSinkProperties props) {
     if (props.lokiConfigured()) {
       return new LokiAuditSink(props.lokiUrl());
     }
-    return recordLines -> {};
+    throw new IllegalStateException("No audit query sink is configured");
   }
 
   /** One clear startup line so a missing query sink cannot go unnoticed. */
