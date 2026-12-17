@@ -22,6 +22,7 @@ http.setResponseCallback(
     : http.expectedStatuses(200, 201, 409, 422),
 );
 
+// Arrival rate counts iterations (1 search + 1 booking); booking.js remains the pure NFR-P2 50-RPS booking reference.
 const scenarios = {
   smoke: { executor: 'constant-arrival-rate', rate: 2, timeUnit: '1s', duration: '1m', preAllocatedVUs: 10, maxVUs: 40 },
   load: { executor: 'constant-arrival-rate', rate: 50, timeUnit: '1s', duration: '10m', preAllocatedVUs: 100, maxVUs: 400 },
@@ -46,7 +47,7 @@ const thresholdsByScenario = {
     'http_req_duration{name:POST $book}': ['p(95)<1600'],
     http_req_failed: ['rate<0.01'],
   },
-  x10: { 'http_req_failed{expected_response:true}': ['rate<0.001'], throttled_429: ['rate<1'] },
+  x10: { http_req_failed: ['rate<0.001'] },
 };
 
 export const options = {

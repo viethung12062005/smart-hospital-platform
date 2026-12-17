@@ -32,7 +32,7 @@ const thresholdsByScenario = {
   smoke: { http_req_duration: ['p(95)<800'], http_req_failed: ['rate<0.001'] },
   load: { http_req_duration: ['p(95)<800'], http_req_failed: ['rate<0.001'] },
   x5: { http_req_duration: ['p(95)<1600'], http_req_failed: ['rate<0.01'] },
-  x10: { 'http_req_failed{expected_response:true}': ['rate<0.001'], throttled_429: ['rate<1'] },
+  x10: { http_req_failed: ['rate<0.001'] },
 };
 
 export const options = {
