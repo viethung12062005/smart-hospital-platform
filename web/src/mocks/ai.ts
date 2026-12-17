@@ -245,6 +245,44 @@ const chunks = (text: string): [string, unknown][] =>
   (text.match(/.{1,24}/gs) ?? []).map((part) => ['token', { text: part }]);
 
 export const aiHandlers = [
+  // ---- AI4: patient record summary ----
+  http.post('/api/v1/ai/patients/:id/summary', ({ request, params }) => {
+    const me = aiCaller(request);
+
+    if (!me) return problem(request, 'unauthenticated');
+
+    if (!me.roles.includes('doctor')) {
+      return problem(request, 'forbidden');
+    }
+
+    const key = request.headers.get('Idempotency-Key');
+
+    if (!key || key.length < 8 || key.length > 128) {
+      return problem(request, 'validation-failed');
+    }
+
+    const patientId = String(params['id']);
+
+    if (patientId === 'p-003') {
+      return problem(request, 'forbidden');
+    }
+
+    const fallback = patientId === 'p-002';
+
+    return HttpResponse.json({
+      generatedAt: new Date().toISOString(),
+      label: fallback ? 'Danh sách có cấu trúc từ hồ sơ' : 'Do AI tạo, cần bác sĩ kiểm tra',
+      ...(fallback ? { mode: 'structured-timeline' } : {}),
+      sections: {
+        chronicConditions: [],
+        allergies: [],
+        recentVisits: [],
+        abnormalResults: [],
+      },
+      droppedItems: 0,
+    });
+  }),
+
   http.post('/api/v1/ai/assistant/ask', async ({ request }) => {
     const me = aiCaller(request);
     if (!me) return problem(request, 'unauthenticated');

@@ -737,14 +737,24 @@ automation:
     refs:
       - services/ai/tests/test_summary.py::test_summary_keeps_only_sourced_items_and_uses_obo
       - services/ai/tests/test_summary.py::test_permissions
+      - web/src/pages/clinical/PatientAiSummary.test.tsx::does not request AI4 for a patient without care permission
+      - web/src/pages/clinical/PatientAiSummary.test.tsx::displays permission errors without showing a summary
+
   TC-AC-12.2:
     status: automated
     refs:
       - services/ai/tests/test_summary.py::test_summary_keeps_only_sourced_items_and_uses_obo
+      - web/src/pages/clinical/PatientAiSummary.test.tsx::renders clickable encounter sources
+      - web/src/pages/clinical/PatientAiSummary.test.tsx::opens the original clinical source record
+      - web/src/pages/clinical/PatientAiSummary.test.tsx::drops statements without valid source references
+
   TC-AC-12.3:
     status: automated
     refs:
       - services/ai/tests/test_summary.py::test_summary_keeps_only_sourced_items_and_uses_obo
+      - web/src/pages/clinical/PatientAiSummary.test.tsx::shows the AI-generated label and requires doctor review
+      - web/src/pages/clinical/PatientAiSummary.test.tsx::shows structured timeline when all LLMs fail
+
   TC-AC-14.1:
     status: automated
     refs:
