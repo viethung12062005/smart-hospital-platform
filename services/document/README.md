@@ -35,3 +35,19 @@ attachment). The same code runs on Azurite and on Azure; configuration (`shp.blo
 
 `SHP_BLOB_SAS_MODE` (`AUTO`, `ACCOUNT_KEY`, `USER_DELEGATION`) overrides the automatic choice. A SAS cannot enforce the upload
 `Content-Type`; the complete step (DOC-04) verifies type, size and magic bytes after the upload.
+
+### S3-compatible storage
+
+Set `SHP_BLOB_PROVIDER=s3`, `SHP_BLOB_S3_ENDPOINT` and `SHP_BLOB_S3_REGION` to use the S3 adapter.
+The AWS default credential chain obtains credentials from the environment or workload identity; inject secrets from the
+secret store and never commit them. Provision separate private documents and quarantine buckets using
+`SHP_BLOB_DOCUMENTS_CONTAINER` and `SHP_BLOB_QUARANTINE_CONTAINER`. Bucket provisioning and CORS are managed on the
+object store: allow the web origin and the PUT and GET methods with the headers required by the chosen SDK settings.
+Set `SHP_BLOB_S3_PATH_STYLE` for the endpoint's addressing style and `SHP_BLOB_S3_REQUEST_CHECKSUM` /
+`SHP_BLOB_S3_RESPONSE_CHECKSUM` to `WHEN_REQUIRED` or `WHEN_SUPPORTED` to match the provider. OCI CORS, addressing
+and checksum compatibility require verification against a real bucket.
+
+The container test `S3BlobStoreContainerTest` runs only with `SHP_TEST_S3_CONTAINER=true` and Docker. It uses
+`bitnamilegacy/minio:2025.5.24` (MinIO `2025-05-24T17-08-30Z` repackaged by Bitnami, digest
+`sha256:451fe6858cb770cc9d0e77ba811ce287420f781c7c1b806a386f6896471a349c`), because the upstream `minio/minio`
+release tags are no longer available. The real OCI bucket check is `not verified`.
