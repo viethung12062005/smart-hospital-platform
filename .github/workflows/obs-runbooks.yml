@@ -35,14 +35,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
       - id: app
+        if: vars.GITOPS_APP_ID != ''
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ vars.GITOPS_APP_ID }}
+          client-id: ${{ vars.GITOPS_APP_ID }}
           private-key: ${{ secrets.GITOPS_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: shp-gitops
           permission-contents: read
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: vars.GITOPS_APP_ID != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ github.repository_owner }}/shp-gitops
           path: shp-gitops
@@ -52,5 +54,9 @@ jobs:
         with: { python-version: "3.12" }
       - name: Install PyYAML
         run: python -m pip install --disable-pip-version-check "pyyaml==6.0.2"
-      - name: Every alert has an existing runbook
+      - name: Every alert has an existing runbook (with shp-gitops)
+        if: vars.GITOPS_APP_ID != ''
         run: python tools/ci/check-alert-runbooks.py --root docs/04-devops/observability --root shp-gitops
+      - name: Every alert has an existing runbook (app repo)
+        if: vars.GITOPS_APP_ID == ''
+        run: python tools/ci/check-alert-runbooks.py --root docs/04-devops/observability
