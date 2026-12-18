@@ -6,6 +6,7 @@ import java.util.Map;
 import org.shp.authz.Principal;
 import org.shp.document.app.UploadCompleteService;
 import org.shp.document.app.UploadService;
+import org.shp.document.domain.EncounterLookup;
 import org.shp.events.audit.AuditActions;
 import org.shp.web.auth.IdentityInterceptor;
 import org.shp.web.authz.AuditContext;
@@ -16,6 +17,8 @@ import org.shp.web.precondition.RequireIdempotencyKey;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -25,10 +28,15 @@ import org.springframework.web.bind.annotation.RestController;
 public class DocumentUploadController {
   private final UploadService service;
   private final UploadCompleteService completeService;
+  private final EncounterLookup encounterLookup;
 
-  public DocumentUploadController(UploadService service, UploadCompleteService completeService) {
+  public DocumentUploadController(
+      UploadService service,
+      UploadCompleteService completeService,
+      EncounterLookup encounterLookup) {
     this.service = service;
     this.completeService = completeService;
+    this.encounterLookup = encounterLookup;
   }
 
   /**
@@ -42,6 +50,17 @@ public class DocumentUploadController {
   public ResponseEntity<Map<String, Object>> start(HttpServletRequest request) {
     Principal principal = IdentityInterceptor.principal(request);
     UploadRequest body = UploadRequest.from(request);
+
+    if (body.encounterId() != null) {
+      var authentication = SecurityContextHolder.getContext().getAuthentication();
+
+      if (!(authentication instanceof JwtAuthenticationToken jwt)) {
+        throw new ShpException("forbidden");
+      }
+
+      encounterLookup.requirePatient(
+          body.encounterId(), body.patientId(), jwt.getToken().getTokenValue());
+    }
     var result =
         service.start(
             new UploadService.Command(

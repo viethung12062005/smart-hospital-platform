@@ -57,7 +57,7 @@ class DocumentApplicationTest {
           return false;
         }
 
-        public SignedUrl uploadUrl(String c, String p) {
+        public SignedUrl uploadUrl(String c, String p, String contentType) {
           return new SignedUrl("https://blob.test/" + c + "/" + p, Instant.now().plusSeconds(600));
         }
 

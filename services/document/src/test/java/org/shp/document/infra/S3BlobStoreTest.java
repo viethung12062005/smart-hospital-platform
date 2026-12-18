@@ -37,9 +37,10 @@ class S3BlobStoreTest {
             .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
             .build()) {
       var store = new S3BlobStore(mock(S3Client.class), presigner);
-      var upload = store.uploadUrl("documents", "synthetic.txt");
+      var upload = store.uploadUrl("documents", "synthetic.txt", "text/plain");
       var download = store.downloadUrl("documents", "synthetic.txt", "file.txt");
       assertTrue(upload.url().contains("X-Amz-Expires=600"));
+      assertTrue(upload.url().contains("X-Amz-SignedHeaders=content-type%3Bhost"));
       assertTrue(download.url().contains("X-Amz-Expires=300"));
       assertTrue(download.url().contains("response-content-disposition=attachment"));
     }
