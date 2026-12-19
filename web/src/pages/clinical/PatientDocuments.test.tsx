@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { putFile } from '@/api/documents';
+import { fetchDocumentBlob, isSameOriginPath, putFile, StorageError } from '@/api/documents';
 import { resetMockDb } from '@/mocks/handlers';
 import { server } from '@/mocks/server';
 import { renderApp } from '@/test/render';
@@ -220,6 +220,127 @@ describe('documents of a patient (WEB-25; D1, D2, D4, D5, D6)', () => {
     expect(await screen.findByText('Liên kết đã hết hạn.')).toBeInTheDocument();
   });
 
+  it('opens a same-origin /api/v1/documents/:id/content link with Bearer auth and creates a blob: URL', async () => {
+    const user = userEvent.setup();
+    let seenAuth: string | null = null;
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(() => 'blob:http://localhost/doc-blob-1'),
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: vi.fn(),
+    });
+    server.use(
+      http.post('/api/v1/documents/:id/download-url', ({ params }) =>
+        HttpResponse.json({
+          url: `/api/v1/documents/${String(params['id'])}/content`,
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+          fileName: 'original.pdf',
+          contentType: 'application/pdf',
+        }),
+      ),
+      http.get('/api/v1/documents/:id/content', ({ request }) => {
+        seenAuth = request.headers.get('Authorization');
+        return new HttpResponse('%PDF-1.4\n%%EOF', {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      }),
+    );
+    const { unmount } = renderApp('/patients/p-002', 'doctor');
+    const name = 'Kết quả xét nghiệm máu (mẫu)';
+    await user.click(await screen.findByRole('button', { name: `Mở ${name}` }));
+    await waitFor(() => expect(opened).toEqual(['blob:http://localhost/doc-blob-1']));
+    expect(seenAuth).toMatch(/^Bearer /);
+    expect(await screen.findByRole('link', { name: `Mở lại ${name}` })).toHaveAttribute(
+      'href',
+      'blob:http://localhost/doc-blob-1',
+    );
+    unmount();
+    expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:http://localhost/doc-blob-1');
+  });
+
+  it('does not call URL.createObjectURL or leak a PHI blob when unmounted while fetchDocumentBlob is pending', async () => {
+    const user = userEvent.setup();
+    const createSpy = vi.fn(() => 'blob:http://localhost/doc-blob-leaked');
+    const revokeSpy = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      configurable: true,
+      writable: true,
+      value: createSpy,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      writable: true,
+      value: revokeSpy,
+    });
+
+    let contentRequested = false;
+    let resolveContent!: (res: Response) => void;
+    server.use(
+      http.post('/api/v1/documents/:id/download-url', ({ params }) =>
+        HttpResponse.json({
+          url: `/api/v1/documents/${String(params['id'])}/content`,
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+          fileName: 'original.pdf',
+          contentType: 'application/pdf',
+        }),
+      ),
+      http.get('/api/v1/documents/:id/content', () => {
+        contentRequested = true;
+        return new Promise<Response>((resolve) => {
+          resolveContent = resolve;
+        });
+      }),
+    );
+
+    const { unmount } = renderApp('/patients/p-002', 'doctor');
+    const name = 'Kết quả xét nghiệm máu (mẫu)';
+    await user.click(await screen.findByRole('button', { name: `Mở ${name}` }));
+    await waitFor(() => expect(contentRequested).toBe(true));
+
+    unmount();
+    resolveContent(
+      new HttpResponse('%PDF-1.4\n%%EOF', {
+        status: 200,
+        headers: { 'Content-Type': 'application/pdf' },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(opened).toEqual([]);
+  });
+
+  it('refuses a protocol-relative // download-url without leaking Authorization or opening the link', async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    server.use(
+      http.post('/api/v1/documents/:id/download-url', () =>
+        HttpResponse.json({
+          url: '//evil.example.com/content',
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+          fileName: 'original.pdf',
+          contentType: 'application/pdf',
+        }),
+      ),
+    );
+    renderApp('/patients/p-002', 'doctor');
+    const name = 'Kết quả xét nghiệm máu (mẫu)';
+    await user.click(await screen.findByRole('button', { name: `Mở ${name}` }));
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(opened).toEqual([]);
+    expect(
+      fetchSpy.mock.calls.some(([input]) => {
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        return new URL(raw, 'https://shp.local').hostname === 'evil.example.com';
+      }),
+    ).toBe(false);
+  });
+
   it('explains a document that cannot be opened', async () => {
     const user = userEvent.setup();
     server.use(
@@ -336,6 +457,8 @@ describe('putFile', () => {
   class FakeXhr {
     static last: FakeXhr;
     status = 200;
+    openedUrl = '';
+    headers: Record<string, string> = {};
     upload: { onprogress?: (e: Partial<ProgressEvent>) => void } = {};
     onload?: () => void;
     onerror?: () => void;
@@ -343,8 +466,12 @@ describe('putFile', () => {
     constructor() {
       FakeXhr.last = this;
     }
-    open() {}
-    setRequestHeader() {}
+    open(_method: string, url: string) {
+      this.openedUrl = url;
+    }
+    setRequestHeader(name: string, value: string) {
+      this.headers[name] = value;
+    }
     send() {}
     abort() {
       this.onabort?.();
@@ -355,15 +482,83 @@ describe('putFile', () => {
   beforeEach(() => vi.stubGlobal('XMLHttpRequest', FakeXhr));
   afterEach(() => vi.unstubAllGlobals());
 
-  it('reports the progress in percent', async () => {
+  it('reports the progress in percent without sending Authorization to external storage', async () => {
     const seen: number[] = [];
     const done = putFile(upload, pdf(), (p) => seen.push(p));
+    expect(FakeXhr.last.headers['Authorization']).toBeUndefined();
     FakeXhr.last.upload.onprogress?.({ lengthComputable: true, loaded: 25, total: 100 });
     FakeXhr.last.upload.onprogress?.({ lengthComputable: false, loaded: 30, total: 0 });
     FakeXhr.last.upload.onprogress?.({ lengthComputable: true, loaded: 100, total: 100 });
     FakeXhr.last.onload?.();
     await done;
     expect(seen).toEqual([25, 100]);
+  });
+
+  it('attaches Authorization Bearer header for same-origin /api/... upload-content proxy URLs', async () => {
+    renderApp('/patients/p-002', 'nurse');
+    await screen.findByRole('heading', { name: 'Tài liệu' });
+    const sameOriginUpload = {
+      method: 'PUT' as const,
+      url: '/api/v1/documents/doc-1/upload-content',
+      headers: { 'Content-Type': 'application/pdf' },
+      expiresAt: '',
+    };
+    const done = putFile(sameOriginUpload, pdf(), () => {});
+    await waitFor(() => expect(FakeXhr.last?.openedUrl).toContain('/api/v1/documents/doc-1/upload-content'));
+    expect(FakeXhr.last.headers['Content-Type']).toBe('application/pdf');
+    expect(FakeXhr.last.headers['Authorization']).toMatch(/^Bearer /);
+    FakeXhr.last.onload?.();
+    await done;
+  });
+
+  it('rejects protocol-relative // URLs without opening an XHR or attaching Authorization', async () => {
+    renderApp('/patients/p-002', 'nurse');
+    await screen.findByRole('heading', { name: 'Tài liệu' });
+    FakeXhr.last = undefined as unknown as FakeXhr;
+    const origSend = FakeXhr.prototype.send;
+    FakeXhr.prototype.send = function (this: FakeXhr) {
+      this.onload?.();
+    };
+    try {
+      for (const unsafeUrl of ['//evil.example.com/upload', '/\\evil.example.com/upload']) {
+        await expect(
+          putFile(
+            {
+              method: 'PUT',
+              url: unsafeUrl,
+              headers: { 'Content-Type': 'application/pdf' },
+              expiresAt: '',
+            },
+            pdf(),
+            () => {},
+          ),
+        ).rejects.toBeInstanceOf(StorageError);
+        expect(FakeXhr.last).toBeUndefined();
+      }
+    } finally {
+      FakeXhr.prototype.send = origSend;
+    }
+  });
+
+  it('rejects protocol-relative // URLs in fetchDocumentBlob and isSameOriginPath without attaching Authorization', async () => {
+    renderApp('/patients/p-002', 'doctor');
+    await screen.findByRole('heading', { name: 'Tài liệu' });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    expect(isSameOriginPath('/api/v1/documents/d-1/content')).toBe(true);
+    expect(isSameOriginPath('//evil.example.com/content')).toBe(false);
+    expect(isSameOriginPath('/\\evil.example.com/content')).toBe(false);
+    expect(isSameOriginPath('https://storage.test/file')).toBe(false);
+
+    for (const unsafeUrl of ['//evil.example.com/content', '/\\evil.example.com/content']) {
+      await expect(fetchDocumentBlob(unsafeUrl, 'application/pdf')).rejects.toBeInstanceOf(StorageError);
+    }
+    expect(
+      fetchSpy.mock.calls.some(([input]) => {
+        const raw = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        return new URL(raw, 'https://shp.local').hostname === 'evil.example.com';
+      }),
+    ).toBe(false);
   });
 
   it('stops when the user cancels', async () => {

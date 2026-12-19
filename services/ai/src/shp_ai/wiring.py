@@ -56,6 +56,10 @@ def validate_production_settings(s: Settings) -> None:
         violations.append("embedding_model must be 'bge-m3' (Ollama runs bge-m3 embeddings only)")
     if not s.token_endpoint.strip():
         violations.append("token_endpoint must be set (StaticToken/StaticDirectory are dev-only)")
+    if not (s.exchange_client_secret.strip() or s.exchange_client_assertion_file.strip()):
+        violations.append(
+            "exchange_client_secret or exchange_client_assertion_file must be set (OBO token exchange for shp-api)"
+        )
     if not s.deepseek_api_key.strip() and not s.gemini_api_key.strip():
         violations.append("at least one of deepseek_api_key or gemini_api_key must be set")
     allowed = s.allowed_llm_host_set

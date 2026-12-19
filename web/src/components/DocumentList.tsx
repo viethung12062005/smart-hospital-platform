@@ -2,9 +2,16 @@ import { Alert, Anchor, Button, Group, Stack, Text } from '@mantine/core';
 import type { DocumentReference } from '@medplum/fhirtypes';
 import { IconDownload, IconFileText, IconSend } from '@tabler/icons-react';
 import { useMutation } from '@tanstack/react-query';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { documentState, getDownloadLink, type DownloadLink } from '@/api/documents';
+import {
+  documentState,
+  fetchDocumentBlob,
+  getDownloadLink,
+  isSameOriginPath,
+  StorageError,
+  type DownloadLink,
+} from '@/api/documents';
 import { conceptText } from '@/api/fhir';
 import { vnDateTime, vnTime } from '@/api/vnTime';
 import { ProblemAlert } from './ui';
@@ -112,28 +119,86 @@ const isLive = (link: DownloadLink) => Date.parse(link.expiresAt) > Date.now();
 function DocumentLink({ documentId, name }: { readonly documentId: string; readonly name: string }) {
   const { t } = useTranslation();
   const [expired, setExpired] = useState(false);
+  const mountedRef = useRef(true);
+  const abortRef = useRef<AbortController>();
+  const blobUrlRef = useRef<string>();
+  const revokeCurrentBlob = () => {
+    if (blobUrlRef.current && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(blobUrlRef.current);
+    }
+    blobUrlRef.current = undefined;
+  };
   const link = useMutation({
-    mutationFn: () => getDownloadLink(documentId),
+    mutationFn: async () => {
+      abortRef.current?.abort();
+      const controller = new AbortController();
+      abortRef.current = controller;
+      const throwIfInactive = () => {
+        if (!mountedRef.current || controller.signal.aborted || abortRef.current !== controller) {
+          throw new DOMException('Aborted', 'AbortError');
+        }
+      };
+
+      throwIfInactive();
+      const l = await getDownloadLink(documentId, controller.signal);
+      throwIfInactive();
+      if (!isSameOriginPath(l.url)) {
+        if (!/^https?:\/\//i.test(l.url) && !l.url.startsWith('blob:')) {
+          throw new StorageError(400);
+        }
+        revokeCurrentBlob();
+        return l;
+      }
+      const blob = await fetchDocumentBlob(l.url, l.contentType, controller.signal);
+      throwIfInactive();
+      revokeCurrentBlob();
+      if (typeof URL.createObjectURL === 'function') {
+        const objectUrl = URL.createObjectURL(blob);
+        blobUrlRef.current = objectUrl;
+        return { ...l, url: objectUrl };
+      }
+      return l;
+    },
     onSuccess: (l) => {
+      if (!mountedRef.current) return;
       setExpired(false);
       openLink(l);
     },
   });
+  const currentUrl = link.data?.url;
   const expiresAt = link.data?.expiresAt;
+  const displayError = (link.error as Error | null)?.name === 'AbortError' ? null : link.error;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+      abortRef.current = undefined;
+      revokeCurrentBlob();
+    };
+  }, []);
 
   useEffect(() => {
     if (!expiresAt) return;
-    const timer = setTimeout(() => setExpired(true), Math.max(0, Date.parse(expiresAt) - Date.now()));
+    const parsed = Date.parse(expiresAt);
+    const remainingMs = Number.isFinite(parsed) ? Math.min(2_147_483_647, Math.max(0, parsed - Date.now())) : 300_000;
+    const timer = setTimeout(() => {
+      revokeCurrentBlob();
+      if (mountedRef.current) setExpired(true);
+    }, remainingMs);
     return () => clearTimeout(timer);
-  }, [expiresAt]);
+  }, [currentUrl, expiresAt]);
 
   if (link.data && !expired) {
     const current = link.data;
+    const isObjectUrl = current.url.startsWith('blob:');
     return (
       <div>
         <Anchor
           size="sm"
           href={current.url}
+          download={isObjectUrl ? current.fileName : undefined}
           target="_blank"
           rel="noopener noreferrer"
           aria-label={t('documents.openAgainOf', { name })}
@@ -141,6 +206,7 @@ function DocumentLink({ documentId, name }: { readonly documentId: string; reado
             // the timer of a sleeping tab runs late
             if (!isLive(current)) {
               e.preventDefault();
+              revokeCurrentBlob();
               setExpired(true);
             }
           }}
@@ -169,15 +235,16 @@ function DocumentLink({ documentId, name }: { readonly documentId: string; reado
           {t('documents.linkExpired')}
         </Text>
       )}
-      <ProblemAlert error={link.error} messages={{ 'invalid-state-transition': t('documents.notAvailable') }} />
+      <ProblemAlert error={displayError} messages={{ 'invalid-state-transition': t('documents.notAvailable') }} />
     </div>
   );
 }
 
-/** The link answers with Content-Disposition: attachment, so the new tab only starts the download. */
+/** The link answers with Content-Disposition: attachment (or a blob: object URL), so the new tab starts the download. */
 function openLink(link: DownloadLink): void {
   const a = document.createElement('a');
   a.href = link.url;
+  if (link.url.startsWith('blob:') && link.fileName) a.download = link.fileName;
   a.target = '_blank';
   a.rel = 'noopener noreferrer';
   a.click();

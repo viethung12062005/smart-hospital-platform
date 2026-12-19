@@ -1,6 +1,6 @@
 """Document extraction pipeline: jobs, OCR, LLM extraction, validation, and E8 consumer (AI-22..24; US-059)."""
 
-from shp_ai.extraction.extractor import ExtractionOutput, extract_document
+from shp_ai.extraction.extractor import ExtractionOutput, align_fields_to_ocr_boxes, extract_document
 from shp_ai.extraction.jobs import (
     COLLECTION,
     DEFAULT_REVIEW_LOCK_SECONDS,
@@ -84,6 +84,7 @@ __all__ = [
     "TesseractOcrEngine",
     "ValidationResult",
     "acquire_review_lock",
+    "align_fields_to_ocr_boxes",
     "claim_next_job",
     "complete_extraction",
     "create_job",

@@ -1,7 +1,9 @@
 package org.shp.document.infra;
 
+import java.io.InputStream;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.shp.document.domain.BlobStore;
 import org.shp.document.domain.SignedUrl;
@@ -34,11 +36,34 @@ public class S3BlobStore implements BlobStore {
         RequestBody.fromBytes(data));
   }
 
+  @Override
+  public void putStream(
+      String container, String path, InputStream data, long contentLength, String contentType) {
+    client.putObject(
+        PutObjectRequest.builder()
+            .bucket(container)
+            .key(path)
+            .contentType(contentType)
+            .contentLength(contentLength)
+            .build(),
+        RequestBody.fromInputStream(data, contentLength));
+  }
+
   public byte[] get(String container, String path) {
     try {
       return client
           .getObjectAsBytes(GetObjectRequest.builder().bucket(container).key(path).build())
           .asByteArray();
+    } catch (S3Exception e) {
+      if (e.statusCode() == 404) throw new BlobNotFoundException(container, path);
+      throw e;
+    }
+  }
+
+  @Override
+  public InputStream openStream(String container, String path) {
+    try {
+      return client.getObject(GetObjectRequest.builder().bucket(container).key(path).build());
     } catch (S3Exception e) {
       if (e.statusCode() == 404) throw new BlobNotFoundException(container, path);
       throw e;
@@ -90,6 +115,11 @@ public class S3BlobStore implements BlobStore {
                         .build())
                 .build());
     return new SignedUrl(signed.url().toString(), signed.expiration());
+  }
+
+  @Override
+  public Map<String, String> uploadHeaders(String contentType) {
+    return Map.of("Content-Type", contentType);
   }
 
   public SignedUrl downloadUrl(String container, String path, String fileName) {

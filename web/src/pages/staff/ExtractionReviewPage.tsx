@@ -1,6 +1,6 @@
 import { Alert, Badge, Button, Group, Select, Stack, TextInput } from '@mantine/core';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useParams } from 'react-router-dom';
 import {
@@ -12,10 +12,22 @@ import {
   type ReviewExtractionInput,
 } from '@/api/ai';
 import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
-import { getDownloadLink } from '@/api/documents';
+import { fetchDocumentBlob, getDownloadLink, isSameOriginPath } from '@/api/documents';
 import { PageHeader, ProblemAlert } from '@/components/ui';
 
 const statuses: ExtractionStatus[] = ['needs-review', 'accepted', 'rejected', 'failed'];
+
+function normalizeBbox(
+  bbox: [number, number, number, number] | null,
+  imgSize: { width: number; height: number } | undefined,
+): [number, number, number, number] | undefined {
+  if (!bbox) return undefined;
+  if (bbox.every((v) => v >= 0 && v <= 1)) return bbox;
+  if (imgSize && imgSize.width > 0 && imgSize.height > 0) {
+    return [bbox[0] / imgSize.width, bbox[1] / imgSize.height, bbox[2] / imgSize.width, bbox[3] / imgSize.height];
+  }
+  return undefined;
+}
 export function ExtractionReviewPage() {
   const { t } = useTranslation();
   const { id } = useParams();
@@ -99,6 +111,8 @@ function ReviewForm({
   const [active, setActive] = useState<number>();
   const [activePage, setActivePage] = useState(1);
   const [failedUrl, setFailedUrl] = useState<string>();
+  const [blobPreview, setBlobPreview] = useState<{ sourceUrl: string; objectUrl?: string }>();
+  const [imgSize, setImgSize] = useState<{ url: string; width: number; height: number }>();
   const [error, setError] = useState<unknown>();
   const [result, setResult] = useState(detail.status);
   const [pending, setPending] = useState(false);
@@ -112,9 +126,50 @@ function ReviewForm({
   });
   const totalPages = Math.max(1, detail.ocr?.pages ?? 1, ...fields.map((f) => f.page));
   const downloadUrl = preview.data?.url;
-  const isImage = preview.data?.contentType?.toLowerCase().startsWith('image/') ?? false;
+  const contentType = preview.data?.contentType;
+  const needsBlobFetch = Boolean(downloadUrl && (isSameOriginPath(downloadUrl) || /^https?:\/\//i.test(downloadUrl)));
+
+  useEffect(() => {
+    if (!downloadUrl || !needsBlobFetch) {
+      return;
+    }
+    const controller = new AbortController();
+    let createdObjectUrl: string | undefined;
+    fetchDocumentBlob(downloadUrl, contentType || 'application/pdf', controller.signal)
+      .then((blob) => {
+        if (controller.signal.aborted) return;
+        if (typeof URL.createObjectURL === 'function') {
+          createdObjectUrl = URL.createObjectURL(blob);
+          setBlobPreview({ sourceUrl: downloadUrl, objectUrl: createdObjectUrl });
+        } else {
+          setBlobPreview({ sourceUrl: downloadUrl, objectUrl: downloadUrl });
+        }
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setFailedUrl(downloadUrl);
+        setBlobPreview({ sourceUrl: downloadUrl });
+      });
+    return () => {
+      controller.abort();
+      if (createdObjectUrl && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(createdObjectUrl);
+      }
+    };
+  }, [downloadUrl, contentType, needsBlobFetch]);
+
+  const isImage = contentType?.toLowerCase().startsWith('image/') ?? false;
   const loadFailed = Boolean(downloadUrl && failedUrl === downloadUrl);
-  const pdfSrc = downloadUrl ? `${downloadUrl.split('#')[0]}#page=${activePage}` : undefined;
+  const isBlobLoading = Boolean(needsBlobFetch && !loadFailed && blobPreview?.sourceUrl !== downloadUrl);
+  const previewUrl = needsBlobFetch
+    ? blobPreview && blobPreview.sourceUrl === downloadUrl
+      ? blobPreview.objectUrl
+      : undefined
+    : downloadUrl?.startsWith('blob:')
+      ? downloadUrl
+      : undefined;
+  const activeImgSize = imgSize && imgSize.url === previewUrl ? imgSize : undefined;
+  const pdfSrc = previewUrl ? `${previewUrl.split('#')[0]}#page=${activePage}` : undefined;
   const previewTitle = preview.data?.fileName || t('extraction.preview');
   function update(index: number, patch: Partial<ExtractionField>) {
     setFields((previous) => previous.map((f, i) => (i === index ? { ...f, ...patch } : f)));
@@ -184,14 +239,21 @@ function ReviewForm({
             </Button>
           </Group>
           <div style={{ position: 'relative', aspectRatio: '3 / 4', background: '#f1f3f5', overflow: 'hidden' }}>
-            {preview.isPending ? (
+            {preview.isPending || (isBlobLoading && !loadFailed) ? (
               <p>{t('common.loading')}</p>
-            ) : downloadUrl && !loadFailed ? (
+            ) : previewUrl && !loadFailed ? (
               isImage ? (
                 <img
-                  src={downloadUrl}
+                  src={previewUrl}
                   alt={previewTitle}
-                  onError={() => setFailedUrl(downloadUrl)}
+                  onLoad={(e) =>
+                    setImgSize({
+                      url: previewUrl,
+                      width: e.currentTarget.naturalWidth,
+                      height: e.currentTarget.naturalHeight,
+                    })
+                  }
+                  onError={() => downloadUrl && setFailedUrl(downloadUrl)}
                   style={{ width: '100%', height: '100%', objectFit: 'fill', display: 'block' }}
                 />
               ) : (
@@ -200,14 +262,14 @@ function ReviewForm({
                   src={pdfSrc}
                   title={previewTitle}
                   sandbox="allow-same-origin"
-                  onError={() => setFailedUrl(downloadUrl)}
+                  onError={() => downloadUrl && setFailedUrl(downloadUrl)}
                   style={{ width: '100%', height: '100%', border: 0, display: 'block' }}
                 />
               )
             ) : (
               <p>
                 {t('extraction.fallback')}{' '}
-                {downloadUrl && (
+                {downloadUrl && /^https?:\/\//i.test(downloadUrl) && (
                   <a href={downloadUrl} target="_blank" rel="noreferrer">
                     {t('extraction.preview')}
                   </a>
@@ -215,10 +277,10 @@ function ReviewForm({
               </p>
             )}
             <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 1 }}>
-              {fields.map(
-                (field, index) =>
-                  field.bbox &&
-                  field.page === activePage && (
+              {fields.map((field, index) => {
+                const box = field.page === activePage ? normalizeBbox(field.bbox, activeImgSize) : undefined;
+                return (
+                  box && (
                     <button
                       key={index}
                       type="button"
@@ -229,17 +291,18 @@ function ReviewForm({
                       onClick={() => setActive(index)}
                       style={{
                         position: 'absolute',
-                        left: `${field.bbox[0] * 100}%`,
-                        top: `${field.bbox[1] * 100}%`,
-                        width: `${field.bbox[2] * 100}%`,
-                        height: `${field.bbox[3] * 100}%`,
+                        left: `${box[0] * 100}%`,
+                        top: `${box[1] * 100}%`,
+                        width: `${box[2] * 100}%`,
+                        height: `${box[3] * 100}%`,
                         border: `2px solid ${active === index ? '#d9480f' : '#1971c2'}`,
                         background: active === index ? '#ff922b66' : '#339af033',
                         pointerEvents: 'auto',
                       }}
                     />
-                  ),
-              )}
+                  )
+                );
+              })}
             </div>
           </div>
         </section>

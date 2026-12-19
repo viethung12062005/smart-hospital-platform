@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import unittest
 from pathlib import Path
 from typing import Any
 
@@ -350,7 +351,57 @@ def test_mail_server_is_the_local_catcher_or_placeholders() -> None:
     # Forgot password needs a working mail server: without one Keycloak answers an existing account with an error and an
     # unknown one with "email sent", which reveals who has an account (IAM-03).
     assert realm.build("local")["smtpServer"]["host"] == "mailpit"
-    prod = realm.build("prod")["smtpServer"]
-    for key in ("host", "port", "from", "user", "password"):
-        assert prod[key].startswith("${SHP_SMTP_"), key
-    assert prod["auth"] == "true" and prod["starttls"] == "true"
+    for cluster_env in ("prod", "oci"):
+        smtp = realm.build(cluster_env)["smtpServer"]
+        for key in ("host", "port", "from", "user", "password"):
+            assert smtp[key].startswith("${SHP_SMTP_"), key
+        assert smtp["auth"] == "true" and smtp["starttls"] == "true"
+
+
+def test_oci_realm_uses_client_secret_placeholders_without_k8s_idp() -> None:
+    text = realm.render("oci")
+    assert realm.forbidden(text) == []
+    built = realm.build("oci")
+    assert "identityProviders" not in built
+    oci_clients = clients("oci")
+    assert "shp-test" not in oci_clients
+    assert oci_clients["shp-web"]["redirectUris"] == ["https://${SHP_PUBLIC_HOST}/*"]
+    assert oci_clients["shp-web"]["webOrigins"] == ["https://${SHP_PUBLIC_HOST}"]
+
+    spec = json.loads((realm.SRC / "services.json").read_text(encoding="utf-8"))
+    expected_secrets = {
+        "svc-ai": "${SHP_OIDC_SECRET_SVC_AI}",
+        "svc-clinical": "${SHP_OIDC_SECRET_SVC_CLINICAL}",
+        "svc-keycloak": "${SHP_OIDC_SECRET_SVC_KEYCLOAK}",
+        "shp-api": "${SHP_OIDC_SECRET_SHP_API}",
+    }
+    for name in spec["services"]:
+        cid = f"svc-{name}"
+        upper_snake = cid.replace("-", "_").upper()
+        expected_secrets[cid] = f"${{SHP_OIDC_SECRET_{upper_snake}}}"
+
+    for cid, placeholder in expected_secrets.items():
+        client = oci_clients[cid]
+        assert client["clientAuthenticatorType"] == "client-secret", cid
+        assert client["secret"] == placeholder, cid
+        assert "jwt.credential.issuer" not in client.get("attributes", {}), cid
+        assert "jwt.credential.sub" not in client.get("attributes", {}), cid
+
+    assert (
+        oci_clients["shp-api"]["attributes"]["standard.token.exchange.enabled"]
+        == "true"
+    )
+    assert "secret" not in oci_clients["shp-web"]
+    flows = {f["alias"] for f in built["authenticationFlows"]}
+    assert "Browser - Staff MFA" in flows
+
+
+def load_tests(
+    loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: str | None
+) -> unittest.TestSuite:
+    del loader, tests, pattern
+    suite = unittest.TestSuite()
+    for name, obj in list(globals().items()):
+        if name.startswith("test_") and callable(obj):
+            suite.addTest(unittest.FunctionTestCase(obj))
+    return suite

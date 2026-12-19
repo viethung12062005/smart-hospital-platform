@@ -1,5 +1,6 @@
 package org.shp.document.app;
 
+import java.io.InputStream;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -10,10 +11,12 @@ import java.util.Map;
 import org.bson.Document;
 import org.shp.data.mongo.MongoMessaging;
 import org.shp.data.mongo.MongoOutbox;
+import org.shp.document.config.BlobStoreProperties;
 import org.shp.document.domain.BlobStore;
 import org.shp.document.domain.SignedUrl;
 import org.shp.events.CloudEvents;
 import org.shp.web.errors.ShpException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -45,11 +48,32 @@ public class DocumentActionService {
   /** The link of D5. */
   public record Download(SignedUrl link, String fileName, String contentType) {}
 
+  /** Streamed document content for same-origin proxy downloads. */
+  public record StreamedContent(
+      InputStream stream, String fileName, String contentType, long size) {}
+
   private final MongoTemplate mongo;
   private final TransactionTemplate tx;
   private final BlobStore blobs;
   private final MongoOutbox outbox;
   private final Clock clock;
+  private final BlobStoreProperties props;
+
+  @Autowired
+  public DocumentActionService(
+      MongoTemplate mongo,
+      TransactionTemplate tx,
+      BlobStore blobs,
+      MongoOutbox outbox,
+      Clock clock,
+      BlobStoreProperties props) {
+    this.mongo = mongo;
+    this.tx = tx;
+    this.blobs = blobs;
+    this.outbox = outbox;
+    this.clock = clock;
+    this.props = props;
+  }
 
   public DocumentActionService(
       MongoTemplate mongo,
@@ -57,11 +81,7 @@ public class DocumentActionService {
       BlobStore blobs,
       MongoOutbox outbox,
       Clock clock) {
-    this.mongo = mongo;
-    this.tx = tx;
-    this.blobs = blobs;
-    this.outbox = outbox;
-    this.clock = clock;
+    this(mongo, tx, blobs, outbox, clock, new BlobStoreProperties(null, null, null, false));
   }
 
   /** D5: a read-only link for exactly one blob; 409 unless the document is available. */
@@ -72,14 +92,32 @@ public class DocumentActionService {
     }
     Document blob = stored.get("blob", Document.class);
     String path = blob.getString("path");
+    String fileName = path.substring(path.lastIndexOf('/') + 1);
     SignedUrl link =
-        blobs.downloadUrl(
-            blob.getString("container"),
-            path,
-            path.substring(path.lastIndexOf('/') + 1),
-            DOWNLOAD_TTL);
-    return new Download(
-        link, path.substring(path.lastIndexOf('/') + 1), blob.getString("contentType"));
+        props.sameOriginProxy()
+            ? new SignedUrl(
+                "/api/v1/documents/" + id + "/content", clock.instant().plus(DOWNLOAD_TTL))
+            : blobs.downloadUrl(blob.getString("container"), path, fileName, DOWNLOAD_TTL);
+    return new Download(link, fileName, blob.getString("contentType"));
+  }
+
+  /** Opens a read stream for an available document (same-origin {@code GET /content}). */
+  public StreamedContent openContent(String id) {
+    Document stored = require(id);
+    if (!downloadable(stored)) {
+      throw new ShpException("invalid-state-transition");
+    }
+    Document blob = stored.get("blob", Document.class);
+    String path = blob.getString("path");
+    String fileName = path.substring(path.lastIndexOf('/') + 1);
+    Number rawSize = blob.get("size", Number.class);
+    long size = rawSize == null ? -1L : rawSize.longValue();
+    try {
+      InputStream stream = blobs.openStream(blob.getString("container"), path);
+      return new StreamedContent(stream, fileName, blob.getString("contentType"), size);
+    } catch (BlobStore.BlobNotFoundException e) {
+      throw new ShpException("not-found");
+    }
   }
 
   /**

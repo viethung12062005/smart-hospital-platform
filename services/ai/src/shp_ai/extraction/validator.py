@@ -99,7 +99,7 @@ class ExtractedField:
     unit: str | None
     confidence: float
     page: int = 1
-    bbox: list[int] | None = None
+    bbox: list[int | float] | None = None
     valid: bool = True
     validation_error: str | None = None
 
@@ -151,19 +151,29 @@ def _parse_number(value: Any) -> float | None:
     return None
 
 
-def _parse_bbox(raw: Any) -> list[int] | None:
+def _parse_bbox(raw: Any) -> list[int | float] | None:
     if raw is None:
         return None
     if isinstance(raw, (list, tuple)) and len(raw) == 4:
-        out: list[int] = []
+        nums: list[float] = []
+        has_float = False
         for item in raw:
             if isinstance(item, bool) or not isinstance(item, (int, float)):
                 return None
-            val = int(round(item))
-            if val < 0:
+            fval = float(item)
+            if not math.isfinite(fval) or fval < 0.0:
                 return None
-            out.append(val)
-        return out
+            if isinstance(item, float) and not fval.is_integer():
+                has_float = True
+            nums.append(fval)
+        if nums[2] <= 0.0 or nums[3] <= 0.0:
+            return None
+        if has_float and all(v <= 1.0 for v in nums):
+            return [round(v, 4) for v in nums]
+        ints: list[int | float] = [int(round(v)) for v in nums]
+        if ints[2] <= 0 or ints[3] <= 0:
+            return None
+        return ints
     return None
 
 
