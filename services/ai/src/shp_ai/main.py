@@ -88,12 +88,13 @@ def _start(deps: Deps, stop: threading.Event) -> None:  # pragma: no cover - rea
 
 def _create() -> Any:
     from shp_ai import features  # noqa: F401 - registers the feature routers into EXTRA_ROUTERS
+    from shp_ai.wiring import offline_deps, validate_production_settings
 
     settings = Settings()
-    if not settings.mongodb_uri:  # run without infrastructure (smoke test, CI): platform endpoints only
-        from shp_ai.wiring import offline_deps
-
+    if settings.is_dev and not settings.mongodb_uri:
+        # run without infrastructure (smoke test, CI, local dev): platform endpoints only
         return build_app(lambda: offline_deps(settings), Authenticator(AuthSettings.from_env()))
+    validate_production_settings(settings)
     return build_app(_default_deps, Authenticator(AuthSettings.from_env()), _start)
 
 

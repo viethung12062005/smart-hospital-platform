@@ -74,7 +74,7 @@ def providers_from(settings: Settings) -> list[Provider]:
         out.append(OpenAICompatibleProvider("deepseek", settings.deepseek_base_url, settings.deepseek_api_key, True))
     if settings.gemini_api_key:
         out.append(OpenAICompatibleProvider("gemini", settings.gemini_base_url, settings.gemini_api_key, True))
-    if settings.ollama_url:
+    if settings.ollama_url and settings.is_dev and not settings.ollama_embed_only:
         out.append(OpenAICompatibleProvider("ollama", settings.ollama_url.rstrip("/") + "/v1", "", False))
     return out
 

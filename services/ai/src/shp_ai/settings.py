@@ -9,6 +9,7 @@ class Settings(BaseSettings):
     service_name: str = "ai"
     version: str = "0.1.0"
     git_sha: str = "unknown"
+    shp_env: str = "prod"
 
     mongodb_uri: str = ""
     mongodb_db: str = "ai"
@@ -17,9 +18,13 @@ class Settings(BaseSettings):
 
     # search: OpenSearch
     opensearch_url: str = ""
+    opensearch_username: str = ""
+    opensearch_password: SecretStr = SecretStr("")
+    opensearch_ca_cert: str = ""
     search_index: str = "kb-chunks-v1"
     # embedding + LLM local
     ollama_url: str = ""
+    ollama_embed_only: bool = True
     embedding_model: str = "bge-m3"
     embedding_dimensions: int = 1024
     # Blob storage buckets
@@ -40,6 +45,7 @@ class Settings(BaseSettings):
     deepseek_base_url: str = "https://api.deepseek.com/v1"
     gemini_api_key: str = ""
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    allowed_llm_hosts: str = "api.deepseek.com,generativelanguage.googleapis.com"
     llm_config_path: str = ""  # ConfigMap: per-task model chains (06 §4); empty → built-in default config
 
     # calls to other services
@@ -56,3 +62,11 @@ class Settings(BaseSettings):
     exchange_client_assertion_file: str = ""  # separate ServiceAccount binding for the exchange-only client
 
     daily_token_limit: int = 2_000_000
+
+    @property
+    def is_dev(self) -> bool:
+        return self.shp_env.strip().lower() in {"dev", "local", "test"}
+
+    @property
+    def allowed_llm_host_set(self) -> frozenset[str]:
+        return frozenset(h.strip().lower() for h in self.allowed_llm_hosts.split(",") if h.strip())

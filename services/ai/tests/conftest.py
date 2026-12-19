@@ -1,3 +1,4 @@
+import os
 import time
 import uuid
 from collections.abc import Callable, Iterator
@@ -8,21 +9,23 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from shp_ai import api_booking, api_summary, usage
-from shp_ai.assistant import conversations
-from shp_ai.blobstore import MemoryBlobStore
-from shp_ai.deps import Deps
-from shp_ai.directory import StaticDirectory
-from shp_ai.kb.embedding import HashingEmbedder
-from shp_ai.kb.index import MemoryIndex
-from shp_ai.kb.service import ensure_indexes
-from shp_ai.llm_config import DEFAULT, build_router
-from shp_ai.main import build_app
-from shp_ai.settings import Settings
-from shp_platform import idempotency
-from shp_platform.llm import FakeProvider, Provider
-from shp_platform.security import Authenticator, AuthSettings
-from shp_platform.testing import fresh_db, mongo_replica_set
+os.environ.setdefault("SHP_ENV", "test")
+
+from shp_ai import api_booking, api_summary, usage  # noqa: E402
+from shp_ai.assistant import conversations  # noqa: E402
+from shp_ai.blobstore import MemoryBlobStore  # noqa: E402
+from shp_ai.deps import Deps  # noqa: E402
+from shp_ai.directory import StaticDirectory  # noqa: E402
+from shp_ai.kb.embedding import HashingEmbedder  # noqa: E402
+from shp_ai.kb.index import MemoryIndex  # noqa: E402
+from shp_ai.kb.service import ensure_indexes  # noqa: E402
+from shp_ai.llm_config import DEFAULT, build_router  # noqa: E402
+from shp_ai.main import build_app  # noqa: E402
+from shp_ai.settings import Settings  # noqa: E402
+from shp_platform import idempotency  # noqa: E402
+from shp_platform.llm import FakeProvider, Provider  # noqa: E402
+from shp_platform.security import Authenticator, AuthSettings  # noqa: E402
+from shp_platform.testing import fresh_db, mongo_replica_set  # noqa: E402
 
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 ISS = "http://localhost:18080/realms/shp"

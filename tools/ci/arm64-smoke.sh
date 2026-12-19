@@ -60,7 +60,7 @@ cleanup() { [[ -z $container ]] || docker rm -f "$container" >/dev/null 2>&1 || 
 
 start() {
   container="arm64-smoke-$kind-$$"
-  docker run -d --platform linux/arm64 --name "$container" "$image" >/dev/null || fail "container did not start"
+  docker run -d --platform linux/arm64 --name "$container" "$@" "$image" >/dev/null || fail "container did not start"
 }
 
 running() { [[ $(docker inspect -f '{{.State.Running}}' "$container") == true ]]; }
@@ -79,9 +79,11 @@ py_get() { # port and path, requested from inside a Python image
     "import urllib.request; urllib.request.urlopen('http://127.0.0.1:$1', timeout=4)"
 }
 
-check_health() { # port and path
-  start
-  wait_for py_get "$1"
+check_health() { # port and path [extra docker run args...]
+  local target=$1
+  shift
+  start "$@"
+  wait_for py_get "$target"
 }
 
 check_lightgbm() {
@@ -106,7 +108,7 @@ check_java() {
 runtime_check() {
   case $kind in
     java) check_java ;;
-    ai) check_health 8080/health/live ;;
+    ai) check_health 8080/health/live -e SHP_ENV=dev ;;
     ml)
       check_lightgbm
       check_health 8080/health/live
