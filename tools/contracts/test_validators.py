@@ -78,3 +78,27 @@ class OpenApiPaths(unittest.TestCase):
         errs = validate_openapi.bad_paths(["/fhir/Observation", "/{id}", "/Observation"])
         self.assertEqual(len(errs), 2)
         self.assertIn("/{id}", errs[0])
+
+    def test_internal_endpoint_only_described_in_prose_is_reported(self):
+        import validate_openapi
+
+        doc = "| `GET /internal/v1/a/{id}/x` | `GET /internal/v1/b?patient={id}` (C9) | `POST /internal/v1/a/{id}/x` |"
+        paths = {"/internal/v1/a/{key}/x": {"get": {}}, "/internal/v1/b": {"get": {}}}
+        errs = validate_openapi.undeclared_internal(doc, paths)
+        self.assertEqual(len(errs), 1)
+        self.assertIn("POST /internal/v1/a/{id}/x", errs[0])
+
+    def test_internal_operation_needs_a_schema_and_matching_examples(self):
+        import validate_openapi
+
+        def spec(content):
+            responses = {"200": {"description": "Success", **({"content": {"application/json": content}} if content else {})}}
+            return {"components": {"schemas": {"Band": {"type": "object", "required": ["ageBand"]}}},
+                    "paths": {"/internal/v1/x": {"get": {"operationId": "C1", "responses": responses}}}}
+
+        schema = {"$ref": "#/components/schemas/Band"}
+        good = spec({"schema": schema, "examples": {"band": {"value": {"ageBand": "30-39"}}}})
+        self.assertEqual(validate_openapi.bad_internal_bodies(good), [])
+        wrong = spec({"schema": schema, "examples": {"band": {"value": {"band": "30-39"}}}})
+        for bad in (spec(None), spec({"schema": schema}), wrong):
+            self.assertEqual(len(validate_openapi.bad_internal_bodies(bad)), 1)
