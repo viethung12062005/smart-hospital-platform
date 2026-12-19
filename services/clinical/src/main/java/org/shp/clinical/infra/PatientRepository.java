@@ -168,6 +168,44 @@ public class PatientRepository {
     return store.update(input, expectedVersion, changedBy, event);
   }
 
+  /**
+   * C8 {@code $merge} persistence (CLN-09, CLN-30): atomically deactivates {@code source} without
+   * keeping {@link #NATIONAL_ID_FIELDS} on the inactive record (preventing unique-index deadlocks
+   * on {@code search.nationalIdHash}) and transfers {@code source}'s encrypted CCCD to {@code
+   * target} when {@code target} has none.
+   */
+  public Entry merge(
+      Entry source, Patient updatedSource, Entry target, String changedBy, CloudEvent event) {
+    Document sourceNationalId = extractNationalId(source.search());
+    Document targetNationalId = extractNationalId(target.search());
+    ResourceInput sourceInput = input(updatedSource, source.versionId() + 1);
+    return MongoMessaging.inTransaction(
+        tx,
+        () -> {
+          Entry updated = store.update(sourceInput, source.versionId(), changedBy, event);
+          if (!sourceNationalId.isEmpty() && targetNationalId.isEmpty()) {
+            Patient targetFhir = toFhir(target);
+            ResourceInput targetInput = input(targetFhir, target.versionId() + 1);
+            targetInput.search().putAll(sourceNationalId);
+            store.update(targetInput, target.versionId(), changedBy, null);
+          }
+          return updated;
+        });
+  }
+
+  private static Document extractNationalId(Document search) {
+    Document found = new Document();
+    if (search == null) {
+      return found;
+    }
+    for (String f : NATIONAL_ID_FIELDS) {
+      if (search.containsKey(f)) {
+        found.append(f, search.get(f));
+      }
+    }
+    return found;
+  }
+
   /** True when another patient already holds this CCCD hash (03 §2.2; unique partial index). */
   public boolean nationalIdHeldByAnother(String hash, String exceptId) {
     return nationalIdHeldByAnother(List.of(hash), exceptId);

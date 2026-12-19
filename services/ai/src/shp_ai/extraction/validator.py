@@ -31,8 +31,8 @@ LAB_RANGES: dict[str, dict[str, tuple[float, float]]] = {
     "glucose": {"mmol/L": (0.5, 60.0), "mg/dL": (10.0, 1100.0)},
     "hba1c": {"%": (2.0, 25.0), "mmol/mol": (10.0, 240.0)},
     "hemoglobin": {"g/dL": (2.0, 25.0), "g/L": (20.0, 250.0)},
-    "systolic_bp": {"mmHg": (40.0, 300.0)},
-    "diastolic_bp": {"mmHg": (20.0, 200.0)},
+    "systolic_bp": {"mmHg": (50.0, 260.0)},
+    "diastolic_bp": {"mmHg": (30.0, 160.0)},
     "creatinine": {"mg/dL": (0.1, 30.0), "umol/L": (10.0, 2650.0)},
     "cholesterol": {"mmol/L": (1.0, 25.0), "mg/dL": (40.0, 1000.0)},
     "wbc": {"10^9/L": (0.1, 300.0), "K/uL": (0.1, 300.0)},
@@ -201,7 +201,7 @@ def _validate_lab_field(name: str, value: Any, unit: str | None) -> tuple[Any, s
         if not m:
             return value, norm_unit or "mmHg", "blood_pressure must be formatted as systolic/diastolic"
         sys_val, dia_val = float(m.group(1)), float(m.group(2))
-        if not (40.0 <= sys_val <= 300.0 and 20.0 <= dia_val <= 200.0 and sys_val > dia_val):
+        if not (50.0 <= sys_val <= 260.0 and 30.0 <= dia_val <= 160.0 and sys_val > dia_val):
             return value, norm_unit or "mmHg", f"blood_pressure {value} out of plausible range"
         return f"{int(round(sys_val))}/{int(round(dia_val))}", "mmHg", None
 

@@ -210,9 +210,26 @@ export async function savePatientNationalId(
   return updatePatient(withCccdIdentifier(patient, input), etag);
 }
 
+function nextPageTokenOf(bundle: Bundle | undefined): string | undefined {
+  const url = bundle?.link?.find((l) => l.relation === 'next')?.url;
+  if (!url) return undefined;
+  const query = url.includes('?') ? url.slice(url.indexOf('?') + 1) : url;
+  return new URLSearchParams(query).get('_page_token') ?? undefined;
+}
+
+/** C9: directory of active practitioners, paginated at _count=100 (07 §4 max). */
 export async function searchPractitioners(): Promise<Practitioner[]> {
-  const { data } = await apiRequest<Bundle>('/fhir/Practitioner?_count=200');
-  return bundleEntries<Practitioner>(data);
+  const out: Practitioner[] = [];
+  let token: string | undefined;
+  for (let page = 0; page < 5; page++) {
+    const qs = new URLSearchParams({ _count: '100' });
+    if (token) qs.set('_page_token', token);
+    const { data } = await apiRequest<Bundle>(`/fhir/Practitioner?${qs}`);
+    out.push(...bundleEntries<Practitioner>(data));
+    token = nextPageTokenOf(data);
+    if (!token) break;
+  }
+  return out;
 }
 
 /**
@@ -234,12 +251,17 @@ function newestFirst<T>(items: T[], timeOf: (item: T) => string | undefined): T[
 const encounterTime = (e: Encounter) => e.period?.start;
 const observationTime = (o: Observation) => o.effectiveDateTime ?? o.effectivePeriod?.start ?? o.issued;
 
+/**
+ * C12: Encounter search requires `patient` and only accepts `patient` + `_count` (1..100);
+ * status filtering is applied client-side so the server never returns 400 unsupported-parameter.
+ */
 export async function searchEncounters(q: { patient?: string; status?: string }): Promise<Encounter[]> {
-  const qs = new URLSearchParams({ _count: '100' });
-  if (q.patient) qs.set('patient', q.patient);
-  if (q.status) qs.set('status', q.status);
+  if (!q.patient) return [];
+  const qs = new URLSearchParams({ patient: q.patient, _count: '100' });
   const { data } = await apiRequest<Bundle>(`/fhir/Encounter?${qs}`);
-  return newestFirst(bundleEntries<Encounter>(data), encounterTime);
+  const items = bundleEntries<Encounter>(data);
+  const filtered = q.status ? items.filter((e) => e.status === q.status) : items;
+  return newestFirst(filtered, encounterTime);
 }
 
 export interface PatientSummary {

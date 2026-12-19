@@ -4,6 +4,7 @@ import type {
   Parameters,
   Practitioner,
   PractitionerRole,
+  Resource,
   Schedule,
   Slot,
 } from '@medplum/fhirtypes';
@@ -19,24 +20,58 @@ export interface DoctorEntry {
   readonly specialty?: string;
 }
 
-/** Doctors by specialty (C9): PractitionerRole with Practitioner. */
+const MAX_PAGES = 5;
+
+async function collectBundlePages<T extends Resource>(
+  basePath: string,
+  baseParams: URLSearchParams,
+  maxPages = MAX_PAGES,
+): Promise<T[]> {
+  const out: T[] = [];
+  let token: string | undefined;
+  for (let page = 0; page < maxPages; page++) {
+    const qs = new URLSearchParams(baseParams);
+    if (token) qs.set('_page_token', token);
+    const { data } = await apiRequest<Bundle>(`${basePath}?${qs}`);
+    out.push(...bundleEntries<T>(data));
+    token = nextPageToken(data);
+    if (!token) break;
+  }
+  return out;
+}
+
+/**
+ * Doctors by specialty (C9): clinical's /fhir/PractitionerRole only accepts _count (1..100) and _page_token
+ * (07 §4, 09 C9), so Practitioner and PractitionerRole are fetched separately and joined/filtered client-side.
+ */
 export async function searchDoctors(specialty: string | undefined): Promise<DoctorEntry[]> {
-  const qs = new URLSearchParams({ _include: 'PractitionerRole:practitioner' });
-  if (specialty) qs.set('specialty', specialty);
-  const { data } = await apiRequest<Bundle>(`/fhir/PractitionerRole?${qs}`);
-  const resources = bundleEntries<PractitionerRole | Practitioner>(data);
-  const practitioners = new Map(
-    resources
-      .filter((r): r is Practitioner => r.resourceType === 'Practitioner')
-      .map((p) => [`Practitioner/${p.id}`, p]),
-  );
-  return resources
-    .filter((r): r is PractitionerRole => r.resourceType === 'PractitionerRole')
+  const pageParams = new URLSearchParams({ _count: '100' });
+  const [roleResources, practitionerList] = await Promise.all([
+    collectBundlePages<PractitionerRole | Practitioner>('/fhir/PractitionerRole', pageParams),
+    collectBundlePages<Practitioner>('/fhir/Practitioner', pageParams),
+  ]);
+  const practitioners = new Map<string, Practitioner>();
+  for (const p of practitionerList) {
+    if (p.resourceType === 'Practitioner' && p.id) practitioners.set(`Practitioner/${p.id}`, p);
+  }
+  for (const r of roleResources) {
+    if (r.resourceType === 'Practitioner' && r.id) practitioners.set(`Practitioner/${r.id}`, r);
+  }
+  const seen = new Set<string>();
+  return roleResources
+    .filter((r): r is PractitionerRole => r.resourceType === 'PractitionerRole' && r.active !== false)
     .map((role) => ({
       practitioner: practitioners.get(role.practitioner?.reference ?? '') ?? { resourceType: 'Practitioner' },
       specialty: role.specialty?.[0]?.coding?.[0]?.code,
     }))
-    .filter((d) => d.practitioner.id);
+    .filter((d) => {
+      if (!d.practitioner.id) return false;
+      if (specialty && d.specialty !== specialty) return false;
+      const key = `${d.practitioner.id}:${d.specialty ?? ''}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 }
 
 export interface SlotQuery {
@@ -47,17 +82,15 @@ export interface SlotQuery {
   readonly status?: string;
 }
 
-/** S8: free slots; maximum date range 31 days. */
+/** S8: slots in a date window (max 31 days); paginated at _count=100 per 07 §4. */
 export async function searchSlots(q: SlotQuery): Promise<Slot[]> {
-  const qs = new URLSearchParams();
+  const qs = new URLSearchParams({ _count: '100' });
   if (q.specialty) qs.set('specialty', q.specialty);
   if (q.practitioner) qs.set('practitioner', `Practitioner/${q.practitioner}`);
   if (q.status) qs.set('status', q.status);
   qs.append('start', `ge${q.from}`);
   qs.append('start', `lt${q.to}`);
-  qs.set('_count', '200');
-  const { data } = await apiRequest<Bundle>(`/fhir/Slot?${qs}`);
-  return bundleEntries<Slot>(data);
+  return collectBundlePages<Slot>('/fhir/Slot', qs);
 }
 
 export interface SlotPageQuery {
