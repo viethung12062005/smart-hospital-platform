@@ -97,6 +97,10 @@ EVENTS = [
         "onBehalfOf": None, "relationship": None, "patientId": _U[1],
         "resource": "Encounter/" + _U[5], "purposeOfUse": "TREAT", "reason": None,
         "traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "client": {"ip": "10.1.2.x", "userAgent": "Mozilla/5.0"}}),
+    ("audit", "break-glass-alert", "E12: break-glass emergency access alert for DPO review", {
+        "reviewId": (UUID, True),
+        "occurredAt": (DT, True),
+    }, {"reviewId": _U[10], "occurredAt": _N}),
 ]
 
 ENVELOPE = {

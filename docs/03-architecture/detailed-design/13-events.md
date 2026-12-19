@@ -58,6 +58,7 @@ The JSON Schema for each `data` is in `contracts/events/<context>/<event>.v1.jso
 | E9 | `shp.document.document-released.v1` | document | notification | `release` |
 | E10 | `shp.ml.no-show-scored.v1` | ml | notification | after processing E1 |
 | E11 | `shp.audit.recorded.v1` | **every service** | audit | every operation that needs audit |
+| E12 | `shp.audit.break-glass-alert.v1` | audit | notification | break-glass review created (status `new`) |
 
 ## 3. Payload (`data`)
 
@@ -117,6 +118,9 @@ two contradictory notifications.
 `data` follows the schema in [05](05-storage-audit-blob.md) §1.1. Every service emits it using the common library (audit middleware, task SHR-08).
 If the bus is unavailable, the event stays in the outbox and is published when the bus recovers (audit is not lost).
 
+### E12 `audit.break-glass-alert.v1`
+`{ reviewId, occurredAt }` — emitted atomically in the same transaction as creating a `new` break-glass review in `services/audit`. Contains only the opaque review UUID and occurrence timestamp (no PII, no reason, no clinical data). `notification` consumes it idempotently and schedules independent email and push deliveries to authorized DPO recipients within the 5-minute AC-10.1 SLA.
+
 ## 4. Event flow diagram
 
 ```mermaid
@@ -126,6 +130,7 @@ flowchart LR
     DOC[document] -->|E8 E9| BUS
     ML[ml] -->|E10| BUS
     ALL[all services] -->|E11| BUS
+    AUD -->|E12| BUS
     BUS --> NTF[notification]
     BUS --> ML
     BUS --> CLN

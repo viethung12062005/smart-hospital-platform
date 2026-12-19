@@ -9,6 +9,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.UUID;
 import java.util.function.Consumer;
+import org.bson.Document;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.shp.audit.AuditEvents;
@@ -16,7 +17,9 @@ import org.shp.audit.AuditTestContainers;
 import org.shp.audit.infra.AuditSpool;
 import org.shp.audit.infra.MongoBreakGlassReviewStore;
 import org.shp.data.mongo.MongoMessaging;
+import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
+import org.shp.events.EventSchemas;
 import org.shp.events.audit.AuditRecord;
 import org.shp.messaging.PoisonEventException;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -65,6 +68,8 @@ class BreakGlassReviewIntegrationTest {
     mongo.remove(new Query(), MongoBreakGlassReviewStore.COLLECTION);
 
     mongo.remove(new Query(), AuditSpool.SPOOL);
+
+    mongo.remove(new Query(), MongoMessaging.OUTBOX);
   }
 
   @Test
@@ -83,6 +88,18 @@ class BreakGlassReviewIntegrationTest {
     assertThat(review.occurredAt()).isEqualTo(NOW);
 
     assertThat(spool.count("bg-it")).isEqualTo(1);
+
+    var alerts = outboxAlerts();
+    assertThat(alerts).hasSize(1);
+    Document outboxRow = alerts.getFirst();
+    assertThat(outboxRow.getString("eventType"))
+        .isEqualTo(OutboxBreakGlassAlertPublisher.EVENT_TYPE);
+    assertThat(outboxRow.getString("subject")).isEqualTo("BreakGlassReview/" + id);
+    CloudEvent alertEvent = CloudEvents.parse(outboxRow.get("payload", Document.class).toJson());
+    assertThat(EventSchemas.validate(alertEvent)).isEmpty();
+    assertThat(alertEvent.data().path("reviewId").asString("")).isEqualTo(id.toString());
+    assertThat(Instant.parse(alertEvent.data().path("occurredAt").asString(""))).isEqualTo(NOW);
+    assertThat(outboxRow.toJson()).doesNotContain(REASON, PATIENT.toString(), "doctor-demo");
   }
 
   @Test
@@ -93,6 +110,7 @@ class BreakGlassReviewIntegrationTest {
 
     assertThat(reviews.find(id.toString())).isEmpty();
     assertThat(spool.count("bg-it")).isEqualTo(1);
+    assertThat(outboxAlerts()).isEmpty();
   }
 
   @Test
@@ -103,6 +121,7 @@ class BreakGlassReviewIntegrationTest {
 
     assertThat(reviews.find(id.toString())).isEmpty();
     assertThat(spool.count("bg-it")).isEqualTo(1);
+    assertThat(outboxAlerts()).isEmpty();
   }
 
   @Test
@@ -113,6 +132,7 @@ class BreakGlassReviewIntegrationTest {
 
     assertThat(reviews.find(id.toString())).isEmpty();
     assertThat(spool.count("bg-it")).isEqualTo(1);
+    assertThat(outboxAlerts()).isEmpty();
   }
 
   @Test
@@ -127,6 +147,7 @@ class BreakGlassReviewIntegrationTest {
 
     assertThat(reviews.pending(100)).hasSize(1);
     assertThat(spool.count("bg-it")).isEqualTo(1);
+    assertThat(outboxAlerts()).hasSize(1);
   }
 
   @Test
@@ -156,6 +177,7 @@ class BreakGlassReviewIntegrationTest {
     assertThat(reviews.pending(100)).isEmpty();
 
     assertThat(mongo.count(new Query(), MongoBreakGlassReviewStore.COLLECTION)).isEqualTo(1);
+    assertThat(outboxAlerts()).hasSize(1);
   }
 
   @Test
@@ -171,6 +193,14 @@ class BreakGlassReviewIntegrationTest {
 
     assertThat(reviews.find(id.toString())).isEmpty();
     assertThat(spool.count("bg-it")).isZero();
+    assertThat(outboxAlerts()).isEmpty();
+  }
+
+  private java.util.List<Document> outboxAlerts() {
+    return mongo.find(
+        Query.query(Criteria.where("eventType").is(OutboxBreakGlassAlertPublisher.EVENT_TYPE)),
+        Document.class,
+        MongoMessaging.OUTBOX);
   }
 
   private void deliver(String json) {

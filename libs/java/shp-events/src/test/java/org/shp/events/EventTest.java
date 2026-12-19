@@ -62,7 +62,7 @@ class EventTest {
   void everyEventInTheCatalogHasAnExampleAndViceVersa() throws IOException {
     List<String> fromExamples = exampleFiles().map(EventTest::typeOf).sorted().toList();
     assertThat(fromExamples)
-        .hasSize(11)
+        .hasSize(12)
         .containsExactlyElementsOf(EventSchemas.knownTypes().stream().sorted().toList());
   }
 
