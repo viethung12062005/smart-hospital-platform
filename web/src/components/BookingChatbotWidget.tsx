@@ -27,6 +27,13 @@ import styles from './BookingChatbotWidget.module.css';
 const MAX_MESSAGE_LENGTH = 1000;
 const DEFAULT_FALLBACK_URL = '/booking';
 
+function sanitizeFallbackUrl(url: string | undefined): string {
+  if (typeof url === 'string' && url.startsWith('/') && !url.startsWith('//')) {
+    return url;
+  }
+  return DEFAULT_FALLBACK_URL;
+}
+
 interface ChatMessageItem {
   readonly id: string;
   readonly role: 'user' | 'assistant';
@@ -131,7 +138,7 @@ export function BookingChatbotWidget({ defaultOpen = false }: BookingChatbotWidg
     } catch (err) {
       if (err instanceof ApiError && (err.status === 503 || err.code === 'ai-unavailable')) {
         const fallback = err instanceof AiProblem ? err.fallback?.url : undefined;
-        setUnavailableUrl(fallback || DEFAULT_FALLBACK_URL);
+        setUnavailableUrl(sanitizeFallbackUrl(fallback));
       } else if (err instanceof ApiError) {
         setErrorMessage(err.message);
       } else if (err instanceof NetworkError) {
@@ -303,9 +310,7 @@ export function BookingChatbotWidget({ defaultOpen = false }: BookingChatbotWidg
                     </Stack>
                   </Alert>
                 ) : (
-                  <div
-                    className={`${styles.bubble} ${m.role === 'user' ? styles.bubbleUser : styles.bubbleAssistant}`}
-                  >
+                  <div className={`${styles.bubble} ${m.role === 'user' ? styles.bubbleUser : styles.bubbleAssistant}`}>
                     {m.content}
                   </div>
                 )}

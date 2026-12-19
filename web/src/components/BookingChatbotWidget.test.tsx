@@ -53,7 +53,7 @@ describe('BookingChatbotWidget (WEB-34)', () => {
     );
 
     renderWidget(false);
-    await user.click(screen.getByRole('button', { name: 'Mở trợ lý đặt lịch' }));
+    await user.click(screen.getByRole('button', { name: 'Mở trợ lý AI' }));
 
     const input = screen.getByLabelText('Nhập yêu cầu đặt lịch');
     await user.type(input, 'Tôi muốn khám Tim mạch sáng thứ Năm');
@@ -116,9 +116,7 @@ describe('BookingChatbotWidget (WEB-34)', () => {
     const optionBtn = await screen.findByRole('button', { name: 'Thứ Năm, 03/12, 08:15 — BS. Lê Minh Quân' });
     await user.click(optionBtn);
 
-    expect(
-      await screen.findByText('Đặt lịch Tim mạch 08:15 ngày 03/12 với BS. Lê Minh Quân'),
-    ).toBeInTheDocument();
+    expect(await screen.findByText('Đặt lịch Tim mạch 08:15 ngày 03/12 với BS. Lê Minh Quân')).toBeInTheDocument();
     expect(screen.getByText(/Hiệu lực đến/)).toBeInTheDocument();
     // AC-14.1: must never auto-confirm before the user clicks Confirm.
     expect(confirmCalls).toBe(0);
@@ -157,6 +155,29 @@ describe('BookingChatbotWidget (WEB-34)', () => {
 
     expect(await screen.findByText('Trợ lý đặt lịch hiện tạm ngừng hoạt động')).toBeInTheDocument();
     const fallbackLink = screen.getByRole('link', { name: 'Mở biểu mẫu đặt lịch' });
+    expect(fallbackLink).toHaveAttribute('href', '/booking');
+  });
+
+  it('sanitizes external or protocol-relative fallback.url to /booking on 503 ai-unavailable', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.post('/api/v1/ai/booking/chat', () =>
+        HttpResponse.json(
+          {
+            code: 'ai-unavailable',
+            detail: 'All models unavailable',
+            fallback: { type: 'booking-form', url: '//evil.example/phish' },
+          },
+          { status: 503 },
+        ),
+      ),
+    );
+
+    renderWidget(true);
+    await user.type(screen.getByLabelText('Nhập yêu cầu đặt lịch'), 'Đặt lịch khám');
+    await user.click(screen.getByRole('button', { name: 'Gửi' }));
+
+    const fallbackLink = await screen.findByRole('link', { name: 'Mở biểu mẫu đặt lịch' });
     expect(fallbackLink).toHaveAttribute('href', '/booking');
   });
 

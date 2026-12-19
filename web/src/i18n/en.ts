@@ -842,11 +842,11 @@ export const en: Messages = {
     'busy-unavailable': 'Blocked',
   },
   bookingBot: {
-    launcher: 'Booking assistant',
+    launcher: 'AI Assistant',
     title: 'Appointment booking assistant',
     subtitle: 'Find open slots and propose bookings',
-    open: 'Open booking assistant',
-    close: 'Close booking assistant',
+    open: 'Open AI assistant',
+    close: 'Close AI assistant',
     newChat: 'New conversation',
     messagesLabel: 'Booking chat messages',
     welcome:

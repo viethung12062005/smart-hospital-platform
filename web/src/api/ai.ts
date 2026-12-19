@@ -390,10 +390,7 @@ export async function summarizePatient(
 // ---------------------------------------------------------------------------------------------------------------
 
 /** AI7: send a turn to the patient booking chatbot. Throws AiProblem with `fallback` on 503 ai-unavailable. */
-export async function sendBookingChat(
-  body: BookingChatRequest,
-  signal?: AbortSignal,
-): Promise<BookingChatResponse> {
+export async function sendBookingChat(body: BookingChatRequest, signal?: AbortSignal): Promise<BookingChatResponse> {
   const res = await aiFetch('/api/v1/ai/booking/chat', {
     method: 'POST',
     body,
