@@ -39,6 +39,10 @@ Notation: **P** Patient, **D** Doctor, **N** Nurse, **A** Admin, **DPO**. **Care
 | C28 | `POST /api/v1/me/claim-record/verify` | Enter the OTP to link an existing record | P | UC-01 |
 | C29 | `POST /api/v1/clinical/patients/{id}/profile-links` | Nurse records a relative's authorization at the counter | N | UC-01 |
 | C30 | `GET /internal/v1/identity/{subject}` | Resolve an account to its profile, roles and lock state for other services | services with the `internal.clinical` role (§4) | — |
+| C32 | `GET /internal/v1/care-relationships/check` | Check whether a practitioner has care of a patient | services `document`, `ai`, `notification` (§4) | — |
+| C33 | `GET /internal/v1/practitioners/{id}/roles` | Roles and specialties of a practitioner | service `scheduling` (§4) | — |
+| C34 | `GET /internal/v1/patients/{id}/contact` | Contact information of a patient | service `notification` (§4) | — |
+| C35 | `GET /internal/v1/patients/{id}/age-band` | Ten-year age band of a patient | service `scheduling` (§4) | — |
 
 ## 2. Patient
 
@@ -161,10 +165,13 @@ not notify the DPO. Rule `BG-READ-DOC`.
 | Endpoint | Called by | Returns |
 |---|---|---|
 | `GET /internal/v1/identity/{subject}` (C30) | every service | `{ "fhirUser": "Patient/...", "roles": [...], "disabled": false, "linkedProfiles": [...] }` (`linkedProfiles` as in [§5 C2](#c2-get-apiv1me)); 404 if not linked. Requires a workload-identity token whose `roles` claim holds `internal.clinical` (the role of the target service, 15 §7) and whose `azp` is a known caller client (`svc-scheduling`, `svc-document`, `svc-notification`, `svc-ai`; the same list as `identity/realm/services.json`, configurable). Both are checked by the shared guard `ShpJwt.requireService(jwt, "clinical", callers...)`, the Java twin of `require_service`; a user token, even an Admin's, gets 403, a missing token 401. Always reads the current database row (no cache in clinical): the 60-second cache is on the caller's side. `roles` is empty for a link written before roles were stored |
-| `GET /internal/v1/care-relationships/check?practitioner={id}&patient={id}` | document, ai, notification | `{ "care": true, "via": "appointment|encounter|break-glass", "validUntil": "..." }` |
-| `GET /internal/v1/practitioners/{id}/roles` | scheduling | list of `PractitionerRole` (specialty, active) |
-| `GET /internal/v1/patients/{id}/contact` | notification | `{ "phone", "email", "locale" }` — **the only endpoint that returns contact information**; only the `internal.notification` role, every call has a `read` audit record |
-| `GET /internal/v1/patients/{id}/age-band` | scheduling (when creating the `appointment-booked` event) | `{ "ageBand": "30-39" }` |
+| `GET /internal/v1/care-relationships/check?practitioner={id}&patient={id}` (C32) | document, ai, notification | `{ "care": true, "via": "...", "validUntil": "..." }`, `via` is `appointment`, `encounter` or `break-glass`; `{ "care": false }` alone when there is none; 400 without two valid ids |
+| `GET /internal/v1/practitioners/{id}/roles` (C33) | scheduling | `[{ "id", "specialty", "code", "active" }]`, inactive roles included; 404 for an unknown practitioner |
+| `GET /internal/v1/patients/{id}/contact` (C34) | notification | `{ "phone", "email", "locale" }` — **the only endpoint that returns contact information**; only the caller client `svc-notification`, every call, also a refused one, has a `read` audit record; 404 for an unknown patient |
+| `GET /internal/v1/patients/{id}/age-band` (C35) | scheduling (when creating the `appointment-booked` event) | `{ "ageBand": "30-39" }`, `unknown` without a birth date; 404 for an unknown patient |
+
+C32 to C35 follow the same rules as C30: a workload-identity token with the role `internal.clinical` whose `azp` is one of the callers listed for that
+endpoint (configurable); another caller gets 403, a missing token 401.
 
 ## 5. Identity: `/me` (C2) and user administration (C21)
 

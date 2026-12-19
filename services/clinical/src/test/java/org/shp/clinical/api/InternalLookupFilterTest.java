@@ -11,6 +11,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import jakarta.servlet.FilterChain;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -33,6 +35,10 @@ import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
+import tools.jackson.databind.json.JsonMapper;
 
 /** CLN-12 (09 §4, 15 §7): who may call each internal lookup, and what it answers. Fake data. */
 class InternalLookupFilterTest {
@@ -289,5 +295,80 @@ class InternalLookupFilterTest {
     signIn("svc-scheduling", "internal.clinical");
     when(lookups.ageBand(PAT)).thenReturn(Optional.empty());
     assertThat(get("/internal/v1/patients/" + PAT + "/age-band").getStatus()).isEqualTo(404);
+  }
+
+  // ---------- the published contract ----------
+
+  @Test
+  void answersAreThePublishedExamples() throws Exception {
+    String care = "/internal/v1/care-relationships/check";
+    String roles = "/internal/v1/practitioners/{id}/roles";
+    String contact = "/internal/v1/patients/{id}/contact";
+    String ageBand = "/internal/v1/patients/{id}/age-band";
+
+    signIn("svc-document", "internal.clinical");
+    when(lookups.care(PRAC, PAT))
+        .thenReturn(
+            new InternalLookups.CareCheck(
+                true, "appointment", Instant.parse("2026-12-31T00:00:00Z")),
+            new InternalLookups.CareCheck(false, null, null));
+    for (String name : List.of("care", "none")) {
+      assertPublished(care, name, get(care, "practitioner", PRAC, "patient", PAT));
+    }
+
+    signIn("svc-scheduling", "internal.clinical");
+    when(lookups.roles(PRAC))
+        .thenReturn(
+            Optional.of(
+                List.of(
+                    new RoleView(
+                        "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e03", "cardiology", "doctor", true),
+                    new RoleView(
+                        "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e04", "dermatology", "doctor", false))))
+        .thenReturn(Optional.of(List.of()));
+    for (String name : List.of("roles", "none")) {
+      assertPublished(roles, name, get(roles.replace("{id}", PRAC)));
+    }
+    when(lookups.ageBand(PAT)).thenReturn(Optional.of("30-39")).thenReturn(Optional.of("unknown"));
+    for (String name : List.of("band", "unknown")) {
+      assertPublished(ageBand, name, get(ageBand.replace("{id}", PAT)));
+    }
+
+    signIn("svc-notification", "internal.clinical");
+    when(lookups.contact(PAT))
+        .thenReturn(
+            Optional.of(
+                new InternalLookups.Contact("+84900000001", "synthetic.patient@example.org", "vi")))
+        .thenReturn(Optional.of(new InternalLookups.Contact("+84900000002", null, "en")));
+    for (String name : List.of("contact", "noEmail")) {
+      assertPublished(contact, name, get(contact.replace("{id}", PAT)));
+    }
+  }
+
+  private static void assertPublished(String path, String example, MockHttpServletResponse res)
+      throws Exception {
+    Object at;
+    try (var in = Files.newInputStream(Path.of("../../contracts/openapi/clinical.yaml"))) {
+      at = new Yaml(new SafeConstructor(new LoaderOptions())).load(in);
+    }
+    for (String key :
+        List.of(
+            "paths",
+            path,
+            "get",
+            "responses",
+            "200",
+            "content",
+            "application/json",
+            "examples",
+            example,
+            "value")) {
+      at = ((Map<?, ?>) at).get(key);
+      assertThat(at).as(path + " " + key).isNotNull();
+    }
+    var json = JsonMapper.builder().build();
+    assertThat(res.getStatus()).isEqualTo(200);
+    assertThat(res.getHeader("Cache-Control")).isEqualTo("no-store");
+    assertThat(json.readTree(res.getContentAsString())).isEqualTo(json.valueToTree(at));
   }
 }

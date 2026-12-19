@@ -2640,13 +2640,28 @@ paths:
       x-doc: detailed-design/09-api-clinical.md
       responses:
         '200':
-          description: Success
-        '400':
-          description: Bad request
-          content:
-            application/problem+json:
+          description: The account's link, always read from the database
+          headers:
+            Cache-Control:
+              required: true
               schema:
-                $ref: '#/components/schemas/Problem'
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InternalIdentity'
+              examples:
+                patient:
+                  value:
+                    fhirUser: Patient/0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e01
+                    roles:
+                    - patient
+                    disabled: false
+                    linkedProfiles:
+                    - patientId: 0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02
+                      relationship: proxy
+                      scope: booking
+                      expiresAt: '2027-11-01T00:00:00Z'
         '401':
           description: Not authenticated
           content:
@@ -2665,26 +2680,251 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-        '409':
-          description: Conflict (version/idempotency)
+      parameters:
+      - name: subject
+        in: path
+        required: true
+        schema:
+          type: string
+      x-internal: true
+      security:
+      - workloadIdentity: []
+  /internal/v1/care-relationships/check:
+    get:
+      operationId: C32
+      summary: Check whether a practitioner has care of a patient
+      tags:
+      - clinical
+      x-permission: services `document`, `ai`, `notification` (§4)
+      x-roles: []
+      x-doc: detailed-design/09-api-clinical.md
+      responses:
+        '200':
+          description: Whether the practitioner has care of the patient now
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CareCheck'
+              examples:
+                care:
+                  value:
+                    care: true
+                    via: appointment
+                    validUntil: '2026-12-31T00:00:00Z'
+                none:
+                  value:
+                    care: false
+        '400':
+          description: Bad request
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-        '422':
-          description: Invalid data
+        '401':
+          description: Not authenticated
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
-        '429':
-          description: Rate limit exceeded
+        '403':
+          description: Insufficient permission (audited)
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
       parameters:
-      - name: subject
+      - name: practitioner
+        in: query
+        required: true
+        description: Practitioner id
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9-]{1,64}$
+      - name: patient
+        in: query
+        required: true
+        description: Patient id
+        schema:
+          type: string
+          pattern: ^[A-Za-z0-9-]{1,64}$
+      x-internal: true
+      security:
+      - workloadIdentity: []
+  /internal/v1/practitioners/{id}/roles:
+    get:
+      operationId: C33
+      summary: Roles and specialties of a practitioner
+      tags:
+      - clinical
+      x-permission: service `scheduling` (§4)
+      x-roles: []
+      x-doc: detailed-design/09-api-clinical.md
+      responses:
+        '200':
+          description: The practitioner's roles, inactive ones included; empty when there are none
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/PractitionerRoleSummary'
+              examples:
+                roles:
+                  value:
+                  - id: 0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e03
+                    specialty: cardiology
+                    code: doctor
+                    active: true
+                  - id: 0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e04
+                    specialty: dermatology
+                    code: doctor
+                    active: false
+                none:
+                  value: []
+        '401':
+          description: Not authenticated
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Insufficient permission (audited)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      x-internal: true
+      security:
+      - workloadIdentity: []
+  /internal/v1/patients/{id}/contact:
+    get:
+      operationId: C34
+      summary: Contact information of a patient
+      tags:
+      - clinical
+      x-permission: service `notification` (§4)
+      x-roles: []
+      x-doc: detailed-design/09-api-clinical.md
+      responses:
+        '200':
+          description: Contact information; every call is audited
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PatientContact'
+              examples:
+                contact:
+                  value:
+                    phone: '+84900000001'
+                    email: synthetic.patient@example.org
+                    locale: vi
+                noEmail:
+                  value:
+                    phone: '+84900000002'
+                    email: null
+                    locale: en
+        '401':
+          description: Not authenticated
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Insufficient permission (audited)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      x-internal: true
+      security:
+      - workloadIdentity: []
+  /internal/v1/patients/{id}/age-band:
+    get:
+      operationId: C35
+      summary: Ten-year age band of a patient
+      tags:
+      - clinical
+      x-permission: service `scheduling` (§4)
+      x-roles: []
+      x-doc: detailed-design/09-api-clinical.md
+      responses:
+        '200':
+          description: The ten-year age band, counted in Vietnam time
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PatientAgeBand'
+              examples:
+                band:
+                  value:
+                    ageBand: 30-39
+                unknown:
+                  value:
+                    ageBand: unknown
+        '401':
+          description: Not authenticated
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Insufficient permission (audited)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: id
         in: path
         required: true
         schema:
@@ -2784,6 +3024,125 @@ components:
                 type: string
                 format: date-time
             additionalProperties: false
+    InternalIdentity:
+      type: object
+      required:
+      - fhirUser
+      - roles
+      - disabled
+      - linkedProfiles
+      properties:
+        fhirUser:
+          type: string
+          pattern: ^(Patient|Practitioner)/[A-Za-z0-9-]{1,64}$
+        roles:
+          type: array
+          items:
+            type: string
+          description: Empty for a link written before roles were stored
+        disabled:
+          type: boolean
+        linkedProfiles:
+          type: array
+          items:
+            type: object
+            required:
+            - patientId
+            - relationship
+            - scope
+            properties:
+              patientId:
+                type: string
+              relationship:
+                type: string
+                enum:
+                - guardian
+                - proxy
+              scope:
+                type: string
+                enum:
+                - booking
+                - records
+                - full
+              expiresAt:
+                type:
+                - string
+                - 'null'
+                format: date-time
+    CareCheck:
+      type: object
+      required:
+      - care
+      properties:
+        care:
+          type: boolean
+        via:
+          type: string
+          enum:
+          - appointment
+          - encounter
+          - break-glass
+          description: Only when care is true
+        validUntil:
+          type: string
+          format: date-time
+          description: Only when care is true
+      additionalProperties: false
+    PractitionerRoleSummary:
+      type: object
+      required:
+      - id
+      - specialty
+      - code
+      - active
+      properties:
+        id:
+          type: string
+        specialty:
+          type:
+          - string
+          - 'null'
+          description: Code of the specialty code system
+        code:
+          type:
+          - string
+          - 'null'
+          description: Code of the practitioner-role code system
+        active:
+          type: boolean
+      additionalProperties: false
+    PatientContact:
+      type: object
+      required:
+      - phone
+      - email
+      - locale
+      properties:
+        phone:
+          type:
+          - string
+          - 'null'
+          description: E.164
+        email:
+          type:
+          - string
+          - 'null'
+        locale:
+          type: string
+          enum:
+          - vi
+          - en
+      additionalProperties: false
+    PatientAgeBand:
+      type: object
+      required:
+      - ageBand
+      properties:
+        ageBand:
+          type: string
+          pattern: ^(\d{1,3}-\d{1,3}|unknown)$
+          description: unknown without a birth date
+      additionalProperties: false
   securitySchemes:
     oidc:
       type: openIdConnect
