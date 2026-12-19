@@ -860,3 +860,20 @@ def test_default_llm_config_uses_gemini_2_5_flash_fallback() -> None:
         gemini_steps = [s for s in cfg["chain"] if s["provider"] == "gemini"]
         assert gemini_steps, f"{task_name} missing gemini fallback"
         assert all(s["model"] == "gemini-2.5-flash" for s in gemini_steps)
+
+
+def test_validator_blood_pressure_bounds_match_clinical_vital_signs() -> None:
+    # Clinical VitalSigns enforces systolic [50, 260] and diastolic [30, 160] mmHg
+    out_of_range = validate_extraction(
+        DOC_TYPE_LAB_RESULT,
+        [{"name": "blood_pressure", "value": "275/170", "unit": "mmHg", "confidence": 0.95}],
+    )
+    assert out_of_range.errors
+    assert out_of_range.suggested_accept is False
+
+    valid = validate_extraction(
+        DOC_TYPE_LAB_RESULT,
+        [{"name": "blood_pressure", "value": "260/160", "unit": "mmHg", "confidence": 0.95}],
+    )
+    assert valid.errors == []
+    assert valid.suggested_accept is True
