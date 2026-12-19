@@ -75,6 +75,7 @@ export const MENU: readonly MenuGroup[] = [
   {
     title: 'groupAi',
     links: [
+      { href: '/staff/extractions', label: 'extractions', icon: <IconFileText />, roles: ['doctor', 'nurse'] },
       { href: '/assistant', label: 'assistant', icon: <IconMessageChatbot />, roles: ['doctor', 'nurse'] },
       { href: '/knowledge', label: 'knowledge', icon: <IconBooks />, roles: ['doctor', 'admin'] },
       { href: '/ai-usage', label: 'aiUsage', icon: <IconCoin />, roles: ['admin'] },
