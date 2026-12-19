@@ -49,6 +49,8 @@ jobs:
           tools/ops/oci-run-cmd.sh --self-test
           tools/ops/oci-vm-lifecycle.sh --self-test
           tools/ops/setup-github-oci-cicd.sh --self-test
+          tools/ops/oci-bastion-ssh.sh --self-test
+          tools/ops/bootstrap-oci-vault-secrets.sh --self-test
 
   sync-images:
     if: github.event_name == 'workflow_dispatch' && inputs.action == 'sync-images-from-main'
