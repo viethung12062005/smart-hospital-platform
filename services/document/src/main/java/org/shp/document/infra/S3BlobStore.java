@@ -77,12 +77,17 @@ public class S3BlobStore implements BlobStore {
     }
   }
 
-  public SignedUrl uploadUrl(String container, String path) {
+  public SignedUrl uploadUrl(String container, String path, String contentType) {
     var signed =
         presigner.presignPutObject(
             PutObjectPresignRequest.builder()
                 .signatureDuration(Duration.ofMinutes(10))
-                .putObjectRequest(PutObjectRequest.builder().bucket(container).key(path).build())
+                .putObjectRequest(
+                    PutObjectRequest.builder()
+                        .bucket(container)
+                        .key(path)
+                        .contentType(contentType)
+                        .build())
                 .build());
     return new SignedUrl(signed.url().toString(), signed.expiration());
   }

@@ -83,7 +83,8 @@ public class UploadService {
 
   public Result start(Command c) {
     Created created = MongoMessaging.inTransaction(tx, () -> claimAndCreate(c));
-    SignedUrl link = blobs.uploadUrl(props.documentsContainer(), created.blobPath());
+    SignedUrl link =
+        blobs.uploadUrl(props.documentsContainer(), created.blobPath(), c.contentType());
     return new Result(
         created.uploadId(), created.documentId(), link, c.contentType(), created.replay());
   }

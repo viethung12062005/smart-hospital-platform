@@ -33,7 +33,7 @@ public interface BlobStore {
    * Link for one direct upload of exactly this blob: create and write permission only, valid for 10
    * minutes (05 §2).
    */
-  SignedUrl uploadUrl(String container, String path);
+  SignedUrl uploadUrl(String container, String path, String contentType);
 
   /**
    * Link for one download of exactly this blob: read permission only, valid for 5 minutes (BR-08),

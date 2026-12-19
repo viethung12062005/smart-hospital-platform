@@ -61,11 +61,27 @@ class S3BlobStoreContainerTest {
         var store = new S3BlobStore(client, signer);
         var http = HttpClient.newHttpClient();
         var put =
-            HttpRequest.newBuilder(URI.create(store.uploadUrl("documents", "fake.txt").url()))
+            HttpRequest.newBuilder(
+                    URI.create(store.uploadUrl("documents", "fake.txt", "text/plain").url()))
+                .header("Content-Type", "text/plain")
                 .PUT(HttpRequest.BodyPublishers.ofString("synthetic"))
                 .build();
         assertEquals(200, http.send(put, HttpResponse.BodyHandlers.discarding()).statusCode());
         assertEquals(9, store.stat("documents", "fake.txt").orElseThrow().size());
+
+        // A signed Content-Type cannot be changed by the uploader.
+        var wrongType =
+            HttpRequest.newBuilder(
+                    URI.create(store.uploadUrl("documents", "wrong-type.txt", "text/plain").url()))
+                .header("Content-Type", "application/pdf")
+                .PUT(HttpRequest.BodyPublishers.ofString("synthetic"))
+                .build();
+
+        assertEquals(
+            403, http.send(wrongType, HttpResponse.BodyHandlers.discarding()).statusCode());
+
+        assertTrue(store.stat("documents", "wrong-type.txt").isEmpty());
+
         var get =
             HttpRequest.newBuilder(
                     URI.create(store.downloadUrl("documents", "fake.txt", "fake.txt").url()))
