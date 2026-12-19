@@ -608,6 +608,33 @@ def test_validator_duplicate_required_fields_cannot_bypass_threshold() -> None:
     assert any("conflicting duplicate required field: specialty" in e for e in ref_conflict.errors)
 
 
+def test_validator_duplicate_fields_with_unhashable_dict_list_values() -> None:
+    # Duplicate required fields carrying raw dict/list JSON values must not raise TypeError
+    rx_unhashable = validate_extraction(
+        DOC_TYPE_PRESCRIPTION,
+        [
+            {"name": "medication_name", "value": {"drug": "Metformin"}, "unit": None, "confidence": 0.95},
+            {"name": "medication_name", "value": ["Metformin", "500mg"], "unit": None, "confidence": 0.92},
+            {"name": "dosage", "value": "500 mg", "unit": None, "confidence": 0.93},
+            {"name": "frequency", "value": "twice daily", "unit": None, "confidence": 0.91},
+        ],
+    )
+    assert rx_unhashable.overall_confidence == 0.0
+    assert rx_unhashable.suggested_accept is False
+    assert any("conflicting duplicate required field: medication_name" in e for e in rx_unhashable.errors)
+
+    lab_unhashable = validate_extraction(
+        DOC_TYPE_LAB_RESULT,
+        [
+            {"name": "glucose", "value": {"amount": 6.8}, "unit": "mmol/L", "confidence": 0.95},
+            {"name": "glucose", "value": [6.8, 7.0], "unit": "mmol/L", "confidence": 0.92},
+        ],
+    )
+    assert lab_unhashable.overall_confidence == 0.0
+    assert lab_unhashable.suggested_accept is False
+    assert any("conflicting duplicate field: glucose" in e for e in lab_unhashable.errors)
+
+
 def test_stale_lease_token_fences_expired_worker_transitions(make_deps: Callable[..., Deps]) -> None:
     llm_reply = json.dumps(
         {

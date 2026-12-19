@@ -926,3 +926,27 @@ def test_review_reclaims_expired_reviewing_lock_instead_of_permanent_409(api: An
     assert persisted["reviewAttempts"] == 2
     assert persisted["reviewLock"] is None
     assert len(posted) == 1
+
+
+def test_review_non_care_doctor_without_idempotency_key_returns_403_audited(api: Any) -> None:
+    tc, deps, posted, _, _, _ = _setup(api)
+    job_id = _seed_job(deps, patient_id=PID_OTHER)
+
+    with tc:
+        r = tc.post(
+            f"/api/v1/ai/extractions/{job_id}/review",
+            json={"decision": "accepted", "fields": [{"name": "glucose", "value": 6.8, "unit": "mmol/L"}]},
+            headers=bearer(**DOCTOR),
+        )
+        assert r.status_code == 403, r.text
+        assert r.json()["code"] == "no-care-relationship"
+
+    assert posted == []
+    audit_ev = deps.db.outbox.find_one({"eventType": "shp.audit.recorded.v1"})
+    assert audit_ev is not None
+    data = audit_ev["payload"]["data"]
+    assert data["outcome"] == "denied"
+    assert data["action"] == "update"
+    assert data["resource"] == f"ExtractionJob/{job_id}"
+    assert data["patientId"] == PID_OTHER
+    assert data["reason"] == "no-care-relationship"

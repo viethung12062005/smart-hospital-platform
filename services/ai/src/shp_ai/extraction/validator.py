@@ -1,5 +1,6 @@
 """Per-docType schemas, clinical value/unit plausibility validator, and confidence aggregation (AI-24; 06 §3, 12 §4)."""
 
+import json
 import math
 import re
 from dataclasses import dataclass, field
@@ -333,9 +334,9 @@ def validate_field(doc_type: str, raw: dict[str, Any]) -> ExtractedField:
     )
 
 
-def _normalized_value_key(f: ExtractedField) -> tuple[Any, str | None]:
-    val = f.value.strip().lower() if isinstance(f.value, str) else f.value
-    return val, f.unit
+def _normalized_value_key(f: ExtractedField) -> tuple[str, str | None]:
+    val: Any = f.value.strip().lower() if isinstance(f.value, str) else f.value
+    return json.dumps(val, sort_keys=True, default=str), f.unit
 
 
 def validate_extraction(doc_type: str, raw_fields: list[dict[str, Any]]) -> ValidationResult:

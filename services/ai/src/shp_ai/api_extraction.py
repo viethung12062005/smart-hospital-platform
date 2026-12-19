@@ -912,14 +912,11 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             action="update",
             resource=f"ExtractionJob/{extraction_id}",
         )
-        if not idempotency_key:
-            raise ShpError("idempotency-key-required")
-
         job = get_job(d.db, extraction_id)
         if job is None:
             raise ShpError("not-found")
 
-        # Permission check MUST run before returning any cached idempotency replay (06 §5.1).
+        # Permission check MUST run before header validation or cached idempotency replay (06 §5.1).
         purpose = _require_care_if_doctor(
             d,
             p,
@@ -928,6 +925,9 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             action="update",
             resource=f"ExtractionJob/{extraction_id}",
         )
+
+        if not idempotency_key:
+            raise ShpError("idempotency-key-required")
 
         dupes = _find_duplicate_field_names(body.fields)
         if dupes:
