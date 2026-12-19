@@ -100,6 +100,7 @@ export function AppRoutes() {
               <Route path="doctors" element={route(['patient', 'nurse'], <FindDoctorPage />)} />
               <Route path="slots" element={route(['patient', 'nurse'], <SlotSearchPage />)} />
               <Route path="book" element={route(['patient'], <BookAppointmentPage />)} />
+              <Route path="booking" element={<Navigate to="/book" replace />} />
               <Route path="appointments" element={route(['patient'], <MyAppointmentsPage />)} />
               <Route path="documents" element={route(['patient'], <MyDocumentsPage />)} />
               <Route path="relatives" element={route(['patient'], <RelativesPage />)} />

@@ -74,15 +74,58 @@ export interface Conversation {
   readonly messages: readonly ConversationMessage[];
 }
 
-/** A Problem Details error that also carries the retrieval-only citations (503 ai-budget-exceeded, 12 §2). */
+/** Fallback target returned by 503 ai-unavailable on the booking chatbot (12 §5, AC-14.3). */
+export interface BookingFallback {
+  readonly type: string;
+  readonly url: string;
+}
+
+export interface BookingSlotOption {
+  readonly slotId: string;
+  readonly label: string;
+}
+
+export interface BookingPendingAction {
+  readonly actionId: string;
+  readonly summary: string;
+  readonly expiresAt: string;
+}
+
+export interface BookingChatRequest {
+  readonly conversationId: string | null;
+  readonly message: string;
+}
+
+export interface BookingChatResponse {
+  readonly conversationId: string;
+  readonly reply: string;
+  readonly options: readonly BookingSlotOption[];
+  readonly pendingAction: BookingPendingAction | null;
+}
+
+export type BookingConfirmResponse =
+  | { readonly status: 'done'; readonly result: Record<string, unknown> }
+  | { readonly status: 'conflict'; readonly options: readonly BookingSlotOption[] };
+
+/** A Problem Details error that also carries AI extensions (retrieval-only citations, booking fallback, or conflict options). */
 export class AiProblem extends ApiError {
   readonly mode?: string;
   readonly citations: readonly Citation[];
+  readonly fallback?: BookingFallback;
+  readonly options?: readonly BookingSlotOption[];
 
-  constructor(base: ApiError, mode: string | undefined, citations: readonly Citation[]) {
+  constructor(
+    base: ApiError,
+    mode: string | undefined,
+    citations: readonly Citation[],
+    fallback?: BookingFallback,
+    options?: readonly BookingSlotOption[],
+  ) {
     super(base.status, base.code, base.message, base.traceId);
     this.mode = mode;
     this.citations = citations;
+    this.fallback = fallback;
+    this.options = options;
   }
 }
 
@@ -95,6 +138,8 @@ export interface AiFetchOptions {
   readonly accept?: string;
   /** JSON body, or FormData for an upload (the browser sets the multipart boundary itself). */
   readonly body?: unknown;
+  /** Extra request headers such as Idempotency-Key. */
+  readonly headers?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
 }
 
@@ -103,6 +148,7 @@ async function aiSend(path: string, o: AiFetchOptions, token: string | undefined
     Accept: o.accept ?? 'application/json',
     'Accept-Language': currentLang(),
   };
+  if (o.headers) Object.assign(headers, o.headers);
   if (token) headers['Authorization'] = `Bearer ${token}`;
   let body: BodyInit | undefined;
   if (o.body instanceof FormData) {
@@ -145,9 +191,13 @@ async function problemOf(res: Response): Promise<ApiError> {
     title?: string;
     mode?: string;
     citations?: Citation[];
+    fallback?: BookingFallback;
+    options?: BookingSlotOption[];
   };
   const err = new ApiError(res.status, p.code ?? `http-${res.status}`, p.detail ?? p.title ?? res.statusText, traceId);
-  return p.mode || p.citations ? new AiProblem(err, p.mode, p.citations ?? []) : err;
+  return p.mode || p.citations || p.fallback || p.options
+    ? new AiProblem(err, p.mode, p.citations ?? [], p.fallback, p.options)
+    : err;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -333,6 +383,37 @@ export async function summarizePatient(
     },
   );
   return data;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// AI7, AI8: booking chatbot (12 §5, US-062)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** AI7: send a turn to the patient booking chatbot. Throws AiProblem with `fallback` on 503 ai-unavailable. */
+export async function sendBookingChat(body: BookingChatRequest, signal?: AbortSignal): Promise<BookingChatResponse> {
+  const res = await aiFetch('/api/v1/ai/booking/chat', {
+    method: 'POST',
+    body,
+    signal,
+  });
+  return (await res.json()) as BookingChatResponse;
+}
+
+/**
+ * AI8: confirm a pending booking or cancellation proposed by AI7.
+ * Sends `Idempotency-Key` so retries never create duplicate bookings.
+ */
+export async function confirmBookingAction(
+  actionId: string,
+  idempotencyKey: string,
+  signal?: AbortSignal,
+): Promise<BookingConfirmResponse> {
+  const res = await aiFetch(`/api/v1/ai/booking/actions/${encodeURIComponent(actionId)}/confirm`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
+    signal,
+  });
+  return (await res.json()) as BookingConfirmResponse;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
