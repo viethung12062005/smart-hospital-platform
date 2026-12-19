@@ -8,6 +8,9 @@
 #   oci-bastion-ssh.sh --self-test
 set -euo pipefail
 
+export SUPPRESS_LABEL_WARNING=True
+export OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING=True
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
