@@ -6,6 +6,9 @@
 #   oci-run-cmd.sh --self-test
 set -euo pipefail
 
+export SUPPRESS_LABEL_WARNING=True
+export OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING=True
+
 MAX_PAYLOAD_BYTES=3072
 POLL_INTERVAL_SECONDS=5
 
@@ -122,7 +125,7 @@ build_bootstrap_payload() {
     'chmod 0644 "$S"' \
     "L=\"/opt/shp/logs/${safe_name}.log\"" \
     "sudo -n -u \"${run_as}\" -H /bin/bash -c 'mkdir -p /opt/shp/logs && set -o pipefail && exec bash \"\$1\" 2>&1 | tee \"\$2\"' _ \"\$S\" \"\$L\" >/dev/null 2>\"\$E\" && RC=0 || RC=\$?" \
-    'if [ -s "$L" ]; then tail -n 120 "$L"; elif [ -s "$E" ]; then cat "$E"; fi' \
+    'if [ -s "$L" ]; then tail -c 950 "$L"; elif [ -s "$E" ]; then tail -c 950 "$E"; fi' \
     'exit "$RC"'
 
   payload_bytes="$(LC_ALL=C printf '%s' "${wrapper}" | wc -c | tr -dc '0-9')"
@@ -251,6 +254,10 @@ run_self_test() {
   fi
   if ! printf '%s' "${wrapper}" | grep -q '/opt/shp/logs/test-run-01.log'; then
     die "self-test failed: wrapper missing expected log path"
+  fi
+  # shellcheck disable=SC2016
+  if ! printf '%s' "${wrapper}" | grep -Fq 'tail -c 950 "$L"'; then
+    die "self-test failed: wrapper missing expected tail -c 950 output cap"
   fi
 
   log "self-test 2/4: argument parsing & --dry-run"
