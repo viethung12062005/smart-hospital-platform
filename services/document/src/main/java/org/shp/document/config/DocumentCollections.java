@@ -18,7 +18,8 @@ class DocumentCollections {
   @Bean
   ApplicationRunner uploadCollections(MongoTemplate mongo) {
     return args -> {
-      for (String c : new String[] {"document_references", "upload_sessions"}) {
+      for (String c :
+          new String[] {"document_references", "upload_sessions", "upload_quota_guards"}) {
         if (!mongo.collectionExists(c)) {
           mongo.createCollection(c);
         }

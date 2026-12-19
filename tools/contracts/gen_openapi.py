@@ -190,6 +190,28 @@ SERVICE_SCHEMAS = {"audit": {
     },
 }}
 
+DOCUMENT_UPLOAD_SESSION_SCHEMA = {
+    "type": "object",
+    "required": ["uploadId", "documentId", "upload"],
+    "properties": {
+        "uploadId": string(format="uuid"),
+        "documentId": string(format="uuid"),
+        "upload": {
+            "type": "object",
+            "required": ["method", "url", "headers", "expiresAt"],
+            "properties": {
+                "method": {"const": "PUT"},
+                "url": string(format="uri"),
+                "headers": {
+                    "type": "object",
+                    "additionalProperties": string(),
+                },
+                "expiresAt": string(format="date-time"),
+            },
+        },
+    },
+}
+
 OPERATIONS = {
     ("clinical", "C20"): {
         "drop_responses": ["200"],  # a session is created: 201, never 200
@@ -229,8 +251,77 @@ OPERATIONS = {
 
     ("document", "D1"): {
         "success_status": "201",
+        "parameters": [{
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": True,
+            "schema": string(minLength=1),
+            "description": "Stable key for idempotent upload creation and replay.",
+        }],
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": {
+                "type": "object",
+                "required": [
+                    "patientId", "type", "fileName",
+                    "contentType", "size", "sha256",
+                ],
+                "properties": {
+                    "patientId": string(format="uuid"),
+                    "encounterId": string(format="uuid"),
+                    "type": string(maxLength=32),
+                    "title": string(maxLength=200),
+                    "description": string(maxLength=1000),
+                    "fileName": string(maxLength=255),
+                    "contentType": enum([
+                        "application/pdf",
+                        "image/jpeg",
+                        "image/png",
+                    ]),
+                    "size": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20971520,
+                    },
+                    "sha256": string(
+                        minLength=64,
+                        maxLength=64,
+                        description="SHA-256 checksum in hexadecimal form",
+                    ),
+                },
+            }}},
+        },
         "responses": {
-            "200": {"description": "Same Idempotency-Key and body as an earlier request: same ids, new link"},
+            "201": {
+                "description": "New upload session created",
+                "content": {"application/json": {"schema": {
+                    "$ref": "#/components/schemas/DocumentUploadSession"
+                }}},
+            },
+            "200": {
+                "description": "Idempotent replay: same ids, freshly signed upload link",
+                "content": {"application/json": {"schema": {
+                    "$ref": "#/components/schemas/DocumentUploadSession"
+                }}},
+            },
+            "413": {
+                "description": "Declared file size outside the allowed range",
+                "content": {"application/problem+json": {"schema": {
+                    "$ref": "#/components/schemas/Problem"
+                }}},
+            },
+            "415": {
+                "description": "Unsupported file content type",
+                "content": {"application/problem+json": {"schema": {
+                    "$ref": "#/components/schemas/Problem"
+                }}},
+            },
+            "428": {
+                "description": "Required Idempotency-Key is missing",
+                "content": {"application/problem+json": {"schema": {
+                    "$ref": "#/components/schemas/Problem"
+                }}},
+            },
         },
     },
     ("document", "D2"): {
@@ -483,7 +574,11 @@ def build(service: str, ops: list[dict]) -> dict:
         "servers": [{"url": "https://api.{env}.shp.example.org", "variables": {"env": {"default": "uat"}}}],
         "security": [{"oidc": []}],
         "paths": paths,
-        "components": {"schemas": SCHEMAS | SERVICE_SCHEMAS.get(service, {}), "securitySchemes": {
+        "components": {"schemas": SCHEMAS | (
+            SERVICE_SCHEMAS.get(service, {})
+            | ({"DocumentUploadSession": DOCUMENT_UPLOAD_SESSION_SCHEMA}
+               if service == "document" else {})
+        ), "securitySchemes": {
             "oidc": {"type": "openIdConnect", "openIdConnectUrl": "https://login.example.org/.well-known/openid-configuration"},
             "workloadIdentity": {"type": "http", "scheme": "bearer", "description": "Workload identity token of the calling service (internal)"}}},
     }

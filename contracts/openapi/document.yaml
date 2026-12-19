@@ -25,7 +25,11 @@ paths:
       x-doc: detailed-design/10-api-document.md
       responses:
         '201':
-          description: Success
+          description: New upload session created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentUploadSession'
         '400':
           description: Bad request
           content:
@@ -69,7 +73,84 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '200':
-          description: 'Same Idempotency-Key and body as an earlier request: same ids, new link'
+          description: 'Idempotent replay: same ids, freshly signed upload link'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentUploadSession'
+        '413':
+          description: Declared file size outside the allowed range
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: Unsupported file content type
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '428':
+          description: Required Idempotency-Key is missing
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - patientId
+              - type
+              - fileName
+              - contentType
+              - size
+              - sha256
+              properties:
+                patientId:
+                  type: string
+                  format: uuid
+                encounterId:
+                  type: string
+                  format: uuid
+                type:
+                  type: string
+                  maxLength: 32
+                title:
+                  type: string
+                  maxLength: 200
+                description:
+                  type: string
+                  maxLength: 1000
+                fileName:
+                  type: string
+                  maxLength: 255
+                contentType:
+                  type: string
+                  enum:
+                  - application/pdf
+                  - image/jpeg
+                  - image/png
+                size:
+                  type: integer
+                  minimum: 1
+                  maximum: 20971520
+                sha256:
+                  type: string
+                  minLength: 64
+                  maxLength: 64
+                  description: SHA-256 checksum in hexadecimal form
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 1
+        description: Stable key for idempotent upload creation and replay.
   /api/v1/documents/uploads/{uploadId}/complete:
     post:
       operationId: D2
@@ -639,6 +720,39 @@ components:
         traceId:
           type: string
           description: Trace id for log correlation
+    DocumentUploadSession:
+      type: object
+      required:
+      - uploadId
+      - documentId
+      - upload
+      properties:
+        uploadId:
+          type: string
+          format: uuid
+        documentId:
+          type: string
+          format: uuid
+        upload:
+          type: object
+          required:
+          - method
+          - url
+          - headers
+          - expiresAt
+          properties:
+            method:
+              const: PUT
+            url:
+              type: string
+              format: uri
+            headers:
+              type: object
+              additionalProperties:
+                type: string
+            expiresAt:
+              type: string
+              format: date-time
   securitySchemes:
     oidc:
       type: openIdConnect
