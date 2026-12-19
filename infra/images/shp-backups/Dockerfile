@@ -7,11 +7,12 @@ ARG MONGO_TOOLS_VERSION=100.20.1
 WORKDIR /src
 # hadolint ignore=DL3062
 RUN git clone --depth 1 --branch "${MONGO_TOOLS_VERSION}" https://github.com/mongodb/mongo-tools.git . \
+    && rm -rf vendor \
     && go get golang.org/x/net@latest golang.org/x/crypto@latest \
     && go mod tidy \
     && mkdir -p /out \
-    && CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/mongodump ./mongodump/main/mongodump.go \
-    && CGO_ENABLED=0 go build -ldflags="-s -w" -o /out/mongorestore ./mongorestore/main/mongorestore.go
+    && CGO_ENABLED=0 go build -mod=readonly -ldflags="-s -w" -o /out/mongodump ./mongodump/main/mongodump.go \
+    && CGO_ENABLED=0 go build -mod=readonly -ldflags="-s -w" -o /out/mongorestore ./mongorestore/main/mongorestore.go
 
 FROM mirror.gcr.io/library/debian:trixie-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
 # hadolint ignore=DL3005,DL3008
