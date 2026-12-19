@@ -12,10 +12,10 @@ RUN npm run build && rm -f dist/mockServiceWorker.js
 FROM mirror.gcr.io/library/nginx:1.31-alpine
 # Patch Alpine packages with known bugs that already have fixes (Trivy blocks HIGH/CRITICAL), remove the unused curl,
 # and drop the default entrypoint (needs write access to /etc/nginx) so it can run as a non-root user.
-# hadolint ignore=DL3017,DL3018
-RUN apk upgrade --no-cache \
+# hadolint ignore=DL3017,DL3018,DL3019
+RUN apk --no-cache -U upgrade --available \
  && apk del --no-cache curl \
- && rm -rf /docker-entrypoint.d /docker-entrypoint.sh /etc/nginx/conf.d
+ && rm -rf /docker-entrypoint.d /docker-entrypoint.sh /etc/nginx/conf.d /var/cache/apk/*
 COPY web/nginx.conf /etc/nginx/nginx.conf
 COPY web/nginx-security-headers.conf /etc/nginx/shp-security-headers.conf
 COPY --from=build /src/web/dist /usr/share/nginx/html

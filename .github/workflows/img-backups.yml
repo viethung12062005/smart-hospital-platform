@@ -51,8 +51,8 @@ jobs:
               mongodump --version >/dev/null
               mongorestore --version >/dev/null
               age --version >/dev/null
-              age-keygen -o /tmp/age.key 2>/tmp/age.pub
-              pub="$(awk "/^# public key:/ {print \$4}" /tmp/age.pub)"
+              age-keygen -o /tmp/age.key >/dev/null 2>&1
+              pub="$(age-keygen -y /tmp/age.key)"
               printf "synthetic-backup-smoke\n" | age -r "$pub" -o /tmp/test.age
               [ "$(age -d -i /tmp/age.key /tmp/test.age)" = "synthetic-backup-smoke" ]
               aws --version >/dev/null
