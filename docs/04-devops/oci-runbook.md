@@ -1,19 +1,37 @@
 # OCI environment operational runbook (ENV-04)
 
-Owner: repository owner. Last reviewed: 2026-12-17. Not yet exercised on the VM.
+Owner: repository owner. Last reviewed: 2026-12-19. Not yet exercised on the VM.
 
-Day-0 bootstrap, day-2 operations, off-VM backup and restore, and the SHP / LearnGuard switch on the single OCI Ampere A1 VM
-(4 OCPU / 24 GB, arm64, about 50 GB of free block storage, one k3d cluster `shp`), per ADR-0021 to ADR-0026. Install details
-are in [oci-k3d-runtime.md](oci-k3d-runtime.md); the disk budget is in [oci-disk-budget.md](oci-disk-budget.md).
+Day-0 bootstrap, day-2 operations, off-VM backup and restore, post-deploy verification, and the SHP / LearnGuard switch on
+the single OCI Ampere A1 VM (4 OCPU / 24 GB, arm64, about 50 GB of free block storage, one k3d cluster `shp`), per ADR-0021
+to ADR-0026. Install details are in [oci-k3d-runtime.md](oci-k3d-runtime.md); the disk budget is in
+[oci-disk-budget.md](oci-disk-budget.md).
 
 Every command below exists in one of the repositories; paths are relative to a checkout of the repository named in each step.
 
 ## 1. Prerequisites
 
 - OCI resources from `shp-infra/oci/bootstrap` (IAC-22) and `shp-infra/oci/env` (IAC-23), applied by the repository owner.
-- OCI Vault holds the secrets listed in `shp-gitops/README.md` and in `shp-gitops/envs/oci/*.yaml` (names only in git),
-  for example `keycloak-db-password`, `scheduling-db-password`, `mongodb-root-password`, `mongodb-keyfile`, the backup
-  secrets `backup-age-public-key`, `backup-s3-access-key`, `backup-s3-secret-key` (GOP-16, ADR-0025).
+- OCI Vault holds all secrets referenced by `shp-gitops/envs/oci/*.yaml` and `shp-gitops/platform/charts/shp-secrets` (secret
+  names only in git; create every Vault secret before the first Argo CD sync so External Secrets Operator reconciles cleanly
+  without `SecretSyncedError`, GOP-16, ADR-0025):
+  - **In-cluster data stores, brokers & search (`shp-data`, `shp-secrets`):** `keycloak-db-password`,
+    `scheduling-db-password`, `mongodb-root-password`, `mongodb-keyfile`, `redis-password`, `rabbitmq-default-user`,
+    `rabbitmq-default-pass`, `azurite-audit-account`, `azurite-audit-key`, `smtp-relay-username`, `smtp-relay-password`,
+    `opensearch-username`, `opensearch-password`.
+  - **Keycloak & OIDC service client secrets (`shp-keycloak`, `shp-secrets`):** `keycloak-admin-password`,
+    `keycloak-smtp-password`, `keycloak-client-secret-svc-gateway`, `keycloak-client-secret-svc-scheduling`,
+    `keycloak-client-secret-svc-clinical`, `keycloak-client-secret-svc-document`, `keycloak-client-secret-svc-notification`,
+    `keycloak-client-secret-svc-audit`, `keycloak-client-secret-svc-ai`, `keycloak-client-secret-svc-ml`.
+  - **Service connection URIs, clinical keys, Object Storage & LLM providers (`shp-secrets`):** `clinical-mongodb-uri`,
+    `audit-mongodb-uri`, `document-mongodb-uri`, `notification-mongodb-uri`, `ai-mongodb-uri`, `ai-rabbitmq-url`,
+    `ml-mongodb-uri`, `ml-rabbitmq-url`, `national-id-enc-key`, `national-id-hash-key`, `s3-access-key`, `s3-secret-key`,
+    `deepseek-api-key`, `gemini-api-key`.
+  - **Off-VM backups, immutable audit copy & observability (`shp-backups`, `shp-audit-copy`, `shp-secrets`):**
+    `backup-age-public-key`, `backup-s3-access-key`, `backup-s3-secret-key`, `audit-s3-access-key`, `audit-s3-secret-key`,
+    `grafana-admin-user`, `grafana-admin-password`.
+  - Do **not** create `monitoring/grafana-admin` manually with `kubectl create secret`: External Secrets Operator owns
+    `monitoring/grafana-admin` (`creationPolicy: Owner`), so a pre-existing unmanaged Secret causes `SecretSyncedError`.
 - SSH is limited to the admin addresses by the OCI security rules.
 - For the external probe: repository variable `SHP_PUBLIC_HOST` set; until then `.github/workflows/external-probe.yml` is off.
 
@@ -30,25 +48,27 @@ On the VM, as root, from a checkout of this repository (the same scripts are in 
    infra/bootstrap/install-k3d.sh
    ```
    The gitops source is `SHP_GITOPS_REPO` / `SHP_GITOPS_REF` (default `https://github.com/viethung12062005/shp-gitops.git`,
-   `main`); `SHP_SKIP_ARGOCD=1` skips the Argo CD step.
-2. Create the Grafana admin Secret that the observability wave waits for (from `shp-gitops/README.md`, "Argo CD on the OCI VM"):
+   `main`); `SHP_SKIP_ARGOCD=1` skips the Argo CD step. During initial bootstrap before the Gateway `https` listener and
+   TLS certificate are programmed, `self_test` logs a skip notice for `https://127.0.0.1` (`SHP_REQUIRE_HTTPS_PROBE=1`
+   enforces the probe once DNS and TLS are active).
+2. Wait until External Secrets Operator syncs `monitoring/grafana-admin` and all service Secrets from OCI Vault, and every
+   Argo CD Application is `Synced` and `Healthy` (waves are listed in `shp-gitops/clusters/oci/projects.yaml`):
    ```bash
-   kubectl create namespace monitoring
-   read -rsp "Grafana admin password: " pw; echo
-   printf '%s' "$pw" | kubectl -n monitoring create secret generic grafana-admin --from-literal=admin-user=admin --from-file=admin-password=/dev/stdin; unset pw
-   ```
-3. Wait until every Application is `Synced` and `Healthy` (waves are listed in `shp-gitops/clusters/oci/projects.yaml`):
-   ```bash
+   kubectl -n external-secrets get clustersecretstore,externalsecret -A
    kubectl -n argocd get applications.argoproj.io -w
    ```
-4. Check the public routes and TLS:
+3. Check the public routes and TLS:
    ```bash
    curl -fsS "https://${SHP_PUBLIC_HOST}/healthz"
    curl -fsS "https://${SHP_PUBLIC_HOST}/idp/realms/shp/.well-known/openid-configuration" | jq -r .issuer
    ```
-5. Synthetic data only (never real patient data), with a token for the roles:
+4. Seed synthetic data only (never real patient data) using role-separated tokens (`--nurse-token` for clinical `Patient`
+   and scheduling endpoints C3/S1/S5/S7/S11; `--admin-token` for staff directory endpoints C10, because a single `--token`
+   fails with HTTP 403 since `admin` is denied clinical patient data and `nurse` is denied practitioner creation):
    ```bash
-   python3 tools/synthetic/seed.py --env cloud --base-url "https://${SHP_PUBLIC_HOST}" --token "<access token>"
+   python3 tools/synthetic/seed.py --env cloud --base-url "https://${SHP_PUBLIC_HOST}" \
+     --nurse-token "<nurse-access-token>" \
+     --admin-token "<admin-access-token>"
    ```
 
 Rebuild after host or cluster corruption: `infra/bootstrap/uninstall-k3d.sh` deletes the cluster and keeps `/srv/shp`
@@ -61,12 +81,11 @@ The two systems take turns on ports 80/443 and never run at the same time. The s
 - **Hand the VM to LearnGuard:**
   ```bash
   infra/bootstrap/shp-down.sh --plan
-  infra/bootstrap/shp-down.sh          # optional on-demand backup, scales the stateful stores to 0, stops cluster shp
+  infra/bootstrap/shp-down.sh          # runs on-demand backup jobs, scales stateful stores to 0, stops cluster shp
   ```
-  The on-demand backup runs a Job from the CronJob named by `SHP_BACKUP_CRONJOB` (default `backup/shp-backup`). The deployed
-  CronJobs are `data/backup-postgres-scheduling`, `data/backup-postgres-keycloak` and `data/backup-mongodb`, so set for example
-  `SHP_BACKUP_CRONJOB=data/backup-postgres-scheduling`; with the default the script logs "not found" and continues.
-  `--no-backup` skips it.
+  The on-demand backup iterates `SHP_BACKUP_CRONJOBS` sequentially across the deployed CronJobs
+  (`data/backup-postgres-scheduling`, `data/backup-postgres-keycloak`, `data/backup-mongodb`, skipping disabled jobs such as
+  `data/backup-rabbitmq` and `data/backup-keycloak-realm`). `--no-backup` skips it.
 - **Take the VM back for SHP:**
   ```bash
   infra/bootstrap/shp-up.sh            # starts or creates cluster shp, smoke-tests the gateway on 443
@@ -79,10 +98,10 @@ The two systems take turns on ports 80/443 and never run at the same time. The s
   `backup-postgres-keycloak` (`15 * * * *`), `backup-mongodb` (`25 * * * *`). `backup-rabbitmq` and `backup-keycloak-realm` exist in the
   chart but are **disabled** on OCI. Archives are encrypted with `age` (public key from Vault) and uploaded to the bucket set in
   `envs/oci/backups.yaml`; 2 days of hourly and 30 days of daily copies stay in the bucket, the newest 6 stay locally
-  (`keepLocal`). Nothing renders until the bucket fields and the tool image are filled in.
+  (`keepLocal`). Nothing renders until the bucket fields and the tool image (`ghcr.io/<owner>/shp-backups`) are filled in.
 - **Immutable audit copy** (`shp-gitops/platform/charts/shp-audit-copy`, namespace `data`): CronJob `audit-immutable-copy` every 10 minutes
-  copies new audit batches to the locked bucket; CronJob `audit-immutable-verify` (`verifySchedule`, default `0 3 * * *`)
-  runs the same script (`copy-audit.sh`) with `VERIFY_FULL_BUCKET=true` to verify the full hash chain.
+  copies new audit batches to the locked bucket using `ghcr.io/<owner>/shp-audit-copy`; CronJob `audit-immutable-verify`
+  (`verifySchedule`, default `0 3 * * *`) runs the same script (`copy-audit.sh`) with `VERIFY_FULL_BUCKET=true` to verify the full hash chain.
 - **Check backups:** `kubectl -n data get cronjobs,jobs`; procedure and expected output in `shp-gitops/docs/backup-restore-oci.md` §1.
 - **Restore** with `shp-gitops/tools/restore-oci-backup.sh` (full drill in `shp-gitops/docs/backup-restore-oci.md` §2).
   Destructive steps are run by the human operator; for a drill, point the target variables at a scratch instance.
@@ -97,13 +116,39 @@ The two systems take turns on ports 80/443 and never run at the same time. The s
      from the environment (`PGHOST PGPORT PGUSER PGDATABASE PGPASSWORD` for PostgreSQL, `MONGO_URI` for MongoDB).
   3. Expect `done: <component> restored`, then check the data and let the next `audit-immutable-verify` run succeed.
 
-## 5. Rollback
+## 5. Post-deploy verification (performance & live AI evaluation)
+
+Run after seeding synthetic data (section 2, step 4) from a workstation or CI runner outside the VM:
+
+1. **k6 load and SLO verification (`tests/performance/k6/`, PRD-01 / PRD-10):**
+   Export the synthetic role bearer token as `TOKEN` in your shell (never pass tokens in history-logged arguments if avoidable),
+   start with `SCENARIO=smoke` (1 minute, 2 RPS), then run `SCENARIO=load` (10 minutes) against the seeded synthetic dataset:
+   ```bash
+   # With TOKEN set in the shell to a synthetic patient access token:
+   k6 run -e BASE_URL="https://${SHP_PUBLIC_HOST}" -e SCENARIO=smoke tests/performance/k6/slots-search.js
+   k6 run -e BASE_URL="https://${SHP_PUBLIC_HOST}" -e SCENARIO=smoke tests/performance/k6/booking.js
+   k6 run -e BASE_URL="https://${SHP_PUBLIC_HOST}" -e SCENARIO=load tests/performance/k6/find-and-book.js
+   # With TOKEN set in the shell to a synthetic nurse access token:
+   k6 run -e BASE_URL="https://${SHP_PUBLIC_HOST}" -e PATIENTS="<patient-id-1>,<patient-id-2>" -e SCENARIO=load tests/performance/k6/timeline.js
+   ```
+   Expected thresholds: `GET /fhir/Slot` p95 < 300 ms (NFR-P1), `POST /fhir/Appointment/$book` p95 < 800 ms (NFR-P2),
+   `GET /api/v1/clinical/patients/{id}/timeline` p95 < 500 ms (NFR-P3), HTTP error rate < 0.1%.
+2. **Live AI extraction evaluation (`AI-28`, NFR-AI4):**
+   With `DEEPSEEK_API_KEY` and `GEMINI_API_KEY` exported in your shell, evaluate the real extraction model chain against the
+   labelled synthetic document dataset:
+   ```bash
+   PYTHONPATH=services/ai/src python3 -m shp_ai.eval.extraction_eval \
+     --out docs/05-qa/ai-extraction-eval-report.md --live
+   ```
+   Expected result: both classification Macro-F1 and field-level F1 report `PASS` (>= 0.85) for the active provider chain.
+
+## 6. Rollback
 
 - **Application or GitOps regression:** revert the commit on `shp-gitops` `main` through a pull request; Argo CD reconciles
   (automated sync with prune and self-heal on `root-oci`).
 - **Host or k3d corruption:** section 2, rebuild.
 
-## 6. Checks (monthly and after changes)
+## 7. Checks (monthly and after changes)
 
 - `external-probe.yml` ran within the last 24 hours (GitHub pauses scheduled workflows after 60 days without activity).
 - Disk below 80%: `df -h /srv/shp /`, see [oci-disk-budget.md](oci-disk-budget.md).
