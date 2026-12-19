@@ -146,7 +146,7 @@ class PatientMergeApiTest extends ClinicalApiTestBase {
 
   @Test
   void mergeTransfersNationalIdToTargetAndHistoryNeverLeaksCccd() throws Exception {
-    String rawCccd = "079204009876";
+    String rawCccd = "079080009876";
     String nurseToken = token(nurse, "nurse");
 
     // Record CCCD on source via PUT (with consent)
