@@ -393,7 +393,7 @@ build_all_secrets() {
   VAULT_ITEM_VALUES["ai-rabbitmq-url"]="${rb_url}"
   VAULT_ITEM_VALUES["ml-rabbitmq-url"]="${rb_url}"
   VAULT_ITEM_VALUES["national-id-enc-key"]="$(rand_base64_nowrap 32)"
-  VAULT_ITEM_VALUES["national-id-hash-key"]="$(rand_hex 32)"
+  VAULT_ITEM_VALUES["national-id-hash-key"]="$(rand_base64_nowrap 32)"
 
   local s3_ak s3_sk deepseek_key gemini_key
   if [[ -n "${S3_ACCESS_KEY:-}" ]]; then
@@ -713,9 +713,14 @@ run_self_test() {
     # Keycloak SMTP password matches SMTP relay password
     [[ "${VAULT_ITEM_VALUES[keycloak-smtp-password]}" == "${VAULT_ITEM_VALUES[smtp-relay-password]}" ]] || die "self-test 2 failed: keycloak-smtp-password mismatch"
 
-    # National ID keys lengths (32 bytes base64 = 44 chars; 32 bytes hex = 64 chars)
-    [[ "${#VAULT_ITEM_VALUES[national-id-enc-key]}" -eq 44 ]] || die "self-test 2 failed: national-id-enc-key length mismatch"
-    [[ "${#VAULT_ITEM_VALUES[national-id-hash-key]}" -eq 64 ]] || die "self-test 2 failed: national-id-hash-key length mismatch"
+    # National ID keys: both must be 32-byte base64 (44 chars, 32 decoded bytes)
+    local nid_key nid_bytes
+    for nid_key in national-id-enc-key national-id-hash-key; do
+      val="${VAULT_ITEM_VALUES[${nid_key}]}"
+      [[ "${#val}" -eq 44 ]] || die "self-test 2 failed: ${nid_key} length=${#val}, expected 44"
+      nid_bytes="$(printf '%s' "${val}" | base64 -d | wc -c | tr -d ' ')"
+      [[ "${nid_bytes}" -eq 32 ]] || die "self-test 2 failed: ${nid_key} decoded bytes=${nid_bytes}, expected 32"
+    done
 
     # Backup/audit S3 keys inherit S3_ACCESS_KEY / S3_SECRET_KEY by default
     [[ "${VAULT_ITEM_VALUES[backup-s3-access-key]}" == "test-s3-access-001" ]] || die "self-test 2 failed: backup-s3-access-key default"
