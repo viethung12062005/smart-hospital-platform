@@ -11,6 +11,7 @@ import org.bson.Document;
 import org.hl7.fhir.r4.model.ContactPoint.ContactPointSystem;
 import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.Patient;
+import org.shp.clinical.app.NationalIdRules;
 import org.shp.clinical.app.ProfileValidator;
 import org.shp.clinical.domain.PatientNormalizer;
 import org.shp.data.mongo.MongoMessaging;
@@ -77,16 +78,36 @@ public class PatientRepository {
    */
   public Entry create(
       Patient draft, String changedBy, CloudEvent event, Consumer<Entry> sameTransaction) {
+    return create(draft, changedBy, event, null, sameTransaction);
+  }
+
+  /**
+   * Like {@link #create(Patient, String, CloudEvent, Consumer)} with encrypted CCCD search fields
+   * ({@link #NATIONAL_ID_FIELDS}); any raw {@code urn:shp:cccd} identifier on {@code draft} is
+   * stripped so plaintext national IDs never reach the stored FHIR resource (CLN-30).
+   */
+  public Entry create(
+      Patient draft,
+      String changedBy,
+      CloudEvent event,
+      Document nationalId,
+      Consumer<Entry> sameTransaction) {
     Patient patient = draft.copy();
     String id = Uuids.v7(clock).toString();
     String mrn = mrns.next(); // outside the transaction, see MrnGenerator
     patient.setId(id);
     List<Identifier> others =
-        patient.getIdentifier().stream().filter(i -> !MRN_SYSTEM.equals(i.getSystem())).toList();
+        patient.getIdentifier().stream()
+            .filter(i ->
+                !MRN_SYSTEM.equals(i.getSystem()) && !NationalIdRules.SYSTEM.equals(i.getSystem()))
+            .toList();
     patient.setIdentifier(new ArrayList<>(others));
     patient.addIdentifier().setSystem(MRN_SYSTEM).setValue(mrn);
     patient.setActive(true);
     ResourceInput input = input(patient, 1);
+    if (nationalId != null) {
+      input.search().putAll(nationalId);
+    }
     return MongoMessaging.inTransaction(
         tx,
         () -> {

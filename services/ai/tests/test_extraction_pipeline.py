@@ -815,3 +815,48 @@ def test_align_fields_prefers_ocr_box_over_llm_guess_and_falls_back_when_unmatch
     assert aligned[0]["bbox"] == [0.25, 0.1, 0.08, 0.02]
     assert aligned[1]["bbox"] == [0.5, 0.5, 0.1, 0.05]
     assert aligned[2]["bbox"] is None
+
+
+def test_validator_normalizes_blood_pressure_dosage_and_vietnamese_wbc_unit() -> None:
+    # Pair of systolic_bp + diastolic_bp is merged into canonical blood_pressure; G/L for wbc -> 10^9/L
+    lab = validate_extraction(
+        DOC_TYPE_LAB_RESULT,
+        [
+            {"name": "systolic_bp", "value": 135, "unit": "mmHg", "confidence": 0.94, "page": 1},
+            {"name": "diastolic_bp", "value": 85, "unit": "mmHg", "confidence": 0.91, "page": 1},
+            {"name": "wbc", "value": 7.4, "unit": "G/L", "confidence": 0.95, "page": 1},
+        ],
+    )
+    assert lab.errors == []
+    assert lab.suggested_accept is True
+    assert lab.overall_confidence == pytest.approx(0.91)
+    by_name = {f.name: f for f in lab.fields}
+    assert set(by_name) == {"blood_pressure", "wbc"}
+    assert by_name["blood_pressure"].value == "135/85"
+    assert by_name["blood_pressure"].unit == "mmHg"
+    assert by_name["blood_pressure"].confidence == pytest.approx(0.91)
+    assert by_name["wbc"].unit == "10^9/L"
+
+    # String dosage "500 mg" with unit=None is split into numeric value + unit
+    rx = validate_extraction(
+        DOC_TYPE_PRESCRIPTION,
+        [
+            {"name": "medication_name", "value": "Metformin", "unit": None, "confidence": 0.96},
+            {"name": "dosage", "value": "500 mg", "unit": None, "confidence": 0.93},
+            {"name": "frequency", "value": "2 lần/ngày", "unit": None, "confidence": 0.92},
+        ],
+    )
+    assert rx.errors == []
+    assert rx.suggested_accept is True
+    dose = next(f for f in rx.fields if f.name == "dosage")
+    assert dose.value == pytest.approx(500.0)
+    assert dose.unit == "mg"
+
+
+def test_default_llm_config_uses_gemini_2_5_flash_fallback() -> None:
+    from shp_ai.llm_config import DEFAULT
+
+    for task_name, cfg in DEFAULT["tasks"].items():
+        gemini_steps = [s for s in cfg["chain"] if s["provider"] == "gemini"]
+        assert gemini_steps, f"{task_name} missing gemini fallback"
+        assert all(s["model"] == "gemini-2.5-flash" for s in gemini_steps)

@@ -23,7 +23,7 @@ DEFAULT: dict[str, Any] = {
             "finalFallback": "retrieval-only",
             "chain": [
                 {"provider": "deepseek", "model": "deepseek-chat"},
-                {"provider": "gemini", "model": "gemini-2.0-flash"},
+                {"provider": "gemini", "model": "gemini-2.5-flash"},
                 {"provider": "ollama", "model": "qwen2.5:7b-instruct", "redactPii": False},
             ],
         },
@@ -33,7 +33,7 @@ DEFAULT: dict[str, Any] = {
             "finalFallback": "structured-timeline",
             "chain": [
                 {"provider": "deepseek", "model": "deepseek-chat"},
-                {"provider": "gemini", "model": "gemini-2.0-flash"},
+                {"provider": "gemini", "model": "gemini-2.5-flash"},
             ],
         },
         "extraction": {
@@ -42,7 +42,7 @@ DEFAULT: dict[str, Any] = {
             "finalFallback": "human-review",
             "chain": [
                 {"provider": "deepseek", "model": "deepseek-chat"},
-                {"provider": "gemini", "model": "gemini-2.0-flash"},
+                {"provider": "gemini", "model": "gemini-2.5-flash"},
             ],
         },
         "booking-agent": {
@@ -51,7 +51,7 @@ DEFAULT: dict[str, Any] = {
             "finalFallback": "booking-form",
             "chain": [
                 {"provider": "deepseek", "model": "deepseek-chat"},
-                {"provider": "gemini", "model": "gemini-2.0-flash"},
+                {"provider": "gemini", "model": "gemini-2.5-flash"},
             ],
         },
     },

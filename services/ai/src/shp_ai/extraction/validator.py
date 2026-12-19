@@ -205,6 +205,10 @@ def _validate_lab_field(name: str, value: Any, unit: str | None) -> tuple[Any, s
             return value, norm_unit or "mmHg", f"blood_pressure {value} out of plausible range"
         return f"{int(round(sys_val))}/{int(round(dia_val))}", "mmHg", None
 
+    if name in ("wbc", "platelets") and norm_unit == "g/L":
+        # Vietnamese lab reports write "G/L" (giga per liter) which equals 10^9/L.
+        norm_unit = "10^9/L"
+
     if name not in LAB_RANGES:
         num = _parse_number(value)
         if num is None:
@@ -246,10 +250,12 @@ def _validate_prescription_field(name: str, value: Any, unit: str | None) -> tup
             if not m:
                 return value, unit, "dosage must include a positive numeric amount and unit"
             amt = float(m.group(1).replace(",", "."))
-            dose_unit = m.group(2).lower()
+            dose_unit_raw = m.group(2)
+            dose_unit = dose_unit_raw.lower()
             if amt <= 0 or amt > 100_000 or dose_unit not in _DOSE_UNITS:
                 return value, unit, f"dosage {text!r} outside plausible range or unknown unit"
-            return text, unit.strip() if isinstance(unit, str) and unit.strip() else None, None
+            norm_unit = unit.strip() if isinstance(unit, str) and unit.strip() else dose_unit_raw
+            return amt, norm_unit, None
         return value, unit, "dosage must be a positive dose string or number with unit"
 
     if name == "frequency":
@@ -349,6 +355,53 @@ def _normalized_value_key(f: ExtractedField) -> tuple[str, str | None]:
     return json.dumps(val, sort_keys=True, default=str), f.unit
 
 
+def _merge_blood_pressure_fields(raw_fields: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Combine a systolic_bp + diastolic_bp pair into a single canonical blood_pressure field when both appear."""
+    names = [str(item.get("name") or "").strip().lower() for item in raw_fields if isinstance(item, dict)]
+    if "blood_pressure" in names or "systolic_bp" not in names or "diastolic_bp" not in names:
+        return raw_fields
+
+    sys_indices = [
+        idx
+        for idx, item in enumerate(raw_fields)
+        if isinstance(item, dict) and str(item.get("name") or "").strip().lower() == "systolic_bp"
+    ]
+    dia_indices = [
+        idx
+        for idx, item in enumerate(raw_fields)
+        if isinstance(item, dict) and str(item.get("name") or "").strip().lower() == "diastolic_bp"
+    ]
+    if len(sys_indices) != 1 or len(dia_indices) != 1:
+        return raw_fields
+
+    sys_item = raw_fields[sys_indices[0]]
+    dia_item = raw_fields[dia_indices[0]]
+    sys_val = _parse_number(sys_item.get("value"))
+    dia_val = _parse_number(dia_item.get("value"))
+    sys_conf = _parse_confidence(sys_item.get("confidence"))
+    dia_conf = _parse_confidence(dia_item.get("confidence"))
+    if sys_val is None or dia_val is None or sys_conf is None or dia_conf is None:
+        return raw_fields
+
+    merged: dict[str, Any] = {
+        "name": "blood_pressure",
+        "value": f"{int(round(sys_val))}/{int(round(dia_val))}",
+        "unit": "mmHg",
+        "confidence": min(sys_conf, dia_conf),
+        "page": _parse_page(sys_item.get("page")),
+        "bbox": sys_item.get("bbox"),
+    }
+    first_idx = min(sys_indices[0], dia_indices[0])
+    drop = {sys_indices[0], dia_indices[0]}
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_fields):
+        if idx == first_idx:
+            out.append(merged)
+        if idx not in drop:
+            out.append(item)
+    return out
+
+
 def validate_extraction(doc_type: str, raw_fields: list[dict[str, Any]]) -> ValidationResult:
     """Validate all extracted fields, compute `overallConfidence = min(required)`, and set `suggestedAccept`."""
     canonical_type = normalize_doc_type(doc_type)
@@ -356,7 +409,8 @@ def validate_extraction(doc_type: str, raw_fields: list[dict[str, Any]]) -> Vali
         raise ValueError(f"unsupported docType: {doc_type}")
 
     category = DOC_TYPE_TO_CATEGORY[canonical_type]
-    validated = [validate_field(canonical_type, item) for item in raw_fields if isinstance(item, dict)]
+    normalized_raw = _merge_blood_pressure_fields(raw_fields) if canonical_type == DOC_TYPE_LAB_RESULT else raw_fields
+    validated = [validate_field(canonical_type, item) for item in normalized_raw if isinstance(item, dict)]
     errors = [f.validation_error for f in validated if not f.valid and f.validation_error]
 
     by_name: dict[str, list[ExtractedField]] = {}
