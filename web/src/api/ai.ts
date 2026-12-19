@@ -525,3 +525,63 @@ export async function getUsage(params: { from?: string; to?: string; groupBy: Us
  */
 export const DAILY_TOKEN_LIMIT = 2_000_000;
 export const BUDGET_ALERT_AT = 0.8;
+
+export type ExtractionStatus = 'needs-review' | 'accepted' | 'rejected' | 'failed';
+export interface ExtractionSummary {
+  id: string;
+  documentId: string;
+  patientId: string;
+  status: ExtractionStatus;
+  docType: string | null;
+  overallConfidence: number;
+  suggestedAccept: boolean;
+  createdAt: string | null;
+}
+export interface ExtractionField {
+  name: string;
+  value: unknown;
+  unit: string | null;
+  confidence: number;
+  page: number;
+  bbox: [number, number, number, number] | null;
+}
+export interface ExtractionReview {
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  decision: string;
+  editedFields: string[];
+  createdObservationIds: string[];
+}
+export interface ExtractionDetail extends ExtractionSummary {
+  fields: ExtractionField[];
+  ocr: { engine: string | null; pages: number | null } | null;
+  review: ExtractionReview | null;
+}
+export interface ReviewExtractionInput {
+  decision: 'accepted' | 'rejected';
+  fields: { name: string; value: unknown; unit: string | null }[];
+  encounterId?: string;
+}
+export async function listExtractions(params: {
+  status: ExtractionStatus;
+  patient?: string;
+  cursor?: string;
+  limit?: number;
+}) {
+  const qs = new URLSearchParams({ status: params.status, limit: String(params.limit ?? 20) });
+  if (params.patient) qs.set('patient', params.patient);
+  if (params.cursor) qs.set('cursor', params.cursor);
+  return (await apiRequest<{ items: ExtractionSummary[]; nextCursor: string | null }>(`/api/v1/ai/extractions?${qs}`))
+    .data;
+}
+export async function getExtractionDetail(id: string) {
+  return (await apiRequest<ExtractionDetail>(`/api/v1/ai/extractions/${encodeURIComponent(id)}`)).data;
+}
+export async function reviewExtraction(id: string, body: ReviewExtractionInput, idempotencyKey: string) {
+  return (
+    await apiRequest<{ id: string; status: ExtractionStatus; review: ExtractionReview }>(
+      `/api/v1/ai/extractions/${encodeURIComponent(id)}/review`,
+      { method: 'POST', body, idempotencyKey },
+    )
+  ).data;
+}

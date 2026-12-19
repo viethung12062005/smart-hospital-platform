@@ -50,6 +50,9 @@ const MyAppointmentsPage = lazy(() =>
 const MyDocumentsPage = lazy(() =>
   import('@/pages/patient/MyDocumentsPage').then((m) => ({ default: m.MyDocumentsPage })),
 );
+const ExtractionReviewPage = lazy(() =>
+  import('@/pages/staff/ExtractionReviewPage').then((m) => ({ default: m.ExtractionReviewPage })),
+);
 const AssistantPage = lazy(() => import('@/pages/staff/AssistantPage').then((m) => ({ default: m.AssistantPage })));
 const KnowledgeBasePage = lazy(() =>
   import('@/pages/staff/KnowledgeBasePage').then((m) => ({ default: m.KnowledgeBasePage })),
@@ -110,6 +113,8 @@ export function AppRoutes() {
               <Route path="patients/:id" element={route(['doctor', 'nurse'], <PatientDetailPage />)} />
               <Route path="encounters" element={route(['doctor', 'nurse'], <EncountersPage />)} />
               <Route path="encounters/:id" element={route(['doctor', 'nurse'], <EncounterPage />)} />
+              <Route path="staff/extractions" element={route(['doctor', 'nurse'], <ExtractionReviewPage />)} />
+              <Route path="staff/extractions/:id" element={route(['doctor', 'nurse'], <ExtractionReviewPage />)} />
               <Route path="assistant" element={route(['doctor', 'nurse'], <AssistantPage />)} />
               <Route path="knowledge" element={route(['doctor', 'admin'], <KnowledgeBasePage />)} />
               <Route path="ai-usage" element={route(['admin'], <AiUsagePage />)} />

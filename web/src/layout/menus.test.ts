@@ -25,6 +25,7 @@ describe('menu by role', () => {
       '/schedule',
       '/patients',
       '/encounters',
+      '/staff/extractions',
       '/assistant',
       '/knowledge',
     ]);
