@@ -8,6 +8,7 @@ import { AppShell as MantineAppShell } from '@mantine/core';
 import { useState, type ReactNode } from 'react';
 import { useLocation } from 'react-router-dom';
 import { useAuth } from '@/auth/useAuth';
+import { BookingChatbotWidget } from '@/components/BookingChatbotWidget';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 import classes from './AppShell.module.css';
 import { Header } from './Header';
@@ -55,6 +56,7 @@ export function AppShell({ children }: { readonly children: ReactNode }) {
       <MantineAppShell.Main className={classes.main}>
         <ErrorBoundary key={location.pathname}>{children}</ErrorBoundary>
       </MantineAppShell.Main>
+      {user?.roles.includes('patient') && <BookingChatbotWidget />}
     </MantineAppShell>
   );
 }
