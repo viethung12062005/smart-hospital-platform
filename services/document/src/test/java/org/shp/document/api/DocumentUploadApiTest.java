@@ -281,6 +281,128 @@ class DocumentUploadApiTest {
   }
 
   @Test
+  void replayAfterUploadSessionExpiryDoesNotIssueAnotherWriteLink() throws Exception {
+    String caller = token("nurse", "nurse-1");
+    String requestBody = body("application/pdf", "10");
+    String key = "expired-replay-key";
+
+    var first = post(caller, key, requestBody);
+    assertThat(first.statusCode()).isEqualTo(201);
+
+    String uploadId = json(first).get("uploadId").asString();
+
+    mongo.updateFirst(
+        org.springframework.data.mongodb.core.query.Query.query(
+            org.springframework.data.mongodb.core.query.Criteria.where("_id").is(uploadId)),
+        new org.springframework.data.mongodb.core.query.Update()
+            .set("expiresAt", Date.from(Instant.now().minusSeconds(60))),
+        "upload_sessions");
+
+    var replay = post(caller, key, requestBody);
+
+    assertThat(replay.statusCode()).isEqualTo(409);
+    assertThat(mongo.getCollection("document_references").countDocuments()).isEqualTo(1);
+  }
+
+  @Test
+  void replayAfterSessionWasDeletedDoesNotCreateAnotherSession() throws Exception {
+    String caller = token("nurse", "nurse-1");
+    String requestBody = body("application/pdf", "10");
+    String key = "deleted-session-replay-key";
+
+    var first = post(caller, key, requestBody);
+    assertThat(first.statusCode()).isEqualTo(201);
+
+    String uploadId = json(first).get("uploadId").asString();
+
+    mongo.remove(
+        org.springframework.data.mongodb.core.query.Query.query(
+            org.springframework.data.mongodb.core.query.Criteria.where("_id").is(uploadId)),
+        "upload_sessions");
+
+    var replay = post(caller, key, requestBody);
+
+    assertThat(replay.statusCode()).isEqualTo(409);
+    assertThat(mongo.getCollection("upload_sessions").countDocuments()).isZero();
+    assertThat(mongo.getCollection("document_references").countDocuments()).isEqualTo(1);
+  }
+
+  @Test
+  void concurrentUploadsMustNotExceedThirtyPerUserPerHour() throws Exception {
+    String caller = token("nurse", "nurse-1");
+    String requestBody = body("application/pdf", "10");
+
+    for (int i = 0; i < 29; i++) {
+      var response = post(caller, "quota-seed-" + i, requestBody);
+      assertThat(response.statusCode()).isEqualTo(201);
+    }
+
+    var ready = new java.util.concurrent.CountDownLatch(2);
+    var start = new java.util.concurrent.CountDownLatch(1);
+
+    try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+
+      java.util.concurrent.Callable<Integer> first =
+          () -> {
+            ready.countDown();
+            if (!start.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+              throw new IllegalStateException("Start barrier timeout");
+            }
+            return post(caller, "quota-concurrent-a", requestBody).statusCode();
+          };
+
+      java.util.concurrent.Callable<Integer> second =
+          () -> {
+            ready.countDown();
+            if (!start.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+              throw new IllegalStateException("Start barrier timeout");
+            }
+            return post(caller, "quota-concurrent-b", requestBody).statusCode();
+          };
+
+      var a = executor.submit(first);
+      var b = executor.submit(second);
+
+      assertThat(ready.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+      start.countDown();
+
+      int statusA = a.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      int statusB = b.get(30, java.util.concurrent.TimeUnit.SECONDS);
+
+      assertThat(List.of(statusA, statusB)).containsExactlyInAnyOrder(201, 429);
+    }
+
+    assertThat(mongo.getCollection("document_references").countDocuments()).isEqualTo(30);
+  }
+
+  @Test
+  void replayDoesNotConsumeAdditionalUploadQuota() throws Exception {
+    String caller = token("nurse", "nurse-1");
+    String requestBody = body("application/pdf", "10");
+
+    String originalDocumentId = null;
+
+    for (int i = 0; i < 30; i++) {
+      var response = post(caller, "quota-replay-" + i, requestBody);
+      assertThat(response.statusCode()).isEqualTo(201);
+
+      if (i == 0) {
+        originalDocumentId = json(response).get("documentId").asString();
+      }
+    }
+
+    var replay = post(caller, "quota-replay-0", requestBody);
+
+    assertThat(replay.statusCode()).isEqualTo(200);
+    assertThat(json(replay).get("documentId").asString()).isEqualTo(originalDocumentId);
+
+    var overLimit = post(caller, "quota-replay-31", requestBody);
+
+    assertThat(overLimit.statusCode()).isEqualTo(429);
+    assertThat(mongo.getCollection("document_references").countDocuments()).isEqualTo(30);
+  }
+
+  @Test
   void aReplayAfterReleaseNeverSignsAWriteLinkForTheReleasedFile() throws Exception {
     var first = post(token("nurse", "nurse-1"), "key-0000011", body("application/pdf", "10"));
     String id = json(first).get("documentId").asString();

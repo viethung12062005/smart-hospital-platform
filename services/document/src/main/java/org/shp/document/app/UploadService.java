@@ -19,6 +19,7 @@ import org.shp.web.errors.ShpException;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -38,6 +39,7 @@ public class UploadService {
   static final Duration SESSION_TTL = Duration.ofMinutes(15);
   static final String DOCUMENTS = "document_references";
   static final String SESSIONS = "upload_sessions";
+  static final String QUOTA_GUARDS = "upload_quota_guards";
 
   /** What the caller asked for, already validated. */
   public record Command(
@@ -102,6 +104,13 @@ public class UploadService {
     if (claim.replay()) {
       return replay(documentId, c, now);
     }
+    // Serialize new uploads for one subject across all application instances.
+    // The guard is updated in the same transaction as quota checking and creation.
+    mongo.upsert(
+        Query.query(Criteria.where("_id").is(c.subject())),
+        new Update().inc("version", 1L),
+        QUOTA_GUARDS);
+
     long recent =
         mongo.count(
             Query.query(
@@ -136,9 +145,15 @@ public class UploadService {
             SESSIONS);
     UUID uploadId;
     if (s == null) {
-      uploadId = Uuids.v7(clock);
-      mongo.insert(session(uploadId, documentId, c, path, now), SESSIONS);
+      throw new ShpException("invalid-state-transition");
     } else {
+      Date expiresAt = s.getDate("expiresAt");
+      String state = s.getString("state");
+
+      if (!"open".equals(state) || expiresAt == null || !expiresAt.toInstant().isAfter(now)) {
+        throw new ShpException("invalid-state-transition");
+      }
+
       uploadId = UUID.fromString(s.getString("_id"));
     }
     return new Created(uploadId, documentId, path, true);
