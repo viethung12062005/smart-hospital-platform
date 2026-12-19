@@ -187,3 +187,43 @@ Required configuration:
 - **Repository Variables:** `SHP_PUBLIC_HOST` (also enables `external-probe.yml`)
 
 `OCI_*` secrets must be stored only in the protected `oci` environment (`main` branch only). `setup-github-oci-cicd.sh` places `GITOPS_APP_ID` and `GITOPS_APP_PRIVATE_KEY` in Environment `oci` by default; pass `--gitops-repo-level` to also place them at repository level if `svc-*.yml` `promote-oci` requires repository-level access.
+
+### 8.3 Interactive SSH & Port-Forwarding via OCI Bastion (`CIT-19`)
+
+When interactive debugging or local port-forwarding is needed from an operator workstation (with `~/.oci/config` and an SSH key pair), use `tools/ops/oci-bastion-ssh.sh`. It automatically reuses an existing `ACTIVE` `PORT_FORWARDING` session targeting `<target-private-ip>:22` (if remaining TTL >= `--min-remaining`, default 300s) or creates a new session (default TTL 10800s), and auto-reads Bastion/Instance OCIDs and region from `../oci-vm-handover/OCI_VM_HANDOVER.md` when present (overridable via flags or `OCI_*` env vars):
+
+```bash
+# Interactive SSH shell (auto-reuses or creates Bastion session)
+tools/ops/oci-bastion-ssh.sh
+
+# One-shot remote command execution (returns the remote command's exit code)
+tools/ops/oci-bastion-ssh.sh -- 'kubectl get nodes && df -h /srv/shp'
+
+# Local port-forwarding (repeatable -L, e.g. k3d API or Grafana)
+tools/ops/oci-bastion-ssh.sh -L 8443:127.0.0.1:6443
+
+# Print session OCID and copy-pasteable SSH command without connecting (or preview with --dry-run)
+tools/ops/oci-bastion-ssh.sh --session-only
+tools/ops/oci-bastion-ssh.sh --dry-run
+```
+
+### 8.4 Idempotent OCI Vault Secret Bootstrap (`CIT-19`)
+
+Before the first Argo CD sync, populate all 48 OCI Vault secrets referenced by `shp-gitops/envs/oci/secrets.yaml` using `tools/ops/bootstrap-oci-vault-secrets.sh`. By default, re-runs skip existing `ACTIVE` Vault secrets when all related parent and derived secrets already exist so completed bootstraps never overwrite running database credentials; if a partial retry would create derived secrets (`*-mongodb-uri`, `*-rabbitmq-url`, `keycloak-audit-rabbitmq-url`, `azurite-audit-connection-string`, `keycloak-smtp-password`) while their parent password/key secret already exists in Vault, the script refuses loudly to prevent URI/password desync unless `--rotate` is explicitly passed (or the missing derived secret is created using the existing parent value). Secret values are streamed via stdin into `umask 077` temporary JSON files (`file://...`) removed on `EXIT`, so they never appear in `ps` output or terminal logs:
+
+```bash
+# Preview the 48-secret CREATE / SKIP plan (never writes or prints secret values)
+tools/ops/bootstrap-oci-vault-secrets.sh --vault-ocid "<ocid1.vault...>" --allow-placeholder-external --dry-run
+
+# Day-0 bootstrap with real external credentials exported in the shell
+# (SMTP_RELAY_USERNAME, SMTP_RELAY_PASSWORD, S3_ACCESS_KEY, S3_SECRET_KEY, DEEPSEEK_API_KEY, GEMINI_API_KEY)
+tools/ops/bootstrap-oci-vault-secrets.sh --vault-ocid "<ocid1.vault...>"
+
+# Initial bring-up with placeholder external SMTP/S3/LLM values (prints a warning listing secrets to replace)
+tools/ops/bootstrap-oci-vault-secrets.sh --vault-ocid "<ocid1.vault...>" --allow-placeholder-external
+```
+
+Key behaviors:
+- Auto-discovers the first `ENABLED` Vault master key if `--key-ocid` is omitted and defaults `--compartment-ocid` to `tenancy` in `~/.oci/config`.
+- Generates an `age` backup keypair at `~/.config/shp/backup-age.key` (`0600`, never overwritten if present) when `age-keygen` is installed, or accepts `BACKUP_AGE_PUBLIC_KEY=age1...`.
+- Offline verification: `tools/ops/bootstrap-oci-vault-secrets.sh --self-test` (also executed in `.github/workflows/oci-deploy.yml` `lint-and-test`).
