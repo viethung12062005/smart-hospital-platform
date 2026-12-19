@@ -37,6 +37,7 @@ def _valid_prod_settings(**overrides: Any) -> Settings:
         "ollama_embed_only": True,
         "embedding_model": "bge-m3",
         "token_endpoint": "http://keycloak.shp-iam.svc.cluster.local:8080/realms/shp/protocol/openid-connect/token",
+        "exchange_client_secret": "obo-exchange-secret",
         "deepseek_api_key": "sk-deepseek-test",
         "gemini_api_key": "",
     }
@@ -60,6 +61,12 @@ def test_settings_is_dev_and_allowed_hosts() -> None:
 def test_validate_production_settings_passes_when_complete() -> None:
     validate_production_settings(_valid_prod_settings())
     validate_production_settings(_valid_prod_settings(deepseek_api_key="", gemini_api_key="gm-key"))
+    validate_production_settings(
+        _valid_prod_settings(
+            exchange_client_secret="",
+            exchange_client_assertion_file="/var/run/secrets/tokens/exchange-jwt",
+        )
+    )
 
 
 @pytest.mark.parametrize("env", ["dev", "local", "test"])
@@ -81,6 +88,7 @@ def test_validate_production_settings_lists_all_violations() -> None:
     assert "ollama_url" in msg
     assert "bge-m3" in msg
     assert "token_endpoint" in msg
+    assert "exchange_client_secret" in msg
     assert "deepseek_api_key" in msg
 
 
@@ -103,6 +111,14 @@ def test_validate_production_settings_lists_all_violations() -> None:
         ({"ollama_url": ""}, "ollama_url"),
         ({"embedding_model": "all-minilm"}, "bge-m3"),
         ({"token_endpoint": ""}, "token_endpoint"),
+        (
+            {"exchange_client_secret": "", "exchange_client_assertion_file": ""},
+            "exchange_client_secret",
+        ),
+        (
+            {"exchange_client_secret": "   ", "exchange_client_assertion_file": "  "},
+            "exchange_client_secret",
+        ),
         ({"deepseek_api_key": "", "gemini_api_key": ""}, "deepseek_api_key"),
         ({"deepseek_base_url": "http://api.deepseek.com/v1"}, "deepseek_base_url"),
         ({"deepseek_base_url": "https://evil.example.com/v1"}, "deepseek_base_url"),

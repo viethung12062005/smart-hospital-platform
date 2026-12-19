@@ -90,10 +90,12 @@ public final class InternalDocumentFilter extends OncePerRequestFilter {
       if (list) {
         String patient = req.getParameter("patient");
         String rawLimit = req.getParameter("limit");
+        String rawReleasedOnly = req.getParameter("releasedOnly");
         if (!"GET".equals(req.getMethod()) || patient == null)
           throw new org.shp.web.errors.ShpException("validation-failed");
         int limit = rawLimit == null ? 50 : Integer.parseInt(rawLimit);
-        body = documents.list(patient, limit);
+        boolean releasedOnly = Boolean.parseBoolean(rawReleasedOnly);
+        body = documents.list(patient, limit, releasedOnly);
       } else {
         if (!"GET".equals(req.getMethod()) && !"POST".equals(req.getMethod()))
           throw new org.shp.web.errors.ShpException("validation-failed");

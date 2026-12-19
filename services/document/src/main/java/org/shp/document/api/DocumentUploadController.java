@@ -1,11 +1,13 @@
 package org.shp.document.api;
 
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import org.shp.authz.Principal;
 import org.shp.document.app.UploadCompleteService;
 import org.shp.document.app.UploadService;
+import org.shp.document.domain.BlobStore;
 import org.shp.document.domain.EncounterLookup;
 import org.shp.events.audit.AuditActions;
 import org.shp.web.auth.IdentityInterceptor;
@@ -21,6 +23,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /** D1 {@code POST /api/v1/documents/uploads}: start an upload and receive a signed link. */
@@ -29,14 +32,17 @@ public class DocumentUploadController {
   private final UploadService service;
   private final UploadCompleteService completeService;
   private final EncounterLookup encounterLookup;
+  private final BlobStore blobs;
 
   public DocumentUploadController(
       UploadService service,
       UploadCompleteService completeService,
-      EncounterLookup encounterLookup) {
+      EncounterLookup encounterLookup,
+      BlobStore blobs) {
     this.service = service;
     this.completeService = completeService;
     this.encounterLookup = encounterLookup;
+    this.blobs = blobs;
   }
 
   /**
@@ -81,8 +87,7 @@ public class DocumentUploadController {
     Map<String, Object> upload = new LinkedHashMap<>();
     upload.put("method", "PUT");
     upload.put("url", result.link().url());
-    upload.put(
-        "headers", Map.of("x-ms-blob-type", "BlockBlob", "Content-Type", result.contentType()));
+    upload.put("headers", blobs.uploadHeaders(result.contentType()));
     upload.put("expiresAt", result.link().expiresAt().toString());
     Map<String, Object> out = new LinkedHashMap<>();
     out.put("uploadId", result.uploadId().toString());
@@ -123,5 +128,31 @@ public class DocumentUploadController {
             Map.of(
                 "documentId", result.documentId(),
                 "state", result.state()));
+  }
+
+  /**
+   * Same-origin upload proxy ({@code PUT /api/v1/documents/{id}/upload-content}): streams raw file
+   * bytes directly to {@link BlobStore} under the open upload session when OCI Object Storage
+   * presigned PUT cannot be used from browsers due to lack of bucket CORS support.
+   */
+  @PutMapping(value = "/api/v1/documents/{id}/upload-content")
+  @RequireShpAuthz(resource = "Document", action = "upload", context = "uploadContentFacts")
+  public ResponseEntity<Void> uploadContent(
+      @PathVariable("id") String id, HttpServletRequest request) throws IOException {
+    Principal principal = IdentityInterceptor.principal(request);
+    try {
+      completeService.uploadContent(
+          CompleteUploadFactsResolver.uploadId(id),
+          principal.subject(),
+          request.getContentType(),
+          request.getContentLengthLong(),
+          request.getInputStream());
+    } catch (ShpException e) {
+      if ("forbidden".equals(e.info().code())) {
+        AuditContext.outcome(request, AuditActions.ERROR);
+      }
+      throw e;
+    }
+    return ResponseEntity.ok().header("Cache-Control", "no-store").build();
   }
 }

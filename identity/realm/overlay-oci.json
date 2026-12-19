@@ -1,0 +1,28 @@
+{
+  "clients": [
+    {
+      "clientId": "shp-web",
+      "redirectUris": [
+        "https://${SHP_PUBLIC_HOST}/*"
+      ],
+      "webOrigins": [
+        "https://${SHP_PUBLIC_HOST}"
+      ]
+    }
+  ],
+  "serviceClientAuth": {
+    "type": "client-secret",
+    "secretEnvPrefix": "SHP_OIDC_SECRET_"
+  },
+  "smtpServer": {
+    "host": "${SHP_SMTP_HOST}",
+    "port": "${SHP_SMTP_PORT}",
+    "from": "${SHP_SMTP_FROM}",
+    "fromDisplayName": "Smart Hospital",
+    "auth": "true",
+    "user": "${SHP_SMTP_USER}",
+    "password": "${SHP_SMTP_PASSWORD}",
+    "starttls": "true",
+    "ssl": "false"
+  }
+}

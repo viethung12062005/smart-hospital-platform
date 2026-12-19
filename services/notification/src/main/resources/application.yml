@@ -19,6 +19,9 @@ spring:
           group: notification-dpo-alerts
       rabbit:
         bindings:
+          appointmentEvents-in-0:
+            consumer:
+              binding-routing-key: shp.scheduling.appointment-booked.v1,shp.scheduling.appointment-cancelled.v1,shp.scheduling.appointment-rescheduled.v1,shp.document.document-released.v1,shp.clinical.patient-merged.v1,shp.ml.no-show-scored.v1
           breakGlassAlertEvents-in-0:
             consumer:
               binding-routing-key: shp.audit.break-glass-alert.v1
