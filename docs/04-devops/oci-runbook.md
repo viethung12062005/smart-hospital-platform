@@ -154,3 +154,36 @@ Run after seeding synthetic data (section 2, step 4) from a workstation or CI ru
 - Disk below 80%: `df -h /srv/shp /`, see [oci-disk-budget.md](oci-disk-budget.md).
 - The last `audit-immutable-verify` Job completed: `kubectl -n data get cronjob audit-immutable-verify` and `kubectl -n data get jobs`.
 - Every alert has a runbook: the `obs-runbooks` workflow (daily) is green.
+
+## 8. GitHub Actions OCI Lifecycle Workflows (`CIT-18`)
+
+All VM operations can be triggered from GitHub Actions without opening port 22 to the internet. Runners dispatch
+compressed commands over HTTPS via **OCI Instance Agent Run Command** (`tools/ops/oci-run-cmd.sh` ->
+`tools/ops/oci-vm-lifecycle.sh`), serialized by concurrency group `oci-vm-ops` (`cancel-in-progress: false`) and gated to
+the repository owner.
+
+### 8.1 Workflows
+
+| Workflow | File | Purpose | Key inputs |
+|---|---|---|---|
+| `oci-deploy` | `.github/workflows/oci-deploy.yml` | Bootstrap VM, trigger Argo CD deploy/rollout, or sync latest `linux/arm64` GHCR digests into `shp-gitops` via PR | `action` (`bootstrap`, `deploy`, `sync-images-from-main`), `target_app`, `gitops_ref`, `dry_run` |
+| `oci-ops` | `.github/workflows/oci-ops.yml` | Day-2 VM & cluster operations with Markdown output in `$GITHUB_STEP_SUMMARY` | `action` (`status`, `start`, `stop-apps`, `stop-cluster`, `logs`, `backup-now`, `smoke-test`), `namespace`, `service`, `tail_lines`, `skip_backup`, `dry_run` |
+| `oci-cleanup` | `.github/workflows/oci-cleanup.yml` | Safe prune or guarded teardown (never touches `/opt/shp/_learnguard_archive` or `/opt/shp/backups`) | `scope` (`docker-prune`, `apps-only`, `cluster-keep-data`, `cluster-purge-all`), `confirm` (`CLEANUP-SHP-OCI` or `DESTROY-SHP-OCI`), `dry_run` (default `true`) |
+
+### 8.2 GitHub Environment `oci`, Secrets & Variables
+
+Configure everything in one command from a workstation with `~/.oci/config` and `gh auth login`:
+
+```bash
+tools/ops/setup-github-oci-cicd.sh --instance-ocid "<ocid1.instance...>" --public-host "<host>" --dry-run
+tools/ops/setup-github-oci-cicd.sh --instance-ocid "<ocid1.instance...>" --public-host "<host>"
+```
+
+Required configuration:
+
+- **GitHub Environment:** `oci`
+- **Environment `oci` Variables:** `OCI_TENANCY_OCID`, `OCI_COMPARTMENT_OCID`, `OCI_REGION`, `OCI_INSTANCE_OCID`, `GITOPS_APP_ID` (optional, for `sync-images-from-main`; placed in Environment `oci` by default)
+- **Environment `oci` Secrets:** `OCI_USER_OCID`, `OCI_FINGERPRINT`, `OCI_PRIVATE_KEY`, `GITOPS_APP_PRIVATE_KEY` (optional, for `sync-images-from-main`; placed in Environment `oci` by default)
+- **Repository Variables:** `SHP_PUBLIC_HOST` (also enables `external-probe.yml`)
+
+`OCI_*` secrets must be stored only in the protected `oci` environment (`main` branch only). `setup-github-oci-cicd.sh` places `GITOPS_APP_ID` and `GITOPS_APP_PRIVATE_KEY` in Environment `oci` by default; pass `--gitops-repo-level` to also place them at repository level if `svc-*.yml` `promote-oci` requires repository-level access.
