@@ -1,0 +1,243 @@
+"""Document extraction consumer and end-to-end pipeline (AI-22, AI-23, AI-24; 06 §3 & §5, 12 §4)."""
+
+import logging
+import threading
+from datetime import datetime
+from typing import Any
+
+from pymongo import MongoClient
+from pymongo.client_session import ClientSession
+from pymongo.database import Database
+
+from shp_ai import usage, wiring
+from shp_ai.blobstore import BlobStoreError
+from shp_ai.deps import Deps
+from shp_ai.extraction.extractor import TASK, extract_document
+from shp_ai.extraction.jobs import (
+    EVENT_TYPE,
+    Doc,
+    InvalidStateTransitionError,
+    JobNotFoundError,
+    JobStatus,
+    StaleLeaseError,
+    claim_next_job,
+    complete_extraction,
+    create_job,
+    get_job,
+    normalize_doc_type,
+    record_failure,
+    transition_status,
+    transition_to_extracting,
+)
+from shp_ai.extraction.ocr import (
+    DocumentFetcher,
+    HttpDocumentFetcher,
+    OcrEngine,
+    OcrError,
+    TesseractOcrEngine,
+)
+from shp_ai.llm_config import DEFAULT, cost_usd
+from shp_platform import events, mongo
+from shp_platform.bus import Bus, Handler, start_consumer
+from shp_platform.events import EventError, Outcome, Result
+from shp_platform.service_token import StaticToken
+
+LOG = logging.getLogger("shp.ai.extraction")
+
+
+def ingest_document_uploaded(
+    client: MongoClient[Doc],
+    db: Database[Doc],
+    consumer: str,
+    raw_event: bytes | str,
+    delivery_count: int = 1,
+    *,
+    now: datetime | None = None,
+) -> tuple[Result, str | None]:
+    """Consume an E8 `document-uploaded` CloudEvent idempotently via Mongo inbox + `extraction_jobs`."""
+    try:
+        evt = events.parse(raw_event)
+    except EventError as exc:
+        return Result(Outcome.DEAD_LETTER, str(exc)), None
+
+    if evt.get("type") != EVENT_TYPE:
+        return Result(Outcome.DEAD_LETTER, "unexpected event type"), None
+
+    data = evt["data"]
+    canonical_doc_type = normalize_doc_type(str(data.get("type", "")))
+    created_id: list[str | None] = [None]
+
+    def _handle(session: ClientSession) -> None:
+        if canonical_doc_type is None:
+            return
+        created_id[0] = create_job(
+            db,
+            session,
+            document_id=str(data["documentId"]),
+            document_version=int(data["version"]),
+            patient_id=str(data["patientId"]),
+            doc_type=canonical_doc_type,
+            content_type=str(data["contentType"]),
+            encounter_id=str(data["encounterId"]) if data.get("encounterId") else None,
+            uploaded_by=str(data["uploadedBy"]) if data.get("uploadedBy") else None,
+            now=now,
+        )
+
+    try:
+        processed = mongo.handle_once(client, db, consumer, evt, _handle)
+    except Exception as exc:  # noqa: BLE001
+        if delivery_count >= events.MAX_ATTEMPTS:
+            return Result(Outcome.DEAD_LETTER, type(exc).__name__), None
+        return Result(Outcome.RETRY, type(exc).__name__), None
+
+    if not processed:
+        return Result(Outcome.DUPLICATE), None
+    return Result(Outcome.PROCESSED), created_id[0]
+
+
+def make_consumer_handler(deps: Deps) -> Handler:
+    """Build a bus handler for E8 `shp.document.document-uploaded.v1`."""
+
+    def _on_message(body: bytes, attempt: int) -> Outcome:
+        result, _ = ingest_document_uploaded(deps.client, deps.db, deps.settings.consumer_name, body, attempt)
+        return result.outcome
+
+    return _on_message
+
+
+class ExtractionPipeline:
+    """Executes queued extraction jobs: fetch document → OCR → Blob → LLM classify/extract → needs-review."""
+
+    def __init__(
+        self,
+        deps: Deps,
+        fetcher: DocumentFetcher | None = None,
+        ocr_engine: OcrEngine | None = None,
+    ) -> None:
+        self._deps = deps
+        tokens = deps.extras.get("service_tokens") or StaticToken()
+        self._fetcher: DocumentFetcher = fetcher or HttpDocumentFetcher(deps.settings.document_url, tokens)
+        self._ocr: OcrEngine = ocr_engine or TesseractOcrEngine()
+
+    def _run_ocr(self, job: Doc) -> tuple[str, dict[str, Any]]:
+        job_id = str(job["_id"])
+        container = self._deps.settings.ocr_container
+        existing_ocr = job.get("ocr")
+        if isinstance(existing_ocr, dict) and isinstance(existing_ocr.get("textBlobPath"), str):
+            blob_path = existing_ocr["textBlobPath"]
+            cached_text = self._deps.blobs.get(container, blob_path).decode("utf-8")
+            return cached_text, dict(existing_ocr)
+
+        data, fetched_ct = self._fetcher.fetch(str(job["documentId"]))
+        content_type = str(job.get("contentType") or fetched_ct)
+        ocr_result = self._ocr.extract(data, content_type)
+        blob_path = f"{job_id}/ocr.txt"
+        self._deps.blobs.put(
+            container,
+            blob_path,
+            ocr_result.text.encode("utf-8"),
+            "text/plain; charset=utf-8",
+        )
+        ocr_meta: dict[str, Any] = {
+            "engine": ocr_result.engine,
+            "pages": ocr_result.pages,
+            "textBlobPath": blob_path,
+        }
+        return ocr_result.text, ocr_meta
+
+    def process_job(self, job_id: str, *, lease_token: str | None = None, now: datetime | None = None) -> Doc:
+        """Process a single job from `queued` or `ocr_running` through OCR and LLM extraction."""
+        db = self._deps.db
+        job = get_job(db, job_id)
+        if job is None:
+            raise JobNotFoundError(f"extraction job not found: {job_id}")
+
+        status = JobStatus(job["status"])
+        if status == JobStatus.QUEUED:
+            job = transition_status(db, job_id, JobStatus.QUEUED, JobStatus.OCR_RUNNING, now=now)
+            active_lease = str(job["leaseToken"])
+        elif status == JobStatus.OCR_RUNNING:
+            if not lease_token:
+                raise StaleLeaseError(f"lease_token is required to process active job {job_id}")
+            if job.get("leaseToken") != lease_token:
+                raise StaleLeaseError(f"stale lease token for job {job_id}")
+            active_lease = lease_token
+        else:
+            if lease_token is not None and job.get("leaseToken") != lease_token:
+                raise StaleLeaseError(f"stale lease token for job {job_id}")
+            raise InvalidStateTransitionError(f"cannot process job in status {status.value}")
+
+        try:
+            ocr_text, ocr_meta = self._run_ocr(job)
+        except (OcrError, BlobStoreError, KeyError, Exception) as exc:  # noqa: BLE001
+            return record_failure(
+                db, job_id, str(exc) or type(exc).__name__, stage="ocr", lease_token=active_lease, now=now
+            )
+
+        job = transition_to_extracting(db, job_id, lease_token=active_lease, ocr=ocr_meta, now=now)
+
+        try:
+            output = extract_document(
+                self._deps.router,
+                ocr_text,
+                source_doc_type=job.get("sourceDocType"),
+            )
+            llm_cfg = self._deps.extras.get("llm_config", DEFAULT)
+            for attempt in output.attempts:
+                attempt_cost = cost_usd(llm_cfg, attempt.provider, attempt.tokens_in, attempt.tokens_out)
+                usage.record(db, TASK, attempt, attempt_cost, "system")
+
+            set_fields: Doc = {
+                "classification": output.classification,
+                "fields": output.fields,
+                "overallConfidence": output.overall_confidence,
+                "suggestedAccept": output.suggested_accept,
+                "fallback": output.fallback,
+                "promptVersion": output.prompt_version,
+            }
+            if output.router is not None and output.router.answered:
+                total_cost = cost_usd(
+                    llm_cfg, output.router.provider, output.router.tokens_in, output.router.tokens_out
+                )
+                set_fields.update(
+                    {
+                        "model": output.router.model,
+                        "provider": output.router.provider,
+                        "fallbackLevel": output.router.fallback_level,
+                        "tokens": {"in": output.router.tokens_in, "out": output.router.tokens_out},
+                        "costUsd": total_cost,
+                    }
+                )
+            return complete_extraction(db, job_id, lease_token=active_lease, set_fields=set_fields, now=now)
+        except StaleLeaseError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            return record_failure(
+                db, job_id, str(exc) or type(exc).__name__, stage="extract", lease_token=active_lease, now=now
+            )
+
+    def process_next_job(self, *, now: datetime | None = None) -> Doc | None:
+        """Claim the earliest due queued job and run it through the pipeline."""
+        claimed = claim_next_job(self._deps.db, now=now)
+        if claimed is None:
+            return None
+        return self.process_job(str(claimed["_id"]), lease_token=str(claimed["leaseToken"]), now=now)
+
+
+def start_extraction_consumer(deps: Deps, bus: Bus, stop: threading.Event) -> None:  # pragma: no cover
+    """Register the E8 document-uploaded consumer and background extraction worker."""
+    start_consumer(bus, deps.settings.consumer_name, [EVENT_TYPE], make_consumer_handler(deps), stop)
+    pipeline = ExtractionPipeline(deps)
+
+    def _worker() -> None:
+        while not stop.wait(2.0):
+            try:
+                while not stop.is_set() and pipeline.process_next_job() is not None:
+                    pass
+            except Exception as exc:  # noqa: BLE001
+                LOG.warning("extraction worker iteration failed: %s", type(exc).__name__)
+
+    threading.Thread(target=_worker, name="extraction-worker", daemon=True).start()
+
+
+wiring.STARTERS.append(start_extraction_consumer)

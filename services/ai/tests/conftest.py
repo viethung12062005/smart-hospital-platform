@@ -16,13 +16,14 @@ from shp_ai.assistant import conversations  # noqa: E402
 from shp_ai.blobstore import MemoryBlobStore  # noqa: E402
 from shp_ai.deps import Deps  # noqa: E402
 from shp_ai.directory import StaticDirectory  # noqa: E402
+from shp_ai.extraction import jobs as extraction_jobs  # noqa: E402
 from shp_ai.kb.embedding import HashingEmbedder  # noqa: E402
 from shp_ai.kb.index import MemoryIndex  # noqa: E402
 from shp_ai.kb.service import ensure_indexes  # noqa: E402
 from shp_ai.llm_config import DEFAULT, build_router  # noqa: E402
 from shp_ai.main import build_app  # noqa: E402
 from shp_ai.settings import Settings  # noqa: E402
-from shp_platform import idempotency  # noqa: E402
+from shp_platform import idempotency, mongo  # noqa: E402
 from shp_platform.llm import FakeProvider, Provider  # noqa: E402
 from shp_platform.security import Authenticator, AuthSettings  # noqa: E402
 from shp_platform.testing import fresh_db, mongo_replica_set  # noqa: E402
@@ -73,6 +74,8 @@ def make_deps(mongo_uri: str) -> Callable[..., Deps]:
         idempotency.ensure_indexes(db)
         api_summary.ensure_indexes(db)
         api_booking.ensure_indexes(db)
+        extraction_jobs.ensure_indexes(db)
+        mongo.ensure_messaging_indexes(db)
         settings = Settings(mongodb_db=name)
         deps = Deps(
             settings,

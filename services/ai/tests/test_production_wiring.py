@@ -13,6 +13,7 @@ from pydantic import SecretStr
 from shp_ai import api_booking, api_summary, main, usage, wiring
 from shp_ai.assistant import conversations
 from shp_ai.blobstore import MemoryBlobStore
+from shp_ai.extraction import jobs as extraction_jobs
 from shp_ai.kb.index import OpenSearchIndex
 from shp_ai.llm_config import providers_from
 from shp_ai.settings import Settings
@@ -170,6 +171,7 @@ def test_start_background_propagates_index_ensure_failure_in_prod(monkeypatch: p
     monkeypatch.setattr(idempotency, "ensure_indexes", lambda db: None)
     monkeypatch.setattr(api_summary, "ensure_indexes", lambda db: None)
     monkeypatch.setattr(api_booking, "ensure_indexes", lambda db: None)
+    monkeypatch.setattr(extraction_jobs, "ensure_indexes", lambda db: None)
     monkeypatch.setattr(mongo, "ensure_messaging_indexes", lambda db: None)
     monkeypatch.setattr(wiring, "make_bus", lambda s: None)
 

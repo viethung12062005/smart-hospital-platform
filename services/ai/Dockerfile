@@ -13,9 +13,11 @@ RUN useradd --uid 10001 --no-create-home app
 # openssl (CVE-2026-107494, CVE-2026-124709) and libzstd1 (CVE-2026-124851): upgraded here because no published
 # python:3.15-slim image carried the fixes on 2026-12-05. Drop these pins once the base image ships them.
 # passwd and login.defs: fix CVE-2026-150246 (HIGH, shadow-utils); drop these pins when the base image ships the fix.
+# hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends zlib1g=1:1.3.dfsg+really1.3.1-1+deb13u1 \
     libssl3t64=3.5.10-1~deb13u1 openssl=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 libzstd1=1.5.7+dfsg-1+deb13u1 \
     passwd=1:4.17.5-0+deb13u1 login.defs=1:4.17.5-0+deb13u1 \
+    tesseract-ocr tesseract-ocr-vie poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 RUN pip uninstall -y pip setuptools wheel
 COPY --from=build /install /usr/local

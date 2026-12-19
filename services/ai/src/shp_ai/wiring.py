@@ -11,6 +11,7 @@ from shp_ai.assistant import conversations
 from shp_ai.blobstore import BlobStore, MemoryBlobStore, build_blob_store
 from shp_ai.deps import Deps
 from shp_ai.directory import ClinicalDirectory, Directory, StaticDirectory
+from shp_ai.extraction import jobs as extraction_jobs
 from shp_ai.kb.embedding import Embedder, HashingEmbedder, OllamaEmbedder
 from shp_ai.kb.index import MemoryIndex, OpenSearchIndex, SearchIndex
 from shp_ai.kb.service import ensure_indexes
@@ -143,6 +144,7 @@ def start_background(deps: Deps, stop: threading.Event) -> None:  # pragma: no c
     idempotency.ensure_indexes(deps.db)
     api_summary.ensure_indexes(deps.db)
     api_booking.ensure_indexes(deps.db)
+    extraction_jobs.ensure_indexes(deps.db)
     mongo.ensure_messaging_indexes(deps.db)
     try:
         deps.index.ensure()
