@@ -20,10 +20,13 @@ public class BreakGlassReviewService {
 
   private final MongoBreakGlassReviewStore store;
   private final Clock clock;
+  private final BreakGlassAlertPublisher alertPublisher;
 
-  public BreakGlassReviewService(MongoBreakGlassReviewStore store, Clock clock) {
+  public BreakGlassReviewService(
+      MongoBreakGlassReviewStore store, Clock clock, BreakGlassAlertPublisher alertPublisher) {
     this.store = store;
     this.clock = clock;
+    this.alertPublisher = alertPublisher;
   }
 
   /** Called within the audit inbox transaction. */
@@ -54,7 +57,12 @@ public class BreakGlassReviewService {
             null,
             null);
 
-    return store.add(review) ? Optional.of(review) : Optional.empty();
+    if (!store.add(review)) {
+      return Optional.empty();
+    }
+
+    alertPublisher.publish(review.id(), review.occurredAt());
+    return Optional.of(review);
   }
 
   public List<BreakGlassReview> pending(int limit, boolean canSeeReason) {
