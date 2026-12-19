@@ -389,7 +389,7 @@ build_proxy_command() {
   key_for_proxy="${ssh_key//%/%%}"
   quoted_key="$(sh_quote "${key_for_proxy}")"
   quoted_bastion="$(sh_quote "${session_id}@host.bastion.${region}.oci.oraclecloud.com")"
-  printf 'ssh -i %s -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -W %%h:%%p -p 22 %s' \
+  printf 'ssh -i %s -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -W %%h:%%p -p 22 %s' \
     "${quoted_key}" "${quoted_bastion}"
 }
 
@@ -406,6 +406,7 @@ build_ssh_cmd_array() {
   SSH_CMD=(
     ssh
     -i "${ssh_key}"
+    -o IdentitiesOnly=yes
     -o StrictHostKeyChecking=accept-new
     -o ServerAliveInterval=30
     -o "ProxyCommand=${proxy_cmd}"
@@ -526,6 +527,10 @@ ensure_bastion_session() {
 
   wait_for_session_active "${session_id}"
   log "Created ACTIVE session ${session_id}"
+  if [[ "${DRY_RUN}" -eq 0 ]]; then
+    # Allow OCI Bastion's SSH proxy to finish syncing the new session's public key.
+    sleep 3
+  fi
   printf '%s' "${session_id}"
 }
 
@@ -775,18 +780,19 @@ EOF
   log "self-test 4/5: SSH ProxyCommand construction, % escaping, ExitOnForwardFailure, and remote cmd quoting"
   local proxy_cmd
   proxy_cmd="$(build_proxy_command "/tmp/my key/id_ed25519" "ocid1.bastionsession.oc1.ap-singapore-1.sess01" "ap-singapore-1")"
-  local expected_proxy="ssh -i '/tmp/my key/id_ed25519' -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -W %h:%p -p 22 'ocid1.bastionsession.oc1.ap-singapore-1.sess01@host.bastion.ap-singapore-1.oci.oraclecloud.com'"
+  local expected_proxy="ssh -i '/tmp/my key/id_ed25519' -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -W %h:%p -p 22 'ocid1.bastionsession.oc1.ap-singapore-1.sess01@host.bastion.ap-singapore-1.oci.oraclecloud.com'"
   [[ "${proxy_cmd}" == "${expected_proxy}" ]] || die "self-test 4 failed: unexpected ProxyCommand: ${proxy_cmd}"
 
   # Literal % in SSH key path must be escaped to %% while -W %h:%p stays unescaped
   local proxy_cmd_pct expected_proxy_pct
   proxy_cmd_pct="$(build_proxy_command "/tmp/100%key/id_ed25519" "ocid1.bastionsession.oc1.ap-singapore-1.sess01" "ap-singapore-1")"
-  expected_proxy_pct="ssh -i '/tmp/100%%key/id_ed25519' -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -W %h:%p -p 22 'ocid1.bastionsession.oc1.ap-singapore-1.sess01@host.bastion.ap-singapore-1.oci.oraclecloud.com'"
+  expected_proxy_pct="ssh -i '/tmp/100%%key/id_ed25519' -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=30 -W %h:%p -p 22 'ocid1.bastionsession.oc1.ap-singapore-1.sess01@host.bastion.ap-singapore-1.oci.oraclecloud.com'"
   [[ "${proxy_cmd_pct}" == "${expected_proxy_pct}" ]] || die "self-test 4 failed: % not escaped properly in ProxyCommand: ${proxy_cmd_pct}"
 
   LOCAL_FORWARDS=("8443:127.0.0.1:6443" "3000:127.0.0.1:3000")
   REMOTE_CMD=("uname" "-a")
   build_ssh_cmd_array "/tmp/my key/id_ed25519" "ocid1.bastionsession.oc1.ap-singapore-1.sess01" "ap-singapore-1" "shpops" "10.0.1.10"
+  [[ "${SSH_CMD[3]}" == "-o" && "${SSH_CMD[4]}" == "IdentitiesOnly=yes" ]] || die "self-test 4 failed: missing -o IdentitiesOnly=yes in SSH_CMD"
   local rendered
   rendered="$(format_cmd_display "${SSH_CMD[@]}")"
   [[ "${rendered}" == *"-o ExitOnForwardFailure=yes"* ]] || die "self-test 4 failed: missing -o ExitOnForwardFailure=yes when -L is used"
