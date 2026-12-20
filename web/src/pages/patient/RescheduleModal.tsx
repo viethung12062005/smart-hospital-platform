@@ -11,7 +11,6 @@ import { formatName } from '@/api/fhir';
 import {
   appointmentComment,
   appointmentSpecialty,
-  participantName,
   participantRef,
   rescheduleAppointment,
   searchDoctors,
@@ -20,6 +19,7 @@ import {
 import { specialtyName } from '@/api/terminology';
 import { vnDateTime, vnDay, vnTime, vnToday } from '@/api/vnTime';
 import { EmptyState, Loading, ProblemAlert } from '@/components/ui';
+import { resolveParticipantName, usePatientNames, usePractitionerNames } from '@/hooks/useDirectoryNames';
 import { type ConflictReload, isRefreshedAfterConflict } from './appointmentConflict';
 import { ConflictReloadAlert } from './ConflictReloadAlert';
 
@@ -36,6 +36,10 @@ export function RescheduleModal(props: {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { appointment } = props;
+  const practitionerNames = usePractitionerNames();
+  const patientNames = usePatientNames([appointment], Boolean(props.staff));
+  const resolvedPatient = resolveParticipantName(appointment, 'Patient', patientNames);
+  const resolvedDoctor = resolveParticipantName(appointment, 'Practitioner', practitionerNames);
 
   const today = vnToday();
   const maxDay = today.add(30, 'day');
@@ -158,13 +162,13 @@ export function RescheduleModal(props: {
             {t('appt.rescheduleCurrent')}
           </Text>
           <Text fw={600}>{vnDateTime(appointment.start)}</Text>
-          {props.staff && participantName(appointment, 'Patient') && (
+          {props.staff && resolvedPatient && (
             <Text size="sm">
-              {t('appt.patient')}: {participantName(appointment, 'Patient')}
+              {t('appt.patient')}: {resolvedPatient}
             </Text>
           )}
           <Text size="sm" c="dimmed">
-            {participantName(appointment, 'Practitioner')}
+            {resolvedDoctor}
             {specialty ? ` · ${specialtyName(specialty)}` : ''}
           </Text>
         </div>

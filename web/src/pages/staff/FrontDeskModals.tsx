@@ -23,17 +23,11 @@ import { Link } from 'react-router-dom';
 import { searchPatients } from '@/api/clinical';
 import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
 import { formatBirthDate, formatName } from '@/api/fhir';
-import {
-  appointmentSpecialty,
-  bookAppointment,
-  cancelAppointment,
-  participantName,
-  searchDoctors,
-  searchSlots,
-} from '@/api/scheduling';
+import { appointmentSpecialty, bookAppointment, cancelAppointment, searchDoctors, searchSlots } from '@/api/scheduling';
 import { CANCEL_REASONS, SPECIALTIES, specialtyName } from '@/api/terminology';
 import { vnDateTime, vnDay, vnTime, vnToday } from '@/api/vnTime';
 import { EmptyState, Loading, ProblemAlert } from '@/components/ui';
+import { resolveParticipantName, usePatientNames, usePractitionerNames } from '@/hooks/useDirectoryNames';
 import { type ConflictReload, isRefreshedAfterConflict } from '@/pages/patient/appointmentConflict';
 import { ConflictReloadAlert } from '@/pages/patient/ConflictReloadAlert';
 
@@ -393,6 +387,10 @@ export function CancelOnBehalfModal(props: {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { appointment, conflict } = props;
+  const practitionerNames = usePractitionerNames();
+  const patientNames = usePatientNames([appointment]);
+  const resolvedPatient = resolveParticipantName(appointment, 'Patient', patientNames);
+  const resolvedDoctor = resolveParticipantName(appointment, 'Practitioner', practitionerNames);
   const [reason, setReason] = useState<string | null>('patient-request');
   const idemKey = useRef<string | undefined>(undefined);
   const submitting = useRef(false);
@@ -409,7 +407,7 @@ export function CancelOnBehalfModal(props: {
     onSuccess: (_cancelled, target) => {
       notifications.show({
         color: 'teal',
-        message: t('queue.cancelledOnBehalf', { name: participantName(target, 'Patient') }),
+        message: t('queue.cancelledOnBehalf', { name: resolveParticipantName(target, 'Patient', patientNames) }),
       });
       void queryClient.resetQueries({ queryKey: ['appointment', target.id], exact: true });
       idemKey.current = undefined;
@@ -440,10 +438,10 @@ export function CancelOnBehalfModal(props: {
         <div>
           <Text fw={600}>{vnDateTime(appointment.start)}</Text>
           <Text size="sm">
-            {t('appt.patient')}: {participantName(appointment, 'Patient')}
+            {t('appt.patient')}: {resolvedPatient}
           </Text>
           <Text size="sm" c="dimmed">
-            {participantName(appointment, 'Practitioner')}
+            {resolvedDoctor}
             {appointmentSpecialty(appointment) ? ` · ${specialtyName(appointmentSpecialty(appointment))}` : ''}
           </Text>
         </div>
