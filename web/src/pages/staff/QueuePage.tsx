@@ -97,6 +97,7 @@ export function QueuePage() {
       participantName(a, 'Patient').toLowerCase().includes(text.trim().toLowerCase()),
   );
   const isNurse = !!user?.roles.includes('nurse');
+  const isDoctor = !!user?.roles.includes('doctor');
   const isWindowError =
     checkInError?.error instanceof ApiError &&
     (checkInError.error.code === 'checkin-out-of-window' || checkInError.error.code === 'business-rule');
@@ -205,6 +206,18 @@ export function QueuePage() {
                     </td>
                     <td className="tight">
                       <Group gap={4} wrap="nowrap">
+                        {isDoctor && patientId && (
+                          <>
+                            <Button size="xs" variant="light" component={Link} to={`/patients/${patientId}`}>
+                              {t('queue.viewPatient')}
+                            </Button>
+                            {(a.status === 'arrived' || a.status === 'booked') && (
+                              <Button size="xs" component={Link} to={`/encounters?patient=${patientId}`}>
+                                {t('queue.startEncounter')}
+                              </Button>
+                            )}
+                          </>
+                        )}
                         {isNurse && a.status === 'booked' && (
                           <>
                             <Button
