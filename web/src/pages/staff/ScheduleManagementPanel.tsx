@@ -151,20 +151,19 @@ export function ScheduleManagementPanel({
     <Stack gap="md">
       {!canManage && (
         <Alert
-          color="teal"
           variant="light"
           icon={<IconInfoCircle size={18} />}
-          title="Khung ca khám cố định hàng tuần (Chế độ tra cứu dành cho Bác sĩ)"
+          title="Khung ca khám cố định hàng tuần & quy trình xin nghỉ phép"
         >
           <Group justify="space-between" align="center" wrap="wrap" gap="sm">
             <Text size="sm" style={{ flex: 1, minWidth: 260 }}>
-              Mẫu ca làm việc cố định hàng tuần và phân phòng khám do Điều dưỡng điều phối hoặc Quản trị viên thiết lập.
-              Khi cần <strong>báo nghỉ phép, đi họp, hội chẩn hoặc chặn lịch theo ca / cả ngày</strong>, bác sĩ sử dụng
-              công cụ chặn lịch nhanh trên lịch tuần.
+              Mẫu ca cố định hàng tuần và phân phòng khám do Điều dưỡng điều phối hoặc Quản trị viên thiết lập. Bác sĩ
+              có thể <strong>chặn nhanh 1–2 slot lẻ trên lịch tuần (trước giờ khám ≥ 4 giờ)</strong> hoặc{' '}
+              <strong>gửi Đơn xin nghỉ phép theo ca / nhiều ngày (báo trước ≥ 1 ngày)</strong> để quản lý phê duyệt.
             </Text>
             {onOpenBatchBlock && (
               <Button size="xs" leftSection={<IconCalendarOff size={15} />} onClick={onOpenBatchBlock}>
-                Báo nghỉ / Chặn lịch nhanh
+                Gửi đơn xin nghỉ phép
               </Button>
             )}
           </Group>

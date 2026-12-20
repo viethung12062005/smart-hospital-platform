@@ -667,4 +667,27 @@ describe('MyAppointmentsPage (WEB-05)', () => {
       expect(await within(detail).findByText('Updated synthetic note')).toBeInTheDocument();
     },
   );
+
+  it('displays appointments booked on behalf of linked children and relatives without leaking raw traceId in UI alerts', async () => {
+    const user = userEvent.setup();
+    const base = mockDb().appointments.find((a) => a.id === 'a-001')!;
+    mockDb().appointments.push({
+      ...base,
+      id: 'a-child-001',
+      description: 'Khám hô hấp trẻ em',
+      participant: [
+        { actor: { reference: 'Patient/p-003', display: 'Lê Hoàng Yến' }, status: 'accepted' },
+        { actor: { reference: 'Practitioner/pr-005', display: 'BS. Hoàng Gia Bảo' }, status: 'accepted' },
+      ],
+    });
+
+    renderApp('/appointments', 'patient');
+
+    expect(await screen.findByText('Lịch hẹn đặt hộ người thân & trẻ em')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Xem tất cả lịch hẹn gia đình' }));
+
+    expect(await screen.findByText('Khám hô hấp trẻ em')).toBeInTheDocument();
+    expect(screen.getAllByText('Lê Hoàng Yến').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Mã truy vết:/)).not.toBeInTheDocument();
+  });
 });

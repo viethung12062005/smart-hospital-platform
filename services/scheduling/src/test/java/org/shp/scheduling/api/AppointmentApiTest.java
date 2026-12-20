@@ -37,6 +37,7 @@ import org.hl7.fhir.r4.model.Reference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.shp.authz.LinkedProfile;
 import org.shp.fhir.FhirJson;
 import org.shp.scheduling.domain.AppointmentSearchCriteria;
 import org.shp.security.ShpAuthProperties;
@@ -569,6 +570,29 @@ class AppointmentApiTest {
             apptA3Cancelled.toString(),
             apptA4WithDoc2.toString())
         .doesNotContain(
+            apptB1Fulfilled.toString(),
+            apptB2SameTimeLow.toString(),
+            apptB3SameTimeHigh.toString());
+  }
+
+  @Test
+  @DisplayName(
+      "ADR-0018 / APPT-READ-LINKED: Patient with active guardian/proxy link can list linked profile appointments via S13")
+  void patientWithActiveLinkCanSearchLinkedProfileAppointments() throws Exception {
+    String guardianSub = "appt-patient-a-guardian-" + UUID.randomUUID();
+    identityLinks.links.put(
+        guardianSub,
+        new IdentityLink(
+            "Patient",
+            PATIENT_A.toString(),
+            false,
+            List.of(new LinkedProfile(PATIENT_B.toString(), "guardian", "full", null))));
+    String guardianToken = token(guardianSub, List.of("patient"), false);
+
+    var linkedSearch = get("/fhir/Appointment?patient=Patient/" + PATIENT_B, guardianToken);
+    assertThat(linkedSearch.statusCode()).isEqualTo(200);
+    assertThat(entryIds(linkedSearch))
+        .containsExactly(
             apptB1Fulfilled.toString(),
             apptB2SameTimeLow.toString(),
             apptB3SameTimeHigh.toString());

@@ -1,11 +1,12 @@
-import { Button, Group, Text } from '@mantine/core';
+import { Alert, Button, Group, Text } from '@mantine/core';
+import { IconUserPlus } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate } from 'react-router-dom';
 import { DAILY_TOKEN_LIMIT, getUsage, listKbDocuments } from '@/api/ai';
 import { listBreakGlassReviews } from '@/api/audit';
-import { getMe } from '@/api/clinical';
+import { getMe, listMyProfiles } from '@/api/clinical';
 import { formatDateTime, refId } from '@/api/fhir';
 import { participantRef, searchAppointments } from '@/api/scheduling';
 import { vnToday } from '@/api/vnTime';
@@ -29,23 +30,57 @@ export function HomePage() {
   const isDpo = roles.includes('dpo');
 
   const me = useQuery({ queryKey: ['me'], queryFn: getMe, enabled: isPatient || isStaff });
+  const hasLinkedProfiles = isPatient && (me.data?.linkedProfiles?.length ?? 0) > 0;
+  const myProfiles = useQuery({
+    queryKey: ['my-profiles'],
+    queryFn: listMyProfiles,
+    enabled: hasLinkedProfiles,
+  });
   const myPractitionerRef = isDoctorOnly ? (me.data?.fhirUser ?? user?.fhirUser) : undefined;
   const today = vnToday();
   const todayIso = today.format('YYYY-MM-DD');
 
+  const familyPatientRefs =
+    isPatient && me.data?.fhirUser
+      ? Array.from(
+          new Set([
+            me.data.fhirUser,
+            ...(me.data.linkedProfiles ?? []).map((l) =>
+              l.patientId.startsWith('Patient/') ? l.patientId : `Patient/${l.patientId}`,
+            ),
+          ]),
+        )
+      : [];
+
   const appts = useQuery({
-    queryKey: ['home-appointments', isPatient, me.data?.fhirUser],
-    enabled: (isPatient && !!me.data?.fhirUser) || isStaff,
-    queryFn: () =>
-      isPatient
-        ? searchAppointments({ patient: me.data?.fhirUser, status: 'booked', from: dayjs().format() })
-        : searchAppointments({
-            from: todayIso,
-            to: today.add(1, 'day').format('YYYY-MM-DD'),
-          }),
+    queryKey: ['home-appointments', isPatient, familyPatientRefs],
+    enabled: (isPatient && familyPatientRefs.length > 0) || isStaff,
+    queryFn: async () => {
+      if (!isPatient) {
+        return searchAppointments({
+          from: todayIso,
+          to: today.add(1, 'day').format('YYYY-MM-DD'),
+        });
+      }
+      const fromNow = dayjs().format();
+      const lists = await Promise.all(
+        familyPatientRefs.map((ref) => searchAppointments({ patient: ref, status: 'booked', from: fromNow })),
+      );
+      return lists.flat().sort((a, b) => dayjs(a.start).valueOf() - dayjs(b.start).valueOf());
+    },
   });
   const list = (appts.data ?? []).filter(
     (a) => !myPractitionerRef || participantRef(a, 'Practitioner') === myPractitionerRef,
+  );
+  const ownBookedCount = isPatient
+    ? list.filter((a) => participantRef(a, 'Patient') === me.data?.fhirUser).length
+    : list.length;
+  const hasLinkedUpcomingOnHome = isPatient && list.length > ownBookedCount;
+  const linkedDisplayMap = new Map(
+    (myProfiles.data ?? []).map((p) => [
+      p.patientId.startsWith('Patient/') ? p.patientId : `Patient/${p.patientId}`,
+      `${p.displayName ?? p.patientId} (${t(`relatives.rel.${p.relationship}`, { defaultValue: p.relationship })})`,
+    ]),
   );
 
   const adminKb = useQuery({
@@ -86,13 +121,40 @@ export function HomePage() {
           date: dayjs().format('dddd, DD/MM/YYYY'),
         })}
       />
+      {isPatient && me.isSuccess && !me.data?.fhirUser && (
+        <Alert
+          mb="md"
+          variant="light"
+          icon={<IconUserPlus size={18} />}
+          title="Hoàn tất hồ sơ bệnh nhân mới để đặt lịch khám"
+        >
+          <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+            <Text size="sm" style={{ flex: 1, minWidth: 260 }}>
+              Tài khoản của bạn chưa gắn mã bệnh nhân (MRN). Vui lòng khai báo thông tin hành chính để tạo hồ sơ bệnh
+              nhân mới, hoặc liên kết với hồ sơ đã từng khám tại bệnh viện.
+            </Text>
+            <Group gap="xs">
+              <Button size="xs" component={Link} to="/profile" leftSection={<IconUserPlus size={14} />}>
+                Đăng ký hồ sơ mới
+              </Button>
+              <Button size="xs" variant="default" component={Link} to="/claim-record">
+                Liên kết hồ sơ đã có
+              </Button>
+            </Group>
+          </Group>
+        </Alert>
+      )}
       {(isPatient || isStaff || isAdmin || isDpo) && (
         <div className="shp-kpis">
           {isPatient && (
             <>
-              <KpiTile value={list.length} label={t('home.upcoming')} onClick={() => navigate('/appointments')} />
               <KpiTile
-                value={`${list.length} / 3`}
+                value={list.length}
+                label={t('home.upcoming')}
+                onClick={() => navigate(hasLinkedUpcomingOnHome ? '/appointments?patient=all' : '/appointments')}
+              />
+              <KpiTile
+                value={`${ownBookedCount} / 3`}
                 label="Hạn mức lịch hẹn sắp tới"
                 onClick={() => navigate('/book')}
               />
@@ -167,7 +229,12 @@ export function HomePage() {
                   <Button size="xs" component={Link} to="/book">
                     {t('nav.book')}
                   </Button>
-                  <Button size="xs" variant="light" component={Link} to="/appointments">
+                  <Button
+                    size="xs"
+                    variant="light"
+                    component={Link}
+                    to={hasLinkedUpcomingOnHome ? '/appointments?patient=all' : '/appointments'}
+                  >
                     {t('common.view')}
                   </Button>
                 </Group>
@@ -184,7 +251,17 @@ export function HomePage() {
                         <span className="strong">{formatDateTime(a.start)}</span>
                         <span className="sub">
                           {isPatient ? (
-                            resolveParticipantName(a, 'Practitioner', practitionerNames)
+                            (() => {
+                              const pRef = participantRef(a, 'Patient');
+                              const docLabel = resolveParticipantName(a, 'Practitioner', practitionerNames);
+                              if (pRef && pRef !== me.data?.fhirUser) {
+                                const who =
+                                  linkedDisplayMap.get(pRef) ??
+                                  resolveParticipantName(a, 'Patient', new Map<string, string>());
+                                return `${docLabel} · Người khám: ${who}`;
+                              }
+                              return docLabel;
+                            })()
                           ) : patientId ? (
                             <Link to={`/patients/${patientId}`}>
                               {resolveParticipantName(a, 'Patient', patientNames)}

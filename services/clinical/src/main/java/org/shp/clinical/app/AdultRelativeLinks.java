@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -54,14 +55,25 @@ public class AdultRelativeLinks {
   static final int MONTHS_VALID = 12;
   static final Set<String> SCOPES = Set.of("booking", "records");
   static final Pattern CODE = Pattern.compile("\\d{6}");
+  static final Pattern SIMPLE_EMAIL = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
 
   /** C25 result. */
   public record Linked(
       String profileId, String patientId, String scope, String status, Instant expiresAt) {}
 
-  /** C24 body. */
+  /** C24 body (supports phone, email, or both; delivers OTP via email when available). */
   public record LinkRequest(
-      String family, List<String> given, String birthDate, String phone, String scope) {}
+      String family,
+      List<String> given,
+      String birthDate,
+      String phone,
+      String email,
+      String scope) {
+    public LinkRequest(
+        String family, List<String> given, String birthDate, String phone, String scope) {
+      this(family, given, birthDate, phone, null, scope);
+    }
+  }
 
   /** C29 body. */
   public record CounterGrantRequest(
@@ -118,10 +130,22 @@ public class AdultRelativeLinks {
     } catch (RuntimeException e) {
       throw new ShpException("validation-failed", "birthDate must be a date (yyyy-MM-dd).");
     }
-    String phone =
-        PatientNormalizer.normalizePhone(r.phone())
-            .orElseThrow(
-                () -> new ShpException("validation-failed", "phone is not a valid mobile number."));
+    String rawPhone = r.phone() == null ? "" : r.phone().strip();
+    String rawEmail = r.email() == null ? "" : r.email().strip().toLowerCase(Locale.ROOT);
+    if (rawPhone.isEmpty() && rawEmail.isEmpty()) {
+      throw new ShpException("validation-failed", "phone or email is required.");
+    }
+    String phone = null;
+    if (!rawPhone.isEmpty()) {
+      phone =
+          PatientNormalizer.normalizePhone(rawPhone)
+              .orElseThrow(() ->
+                  new ShpException("validation-failed", "phone is not a valid mobile number."));
+    }
+    if (!rawEmail.isEmpty()
+        && (rawEmail.length() > 254 || !SIMPLE_EMAIL.matcher(rawEmail).matches())) {
+      throw new ShpException("validation-failed", "email is not a valid address.");
+    }
 
     if (attempts.byAccount(subject, KIND, WINDOW) >= RecordClaims.MAX_CLAIMS) {
       audit.emit(
@@ -134,32 +158,45 @@ public class AdultRelativeLinks {
     LocalDate today = LocalDate.now(clock.withZone(DependentProfiles.ZONE));
     boolean adult = !LocalDate.parse(birthDate).isAfter(today.minusYears(ADULT_AGE));
     List<String> tokens = PatientNormalizer.nameTokens(family + " " + String.join(" ", given));
+    Criteria matchCriteria =
+        Criteria.where("search.nameTokens")
+            .all(tokens)
+            .size(tokens.size())
+            .and("search.birthDate")
+            .is(birthDate)
+            .and("search.active")
+            .is(true);
+    if (phone != null) {
+      matchCriteria = matchCriteria.and("search.phone").is(phone);
+    }
+    if (!rawEmail.isEmpty()) {
+      matchCriteria =
+          matchCriteria
+              .and("resource.telecom")
+              .elemMatch(
+                  Criteria.where("system")
+                      .is("email")
+                      .and("value")
+                      .regex("^" + Pattern.quote(rawEmail) + "$", "i"));
+    }
     List<Document> candidates =
         !adult
             ? List.of()
-            : mongo.find(
-                Query.query(
-                        Criteria.where("search.nameTokens")
-                            .all(tokens)
-                            .size(tokens.size())
-                            .and("search.birthDate")
-                            .is(birthDate)
-                            .and("search.phone")
-                            .is(phone)
-                            .and("search.active")
-                            .is(true))
-                    .limit(2),
-                Document.class,
-                "patients");
-    String phoneHash = attempts.phoneHash(phone);
+            : mongo.find(Query.query(matchCriteria).limit(2), Document.class, "patients");
+    String destForRateHash = !rawEmail.isEmpty() ? rawEmail : phone;
+    String phoneHash = attempts.phoneHash(destForRateHash);
     String requestId = Uuids.v7(clock).toString();
     String patientId = null;
     String challengeId = null;
     if (candidates.size() == 1 && attempts.codesSentTo(phoneHash, WINDOW) < 3) {
-      String candidate = candidates.getFirst().getString("_id");
+      Document matchedDoc = candidates.getFirst();
+      String candidate = matchedDoc.getString("_id");
       if (!candidate.equals(ownPatientId) && !alreadyLinked(subject, candidate, now)) {
+        String storedEmail = extractStoredEmail(matchedDoc);
+        String otpTarget =
+            !rawEmail.isEmpty() ? rawEmail : (storedEmail != null ? storedEmail : phone);
         try {
-          challengeId = otp.send(PURPOSE, phone, "vi");
+          challengeId = otp.send(PURPOSE, otpTarget, "vi");
           patientId = candidate;
         } catch (RuntimeException e) {
           LOG.warn("No code sent for a profile link: {}", e.getClass().getSimpleName());
@@ -567,6 +604,29 @@ public class AdultRelativeLinks {
                             Criteria.where("expiresAt").is(null),
                             Criteria.where("expiresAt").gt(Date.from(now))))),
         MongoProfileLinks.COLLECTION);
+  }
+
+  static String extractStoredEmail(Document patientDoc) {
+    if (patientDoc == null) {
+      return null;
+    }
+    Document resource = patientDoc.get("resource", Document.class);
+    if (resource == null) {
+      return null;
+    }
+    List<?> telecoms = resource.get("telecom", List.class);
+    if (telecoms == null) {
+      return null;
+    }
+    for (Object item : telecoms) {
+      if (item instanceof Document t && "email".equalsIgnoreCase(t.getString("system"))) {
+        String val = t.getString("value");
+        if (val != null && !val.isBlank()) {
+          return val.strip().toLowerCase(Locale.ROOT);
+        }
+      }
+    }
+    return null;
   }
 
   private void deny(String subject, String requestId, String reason) {

@@ -32,6 +32,17 @@ def ensure_indexes(db: Any) -> None:
     pending.ensure_indexes(db)
 
 
+def _resolve_patient_id(d: Deps, p: Principal) -> str:
+    """Resolve FHIR Patient UUID from identity directory when available; fall back to token subject in unit tests."""
+    try:
+        fu = d.directory.fhir_user(p)
+        if isinstance(fu, str) and fu.startswith("Patient/"):
+            return fu.split("/", 1)[1]
+    except ShpError:
+        pass
+    return p.subject
+
+
 def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> None:
     r = APIRouter(prefix="/api/v1/ai/booking")
     patient = auth.require_roles("patient")
@@ -40,15 +51,27 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
     def chat(request: Request, body: ChatBody, p: Annotated[Principal, Depends(patient)]) -> dict[str, Any]:
         d = deps()
         cid = conv.open_conversation(d.db, p.subject, body.conversationId, KIND)
+        convo_doc = d.db.conversations.find_one({"_id": cid}) or {}
+        raw_prior = convo_doc.get("lastOptions")
+        prior_options: list[dict[str, str]] = (
+            [x for x in raw_prior if isinstance(x, dict)] if isinstance(raw_prior, list) else []
+        )
         history = [
             ChatMessage(m["role"], m["content"])
             for m in d.db.messages.find({"conversationId": cid, "role": {"$in": ["user", "assistant"]}}).sort(
                 "createdAt", 1
             )
         ]
-        scheduling = SchedulingClient(d.settings.scheduling_url, lambda: p.token, d.extras.get("scheduling_http"))
+        patient_id = _resolve_patient_id(d, p)
+        scheduling = SchedulingClient(
+            d.settings.scheduling_url,
+            lambda: p.token,
+            d.extras.get("scheduling_http"),
+            clinical_url=d.settings.clinical_url,
+            clinical_http=d.extras.get("clinical_http"),
+        )
         try:
-            turn = run_turn(d.router, scheduling, p.subject, history, body.message)
+            turn = run_turn(d.router, scheduling, patient_id, history, body.message, prior_options=prior_options)
         except BookingUnavailableError:
             record_audit(
                 d,
@@ -68,6 +91,17 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             )
         conv.add_message(d.db, cid, "user", body.message)
         conv.add_message(d.db, cid, "assistant", turn.reply)
+        if turn.options:
+            d.db.conversations.update_one(
+                {"_id": cid},
+                {
+                    "$set": {
+                        "lastOptions": [
+                            {"slotId": o.slot_id, "label": o.label, "summary": o.summary} for o in turn.options
+                        ]
+                    }
+                },
+            )
         action_payload = None
         if turn.proposal is not None:
             action = pending.create(d.db, cid, turn.proposal.tool, turn.proposal.arguments)
@@ -103,11 +137,19 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         if action is None or action["conversationId"] not in own_convo_ids:
             raise ShpError("forbidden" if action else "not-found")
         action = pending.get_for_confirm(d.db, action_id, action["conversationId"])
-        scheduling = SchedulingClient(d.settings.scheduling_url, lambda: p.token, d.extras.get("scheduling_http"))
+        patient_id = _resolve_patient_id(d, p)
+        scheduling = SchedulingClient(
+            d.settings.scheduling_url,
+            lambda: p.token,
+            d.extras.get("scheduling_http"),
+            clinical_url=d.settings.clinical_url,
+            clinical_http=d.extras.get("clinical_http"),
+        )
         try:
             if action["tool"] == pending.BOOK:
+                target_patient = action["arguments"].get("patientId") or patient_id
                 result = scheduling.book(
-                    action["arguments"]["slotId"], p.subject, action["arguments"].get("comment"), idempotency_key
+                    action["arguments"]["slotId"], target_patient, action["arguments"].get("comment"), idempotency_key
                 )
             else:
                 etag = request.headers.get("if-match", "*")

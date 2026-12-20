@@ -362,6 +362,7 @@ def test_oci_realm_uses_client_secret_placeholders_without_k8s_idp() -> None:
     text = realm.render("oci")
     assert realm.forbidden(text) == []
     built = realm.build("oci")
+    assert built["registrationAllowed"] is True
     assert "identityProviders" not in built
     oci_clients = clients("oci")
     assert "shp-test" not in oci_clients

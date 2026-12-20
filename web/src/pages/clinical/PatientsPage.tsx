@@ -1,6 +1,6 @@
-import { Button, Group, TextInput } from '@mantine/core';
+import { Button, Group, Stack, TextInput } from '@mantine/core';
 import type { Patient } from '@medplum/fhirtypes';
-import { IconSearch } from '@tabler/icons-react';
+import { IconSearch, IconUserPlus } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -9,6 +9,7 @@ import { getPatient, searchPatients } from '@/api/clinical';
 import { formatBirthDate, formatName, refId } from '@/api/fhir';
 import { participantRef, searchAppointments } from '@/api/scheduling';
 import { vnToday } from '@/api/vnTime';
+import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert } from '@/components/ui';
 
 async function loadRecentPatients(): Promise<Patient[]> {
@@ -31,6 +32,8 @@ async function loadRecentPatients(): Promise<Patient[]> {
 
 export function PatientsPage() {
   const { t } = useTranslation();
+  const { user } = useAuth();
+  const isNurse = Boolean(user?.roles.includes('nurse'));
   const [input, setInput] = useState('');
   const [query, setQuery] = useState('');
 
@@ -63,7 +66,17 @@ export function PatientsPage() {
 
   return (
     <div className="shp-page">
-      <PageHeader title={t('patient.title')} sub={t('patient.searchHint')} />
+      <PageHeader
+        title={t('patient.title')}
+        sub={t('patient.searchHint')}
+        actions={
+          isNurse ? (
+            <Button component={Link} to="/registration" leftSection={<IconUserPlus size={16} />}>
+              Đăng ký bệnh nhân mới
+            </Button>
+          ) : undefined
+        }
+      />
       <form onSubmit={submit}>
         <Group mb="md" align="flex-end">
           <TextInput
@@ -89,7 +102,20 @@ export function PatientsPage() {
         {isLoading ? (
           <Loading />
         ) : activeList.length === 0 ? (
-          <EmptyState title={query ? t('common.noData') : t('patient.startSearch')} />
+          <Stack align="center" gap="xs" py="md">
+            <EmptyState title={query ? t('common.noData') : t('patient.startSearch')} />
+            {isNurse && (
+              <Button
+                component={Link}
+                to="/registration"
+                variant="light"
+                size="xs"
+                leftSection={<IconUserPlus size={15} />}
+              >
+                Đăng ký bệnh nhân mới tại quầy
+              </Button>
+            )}
+          </Stack>
         ) : (
           <table className="shp-tbl">
             <thead>

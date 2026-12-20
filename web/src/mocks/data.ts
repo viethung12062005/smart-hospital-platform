@@ -11,7 +11,7 @@ import type {
   Slot,
 } from '@medplum/fhirtypes';
 import dayjs, { type Dayjs } from 'dayjs';
-import type { ScheduleTemplate } from '@/api/scheduling';
+import type { LeaveRequest, ScheduleTemplate } from '@/api/scheduling';
 import { SPECIALTIES, systemUrl } from '@/api/terminology';
 
 /**
@@ -33,6 +33,7 @@ export interface MockDb {
   conditions: Condition[];
   allergies: AllergyIntolerance[];
   observations: Observation[];
+  leaveRequests: LeaveRequest[];
 }
 
 const DOCTORS: [string, string, string, string][] = [
@@ -307,6 +308,55 @@ export function createDb(now: Dayjs = dayjs()): MockDb {
     vital('o-006', 'p-004', '59408-5', 'SpO₂', 95, '%', workday.hour(8).minute(45)),
   ];
 
+  const nextTue = monday.add(8, 'day').format('YYYY-MM-DD');
+  const nextWed = monday.add(9, 'day').format('YYYY-MM-DD');
+  const leaveRequests: LeaveRequest[] = [
+    {
+      id: 'lr-seed-001',
+      versionId: 1,
+      scheduleId: 'sch-pr-001',
+      practitionerId: 'pr-001',
+      practitionerDisplay: 'BS. Lê Minh Quân',
+      specialty: 'cardiology',
+      fromDate: nextTue,
+      toDate: nextTue,
+      shift: 'afternoon',
+      reason: 'Tham dự Hội thảo Tim mạch Quốc gia',
+      status: 'pending',
+      requestedBy: 'mock-doctor',
+      createdAt: now.subtract(2, 'hour').toISOString(),
+      reviewedBy: null,
+      reviewedByRole: null,
+      reviewedAt: null,
+      reviewNote: null,
+      blockedSlotsCount: 0,
+      freeSlotsCount: 0,
+      bookedConflictCount: 0,
+    },
+    {
+      id: 'lr-seed-002',
+      versionId: 1,
+      scheduleId: 'sch-pr-002',
+      practitionerId: 'pr-002',
+      practitionerDisplay: 'BS. Phạm Thu Trang',
+      specialty: 'cardiology',
+      fromDate: nextWed,
+      toDate: nextWed,
+      shift: 'morning',
+      reason: 'Hội chẩn chuyên khoa liên viện',
+      status: 'pending',
+      requestedBy: 'mock-doctor-2',
+      createdAt: now.subtract(5, 'hour').toISOString(),
+      reviewedBy: null,
+      reviewedByRole: null,
+      reviewedAt: null,
+      reviewNote: null,
+      blockedSlotsCount: 0,
+      freeSlotsCount: 0,
+      bookedConflictCount: 0,
+    },
+  ];
+
   return {
     practitioners,
     roles,
@@ -319,6 +369,7 @@ export function createDb(now: Dayjs = dayjs()): MockDb {
     conditions,
     allergies,
     observations,
+    leaveRequests,
   };
 }
 

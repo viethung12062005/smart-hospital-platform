@@ -161,7 +161,14 @@ export function QueuePage() {
             : t('queue.sub')
         }`}
         actions={
-          isNurse ? <Button onClick={() => setBookingOnBehalf(true)}>{t('queue.bookOnBehalf')}</Button> : undefined
+          isNurse ? (
+            <Group gap="xs">
+              <Button variant="light" component={Link} to="/registration">
+                {t('nav.registerPatient')}
+              </Button>
+              <Button onClick={() => setBookingOnBehalf(true)}>{t('queue.bookOnBehalf')}</Button>
+            </Group>
+          ) : undefined
         }
       />
       <div className="shp-kpis">

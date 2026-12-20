@@ -1,4 +1,5 @@
 {
+  "registrationAllowed": true,
   "clients": [
     {
       "clientId": "shp-web",

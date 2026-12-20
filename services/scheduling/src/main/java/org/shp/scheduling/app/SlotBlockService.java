@@ -1,7 +1,10 @@
 package org.shp.scheduling.app;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.Date;
 import java.util.Objects;
 import java.util.UUID;
@@ -21,6 +24,10 @@ import org.springframework.transaction.annotation.Transactional;
 public class SlotBlockService {
 
   public static final int MAX_REASON_LENGTH = 200;
+  public static final Duration DOCTOR_QUICK_BLOCK_MIN_LEAD = Duration.ofHours(4);
+  public static final int DOCTOR_MAX_QUICK_BLOCKS_PER_DAY = 2;
+  public static final String APPROVED_LEAVE_COMMENT_PREFIX = "Nghỉ phép đã duyệt: ";
+  public static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
 
   private final SlotRepository slotRepository;
   private final Clock clock;
@@ -38,20 +45,32 @@ public class SlotBlockService {
     this.events = Objects.requireNonNull(events, "events must not be null");
   }
 
+  /** S9 overload for coordinator/admin or internal callers (no doctor quick-slot cap). */
+  @Transactional
+  public SlotRecord block(UUID slotId, long expectedVersion, String reason) {
+    return block(slotId, expectedVersion, reason, false);
+  }
+
   /**
    * S9: Block a {@code free} slot ({@code free -> busy-unavailable}) with a reason (1-200 chars).
    * Rejects {@code busy} or appointment-backed slots with 409 {@code slot-has-appointment}
    * (AC-02.2), already-blocked slots with 409 {@code invalid-state-transition}, and stale versions
-   * with 412 {@code version-conflict}.
+   * with 412 {@code version-conflict}. When {@code enforceDoctorQuickRules} is {@code true},
+   * enforces at least 4 hours lead time (422 {@code cancellation-too-late}) and at most 2
+   * self-blocked quick slots per Vietnam calendar day (422 {@code outside-booking-window}).
    */
   @Transactional
-  public SlotRecord block(UUID slotId, long expectedVersion, String reason) {
+  public SlotRecord block(
+      UUID slotId, long expectedVersion, String reason, boolean enforceDoctorQuickRules) {
     Objects.requireNonNull(slotId, "slotId must not be null");
     if (reason == null) {
       throw new ShpException("validation-failed");
     }
     String trimmed = reason.strip();
     if (trimmed.isEmpty() || trimmed.length() > MAX_REASON_LENGTH) {
+      throw new ShpException("validation-failed");
+    }
+    if (enforceDoctorQuickRules && trimmed.startsWith(APPROVED_LEAVE_COMMENT_PREFIX.strip())) {
       throw new ShpException("validation-failed");
     }
 
@@ -69,6 +88,21 @@ public class SlotBlockService {
     if (slotRepository.hasActiveAppointment(slotId)) {
       throw new ShpException("slot-has-appointment");
     }
+    if (enforceDoctorQuickRules) {
+      Instant minAllowedStart = clock.instant().plus(DOCTOR_QUICK_BLOCK_MIN_LEAD);
+      if (existing.startAt().isBefore(minAllowedStart)) {
+        throw new ShpException("cancellation-too-late");
+      }
+      LocalDate vnDay = existing.startAt().atZone(VN_ZONE).toLocalDate();
+      Instant dayStart = vnDay.atStartOfDay(VN_ZONE).toInstant();
+      Instant dayEnd = vnDay.plusDays(1).atStartOfDay(VN_ZONE).toInstant();
+      int quickBlockedToday =
+          slotRepository.countDoctorQuickBlockedInWindow(
+              existing.practitionerId(), dayStart, dayEnd, APPROVED_LEAVE_COMMENT_PREFIX.strip());
+      if (quickBlockedToday >= DOCTOR_MAX_QUICK_BLOCKS_PER_DAY) {
+        throw new ShpException("outside-booking-window");
+      }
+    }
 
     return transition(
         existing,
@@ -80,13 +114,21 @@ public class SlotBlockService {
         true);
   }
 
+  /** S10 overload for coordinator/admin or internal callers. */
+  @Transactional
+  public SlotRecord unblock(UUID slotId, long expectedVersion) {
+    return unblock(slotId, expectedVersion, false);
+  }
+
   /**
    * S10: Unblock a {@code busy-unavailable} slot ({@code busy-unavailable -> free}) and clear its
    * block reason comment. Rejects any other state with 409 {@code invalid-state-transition}, and
-   * stale versions with 412 {@code version-conflict}.
+   * stale versions with 412 {@code version-conflict}. When {@code enforceDoctorQuickRules} is
+   * {@code true}, requires at least 4 hours lead time and forbids self-unblocking manager-approved
+   * leave slots.
    */
   @Transactional
-  public SlotRecord unblock(UUID slotId, long expectedVersion) {
+  public SlotRecord unblock(UUID slotId, long expectedVersion, boolean enforceDoctorQuickRules) {
     Objects.requireNonNull(slotId, "slotId must not be null");
 
     SlotRecord existing =
@@ -96,6 +138,17 @@ public class SlotBlockService {
     }
     if (!"busy-unavailable".equals(existing.status())) {
       throw new ShpException("invalid-state-transition");
+    }
+    if (enforceDoctorQuickRules) {
+      Instant minAllowedStart = clock.instant().plus(DOCTOR_QUICK_BLOCK_MIN_LEAD);
+      if (existing.startAt().isBefore(minAllowedStart)) {
+        throw new ShpException("cancellation-too-late");
+      }
+      Slot parsed = FhirJson.parse(existing.content(), Slot.class);
+      String existingComment = parsed.getComment() != null ? parsed.getComment() : "";
+      if (existingComment.startsWith(APPROVED_LEAVE_COMMENT_PREFIX.strip())) {
+        throw new ShpException("invalid-state-transition");
+      }
     }
 
     return transition(

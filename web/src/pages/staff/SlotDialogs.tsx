@@ -15,7 +15,7 @@ import {
 } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import type { Appointment, Slot } from '@medplum/fhirtypes';
-import { IconAlertTriangle, IconCalendarOff } from '@tabler/icons-react';
+import { IconAlertTriangle, IconCalendarOff, IconClock, IconSend } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useMemo, useRef, useState, type FormEvent } from 'react';
@@ -23,7 +23,15 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { ApiError, newIdempotencyKey } from '@/api/client';
 import { refId } from '@/api/fhir';
-import { blockSlot, generateSlots, participantRef, searchSlots, unblockSlot } from '@/api/scheduling';
+import {
+  blockSlot,
+  generateSlots,
+  participantRef,
+  searchSlots,
+  submitLeaveRequest,
+  unblockSlot,
+  type LeaveShift,
+} from '@/api/scheduling';
 import { VN_TIMEZONE, vnTime } from '@/api/vnTime';
 import { Loading, ProblemAlert, StatusChip } from '@/components/ui';
 import { resolveParticipantName } from '@/hooks/useDirectoryNames';
@@ -91,23 +99,33 @@ export function GenerateSlotsModal(props: { scheduleId: string; onClose: () => v
   );
 }
 
-/** S9 / S10: view booked appointment details + patient record link, or (nurse/admin) block/unblock a slot. */
+/** S9 / S10: view booked appointment details + patient record link, or block/unblock a single slot. */
 export function SlotModal(props: {
   slot: Slot;
   canManage?: boolean;
+  isDoctor?: boolean;
   appointment?: Appointment;
   patientNames?: ReadonlyMap<string, string>;
+  onRequestLeave?: (dateStr: string) => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { slot, canManage = true, appointment, patientNames } = props;
+  const { slot, canManage = true, isDoctor = false, appointment, patientNames, onRequestLeave } = props;
   const patientId = appointment ? refId(participantRef(appointment, 'Patient')) : undefined;
   const [reason, setReason] = useState('');
   const [submitted, setSubmitted] = useState(false);
   // One key per user click, reused when the same click is retried.
   const key = useRef(newIdempotencyKey());
   const blocked = slot.status === 'busy-unavailable';
+
+  const slotDateVn = slot.start ? dayjs(slot.start).tz(VN_TIMEZONE).format('YYYY-MM-DD') : '';
+  const tomorrowVn = dayjs().tz(VN_TIMEZONE).add(1, 'day').format('YYYY-MM-DD');
+  const minutesUntilStart = slot.start ? dayjs(slot.start).diff(dayjs(), 'minute') : -1;
+  const doctorTooLate = isDoctor && minutesUntilStart < 240;
+  const doctorApprovedLeaveLocked =
+    isDoctor && blocked && Boolean((slot.comment ?? '').startsWith('Nghỉ phép đã duyệt:'));
+  const doctorCannotMutate = doctorTooLate || doctorApprovedLeaveLocked || (isDoctor && slot.status === 'busy');
 
   const done = (message: string) => {
     notifications.show({ color: 'teal', message });
@@ -206,24 +224,68 @@ export function SlotModal(props: {
           {canManage ? (
             <>
               {appointment && <Divider />}
-              {blocked ? (
-                slot.comment && <Text size="sm">{slot.comment}</Text>
-              ) : (
-                <Textarea
-                  label={t('schedule.slotReason')}
-                  placeholder={t('schedule.slotReasonPlaceholder')}
-                  value={reason}
-                  onChange={(e) => setReason(e.currentTarget.value)}
-                  error={submitted && reasonInvalid ? t('schedule.errReasonRequired') : undefined}
-                  autosize
-                  minRows={2}
-                />
+              {isDoctor && slot.status !== 'busy' && (
+                <Alert
+                  color={doctorApprovedLeaveLocked ? 'gray' : doctorTooLate ? 'orange' : undefined}
+                  variant="light"
+                  icon={<IconClock size={16} />}
+                  title={
+                    doctorApprovedLeaveLocked
+                      ? 'Thuộc đơn nghỉ phép đã phê duyệt'
+                      : doctorTooLate
+                        ? 'Đã qua thời hạn tự chặn nhanh (< 4 giờ trước giờ khám)'
+                        : 'Chặn nhanh 1 slot lẻ (trước ≥ 4 giờ · tối đa 2 slot lẻ/ngày)'
+                  }
+                >
+                  <Stack gap={6}>
+                    <Text size="xs">
+                      {doctorApprovedLeaveLocked
+                        ? 'Khung giờ này đã được khóa theo Đơn xin nghỉ phép được duyệt. Nếu cần đi làm lại, vui lòng báo Điều dưỡng điều phối hoặc Quản trị viên mở lại.'
+                        : doctorTooLate
+                          ? 'Bác sĩ chỉ được tự chặn hoặc mở nhanh 1 slot lẻ khi còn trước giờ khám ít nhất 4 giờ. Với thay đổi sát giờ, vui lòng báo trực tiếp Điều dưỡng điều phối.'
+                          : 'Nếu cần nghỉ cả buổi sáng, buổi chiều hoặc nhiều ngày, vui lòng gửi Đơn xin nghỉ phép để Điều dưỡng điều phối / Quản trị viên phê duyệt và khóa lịch đồng bộ.'}
+                    </Text>
+                    {!doctorApprovedLeaveLocked && onRequestLeave && slotDateVn >= tomorrowVn && (
+                      <Group>
+                        <Button
+                          type="button"
+                          size="compact-xs"
+                          variant="light"
+                          leftSection={<IconSend size={13} />}
+                          onClick={() => {
+                            props.onClose();
+                            onRequestLeave(slotDateVn);
+                          }}
+                        >
+                          Gửi đơn xin nghỉ phép ngày này
+                        </Button>
+                      </Group>
+                    )}
+                  </Stack>
+                </Alert>
               )}
+              {blocked
+                ? slot.comment && <Text size="sm">{slot.comment}</Text>
+                : !doctorCannotMutate && (
+                    <Textarea
+                      label={t('schedule.slotReason')}
+                      placeholder={t('schedule.slotReasonPlaceholder')}
+                      value={reason}
+                      onChange={(e) => setReason(e.currentTarget.value)}
+                      error={submitted && reasonInvalid ? t('schedule.errReasonRequired') : undefined}
+                      autosize
+                      minRows={2}
+                    />
+                  )}
               <Group justify="flex-end">
                 <Button variant="default" onClick={props.onClose}>
                   {t('common.cancel')}
                 </Button>
-                <Button type="submit" loading={blockMut.isPending || unblockMut.isPending}>
+                <Button
+                  type="submit"
+                  loading={blockMut.isPending || unblockMut.isPending}
+                  disabled={doctorCannotMutate}
+                >
                   {blocked ? t('schedule.unblock') : t('schedule.block')}
                 </Button>
               </Group>
@@ -514,6 +576,264 @@ export function BatchBlockModal(props: {
               disabled={!rangeValid || rangeTooLong || rangeSlots.isLoading || targets.length === 0}
             >
               {mode === 'block' ? `Chặn ${freeSlots.length} khung giờ` : `Mở lại ${blockedSlots.length} khung giờ`}
+            </Button>
+          </Group>
+        </Stack>
+      </form>
+    </Modal>
+  );
+}
+
+const LEAVE_REQUEST_PRESETS = [
+  'Nghỉ phép năm',
+  'Đi công tác / Hội thảo',
+  'Họp chuyên môn',
+  'Hội chẩn liên viện',
+  'Việc gia đình cá nhân',
+] as const;
+
+export const MAX_LEAVE_REASON_LENGTH = 300;
+
+/**
+ * S20: Doctor submits a timebound shift or multi-day leave request (>= 1 day advance notice)
+ * for Nurse Coordinator or Administrator review & automatic batch slot blocking.
+ */
+export function LeaveRequestModal(props: {
+  readonly scheduleId: string;
+  readonly practitionerId: string;
+  readonly initialFrom?: string;
+  readonly initialTo?: string;
+  readonly initialShift?: LeaveShift;
+  readonly onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const tomorrowVn = dayjs().tz(VN_TIMEZONE).add(1, 'day').format('YYYY-MM-DD');
+  const maxHorizonVn = dayjs().tz(VN_TIMEZONE).add(90, 'day').format('YYYY-MM-DD');
+
+  const defaultFrom = props.initialFrom && props.initialFrom >= tomorrowVn ? props.initialFrom : tomorrowVn;
+  const defaultTo = props.initialTo && props.initialTo >= defaultFrom ? props.initialTo : defaultFrom;
+
+  const [from, setFrom] = useState(defaultFrom);
+  const [to, setTo] = useState(defaultTo);
+  const [shift, setShift] = useState<LeaveShift>(props.initialShift ?? 'all');
+  const [reason, setReason] = useState('');
+  const [submitted, setSubmitted] = useState(false);
+
+  const beforeTomorrow = Boolean(from && from < tomorrowVn);
+  const beyondHorizon = Boolean(to && to > maxHorizonVn);
+  const rangeValid = Boolean(from && to && !dayjs(to).isBefore(dayjs(from), 'day'));
+  const rangeDays = rangeValid ? dayjs(to).diff(dayjs(from), 'day') + 1 : 0;
+  const rangeTooLong = rangeDays > 30;
+  const datesOk = !beforeTomorrow && !beyondHorizon && rangeValid && !rangeTooLong;
+
+  const rangeSlots = useQuery({
+    queryKey: ['leave-request-preview', props.practitionerId, from, to],
+    queryFn: () =>
+      searchSlots({
+        practitioner: props.practitionerId,
+        from,
+        to: dayjs(to).add(1, 'day').format('YYYY-MM-DD'),
+        status: 'free,busy,busy-unavailable',
+      }),
+    enabled: datesOk && Boolean(props.practitionerId),
+  });
+
+  const matchingInShift = useMemo(
+    () =>
+      (rangeSlots.data ?? []).filter((s) => {
+        if (!s.start) return false;
+        const d = dayjs(s.start).tz(VN_TIMEZONE).format('YYYY-MM-DD');
+        return d >= from && d <= to && matchesShift(s, shift);
+      }),
+    [rangeSlots.data, from, to, shift],
+  );
+
+  const freeSlots = useMemo(() => matchingInShift.filter((s) => s.status === 'free'), [matchingInShift]);
+  const bookedSlots = useMemo(() => matchingInShift.filter((s) => s.status === 'busy'), [matchingInShift]);
+  const blockedSlots = useMemo(() => matchingInShift.filter((s) => s.status === 'busy-unavailable'), [matchingInShift]);
+
+  const trimmedReason = reason.trim();
+  const reasonInvalid = trimmedReason.length < 1 || trimmedReason.length > MAX_LEAVE_REASON_LENGTH;
+
+  const submitMut = useMutation({
+    mutationFn: () =>
+      submitLeaveRequest(props.scheduleId, {
+        fromDate: from,
+        toDate: to,
+        shift,
+        reason: trimmedReason,
+      }),
+    onSuccess: () => {
+      notifications.show({
+        color: 'teal',
+        message: 'Đã gửi đơn xin nghỉ phép chờ Điều dưỡng điều phối / Quản trị viên phê duyệt.',
+      });
+      void queryClient.invalidateQueries({ queryKey: ['leave-requests'] });
+      void queryClient.invalidateQueries({ queryKey: ['schedule'] });
+      props.onClose();
+    },
+  });
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    setSubmitted(true);
+    if (!datesOk || reasonInvalid) return;
+    submitMut.mutate();
+  };
+
+  return (
+    <Modal
+      opened
+      onClose={props.onClose}
+      centered
+      size="lg"
+      title={
+        <Group gap="xs">
+          <IconSend size={18} color="var(--shp-teal)" />
+          <Text fw={700}>Gửi đơn xin nghỉ phép theo ca / nhiều ngày</Text>
+        </Group>
+      }
+    >
+      <form noValidate onSubmit={handleSubmit}>
+        <Stack gap="sm">
+          <ProblemAlert error={rangeSlots.error ?? submitMut.error} />
+
+          <Alert variant="light" icon={<IconClock size={16} />} title="Quy trình phê duyệt & thời hạn báo trước">
+            Đơn xin nghỉ theo ca hoặc cả ngày phải gửi <strong>trước ít nhất 1 ngày</strong> (từ ngày mai trở đi, tối đa
+            30 ngày/đơn). Sau khi <strong>Điều dưỡng điều phối</strong> hoặc <strong>Quản trị viên</strong> phê duyệt,
+            hệ thống sẽ tự động khóa toàn bộ khung giờ trống tương ứng.
+          </Alert>
+
+          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+            <TextInput
+              type="date"
+              label="Nghỉ từ ngày"
+              min={tomorrowVn}
+              max={maxHorizonVn}
+              value={from}
+              onChange={(e) => {
+                const next = e.currentTarget.value;
+                setFrom(next);
+                if (to && next && to < next) setTo(next);
+              }}
+              error={
+                beforeTomorrow ? 'Đơn xin nghỉ phép phải gửi trước ít nhất 1 ngày (từ ngày mai trở đi).' : undefined
+              }
+            />
+            <TextInput
+              type="date"
+              label="Đến hết ngày"
+              min={from || tomorrowVn}
+              max={maxHorizonVn}
+              value={to}
+              onChange={(e) => setTo(e.currentTarget.value)}
+              error={
+                !rangeValid
+                  ? 'Ngày kết thúc phải từ ngày bắt đầu trở đi.'
+                  : rangeTooLong
+                    ? 'Mỗi đơn xin nghỉ tối đa 30 ngày.'
+                    : beyondHorizon
+                      ? 'Chỉ đăng ký nghỉ trước tối đa 90 ngày.'
+                      : undefined
+              }
+            />
+          </SimpleGrid>
+
+          <div>
+            <Text size="sm" fw={500} mb={4}>
+              Buổi / Ca xin nghỉ
+            </Text>
+            <SegmentedControl
+              fullWidth
+              value={shift}
+              onChange={(v) => setShift(v as LeaveShift)}
+              data={[
+                { value: 'all', label: 'Cả ngày' },
+                { value: 'morning', label: 'Ca sáng (< 12:00)' },
+                { value: 'afternoon', label: 'Ca chiều (≥ 12:00)' },
+              ]}
+            />
+          </div>
+
+          <Stack gap={6}>
+            <Group gap={6} wrap="wrap">
+              <Text size="xs" c="dimmed">
+                Chọn nhanh lý do:
+              </Text>
+              {LEAVE_REQUEST_PRESETS.map((preset) => (
+                <Button
+                  key={preset}
+                  type="button"
+                  size="compact-xs"
+                  variant={reason === preset ? 'filled' : 'light'}
+                  onClick={() => setReason(preset)}
+                >
+                  {preset}
+                </Button>
+              ))}
+            </Group>
+            <Textarea
+              label="Lý do xin nghỉ"
+              placeholder="Ví dụ: Tham dự Hội thảo Tim mạch Quốc gia / Nghỉ phép năm"
+              value={reason}
+              onChange={(e) => setReason(e.currentTarget.value)}
+              error={submitted && reasonInvalid ? 'Vui lòng nhập lý do xin nghỉ (1–300 ký tự).' : undefined}
+              autosize
+              minRows={2}
+            />
+          </Stack>
+
+          <Box
+            p="sm"
+            style={{
+              backgroundColor: 'var(--shp-bg)',
+              border: '1px solid var(--shp-hair)',
+              borderRadius: '8px',
+            }}
+          >
+            {!datesOk ? (
+              <Text size="xs" c="dimmed">
+                Chọn khoảng ngày hợp lệ (từ ngày mai trở đi) để xem trước số khung giờ bị ảnh hưởng.
+              </Text>
+            ) : rangeSlots.isLoading ? (
+              <Loading />
+            ) : (
+              <Group justify="space-between" wrap="wrap" gap="xs">
+                <Text size="sm" fw={600}>
+                  Dự kiến tự động khóa khi được duyệt: {freeSlots.length} slot trống
+                </Text>
+                <Group gap={6}>
+                  <Badge variant="light">{freeSlots.length} trống</Badge>
+                  <Badge variant="light" color="blue">
+                    {bookedSlots.length} đã đặt
+                  </Badge>
+                  <Badge variant="light" color="gray">
+                    {blockedSlots.length} đã chặn
+                  </Badge>
+                </Group>
+              </Group>
+            )}
+          </Box>
+
+          {datesOk && bookedSlots.length > 0 && (
+            <Alert
+              color="orange"
+              variant="light"
+              icon={<IconAlertTriangle size={16} />}
+              title={`Có ${bookedSlots.length} lịch hẹn bệnh nhân đã đặt trong khoảng nghỉ`}
+            >
+              Hệ thống không tự hủy lịch của bệnh nhân. Khi đơn nghỉ được duyệt, Điều dưỡng điều phối sẽ thấy cảnh báo
+              này để chủ động liên hệ dời lịch cho bệnh nhân.
+            </Alert>
+          )}
+
+          <Group justify="flex-end" mt="xs">
+            <Button variant="default" onClick={props.onClose} disabled={submitMut.isPending}>
+              {t('common.cancel')}
+            </Button>
+            <Button type="submit" leftSection={<IconSend size={15} />} loading={submitMut.isPending}>
+              Gửi đơn chờ phê duyệt
             </Button>
           </Group>
         </Stack>

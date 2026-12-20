@@ -32,11 +32,12 @@ public final class HttpOtpClient implements OtpClient {
 
   @Override
   public String send(String purpose, String destination, String locale) {
+    String channelHint = destination != null && destination.contains("@") ? "email" : "phone";
     Challenge c =
         http.post()
             .uri("/internal/v1/otp/send")
             .contentType(MediaType.APPLICATION_JSON)
-            .body(new SendBody(purpose, "phone", destination, locale, Map.of()))
+            .body(new SendBody(purpose, channelHint, destination, locale, Map.of()))
             .exchange((req, res) -> {
               if (res.getStatusCode().isSameCodeAs(HttpStatus.TOO_MANY_REQUESTS)) {
                 throw new RateLimited();
