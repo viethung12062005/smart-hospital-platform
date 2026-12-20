@@ -17,7 +17,7 @@ import { useQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { formatName } from '@/api/fhir';
 import { searchDoctors, searchSlots } from '@/api/scheduling';
 import { SPECIALTIES, specialtyName } from '@/api/terminology';
@@ -75,7 +75,8 @@ export function SlotSearchPage() {
   const today = vnToday();
   const maxPatientDay = today.add(PATIENT_MAX_DAYS_AHEAD, 'day');
 
-  const [specialty, setSpecialty] = useState<string | null>(null);
+  const [searchParams] = useSearchParams();
+  const [specialty, setSpecialty] = useState<string | null>(() => searchParams.get('specialty'));
   const [practitioner, setPractitioner] = useState<string | null>(null);
   const [shift, setShift] = useState<ShiftFilter>('all');
   const [selectedDate, setSelectedDate] = useState<Date | null>(() => vnToday().add(1, 'day').toDate());

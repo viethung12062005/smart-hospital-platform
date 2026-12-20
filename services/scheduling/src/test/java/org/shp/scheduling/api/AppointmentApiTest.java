@@ -579,15 +579,17 @@ class AppointmentApiTest {
   @DisplayName(
       "ADR-0018 / APPT-READ-LINKED: Patient with active guardian/proxy link can list linked profile appointments via S13")
   void patientWithActiveLinkCanSearchLinkedProfileAppointments() throws Exception {
+    String guardianSub = "appt-patient-a-guardian-" + UUID.randomUUID();
     identityLinks.links.put(
-        "appt-patient-a",
+        guardianSub,
         new IdentityLink(
             "Patient",
             PATIENT_A.toString(),
             false,
             List.of(new LinkedProfile(PATIENT_B.toString(), "guardian", "full", null))));
+    String guardianToken = token(guardianSub, List.of("patient"), false);
 
-    var linkedSearch = get("/fhir/Appointment?patient=Patient/" + PATIENT_B, patientAToken);
+    var linkedSearch = get("/fhir/Appointment?patient=Patient/" + PATIENT_B, guardianToken);
     assertThat(linkedSearch.statusCode()).isEqualTo(200);
     assertThat(entryIds(linkedSearch))
         .containsExactly(
