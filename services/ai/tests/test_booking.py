@@ -504,3 +504,31 @@ def test_evening_shift_filters_only_evening_slots() -> None:
     assert [s["id"] for s in _filter_and_pick_slots(slots, "morning")] == ["s-morn"]
     assert [s["id"] for s in _filter_and_pick_slots(slots, "afternoon")] == ["s-aft"]
     assert [s["id"] for s in _filter_and_pick_slots(slots, "evening")] == ["s-eve1", "s-eve2"]
+
+
+def test_scheduling_client_search_slots_follows_next_page_token() -> None:
+    from shp_ai.booking.scheduling import SchedulingClient
+
+    def paged_handler(req: httpx.Request) -> httpx.Response:
+        tok = req.url.params.get("_page_token")
+        if not tok:
+            return httpx.Response(
+                200,
+                json={
+                    "entry": [{"resource": {"id": "s-page-1", "start": "2026-12-10T01:30:00Z"}}],
+                    "link": [{"relation": "next", "url": "http://scheduling.test/fhir/Slot?_page_token=p2"}],
+                },
+            )
+        assert tok == "p2"
+        return httpx.Response(
+            200,
+            json={"entry": [{"resource": {"id": "s-page-2", "start": "2026-12-10T11:30:00Z"}}], "link": []},
+        )
+
+    client = SchedulingClient(
+        "http://scheduling.test",
+        lambda: "tok",
+        http=httpx.Client(transport=httpx.MockTransport(paged_handler)),
+    )
+    found = client.search_slots("cardiology", date(2026, 12, 10), date(2026, 12, 11))
+    assert [s["id"] for s in found] == ["s-page-1", "s-page-2"]
