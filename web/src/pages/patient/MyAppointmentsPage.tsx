@@ -265,7 +265,7 @@ export function MyAppointmentsPage() {
                 })}
                 <Button
                   size="xs"
-                  variant={activeProfileFilter === 'all' ? 'filled' : 'light'}
+                  variant={activeProfileFilter === 'all' ? 'filled' : 'default'}
                   onClick={() => setProfileFilter('all')}
                 >
                   Tất cả hồ sơ gia đình
@@ -276,17 +276,27 @@ export function MyAppointmentsPage() {
         </div>
       )}
       {hasLinkedProfiles && activeProfileFilter === me.data?.fhirUser && linkedUpcomingBookedCount > 0 && (
-        <Alert variant="light" mb="md" icon={<IconUsers size={18} />} title="Lịch hẹn đặt hộ người thân & trẻ em">
-          <Group justify="space-between" align="center" wrap="wrap" gap="xs">
-            <Text size="sm">
-              Bạn đang có <strong>{linkedUpcomingBookedCount}</strong> lịch hẹn sắp tới đã đặt hộ người thân hoặc trẻ
-              em.
-            </Text>
-            <Button size="xs" variant="light" onClick={() => setProfileFilter('all')}>
-              Xem tất cả lịch hẹn gia đình
-            </Button>
-          </Group>
-        </Alert>
+        <div style={{ marginBottom: 12 }}>
+          <Card>
+            <Group justify="space-between" align="center" wrap="wrap" gap="xs">
+              <Group gap={8} align="center">
+                <IconUsers size={18} aria-hidden />
+                <div>
+                  <Text size="sm" fw={700}>
+                    Lịch hẹn đặt hộ người thân &amp; trẻ em
+                  </Text>
+                  <Text size="sm">
+                    Bạn đang có <strong>{linkedUpcomingBookedCount}</strong> lịch hẹn sắp tới đã đặt hộ người thân hoặc
+                    trẻ em.
+                  </Text>
+                </div>
+              </Group>
+              <Button size="xs" variant="default" onClick={() => setProfileFilter('all')}>
+                Xem tất cả lịch hẹn gia đình
+              </Button>
+            </Group>
+          </Card>
+        </div>
       )}
       <Tabs value={tab} onChange={setTab} mb="md">
         <Tabs.List>

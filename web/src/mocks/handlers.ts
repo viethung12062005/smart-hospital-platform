@@ -109,6 +109,7 @@ function defaultProfileLinks(): MockProfileLink[] {
 let profileLinks: MockProfileLink[] = defaultProfileLinks();
 const pendingLinks = new Map<string, MockPendingLink>();
 let linkSeq = 0;
+let apptSeq = 0;
 
 function duplicateOf(phone: string, birthDate: string): boolean {
   return db.patients.some(
@@ -1522,7 +1523,7 @@ export const handlers = [
       const patientRes = db.patients.find((p) => `Patient/${p.id}` === patient);
       const appt: Appointment = {
         resourceType: 'Appointment',
-        id: `a-${Date.now().toString(36)}`,
+        id: `a-${Date.now().toString(36)}-${++apptSeq}`,
         meta: { versionId: '1' },
         status: 'booked',
         start: slot.start,
