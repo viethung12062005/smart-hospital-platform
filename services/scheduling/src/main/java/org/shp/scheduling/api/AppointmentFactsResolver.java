@@ -89,7 +89,7 @@ public class AppointmentFactsResolver {
   }
 
   @Bean("appointmentSearchFacts")
-  ResourceContextResolver appointmentSearchFacts() {
+  ResourceContextResolver appointmentSearchFacts(Clock clock) {
     return (request, pathVariables, principal) -> {
       if (principal.roles().contains("nurse")) {
         return ResourceContext.empty();
@@ -98,10 +98,31 @@ public class AppointmentFactsResolver {
         return ResourceContext.builder().practitionerId(principal.fhirUserId()).build();
       }
       if (principal.roles().contains("patient") && principal.fhirUserId() != null) {
+        String requestedLinkedId =
+            extractSinglePatientParamId(request.getParameterValues("patient"));
+        if (requestedLinkedId != null
+            && principal.linkTo(requestedLinkedId, clock.instant()).isPresent()) {
+          return ResourceContext.builder()
+              .linkedFrom(principal, requestedLinkedId, clock.instant())
+              .build();
+        }
         return ResourceContext.builder().patientId(principal.fhirUserId()).build();
       }
       return ResourceContext.empty();
     };
+  }
+
+  private static String extractSinglePatientParamId(String[] rawValues) {
+    if (rawValues == null || rawValues.length != 1 || rawValues[0] == null) {
+      return null;
+    }
+    String raw = rawValues[0].strip();
+    if (raw.contains(",")) {
+      return null;
+    }
+    String candidate = raw.startsWith("Patient/") ? raw.substring("Patient/".length()) : raw;
+    UUID parsed = parseUuidOrNull(candidate);
+    return parsed != null ? parsed.toString() : null;
   }
 
   private static void auditDenied(

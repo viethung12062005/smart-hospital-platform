@@ -130,6 +130,7 @@
 .msgAssistant {
   align-self: flex-start;
   align-items: flex-start;
+  width: 100%;
 }
 
 .bubble {
@@ -156,8 +157,8 @@
 }
 
 .options {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  display: flex;
+  flex-direction: column;
   gap: 7px;
   width: 100%;
 }
@@ -165,15 +166,16 @@
 .optionBtn {
   appearance: none;
   font: inherit;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   text-align: left;
-  padding: 9px 12px;
+  padding: 10px 14px;
   border-radius: 9px;
   border: 1px solid var(--shp-teal);
   background: var(--shp-card);
   color: var(--shp-teal-d);
   cursor: pointer;
+  width: 100%;
   transition:
     background 120ms ease,
     transform 80ms ease;

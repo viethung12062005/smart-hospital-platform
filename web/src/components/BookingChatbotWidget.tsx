@@ -39,9 +39,9 @@ const MAX_MESSAGE_LENGTH = 1000;
 const DEFAULT_FALLBACK_URL = '/booking';
 
 const BOOKING_STARTER_PROMPTS = [
-  'Khám Tim mạch sáng thứ Sáu tuần này có những bác sĩ nào?',
-  'Tìm giờ khám trống khoa Nội tổng quát vào sáng ngày mai',
-  'Kiểm tra danh sách lịch hẹn sắp tới của tôi',
+  'Tôi muốn đặt lịch khám Tim mạch vào sáng thứ Năm',
+  'Khám Tim mạch sáng thứ Sáu tuần sau có những bác sĩ nào?',
+  'Ngày 23/12/2026 có lịch khám Tim mạch không?',
 ] as const;
 
 /** Render bold `**...**` spans cleanly inside assistant replies without stripping plain text matching. */

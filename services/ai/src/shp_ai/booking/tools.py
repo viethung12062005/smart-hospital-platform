@@ -22,11 +22,31 @@ SPECIALTIES = (
     "endocrinology",
     "general-surgery",
 )
+SPECIALTY_LABELS_VI: dict[str, str] = {
+    "internal-medicine": "Nội tổng quát",
+    "cardiology": "Tim mạch",
+    "pediatrics": "Nhi khoa",
+    "obstetrics-gynecology": "Sản phụ khoa",
+    "dermatology": "Da liễu",
+    "ent": "Tai Mũi Họng",
+    "ophthalmology": "Mắt",
+    "orthopedics": "Chấn thương chỉnh hình",
+    "neurology": "Thần kinh",
+    "gastroenterology": "Tiêu hóa",
+    "endocrinology": "Nội tiết",
+    "general-surgery": "Ngoại tổng quát",
+}
 SHIFTS = ("all", "morning", "afternoon")
 MAX_RANGE_DAYS = 31
 # Slots are generated and displayed in hospital local time (detailed design, common conventions: Time).
 HOSPITAL_ZONE = ZoneInfo("Asia/Ho_Chi_Minh")
 _UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+
+
+def hospital_now() -> datetime:
+    """Return current datetime in Asia/Ho_Chi_Minh (honours tests patching tools.datetime)."""
+    return datetime.now(HOSPITAL_ZONE)
+
 
 SEARCH_SLOTS = "search_slots"
 LIST_DOCTORS = "list_doctors"
@@ -131,9 +151,12 @@ def validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
             start, end = date.fromisoformat(from_), date.fromisoformat(to)
         except ValueError as exc:
             raise ToolValidationError("from/to must be a YYYY-MM-DD date") from exc
-        today = datetime.now(HOSPITAL_ZONE).date()
+        today = hospital_now().date()
         if end <= start or (end - start) > timedelta(days=MAX_RANGE_DAYS) or start < today:
-            raise ToolValidationError("invalid date range (at most 31 days, not in the past)")
+            raise ToolValidationError(
+                f"invalid date range: from={start.isoformat()}, to={end.isoformat()}, "
+                f"today={today.isoformat()} (at most 31 days, not in the past)"
+            )
         shift = args.get("shift") or "all"
         if shift not in SHIFTS:
             raise ToolValidationError("invalid shift")

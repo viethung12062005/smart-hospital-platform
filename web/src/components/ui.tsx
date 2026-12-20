@@ -149,7 +149,8 @@ export function Loading() {
 
 /**
  * Show an API error: the server message, or the localized `messages[code]` when the caller maps known codes
- * (the clinical API returns English `detail`). and the trace ID for reporting. */
+ * (the clinical API returns English `detail`). Raw trace IDs stay on `data-trace-id` for debugging without cluttering the UI.
+ */
 export function ProblemAlert({
   error,
   messages,
@@ -166,13 +167,14 @@ export function ProblemAlert({
         ? t('error.network')
         : t('error.title');
   return (
-    <Alert color="red" icon={<IconAlertTriangle size={18} />} title={t('error.title')} mb="md">
+    <Alert
+      color="red"
+      icon={<IconAlertTriangle size={18} />}
+      title={t('error.title')}
+      mb="md"
+      data-trace-id={error instanceof ApiError ? error.traceId : undefined}
+    >
       {message}
-      {error instanceof ApiError && error.traceId && (
-        <Text size="xs" c="dimmed" mt={4}>
-          {t('common.errorTrace', { id: error.traceId })}
-        </Text>
-      )}
     </Alert>
   );
 }

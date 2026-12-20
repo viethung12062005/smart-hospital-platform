@@ -564,7 +564,14 @@ export function BookAppointmentPage() {
                 {t('book.successSub')}
               </Text>
             </Alert>
-            <Button component={Link} to="/appointments">
+            <Button
+              component={Link}
+              to={
+                targetPatient && me.data?.fhirUser && targetPatient !== me.data.fhirUser
+                  ? `/appointments?patient=${encodeURIComponent(targetPatient)}`
+                  : '/appointments'
+              }
+            >
               {t('book.toMyAppointments')}
             </Button>
           </Stack>

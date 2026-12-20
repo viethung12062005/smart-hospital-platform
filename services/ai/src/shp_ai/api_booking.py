@@ -51,6 +51,11 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
     def chat(request: Request, body: ChatBody, p: Annotated[Principal, Depends(patient)]) -> dict[str, Any]:
         d = deps()
         cid = conv.open_conversation(d.db, p.subject, body.conversationId, KIND)
+        convo_doc = d.db.conversations.find_one({"_id": cid}) or {}
+        raw_prior = convo_doc.get("lastOptions")
+        prior_options: list[dict[str, str]] = (
+            [x for x in raw_prior if isinstance(x, dict)] if isinstance(raw_prior, list) else []
+        )
         history = [
             ChatMessage(m["role"], m["content"])
             for m in d.db.messages.find({"conversationId": cid, "role": {"$in": ["user", "assistant"]}}).sort(
@@ -66,7 +71,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             clinical_http=d.extras.get("clinical_http"),
         )
         try:
-            turn = run_turn(d.router, scheduling, patient_id, history, body.message)
+            turn = run_turn(d.router, scheduling, patient_id, history, body.message, prior_options=prior_options)
         except BookingUnavailableError:
             record_audit(
                 d,
@@ -86,6 +91,17 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             )
         conv.add_message(d.db, cid, "user", body.message)
         conv.add_message(d.db, cid, "assistant", turn.reply)
+        if turn.options:
+            d.db.conversations.update_one(
+                {"_id": cid},
+                {
+                    "$set": {
+                        "lastOptions": [
+                            {"slotId": o.slot_id, "label": o.label, "summary": o.summary} for o in turn.options
+                        ]
+                    }
+                },
+            )
         action_payload = None
         if turn.proposal is not None:
             action = pending.create(d.db, cid, turn.proposal.tool, turn.proposal.arguments)

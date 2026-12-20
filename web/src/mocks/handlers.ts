@@ -478,6 +478,14 @@ function isFutureBooked(a: Appointment): boolean {
   return a.status === 'booked' && dayjs(a.start).isAfter(dayjs());
 }
 
+function isOwnOrLinkedPatientRef(me: Caller, patientRef: string | undefined): boolean {
+  if (!patientRef) return false;
+  const ownRef = me.fhirUser ?? registrations.get(me.sub);
+  if (ownRef === patientRef) return true;
+  const pid = patientRef.replace(/^Patient\//, '');
+  return activeLinksFor(me.sub).some((l) => l.patientId === pid);
+}
+
 export const handlers = [
   ...aiHandlers,
   ...auditHandlers,
@@ -1543,7 +1551,17 @@ export const handlers = [
     '/fhir/Appointment',
     authed(({ request, me }) => {
       const qs = new URL(request.url).searchParams;
-      const patient = me.roles.includes('patient') ? me.fhirUser : qs.get('patient');
+      const rawPatient = qs.get('patient');
+      const normalizedPatient = rawPatient
+        ? rawPatient.startsWith('Patient/')
+          ? rawPatient
+          : `Patient/${rawPatient}`
+        : null;
+      const patient = me.roles.includes('patient')
+        ? normalizedPatient && isOwnOrLinkedPatientRef(me, normalizedPatient)
+          ? normalizedPatient
+          : (me.fhirUser ?? registrations.get(me.sub))
+        : rawPatient;
       const isDoctorOnly = me.roles.includes('doctor') && !me.roles.includes('nurse');
       const practitioner = isDoctorOnly && me.fhirUser ? me.fhirUser : qs.get('practitioner');
       const status = qs.get('status')?.split(',');
@@ -1566,7 +1584,10 @@ export const handlers = [
       const appt = db.appointments.find((a) => a.id === params['id']);
       if (!appt) return outcome(request, 404, 'not-found');
       // Like the scheduling service, S12 answers 404 for another patient's appointment so its existence stays hidden.
-      if (me.roles.includes('patient') && !appt.participant?.some((p) => p.actor?.reference === me.fhirUser)) {
+      if (
+        me.roles.includes('patient') &&
+        !appt.participant?.some((p) => isOwnOrLinkedPatientRef(me, p.actor?.reference))
+      ) {
         return outcome(request, 404, 'not-found');
       }
       return withEtag(appt);
@@ -1583,7 +1604,10 @@ export const handlers = [
       if (!ifMatch) return outcome(request, 428, 'precondition-required');
       if (ifMatch !== `W/"${appt.meta?.versionId}"`) return outcome(request, 412, 'version-conflict');
       if (!me.roles.includes('patient') && !me.roles.includes('nurse')) return outcome(request, 403, 'forbidden');
-      if (me.roles.includes('patient') && !appt.participant?.some((p) => p.actor?.reference === me.fhirUser)) {
+      if (
+        me.roles.includes('patient') &&
+        !appt.participant?.some((p) => isOwnOrLinkedPatientRef(me, p.actor?.reference))
+      ) {
         return outcome(request, 403, 'forbidden');
       }
       const body = (await request.json()) as Parameters;
@@ -1625,7 +1649,10 @@ export const handlers = [
       if (!ifMatch) return outcome(request, 428, 'precondition-required');
       if (ifMatch !== `W/"${appt.meta?.versionId}"`) return outcome(request, 412, 'version-conflict');
       if (!me.roles.includes('patient') && !me.roles.includes('nurse')) return outcome(request, 403, 'forbidden');
-      if (me.roles.includes('patient') && !appt.participant?.some((p) => p.actor?.reference === me.fhirUser)) {
+      if (
+        me.roles.includes('patient') &&
+        !appt.participant?.some((p) => isOwnOrLinkedPatientRef(me, p.actor?.reference))
+      ) {
         return outcome(request, 403, 'forbidden');
       }
       if (appt.status !== 'booked') return outcome(request, 409, 'invalid-state-transition');

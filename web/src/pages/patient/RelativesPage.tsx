@@ -72,6 +72,18 @@ export function RelativesPage() {
                     <Group gap={6} wrap="nowrap" justify="flex-end">
                       <Button
                         size="xs"
+                        variant="default"
+                        component={Link}
+                        to={
+                          p.relationship === 'self'
+                            ? '/appointments'
+                            : `/appointments?patient=${encodeURIComponent(`Patient/${p.patientId}`)}`
+                        }
+                      >
+                        {t('nav.appointments')}
+                      </Button>
+                      <Button
+                        size="xs"
                         variant="light"
                         component={Link}
                         to={`/book?patient=${encodeURIComponent(`Patient/${p.patientId}`)}`}

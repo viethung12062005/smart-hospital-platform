@@ -713,15 +713,37 @@ export const aiHandlers = [
     const msg = (body.message ?? '').trim();
     const cid = body.conversationId || 'conv-mock-booking-1';
 
-    if (/lúc \d{2}:\d{2}|BS\.|chọn khung giờ/i.test(msg)) {
+    const mockOptions = [
+      { slotId: 'mock-slot-1', label: 'Thứ Năm, 24/12, 08:30 — BS. Lê Minh Quân' },
+      { slotId: 'mock-slot-2', label: 'Thứ Năm, 24/12, 09:30 — BS. Phạm Thu Trang' },
+    ];
+
+    if (/^\s*Thứ\s+|BS\./i.test(msg)) {
+      const timeMatch = /(\d{2}:\d{2})/.exec(msg)?.[1] ?? '08:30';
+      const dateMatch = /(\d{2}\/\d{2})/.exec(msg)?.[1] ?? '24/12';
+      const docMatch = /—\s*(BS\..+)$/.exec(msg)?.[1] ?? 'BS. Lê Minh Quân';
       return HttpResponse.json({
         conversationId: cid,
         reply:
-          'Mình đã chuẩn bị thẻ đề xuất đặt lịch ngay bên dưới, bạn kiểm tra lại thông tin và bấm Xác nhận để hoàn tất nhé.',
+          'Đã chuẩn bị thẻ xác nhận đặt lịch cho khung giờ bạn chọn. Vui lòng kiểm tra thông tin và bấm Xác nhận bên dưới (hiệu lực 5 phút):',
         options: [],
         pendingAction: {
           actionId: 'act-mock-001',
-          summary: `Đặt lịch khám Tim mạch: ${msg}`,
+          summary: `Đặt lịch khám Tim mạch · ${timeMatch} ngày ${dateMatch}/2026 · ${docMatch}`,
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        },
+      });
+    }
+
+    if (/đặt\s+lịch|đặt\s+khám|muốn\s+đặt/i.test(msg)) {
+      return HttpResponse.json({
+        conversationId: cid,
+        reply:
+          'Đã tìm thấy khung giờ khám Tim mạch phù hợp. Vui lòng kiểm tra thông tin và bấm Xác nhận bên dưới (hiệu lực 5 phút):',
+        options: mockOptions,
+        pendingAction: {
+          actionId: 'act-mock-001',
+          summary: 'Đặt lịch khám Tim mạch · 08:30 ngày 24/12/2026 · BS. Lê Minh Quân',
           expiresAt: new Date(Date.now() + 300_000).toISOString(),
         },
       });
@@ -731,11 +753,10 @@ export const aiHandlers = [
       conversationId: cid,
       reply:
         'Hiện tại chuyên khoa **Tim mạch** đang có **BS. Lê Minh Quân** và **BS. Phạm Thu Trang** phụ trách khám.\n' +
-        'Mình tìm thấy các khung giờ trống buổi sáng phù hợp nhất, bạn bấm chọn khung giờ bên dưới để mình tạo đề xuất đặt lịch nhé:',
+        'Mình tìm thấy các khung giờ trống buổi sáng phù hợp nhất, bạn bấm chọn khung giờ bên dưới để tạo đề xuất đặt lịch nhé:',
       options: [
-        { slotId: 'mock-slot-1', label: 'Thứ Sáu, 25/12 lúc 08:30 — BS. Lê Minh Quân' },
-        { slotId: 'mock-slot-2', label: 'Thứ Sáu, 25/12 lúc 09:15 — BS. Lê Minh Quân' },
-        { slotId: 'mock-slot-3', label: 'Thứ Sáu, 25/12 lúc 10:00 — BS. Phạm Thu Trang' },
+        { slotId: 'mock-slot-1', label: 'Thứ Tư, 23/12, 08:30 — BS. Lê Minh Quân' },
+        { slotId: 'mock-slot-2', label: 'Thứ Tư, 23/12, 09:30 — BS. Phạm Thu Trang' },
       ],
       pendingAction: null,
     });

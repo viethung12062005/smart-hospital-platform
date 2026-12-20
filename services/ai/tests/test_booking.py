@@ -363,7 +363,24 @@ def test_calendar_context_date_coercion_vn_timezone_and_doctor_lookup() -> None:
     assert validated["shift"] == "morning"
     assert validate_args(LIST_DOCTORS, {"specialty": "cardiology"}) == {"specialty": "cardiology"}
 
-    # Formats UTC 01:30Z as 08:30 Vietnam time (+07:00) with doctor display name
+    # Auto-upgrades hallucinated 2025 year to hospital today.year (2026) when user did not write "2025"
+    norm_2025 = _normalize_llm_tool_args(
+        SEARCH_SLOTS,
+        {"specialty": "cardiology", "from": "2025-12-23", "to": "2025-12-24"},
+        user_message="Ngày 23/12 có lịch khám tim mạch không",
+    )
+    assert norm_2025["from"] == "2026-12-23"
+    assert norm_2025["to"] == "2026-12-24"
+
+    # Preserves explicit past year when user intentionally typed "2025"
+    norm_explicit_past = _normalize_llm_tool_args(
+        SEARCH_SLOTS,
+        {"specialty": "cardiology", "from": "2025-12-23", "to": "2025-12-24"},
+        user_message="Ngày 23/12/2025 có lịch khám tim mạch không",
+    )
+    assert norm_explicit_past["from"] == "2025-12-23"
+
+    # Formats UTC 01:30Z as 08:30 Vietnam time (+07:00) with doctor display name and runbook summary
     slot = {
         "id": SLOT_ID,
         "start": "2026-12-11T01:30:00Z",
@@ -374,8 +391,9 @@ def test_calendar_context_date_coercion_vn_timezone_and_doctor_lookup() -> None:
             }
         ],
     }
-    opt = format_slot(slot, {"doc-1": "BS. Lê Minh Quân"})
-    assert "08:30" in opt.label and "11/12" in opt.label and "BS. Lê Minh Quân" in opt.label
+    opt = format_slot(slot, {"doc-1": "BS. Lê Minh Quân"}, "cardiology")
+    assert opt.label == "Thứ Sáu, 11/12, 08:30 — BS. Lê Minh Quân"
+    assert opt.summary == "Đặt lịch khám Tim mạch · 08:30 ngày 11/12/2026 · BS. Lê Minh Quân"
 
     # SchedulingClient.list_doctors joins PractitionerRole + Practitioner by specialty
     def clinical_handler(req: httpx.Request) -> httpx.Response:
@@ -418,3 +436,50 @@ def test_calendar_context_date_coercion_vn_timezone_and_doctor_lookup() -> None:
         clinical_http=httpx.Client(transport=httpx.MockTransport(clinical_handler)),
     )
     assert client.list_doctors("cardiology") == [{"practitionerId": "doc-1", "name": "BS. Lê Minh Quân"}]
+
+
+def test_booking_intent_auto_attaches_5min_proposal_and_slot_click_switches_option(api: Any) -> None:
+    slot_2 = "55555555-5555-4555-8555-555555555555"
+
+    def two_slot_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/fhir/Slot":
+            return httpx.Response(
+                200,
+                json={
+                    "entry": [
+                        {"resource": {"id": SLOT_ID, "start": "2026-12-10T01:30:00Z"}},
+                        {"resource": {"id": slot_2, "start": "2026-12-10T02:30:00Z"}},
+                    ]
+                },
+            )
+        raise AssertionError(f"unexpected {req.url.path}")
+
+    tc, deps = api(
+        providers=fake_providers(deepseek=book_model("search")),
+        scheduling_http=httpx.Client(transport=httpx.MockTransport(two_slot_handler)),
+    )
+    with tc:
+        # Turn 1: explicit booking intent ("Tôi muốn đặt lịch...") returns BOTH options and 5-min pendingAction
+        r1 = tc.post(
+            CHAT,
+            json={"message": "Tôi muốn đặt lịch khám Tim mạch vào sáng thứ Năm"},
+            headers=bearer(**PATIENT),
+        )
+        b1 = r1.json()
+        assert r1.status_code == 200
+        assert len(b1["options"]) == 2
+        assert b1["pendingAction"] is not None
+        assert "08:30 ngày 10/12/2026" in b1["pendingAction"]["summary"]
+
+        # Turn 2: clicking the second option button switches pendingAction deterministically with 0 extra LLM calls
+        r2 = tc.post(
+            CHAT,
+            json={"conversationId": b1["conversationId"], "message": b1["options"][1]["label"]},
+            headers=bearer(**PATIENT),
+        )
+        b2 = r2.json()
+        assert r2.status_code == 200
+        assert b2["pendingAction"] is not None
+        assert "09:30 ngày 10/12/2026" in b2["pendingAction"]["summary"]
+        doc = deps.db.pending_actions.find_one({"_id": b2["pendingAction"]["actionId"]})
+        assert doc["arguments"]["slotId"] == slot_2
