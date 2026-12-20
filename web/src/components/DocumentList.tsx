@@ -34,11 +34,12 @@ export function DocumentList(props: {
           {t('documents.truncated', { count: props.items.length })}
         </Alert>
       )}
-      <Stack component="ul" gap="md" p={0} m={0} style={{ listStyle: 'none' }}>
-        {props.items.map((d) => (
+      <Stack component="ul" gap={0} p={0} m={0} style={{ listStyle: 'none' }}>
+        {props.items.map((d, index) => (
           <DocumentRow
             key={d.id}
             document={d}
+            isLast={index === props.items.length - 1}
             released={props.released?.(d)}
             onRelease={props.onRelease && (() => props.onRelease?.(d))}
           />
@@ -50,6 +51,7 @@ export function DocumentList(props: {
 
 function DocumentRow(props: {
   readonly document: DocumentReference;
+  readonly isLast?: boolean;
   readonly released: boolean | undefined;
   readonly onRelease: (() => void) | undefined;
 }) {
@@ -60,18 +62,37 @@ function DocumentRow(props: {
   const typeName = code ? t(`documents.types.${code}`, { defaultValue: conceptText(d.type) }) : conceptText(d.type);
   const name = d.description ?? typeName;
   return (
-    <li>
-      <Group justify="space-between" align="flex-start" gap="sm">
+    <li
+      style={{
+        padding: '12px 0',
+        borderBottom: props.isLast ? 'none' : '1px solid var(--shp-hair)',
+      }}
+    >
+      <Group justify="space-between" align="center" gap="sm" wrap="wrap">
         <Group gap="sm" align="flex-start" wrap="nowrap">
-          <IconFileText size={20} aria-hidden style={{ flex: 'none', marginTop: 2 }} />
+          <div
+            aria-hidden
+            style={{
+              width: 36,
+              height: 36,
+              borderRadius: 8,
+              background: 'var(--shp-teal-soft)',
+              color: 'var(--shp-teal-d)',
+              display: 'grid',
+              placeItems: 'center',
+              flex: 'none',
+            }}
+          >
+            <IconFileText size={18} />
+          </div>
           <div>
             <Text size="sm" fw={600}>
               {name}
             </Text>
-            <Text size="xs" style={{ color: 'var(--shp-muted)' }}>
+            <Text size="xs" style={{ color: 'var(--shp-muted)', marginTop: 2 }}>
               {[typeName, vnDateTime(d.date)].filter(Boolean).join(' · ')}
             </Text>
-            <Group gap={6} mt={4}>
+            <Group gap={6} mt={6}>
               {/* a patient's list only holds documents they may open, so "available" would say nothing */}
               {(props.released !== undefined || state !== 'available') && (
                 <span className={`shp-chip shp-chip--${CHIP[state]}`}>
@@ -89,7 +110,7 @@ function DocumentRow(props: {
           </div>
         </Group>
         {state === 'available' && (
-          <Group gap="xs">
+          <Group gap="xs" align="flex-start">
             {props.onRelease && !props.released && (
               <Button
                 size="xs"

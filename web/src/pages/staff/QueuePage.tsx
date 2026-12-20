@@ -65,7 +65,7 @@ export function QueuePage() {
     },
     onSuccess: (a) => {
       setCheckInError(undefined);
-      const patientName = participantName(a, 'Patient');
+      const patientName = resolveParticipantName(a, 'Patient', patientNames);
       notifications.show({
         color: 'teal',
         message: t('queue.checkedIn', { name: patientName }),

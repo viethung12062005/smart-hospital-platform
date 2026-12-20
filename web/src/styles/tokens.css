@@ -34,6 +34,41 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+::selection {
+  background: var(--shp-mint);
+  color: var(--shp-teal-d);
+}
+
+/* Prevent raw browser #0000EE blue and #551A8B visited-purple on clinical content links without touching AppShell nav. */
+main a:not([class*='mantine-']),
+main a:not([class*='mantine-']):visited,
+.shp-page a:not([class*='mantine-']),
+.shp-page a:not([class*='mantine-']):visited,
+.shp-link,
+.shp-link:visited {
+  color: var(--shp-teal-d);
+  font-weight: 600;
+  text-decoration: none;
+  transition: color 120ms ease;
+}
+main a:not([class*='mantine-']):hover,
+.shp-page a:not([class*='mantine-']):hover,
+.shp-link:hover {
+  color: var(--shp-teal);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+main a:not([class*='mantine-']):focus-visible,
+.shp-page a:not([class*='mantine-']):focus-visible,
+.shp-link:focus-visible {
+  outline: 2px solid var(--shp-teal);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.mantine-Anchor-root:visited {
+  color: var(--shp-teal-d);
+}
+
 /* ---------- page ---------- */
 .shp-page {
   padding: 20px 22px 60px;

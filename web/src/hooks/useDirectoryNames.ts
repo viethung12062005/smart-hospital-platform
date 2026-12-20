@@ -1,9 +1,33 @@
-import type { Appointment } from '@medplum/fhirtypes';
+import type { Appointment, Patient } from '@medplum/fhirtypes';
 import { useQueries, useQuery } from '@tanstack/react-query';
+import dayjs from 'dayjs';
 import { useMemo } from 'react';
 import { getPatient, searchPractitioners } from '@/api/clinical';
-import { formatName, refId } from '@/api/fhir';
+import { formatBirthDate, formatName, refId } from '@/api/fhir';
 import { participantName, participantRef } from '@/api/scheduling';
+
+export interface PatientSummaryProfile {
+  readonly id: string;
+  readonly name: string;
+  readonly mrn?: string;
+  readonly gender?: string;
+  readonly birthDate?: string;
+  readonly age?: number;
+  readonly phone?: string;
+}
+
+function toPatientSummary(p: Patient): PatientSummaryProfile | undefined {
+  if (!p.id) return undefined;
+  const name = formatName(p.name);
+  if (!name) return undefined;
+  const mrn = p.identifier?.find((i) => i.system === 'urn:shp:mrn')?.value;
+  const birthDate = formatBirthDate(p.birthDate) || undefined;
+  const age = p.birthDate ? Math.max(0, dayjs().diff(dayjs(p.birthDate), 'year')) : undefined;
+  const phone = p.telecom?.find((t) => t.system === 'phone')?.value;
+  const genderMap: Record<string, string> = { male: 'Nam', female: 'Nữ', other: 'Khác', unknown: 'Chưa rõ' };
+  const gender = p.gender ? (genderMap[p.gender] ?? p.gender) : undefined;
+  return { id: p.id, name, mrn, gender, birthDate, age, phone };
+}
 
 /**
  * Fetches practitioner directory once (cached 5 min) so Appointment rows without `actor.display`
@@ -29,6 +53,58 @@ export function usePractitionerNames(enabled = true): ReadonlyMap<string, string
 }
 
 /**
+ * Batch-resolves full patient summary demographics (name, MRN, gender, DOB/age, phone) by patient IDs.
+ */
+export function usePatientProfilesById(
+  patientIds: readonly string[],
+  enabled = true,
+): ReadonlyMap<string, PatientSummaryProfile> {
+  const ids = useMemo(() => {
+    if (!enabled) return [];
+    const unique = new Set<string>();
+    for (const id of patientIds) {
+      if (id) unique.add(id);
+    }
+    return [...unique].slice(0, 30);
+  }, [patientIds, enabled]);
+
+  const queries = useQueries({
+    queries: ids.map((id) => ({
+      queryKey: ['patient-name', id],
+      queryFn: () => getPatient(id),
+      staleTime: 5 * 60_000,
+      retry: false,
+    })),
+  });
+
+  return useMemo(() => {
+    const map = new Map<string, PatientSummaryProfile>();
+    ids.forEach((id, idx) => {
+      const p = queries[idx]?.data;
+      if (p) {
+        const summary = toPatientSummary(p);
+        if (summary) map.set(id, summary);
+      }
+    });
+    return map;
+  }, [ids, queries]);
+}
+
+/**
+ * Batch-resolves patient names for an arbitrary list of patient IDs.
+ */
+export function usePatientNamesById(patientIds: readonly string[], enabled = true): ReadonlyMap<string, string> {
+  const profiles = usePatientProfilesById(patientIds, enabled);
+  return useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [id, profile] of profiles.entries()) {
+      map.set(id, profile.name);
+    }
+    return map;
+  }, [profiles]);
+}
+
+/**
  * Batch-resolves patient names for appointments whose `Patient` participant lacks `actor.display`.
  * Uses `retry: false` so any 403/404 unlinked patient silently falls back without surfacing errors.
  */
@@ -44,26 +120,7 @@ export function usePatientNames(appointments: readonly Appointment[], enabled = 
     return [...unique].slice(0, 30);
   }, [appointments, enabled]);
 
-  const queries = useQueries({
-    queries: ids.map((id) => ({
-      queryKey: ['patient-name', id],
-      queryFn: () => getPatient(id),
-      staleTime: 5 * 60_000,
-      retry: false,
-    })),
-  });
-
-  return useMemo(() => {
-    const map = new Map<string, string>();
-    ids.forEach((id, idx) => {
-      const p = queries[idx]?.data;
-      if (p) {
-        const name = formatName(p.name);
-        if (name) map.set(id, name);
-      }
-    });
-    return map;
-  }, [ids, queries]);
+  return usePatientNamesById(ids, enabled);
 }
 
 /**

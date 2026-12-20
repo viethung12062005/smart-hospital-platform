@@ -1754,16 +1754,61 @@ export const handlers = [
         return problemJson(request, 403, 'break-glass-required');
       }
       if (d.state !== 'available') return problemJson(request, 409, 'invalid-state-transition');
+      const mockScanSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="750" height="1000" viewBox="0 0 750 1000">
+        <rect width="750" height="1000" fill="#fbfaf6"/>
+        <rect x="30" y="30" width="690" height="940" fill="#ffffff" stroke="#d0d7de" stroke-width="2"/>
+        <text x="55" y="78" font-family="sans-serif" font-size="16" font-weight="bold" fill="#0f6d62">BỆNH VIỆN ĐA KHOA THÔNG MINH TP.HCM</text>
+        <text x="55" y="102" font-family="sans-serif" font-size="13" fill="#4f6672">KHOA XÉT NGHIỆM SINH HÓA - HUYẾT HỌC</text>
+        <text x="520" y="78" font-family="monospace" font-size="13" fill="#263238">Mã phiếu: XN-2026-0842</text>
+        <line x1="55" y1="120" x2="695" y2="120" stroke="#0f6d62" stroke-width="2"/>
+        <text x="375" y="162" text-anchor="middle" font-family="sans-serif" font-size="21" font-weight="bold" fill="#263238">PHIẾU KẾT QUẢ XÉT NGHIỆM SINH HÓA MÁU</text>
+        <rect x="55" y="190" width="640" height="115" rx="6" fill="#f5f7f8" stroke="#e3e8ec"/>
+        <text x="75" y="220" font-family="sans-serif" font-size="14" fill="#263238">Họ và tên BN: <tspan font-weight="bold">NGUYỄN THỊ LAN</tspan></text>
+        <text x="430" y="220" font-family="sans-serif" font-size="14" fill="#263238">Năm sinh: 1988 (Nữ)</text>
+        <text x="75" y="252" font-family="sans-serif" font-size="14" fill="#263238">Mã bệnh nhân: BN-2026-0001</text>
+        <text x="430" y="252" font-family="sans-serif" font-size="14" fill="#263238">Khoa chỉ định: Tim mạch</text>
+        <text x="75" y="284" font-family="sans-serif" font-size="14" fill="#263238">Chẩn đoán: Tăng huyết áp / Theo dõi Đái tháo đường típ 2</text>
+        <rect x="55" y="335" width="640" height="38" fill="#0f6d62"/>
+        <text x="75" y="359" font-family="sans-serif" font-size="13" font-weight="bold" fill="#ffffff">CHỈ SỐ XÉT NGHIỆM</text>
+        <text x="330" y="359" font-family="sans-serif" font-size="13" font-weight="bold" fill="#ffffff">KẾT QUẢ</text>
+        <text x="450" y="359" font-family="sans-serif" font-size="13" font-weight="bold" fill="#ffffff">ĐƠN VỊ</text>
+        <text x="555" y="359" font-family="sans-serif" font-size="13" font-weight="bold" fill="#ffffff">TRỊ SỐ THAM CHIẾU</text>
+        <text x="75" y="422" font-family="sans-serif" font-size="14" fill="#263238">Đường huyết lúc đói (Glucose)</text>
+        <text x="335" y="422" font-family="monospace" font-size="15" font-weight="bold" fill="#c62828">7.8 (Cao)</text>
+        <text x="450" y="422" font-family="sans-serif" font-size="14" fill="#263238">mmol/L</text>
+        <text x="555" y="422" font-family="sans-serif" font-size="13" fill="#4f6672">3.9 - 5.6</text>
+        <line x1="55" y1="442" x2="695" y2="442" stroke="#e3e8ec"/>
+        <text x="75" y="492" font-family="sans-serif" font-size="14" fill="#263238">HbA1c (Định lượng)</text>
+        <text x="335" y="492" font-family="monospace" font-size="15" font-weight="bold" fill="#c62828">7.4 (Cao)</text>
+        <text x="450" y="492" font-family="sans-serif" font-size="14" fill="#263238">%</text>
+        <text x="555" y="492" font-family="sans-serif" font-size="13" fill="#4f6672">4.0 - 6.0</text>
+        <line x1="55" y1="512" x2="695" y2="512" stroke="#e3e8ec"/>
+        <text x="75" y="562" font-family="sans-serif" font-size="14" fill="#263238">Cholesterol toàn phần</text>
+        <text x="335" y="562" font-family="monospace" font-size="15" font-weight="bold" fill="#b26a00">6.1 (Tăng)</text>
+        <text x="450" y="562" font-family="sans-serif" font-size="14" fill="#263238">mmol/L</text>
+        <text x="555" y="562" font-family="sans-serif" font-size="13" fill="#4f6672">&lt; 5.2</text>
+        <line x1="55" y1="582" x2="695" y2="582" stroke="#e3e8ec"/>
+        <text x="75" y="632" font-family="sans-serif" font-size="14" fill="#263238">Creatinine huyết thanh</text>
+        <text x="335" y="632" font-family="monospace" font-size="15" font-weight="bold" fill="#263238">98</text>
+        <text x="450" y="632" font-family="sans-serif" font-size="14" fill="#263238">µmol/L</text>
+        <text x="555" y="632" font-family="sans-serif" font-size="13" fill="#4f6672">53 - 106</text>
+        <line x1="55" y1="655" x2="695" y2="655" stroke="#e3e8ec"/>
+        <circle cx="545" cy="815" r="56" fill="none" stroke="#c62828" stroke-width="2.5" opacity="0.65"/>
+        <text x="545" y="812" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="bold" fill="#c62828" opacity="0.7">KHOA XÉT NGHIỆM</text>
+        <text x="545" y="828" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#c62828" opacity="0.7">ĐÃ KIỂM TRA</text>
+        <text x="545" y="730" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="bold" fill="#263238">TRƯỞNG KHOA XÉT NGHIỆM</text>
+        <text x="545" y="895" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="bold" fill="#263238">TS.BS. Trần Quốc Bảo</text>
+      </svg>`;
       // the service worker does not answer a page load, so the browser gets an object URL; jsdom has none
       const url =
         typeof URL.createObjectURL === 'function'
-          ? URL.createObjectURL(new Blob([`DU LIEU GIA - ${d.id}`], { type: 'text/plain' }))
+          ? URL.createObjectURL(new Blob([mockScanSvg], { type: 'image/svg+xml' }))
           : new URL(`${STORAGE}/${d.id}`, request.url).href;
       return HttpResponse.json({
         url,
         expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
-        fileName: 'original.pdf',
-        contentType: d.contentType,
+        fileName: `${d.id}-phieu-xet-nghiem.svg`,
+        contentType: typeof URL.createObjectURL === 'function' ? 'image/svg+xml' : d.contentType,
       });
     }),
   ),
