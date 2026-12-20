@@ -47,7 +47,11 @@ export function PatientBanner({ patient }: { readonly patient: Patient }) {
     <Card>
       <Group justify="space-between" align="center" wrap="wrap" gap="md">
         <Group gap="md" wrap="nowrap">
-          <Avatar color="teal" radius="xl" size="lg">
+          <Avatar
+            radius="xl"
+            size="lg"
+            styles={{ placeholder: { backgroundColor: 'var(--shp-teal-soft)', color: 'var(--shp-teal-d)' } }}
+          >
             {initialsOf(fullName)}
           </Avatar>
           <div>

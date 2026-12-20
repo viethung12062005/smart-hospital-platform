@@ -77,6 +77,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   temperature: 'Nhiệt độ cơ thể',
   spo2: 'Độ bão hòa oxy (SpO2)',
   medication: 'Tên thuốc',
+  medication_name: 'Tên thuốc',
   dosage: 'Liều dùng',
   frequency: 'Tần suất dùng',
   duration: 'Thời gian điều trị',
@@ -85,6 +86,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   urgency: 'Mức độ ưu tiên',
   diagnosis: 'Chẩn đoán lâm sàng',
   department: 'Chuyên khoa tiếp nhận',
+  specialty: 'Chuyên khoa tiếp nhận',
   facility: 'Cơ sở y tế chuyển đến',
   notes: 'Ghi chú lâm sàng',
 };
@@ -291,7 +293,13 @@ export function ExtractionReviewPage() {
                         <tr key={item.id} style={isSelected ? { background: 'var(--shp-teal-soft)' } : undefined}>
                           <td>
                             <Group gap="sm" wrap="nowrap">
-                              <Avatar color="teal" radius="xl" size="sm">
+                              <Avatar
+                                radius="xl"
+                                size="sm"
+                                styles={{
+                                  placeholder: { backgroundColor: 'var(--shp-teal-soft)', color: 'var(--shp-teal-d)' },
+                                }}
+                              >
                                 {initialsOf(displayPatient)}
                               </Avatar>
                               <div>
@@ -551,7 +559,11 @@ function ReviewForm({
       <Stack gap="md">
         <Group justify="space-between" align="center" wrap="wrap" gap="md">
           <Group gap="md" wrap="nowrap">
-            <Avatar color="teal" radius="xl" size="lg">
+            <Avatar
+              radius="xl"
+              size="lg"
+              styles={{ placeholder: { backgroundColor: 'var(--shp-teal-soft)', color: 'var(--shp-teal-d)' } }}
+            >
               {initialsOf(displayPatientName)}
             </Avatar>
             <div>
