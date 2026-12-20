@@ -16,6 +16,19 @@ import { conceptText, formatDateTime } from '@/api/fhir';
 
 import { Card, EmptyState, Loading, ProblemAlert } from '@/components/ui';
 
+function friendlySourceLabel(source: SummarySource): string {
+  switch (source.type) {
+    case 'Condition':
+      return 'Xem chẩn đoán gốc';
+    case 'Encounter':
+      return 'Mở phiếu khám';
+    case 'Observation':
+      return 'Xem chỉ số gốc';
+    case 'AllergyIntolerance':
+      return 'Xem dị ứng gốc';
+  }
+}
+
 export function PatientAiSummary({ patientId }: { readonly patientId: string }) {
   const { t } = useTranslation();
   const requestKey = useRef<string>();
@@ -148,8 +161,14 @@ export function PatientAiSummary({ patientId }: { readonly patientId: string }) 
                             if (!source) return null;
 
                             return source.type === 'Encounter' ? (
-                              <Anchor key={ref} component={Link} to={`/encounters/${source.id}`} size="xs">
-                                {ref}
+                              <Anchor
+                                key={ref}
+                                component={Link}
+                                to={`/encounters/${source.id}`}
+                                size="xs"
+                                aria-label={ref}
+                              >
+                                {friendlySourceLabel(source)}
                               </Anchor>
                             ) : (
                               <Anchor
@@ -157,9 +176,10 @@ export function PatientAiSummary({ patientId }: { readonly patientId: string }) 
                                 component="button"
                                 type="button"
                                 size="xs"
+                                aria-label={ref}
                                 onClick={() => setSelected(source)}
                               >
-                                {ref}
+                                {friendlySourceLabel(source)}
                               </Anchor>
                             );
                           })}
@@ -199,21 +219,34 @@ async function loadStructuredFallback(patientId: string): Promise<PatientAiSumma
     ...(time ? { time } : {}),
   });
 
+  const seenConditions = new Set<string>();
+  const dedupedConditions = records.conditions.filter((c) => {
+    if (!c.id) return false;
+    const label = conceptText(c.code).trim().toLowerCase();
+    if (!label || seenConditions.has(label)) return false;
+    seenConditions.add(label);
+    return true;
+  });
+
   return {
     generatedAt: new Date().toISOString(),
     label: '',
     mode: 'structured-timeline',
     sections: {
-      chronicConditions: records.conditions
-        .filter((c) => c.id)
-        .map((c) => item(conceptText(c.code), `Condition/${c.id}`, c.recordedDate)),
+      chronicConditions: dedupedConditions.map((c) => item(conceptText(c.code), `Condition/${c.id}`, c.recordedDate)),
       allergies: records.allergies
         .filter((a) => a.id)
         .map((a) => item(conceptText(a.code), `AllergyIntolerance/${a.id}`, a.recordedDate)),
       recentVisits: encounters
         .filter((e) => e.id)
         .slice(0, 5)
-        .map((e) => item(conceptText(e.type?.[0]), `Encounter/${e.id}`, e.period?.start)),
+        .map((e) =>
+          item(
+            conceptText(e.reasonCode?.[0]) || conceptText(e.type?.[0]) || 'Khám lâm sàng ngoại trú',
+            `Encounter/${e.id}`,
+            e.period?.start,
+          ),
+        ),
       abnormalResults: records.vitals
         .filter((o) => o.id && (o.interpretation?.length ?? 0) > 0)
         .map((o) => item(conceptText(o.code), `Observation/${o.id}`, o.effectiveDateTime ?? o.issued)),

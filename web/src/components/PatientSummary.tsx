@@ -1,6 +1,6 @@
 import { Avatar, Badge, Button, Group, SimpleGrid, Text } from '@mantine/core';
 import type { AllergyIntolerance, Condition, Observation, Patient } from '@medplum/fhirtypes';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ageFrom, conceptText, formatDate, formatDateTime, formatName } from '@/api/fhir';
 import { Card } from './ui';
@@ -37,7 +37,7 @@ function formatVitalValue(o: Observation): string {
  * Patient record summary: follows the layout of the previous PoC portal's PatientSummary (allergy, diagnosis, vital-sign blocks),
  * rewritten for SHP's FHIR data. High-severity allergies are shown in red so doctors see them immediately.
  */
-export function PatientBanner({ patient }: { readonly patient: Patient }) {
+export function PatientBanner({ patient, actions }: { readonly patient: Patient; readonly actions?: ReactNode }) {
   const { t } = useTranslation();
   const age = ageFrom(patient.birthDate);
   const mrn = patient.identifier?.find((i) => i.system === 'urn:shp:mrn')?.value;
@@ -64,12 +64,15 @@ export function PatientBanner({ patient }: { readonly patient: Patient }) {
             </Text>
           </div>
         </Group>
-        <dl className="shp-kv" style={{ gridTemplateColumns: 'auto auto', gap: '6px 14px' }}>
-          <dt>{t('patient.mrn')}</dt>
-          <dd style={{ fontFamily: 'var(--shp-mono)', fontWeight: 600 }}>{mrn || '—'}</dd>
-          <dt>{t('patient.phone')}</dt>
-          <dd style={{ fontVariantNumeric: 'tabular-nums' }}>{phone || '—'}</dd>
-        </dl>
+        <Group gap="lg" align="center" wrap="wrap">
+          <dl className="shp-kv" style={{ gridTemplateColumns: 'auto auto', gap: '6px 14px' }}>
+            <dt>{t('patient.mrn')}</dt>
+            <dd style={{ fontFamily: 'var(--shp-mono)', fontWeight: 600 }}>{mrn || '—'}</dd>
+            <dt>{t('patient.phone')}</dt>
+            <dd style={{ fontVariantNumeric: 'tabular-nums' }}>{phone || '—'}</dd>
+          </dl>
+          {actions}
+        </Group>
       </Group>
     </Card>
   );
