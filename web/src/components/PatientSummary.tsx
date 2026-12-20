@@ -1,8 +1,10 @@
 import { Avatar, Badge, Button, Group, SimpleGrid, Text } from '@mantine/core';
 import type { AllergyIntolerance, Condition, Observation, Patient } from '@medplum/fhirtypes';
-import { useState, type ReactNode } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ageFrom, conceptText, formatDate, formatDateTime, formatName } from '@/api/fhir';
+import { conditionCodeDisplay } from '@/api/terminology';
+import { summarizeLatestVitals } from '@/pages/clinical/vitals';
 import { Card } from './ui';
 
 const INITIAL_SUMMARY_LIMIT = 6;
@@ -14,23 +16,6 @@ function initialsOf(name: string): string {
   if (!first) return 'BN';
   if (parts.length === 1 || !last) return first.slice(0, 2).toUpperCase();
   return `${first.charAt(0)}${last.charAt(0)}`.toUpperCase();
-}
-
-function formatVitalValue(o: Observation): string {
-  if (o.valueQuantity?.value !== undefined) {
-    return `${o.valueQuantity.value} ${o.valueQuantity.unit ?? ''}`.trim();
-  }
-  if (o.component && o.component.length >= 2) {
-    const sys = o.component.find((c) => c.code?.coding?.some((cd) => cd.code === '8480-6')) ?? o.component[0];
-    const dia = o.component.find((c) => c.code?.coding?.some((cd) => cd.code === '8462-4')) ?? o.component[1];
-    const sVal = sys?.valueQuantity?.value;
-    const dVal = dia?.valueQuantity?.value;
-    const unit = sys?.valueQuantity?.unit ?? dia?.valueQuantity?.unit ?? 'mmHg';
-    if (sVal !== undefined && dVal !== undefined) {
-      return `${sVal}/${dVal} ${unit}`;
-    }
-  }
-  return o.valueString ?? '—';
 }
 
 /**
@@ -83,12 +68,16 @@ export function PatientSummary(props: {
   readonly allergies: AllergyIntolerance[];
   readonly vitals: Observation[];
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [showAllConditions, setShowAllConditions] = useState(false);
-  const [showAllVitals, setShowAllVitals] = useState(false);
 
-  const visibleConditions = showAllConditions ? props.conditions : props.conditions.slice(0, INITIAL_SUMMARY_LIMIT);
-  const visibleVitals = showAllVitals ? props.vitals : props.vitals.slice(0, INITIAL_SUMMARY_LIMIT);
+  const activeConditions = useMemo(
+    () => props.conditions.filter((c) => c.verificationStatus?.coding?.[0]?.code !== 'entered-in-error'),
+    [props.conditions],
+  );
+  const latestVitals = useMemo(() => summarizeLatestVitals(props.vitals, t), [props.vitals, t]);
+
+  const visibleConditions = showAllConditions ? activeConditions : activeConditions.slice(0, INITIAL_SUMMARY_LIMIT);
 
   const none = (
     <Text size="sm" c="dimmed">
@@ -113,15 +102,15 @@ export function PatientSummary(props: {
               </Group>
             ))}
       </Card>
-      <Card title={t('patient.conditions')} count={props.conditions.length}>
-        {props.conditions.length === 0 ? (
+      <Card title={t('patient.conditions')} count={activeConditions.length}>
+        {activeConditions.length === 0 ? (
           none
         ) : (
           <>
             {visibleConditions.map((c) => (
               <div key={c.id} style={{ marginBottom: 10 }}>
                 <Text size="sm" fw={600}>
-                  {conceptText(c.code)}
+                  {conditionCodeDisplay(c.code, i18n.language)}
                 </Text>
                 <Text size="xs" c="dimmed" mt={2}>
                   {c.code?.coding?.[0]?.code && (
@@ -129,47 +118,46 @@ export function PatientSummary(props: {
                       {c.code.coding[0].code}
                     </span>
                   )}
-                  {formatDate(c.onsetDateTime)}
+                  {formatDate(c.onsetDateTime ?? c.recordedDate)}
                 </Text>
               </div>
             ))}
-            {props.conditions.length > INITIAL_SUMMARY_LIMIT && (
+            {activeConditions.length > INITIAL_SUMMARY_LIMIT && (
               <Button variant="subtle" size="compact-xs" px={0} onClick={() => setShowAllConditions((prev) => !prev)}>
-                {showAllConditions ? 'Thu gọn' : `Xem tất cả (${props.conditions.length})`}
+                {showAllConditions ? 'Thu gọn' : `Xem tất cả (${activeConditions.length})`}
               </Button>
             )}
           </>
         )}
       </Card>
-      <Card title={t('patient.vitals')} count={props.vitals.length}>
-        {props.vitals.length === 0 ? (
+      <Card title={t('patient.vitals')} count={latestVitals.length}>
+        {latestVitals.length === 0 ? (
           none
         ) : (
-          <>
-            <dl className="shp-kv" style={{ gridTemplateColumns: 'minmax(0,1fr) auto', gap: '8px 12px' }}>
-              {visibleVitals.map((o) => (
-                <div key={o.id} style={{ display: 'contents' }}>
-                  <dt title={formatDateTime(o.effectiveDateTime)} style={{ color: 'var(--shp-ink)', fontSize: 13 }}>
-                    {conceptText(o.code)}
-                  </dt>
-                  <dd style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600, textAlign: 'right' }}>
-                    {formatVitalValue(o)}
-                  </dd>
-                </div>
-              ))}
-            </dl>
-            {props.vitals.length > INITIAL_SUMMARY_LIMIT && (
-              <Button
-                variant="subtle"
-                size="compact-xs"
-                px={0}
-                mt="xs"
-                onClick={() => setShowAllVitals((prev) => !prev)}
-              >
-                {showAllVitals ? 'Thu gọn' : `Xem tất cả (${props.vitals.length})`}
-              </Button>
-            )}
-          </>
+          <dl className="shp-kv" style={{ gridTemplateColumns: 'minmax(0,1fr) auto', gap: '10px 12px' }}>
+            {latestVitals.map((v) => (
+              <div key={v.key} style={{ display: 'contents' }}>
+                <dt style={{ color: 'var(--shp-ink)', fontSize: 13 }}>
+                  <div style={{ fontWeight: 500 }}>{v.label}</div>
+                  {v.time && (
+                    <div style={{ fontSize: 11, color: 'var(--shp-muted)', fontWeight: 400 }}>
+                      {formatDateTime(v.time)}
+                    </div>
+                  )}
+                </dt>
+                <dd
+                  style={{
+                    fontVariantNumeric: 'tabular-nums',
+                    fontWeight: 700,
+                    textAlign: 'right',
+                    alignSelf: 'center',
+                  }}
+                >
+                  {v.value}
+                </dd>
+              </div>
+            ))}
+          </dl>
         )}
       </Card>
     </SimpleGrid>

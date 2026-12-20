@@ -410,11 +410,24 @@ describe('weekly slot calendar: generate, block, unblock (S7, S9, S10)', () => {
     expect((await screen.findAllByRole('button', { name: SLOT_BUTTON })).length).toBeGreaterThan(0);
   });
 
-  it('doctor views the own calendar read-only: no slot buttons, no generate button', async () => {
-    pinSlots();
+  it('doctor can manage own slots and batch-block an entire day/shift while leaving booked slots intact', async () => {
+    const { free, booked } = pinSlots();
+    const user = userEvent.setup();
     renderApp('/schedule', 'doctor');
-    await screen.findAllByText('Đã chặn');
-    expect(screen.queryAllByRole('button', { name: SLOT_BUTTON })).toHaveLength(0);
+    expect((await screen.findAllByRole('button', { name: SLOT_BUTTON })).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: 'Sinh slot' })).not.toBeInTheDocument();
+
+    // Click the per-day quick batch block button for Wednesday 04/11/2026
+    await user.click(await screen.findByRole('button', { name: 'Chặn / Mở ngày 04/11/2026' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Họp chuyên môn' }));
+    const submitBtn = await within(dialog).findByRole('button', { name: /Chặn \d+ khung giờ/ });
+    await waitFor(() => expect(submitBtn).toBeEnabled());
+    await user.click(submitBtn);
+
+    expect(await screen.findByText(/Đã chặn \d+ khung giờ khám/)).toBeInTheDocument();
+    expect(free.status).toBe('busy-unavailable');
+    expect(free.comment).toBe('Họp chuyên môn');
+    expect(booked.status).toBe('busy');
   });
 });

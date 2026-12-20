@@ -2,6 +2,7 @@ import { Button, Group, Text } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { listMyProfiles, type ManagedProfile } from '@/api/clinical';
 import { vnDate } from '@/api/vnTime';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert } from '@/components/ui';
@@ -68,17 +69,27 @@ export function RelativesPage() {
                   <td>{scopeLabel(p)}</td>
                   <td>{expiresLabel(p)}</td>
                   <td className="tight">
-                    {p.relationship !== 'self' && (
+                    <Group gap={6} wrap="nowrap" justify="flex-end">
                       <Button
                         size="xs"
-                        variant="subtle"
-                        color="red"
-                        style={{ color: '#a61e1e' }}
-                        onClick={() => setRevoking(p)}
+                        variant="light"
+                        component={Link}
+                        to={`/book?patient=${encodeURIComponent(`Patient/${p.patientId}`)}`}
                       >
-                        {t('relatives.revoke')}
+                        {t('nav.book')}
                       </Button>
-                    )}
+                      {p.relationship !== 'self' && (
+                        <Button
+                          size="xs"
+                          variant="subtle"
+                          color="red"
+                          style={{ color: '#a61e1e' }}
+                          onClick={() => setRevoking(p)}
+                        >
+                          {t('relatives.revoke')}
+                        </Button>
+                      )}
+                    </Group>
                   </td>
                 </tr>
               ))}

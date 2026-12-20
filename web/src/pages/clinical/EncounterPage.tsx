@@ -1,28 +1,37 @@
-import { Button, Group, NumberInput, SimpleGrid, Stack, Text, Textarea, TextInput } from '@mantine/core';
+import { Alert, Button, Group, NumberInput, SimpleGrid, Stack, Textarea, TextInput } from '@mantine/core';
 import type { Encounter } from '@medplum/fhirtypes';
 import { notifications } from '@mantine/notifications';
+import { IconLock, IconStethoscope } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useParams } from 'react-router-dom';
+import { Link, useParams } from 'react-router-dom';
 import { useAuth } from '@/auth/useAuth';
 import { ApiError } from '@/api/client';
 import {
   clinicalNote,
   createObservation,
   getEncounter,
+  getMe,
   getPatient,
   searchVitalSigns,
   startEncounter,
   updateEncounterNote,
 } from '@/api/clinical';
-import { formatDateTime, refId } from '@/api/fhir';
+import { formatDateTime, formatName, refId } from '@/api/fhir';
 import { PatientBanner } from '@/components/PatientSummary';
-import { Card, EmptyState, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
+import { BackBar, Card, EmptyState, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
 import { BreakGlassBanner } from './BreakGlass';
 import { useBreakGlass } from './breakGlassSessions';
 import { AddendumCard, AllergyCard, DiagnosisCard, FinishButton } from './EncounterClinical';
-import { fieldOf, VITAL_FIELDS, vitalObservation, vitalValue, type VitalField, type VitalInput } from './vitals';
+import {
+  formatObservationLabel,
+  formatObservationReading,
+  VITAL_FIELDS,
+  vitalObservation,
+  type VitalField,
+  type VitalInput,
+} from './vitals';
 
 /**
  * The encounter screen (WEB-22; US-024, US-025): the doctor starts the visit (C11) and records the reason and the
@@ -45,10 +54,13 @@ export function EncounterPage() {
 
   const isDoctor = user?.roles.includes('doctor') ?? false;
   const isNurse = user?.roles.includes('nurse') ?? false;
+  const me = useQuery({ queryKey: ['me'], queryFn: getMe, enabled: isDoctor });
+  const myFhirUser = me.data?.fhirUser ?? user?.fhirUser;
   // a refused refetch (access ended on the server) must not leave the cached visit and its actions on screen
   const refused = encounter.error instanceof ApiError && [403, 404].includes(encounter.error.status);
   const e = refused ? undefined : encounter.data?.encounter;
   const attender = e?.participant?.[0]?.individual?.reference;
+  const isAttendingDoctor = isDoctor && Boolean(myFhirUser) && (!attender || attender === myFhirUser);
   const finished = e?.status === 'finished';
   // a break-glass session gives read access only (C20): hide what the server would refuse with 403
   // until the live sessions are known, offer no write action
@@ -64,19 +76,25 @@ export function EncounterPage() {
   return (
     <div className="shp-page">
       {patientId && <BreakGlassBanner patientId={patientId} />}
+      <BackBar
+        to={patientId ? `/patients/${patientId}` : '/encounters'}
+        label={patient.data ? `Hồ sơ: ${formatName(patient.data.name)}` : t('nav.encounters')}
+      />
       <PageHeader
         title={t('encounterForm.title')}
         sub={e ? formatDateTime(e.period?.start) : undefined}
         actions={
           e && (
-            <Group gap="sm">
-              <StatusChip status={e.status} />
-              {canWrite && isDoctor && e.status === 'arrived' && attender === user?.fhirUser && (
+            <Group gap="sm" align="flex-start">
+              <div style={{ paddingTop: 4 }}>
+                <StatusChip status={e.status} />
+              </div>
+              {canWrite && isAttendingDoctor && e.status === 'arrived' && (
                 <Button loading={start.isPending} onClick={() => start.mutate()}>
                   {t('encounterForm.start')}
                 </Button>
               )}
-              {canWrite && isDoctor && e.status === 'in-progress' && patientId && (
+              {canWrite && isAttendingDoctor && e.status === 'in-progress' && patientId && (
                 <FinishButton encounterId={id} patientId={patientId} />
               )}
             </Group>
@@ -86,22 +104,53 @@ export function EncounterPage() {
       <ProblemAlert error={encounter.error ?? start.error} />
       {e && (
         <Stack gap="md">
-          {patient.data && <PatientBanner patient={patient.data} />}
+          {patient.data && (
+            <PatientBanner
+              patient={patient.data}
+              actions={
+                patientId ? (
+                  <Button component={Link} to={`/patients/${patientId}`} size="xs" variant="light">
+                    {t('queue.viewPatient')}
+                  </Button>
+                ) : undefined
+              }
+            />
+          )}
+          {canWrite && isAttendingDoctor && e.status === 'arrived' && (
+            <Alert
+              color="teal"
+              variant="light"
+              icon={<IconStethoscope size={18} />}
+              title="Bệnh nhân đã check-in — Sẵn sàng khám và ghi chẩn đoán"
+            >
+              Bấm nút <strong>{t('encounterForm.start')}</strong> ở góc phải phía trên để chuyển trạng thái sang{' '}
+              <strong>Đang khám</strong>, sau đó ghi nhận <strong>Lý do khám &amp; Bệnh sử</strong>,{' '}
+              <strong>Sinh hiệu</strong> và <strong>Chẩn đoán (Mã ICD-10)</strong> ngay bên dưới trước khi kết thúc lượt
+              khám.
+            </Alert>
+          )}
           {finished && (
-            <Text size="sm" c="dimmed">
-              {t('encounterForm.finishedHint')}
-            </Text>
+            <Alert color="gray" variant="light" icon={<IconLock size={16} />}>
+              <span>{t('encounterForm.finishedHint')}</span>
+            </Alert>
           )}
           <SimpleGrid cols={{ base: 1, lg: 2 }}>
-            <Card title={t('encounterForm.history')}>
-              <NoteForm
-                key={encounter.data?.etag}
-                encounter={e}
-                etag={encounter.data?.etag}
-                editable={canWrite && isDoctor && !finished}
-                onSaved={(saved) => queryClient.setQueryData(['encounter', id], saved)}
-              />
-            </Card>
+            <Stack gap="md">
+              <Card title={t('encounterForm.history')}>
+                <NoteForm
+                  key={encounter.data?.etag}
+                  encounter={e}
+                  etag={encounter.data?.etag}
+                  editable={canWrite && isDoctor && !finished && e.status !== 'cancelled'}
+                  onSaved={(saved) => queryClient.setQueryData(['encounter', id], saved)}
+                />
+              </Card>
+              {finished && (
+                <Card title={t('clinical.addenda')}>
+                  <AddendumCard encounter={e} etag={encounter.data?.etag} editable={canWrite && isDoctor} />
+                </Card>
+              )}
+            </Stack>
             <Card title={t('encounterForm.vitals')}>
               {patientId && (
                 <VitalSigns
@@ -115,17 +164,24 @@ export function EncounterPage() {
           {patientId && (
             <SimpleGrid cols={{ base: 1, lg: 2 }}>
               <Card title={t('clinical.diagnoses')}>
-                <DiagnosisCard encounterId={id} patientId={patientId} editable={canWrite && isDoctor && !finished} />
+                <DiagnosisCard
+                  encounterId={id}
+                  patientId={patientId}
+                  editable={canWrite && isDoctor && !finished && e.status !== 'cancelled'}
+                />
               </Card>
               <Card title={t('patient.allergies')}>
-                <AllergyCard patientId={patientId} editable={canWrite && (isNurse || isDoctor)} />
+                <AllergyCard
+                  patientId={patientId}
+                  editable={canWrite && (isNurse || isDoctor) && !finished && e.status !== 'cancelled'}
+                  lockedHint={
+                    finished && canWrite && (isNurse || isDoctor)
+                      ? 'Phiếu khám này đã kết thúc và được niêm phong hồ sơ. Nếu cần bổ sung tiền sử dị ứng mới cho bệnh nhân, vui lòng cập nhật trong một lượt khám đang mở.'
+                      : undefined
+                  }
+                />
               </Card>
             </SimpleGrid>
-          )}
-          {finished && (
-            <Card title={t('clinical.addenda')}>
-              <AddendumCard encounter={e} etag={encounter.data?.etag} editable={canWrite && isDoctor} />
-            </Card>
           )}
         </Stack>
       )}
@@ -162,7 +218,13 @@ function NoteForm(props: {
       />
       <Textarea
         label={t('encounterForm.note')}
-        description={props.editable ? t('encounterForm.noteHint') : undefined}
+        description={
+          props.editable
+            ? t('encounterForm.noteHint')
+            : props.encounter.status !== 'finished'
+              ? 'Chế độ chỉ đọc — Lý do khám và bệnh sử lâm sàng do bác sĩ điều trị ghi nhận.'
+              : undefined
+        }
         value={note}
         onChange={(ev) => setNote(ev.currentTarget.value)}
         autosize
@@ -301,7 +363,7 @@ function VitalSigns(props: { readonly encounterId: string; readonly patientId: s
       )}
       <ProblemAlert error={recorded.error} />
       {ofThisVisit.length === 0 ? (
-        <EmptyState title={t('vitals.none')} />
+        <EmptyState compact title={t('vitals.none')} />
       ) : (
         <table className="shp-tbl">
           <thead>
@@ -312,18 +374,13 @@ function VitalSigns(props: { readonly encounterId: string; readonly patientId: s
             </tr>
           </thead>
           <tbody>
-            {ofThisVisit.map((o) => {
-              const f = fieldOf(o);
-              return (
-                <tr key={o.id}>
-                  <td>{f ? t(`vitals.${f.key}`) : o.code?.text}</td>
-                  <td className="strong">
-                    {vitalValue(o)} {f ? t(`vitals.unit.${f.key}`) : ''}
-                  </td>
-                  <td>{formatDateTime(o.effectiveDateTime)}</td>
-                </tr>
-              );
-            })}
+            {ofThisVisit.map((o) => (
+              <tr key={o.id}>
+                <td>{formatObservationLabel(o, t)}</td>
+                <td className="strong">{formatObservationReading(o, t)}</td>
+                <td>{formatDateTime(o.effectiveDateTime)}</td>
+              </tr>
+            ))}
           </tbody>
         </table>
       )}

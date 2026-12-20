@@ -1,8 +1,10 @@
-import { Button, Group } from '@mantine/core';
+import { Button, Group, Text } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
+import { DAILY_TOKEN_LIMIT, getUsage, listKbDocuments } from '@/api/ai';
+import { listBreakGlassReviews } from '@/api/audit';
 import { getMe } from '@/api/clinical';
 import { formatDateTime, refId } from '@/api/fhir';
 import { participantRef, searchAppointments } from '@/api/scheduling';
@@ -12,16 +14,25 @@ import { Card, KpiTile, PageHeader, StatusChip } from '@/components/ui';
 import { resolveParticipantName, usePatientNames, usePractitionerNames } from '@/hooks/useDirectoryNames';
 import { menusFor } from '@/layout/menus';
 
-/** Home page by role: quick KPIs and shortcuts to the permitted screens. */
+/** Home page by role: operational KPIs, pending actions, and shortcuts to permitted screens. */
 export function HomePage() {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   const { user } = useAuth();
   const roles = user?.roles ?? [];
   const isPatient = roles.includes('patient');
-  const isStaff = roles.includes('nurse') || roles.includes('doctor');
+  const isNurse = roles.includes('nurse');
+  const isDoctor = roles.includes('doctor');
+  const isDoctorOnly = isDoctor && !isNurse;
+  const isStaff = isNurse || isDoctor;
+  const isAdmin = roles.includes('admin');
+  const isDpo = roles.includes('dpo');
 
-  const me = useQuery({ queryKey: ['me'], queryFn: getMe });
+  const me = useQuery({ queryKey: ['me'], queryFn: getMe, enabled: isPatient || isStaff });
+  const myPractitionerRef = isDoctorOnly ? (me.data?.fhirUser ?? user?.fhirUser) : undefined;
   const today = vnToday();
+  const todayIso = today.format('YYYY-MM-DD');
+
   const appts = useQuery({
     queryKey: ['home-appointments', isPatient, me.data?.fhirUser],
     enabled: (isPatient && !!me.data?.fhirUser) || isStaff,
@@ -29,16 +40,42 @@ export function HomePage() {
       isPatient
         ? searchAppointments({ patient: me.data?.fhirUser, status: 'booked', from: dayjs().format() })
         : searchAppointments({
-            from: today.format('YYYY-MM-DD'),
+            from: todayIso,
             to: today.add(1, 'day').format('YYYY-MM-DD'),
           }),
   });
-  const list = appts.data ?? [];
+  const list = (appts.data ?? []).filter(
+    (a) => !myPractitionerRef || participantRef(a, 'Practitioner') === myPractitionerRef,
+  );
+
+  const adminKb = useQuery({
+    queryKey: ['ai', 'kb'],
+    queryFn: () => listKbDocuments(),
+    enabled: isAdmin,
+  });
+  const adminUsageToday = useQuery({
+    queryKey: ['ai', 'usage', 'today', todayIso],
+    queryFn: () => getUsage({ from: todayIso, to: todayIso, groupBy: 'day' }),
+    enabled: isAdmin,
+  });
+  const breakGlassPending = useQuery({
+    queryKey: ['audit', 'break-glass', 'home'],
+    queryFn: ({ signal }) => listBreakGlassReviews(20, signal),
+    enabled: isDpo,
+  });
+
   const practitionerNames = usePractitionerNames(isPatient);
   const patientNames = usePatientNames(list, isStaff);
   const links = menusFor(roles)
     .flatMap((g) => g.links)
     .filter((l) => l.href !== '/');
+
+  const kbDocs = adminKb.data ?? [];
+  const kbIndexedCount = kbDocs.filter((d) => d.status === 'indexed').length;
+  const kbDraftCount = kbDocs.filter((d) => d.status === 'draft').length;
+  const usedTokensToday = (adminUsageToday.data ?? []).reduce((acc, r) => acc + r.inputTokens + r.outputTokens, 0);
+  const tokenPercent = ((usedTokensToday / DAILY_TOKEN_LIMIT) * 100).toFixed(1);
+  const pendingReviews = breakGlassPending.data ?? [];
 
   return (
     <div className="shp-page">
@@ -49,16 +86,67 @@ export function HomePage() {
           date: dayjs().format('dddd, DD/MM/YYYY'),
         })}
       />
-      {(isPatient || isStaff) && (
+      {(isPatient || isStaff || isAdmin || isDpo) && (
         <div className="shp-kpis">
-          {isPatient ? (
-            <KpiTile value={list.length} label={t('home.upcoming')} />
-          ) : (
+          {isPatient && (
             <>
-              <KpiTile value={list.length} label={t('home.todayAppointments')} />
-              <KpiTile value={list.filter((a) => a.status === 'booked').length} label={t('status.booked')} />
-              <KpiTile value={list.filter((a) => a.status === 'arrived').length} label={t('home.waiting')} />
-              <KpiTile value={list.filter((a) => a.status === 'fulfilled').length} label={t('status.fulfilled')} />
+              <KpiTile value={list.length} label={t('home.upcoming')} onClick={() => navigate('/appointments')} />
+              <KpiTile
+                value={`${list.length} / 3`}
+                label="Hạn mức lịch hẹn sắp tới"
+                onClick={() => navigate('/book')}
+              />
+              <KpiTile
+                value={me.data?.linkedProfiles?.length ?? 0}
+                label={t('nav.relatives')}
+                onClick={() => navigate('/relatives')}
+              />
+            </>
+          )}
+          {isStaff && (
+            <>
+              <KpiTile value={list.length} label={t('home.todayAppointments')} onClick={() => navigate('/queue')} />
+              <KpiTile
+                value={list.filter((a) => a.status === 'booked').length}
+                label={t('status.booked')}
+                onClick={() => navigate('/queue')}
+              />
+              <KpiTile
+                value={list.filter((a) => a.status === 'arrived').length}
+                label={t('home.waiting')}
+                onClick={() => navigate('/queue')}
+              />
+              <KpiTile
+                value={list.filter((a) => a.status === 'fulfilled').length}
+                label={t('status.fulfilled')}
+                onClick={() => navigate('/queue')}
+              />
+            </>
+          )}
+          {isAdmin && !isStaff && (
+            <>
+              <KpiTile value={kbIndexedCount} label="Phác đồ đang áp dụng" onClick={() => navigate('/knowledge')} />
+              <KpiTile value={kbDraftCount} label="Bản nháp chờ duyệt" onClick={() => navigate('/knowledge')} />
+              <KpiTile
+                value={`${tokenPercent}%`}
+                label="Hạn mức token AI hôm nay"
+                onClick={() => navigate('/ai-usage')}
+              />
+            </>
+          )}
+          {isDpo && !isAdmin && (
+            <>
+              <KpiTile
+                value={pendingReviews.length}
+                label="Phiên truy cập khẩn cấp chờ đánh giá"
+                onClick={() => navigate('/audit?tab=reviews')}
+              />
+              <KpiTile value="90 ngày" label="Phạm vi tra cứu trực tuyến" onClick={() => navigate('/audit')} />
+              <KpiTile
+                value="366 ngày"
+                label="Phạm vi kết xuất báo cáo CSV"
+                onClick={() => navigate('/audit?tab=exports')}
+              />
             </>
           )}
         </div>
@@ -75,9 +163,14 @@ export function HomePage() {
                   {t('queue.openQueue')}
                 </Button>
               ) : (
-                <Button size="xs" variant="light" component={Link} to="/appointments">
-                  {t('common.view')}
-                </Button>
+                <Group gap={6}>
+                  <Button size="xs" component={Link} to="/book">
+                    {t('nav.book')}
+                  </Button>
+                  <Button size="xs" variant="light" component={Link} to="/appointments">
+                    {t('common.view')}
+                  </Button>
+                </Group>
               )
             }
           >
@@ -123,6 +216,47 @@ export function HomePage() {
             </table>
           </Card>
         )}
+
+        {isDpo && !isStaff && (
+          <Card
+            title={t('audit.pendingReviews')}
+            count={pendingReviews.length}
+            flush
+            actions={
+              <Button size="xs" variant="light" component={Link} to="/audit?tab=reviews">
+                Mở hậu kiểm khẩn cấp
+              </Button>
+            }
+          >
+            <table className="shp-tbl">
+              <tbody>
+                {pendingReviews.slice(0, 5).map((item) => (
+                  <tr key={item.id}>
+                    <td>
+                      <span className="strong">{formatDateTime(item.occurredAt)}</span>
+                      <span className="sub">{item.reason || item.practitionerRef || item.actorSubject || item.id}</span>
+                    </td>
+                    <td className="tight">
+                      <Button size="xs" variant="light" component={Link} to="/audit?tab=reviews">
+                        {t('audit.review')}
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+                {pendingReviews.length === 0 && (
+                  <tr>
+                    <td style={{ color: 'var(--shp-muted)' }}>
+                      <Text size="sm" c="dimmed">
+                        {t('audit.noPendingReviews')}
+                      </Text>
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </Card>
+        )}
+
         <Card title={t('home.shortcuts')}>
           <Group gap="xs">
             {links.map((l) => (

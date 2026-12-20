@@ -15,6 +15,12 @@ import { useAssistant, type Turn } from './useAssistant';
 const MIN_LENGTH = 3;
 const MAX_LENGTH = 1000;
 
+const STARTER_PROMPTS = [
+  'Ngưỡng huyết áp nào cần xử trí cấp cứu và chuyển tuyến ở bệnh nhân tăng huyết áp độ 3?',
+  'Phác đồ kiểm soát HbA1c và lựa chọn thuốc đầu tay cho bệnh nhân đái tháo đường típ 2 có bệnh thận mạn?',
+  'Quy trình phân loại cấp cứu và xử trí ban đầu bệnh nhân đau ngực cấp nghi hội chứng vành cấp?',
+] as const;
+
 /** Knowledge assistant (US-053, US-056): ask, streamed answer with clickable citations, rating and history. */
 export function AssistantPage() {
   const { t } = useTranslation();
@@ -68,7 +74,23 @@ export function AssistantPage() {
           <Card flush>
             <div className={styles.thread} aria-live="polite">
               {chat.turns.length === 0 ? (
-                <EmptyState title={t('assistant.empty')}>{t('assistant.emptyHint')}</EmptyState>
+                <EmptyState title={t('assistant.empty')}>
+                  <div>{t('assistant.emptyHint')}</div>
+                  <Group gap="xs" justify="center" mt="md" wrap="wrap">
+                    {STARTER_PROMPTS.map((p) => (
+                      <Button
+                        key={p}
+                        type="button"
+                        size="xs"
+                        variant="light"
+                        disabled={busy}
+                        onClick={() => void chat.ask(p)}
+                      >
+                        {p.length > 68 ? `${p.slice(0, 66)}…` : p}
+                      </Button>
+                    ))}
+                  </Group>
+                </EmptyState>
               ) : (
                 chat.turns.map((turn) => (
                   <TurnView key={turn.key} turn={turn} onCitation={setOpened} onRate={(r) => void rate(turn, r)} />
@@ -81,6 +103,14 @@ export function AssistantPage() {
                 placeholder={t('assistant.placeholder')}
                 value={question}
                 onChange={(e) => setQuestion(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && valid && !busy) {
+                    e.preventDefault();
+                    const q = question.trim();
+                    setQuestion('');
+                    void chat.ask(q);
+                  }
+                }}
                 maxLength={MAX_LENGTH}
                 autosize
                 minRows={2}

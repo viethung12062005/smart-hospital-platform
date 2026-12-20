@@ -142,9 +142,16 @@ export function SlotSearchPage() {
                   </Text>
                   <div className="shp-slots" role="list" aria-label={vnDayLabel(day)}>
                     {daySlots.map((s) => {
-                      const target = isPatient
-                        ? `/book?specialty=${encodeURIComponent(specialty)}${practitioner ? `&practitioner=${encodeURIComponent(practitioner)}` : ''}`
-                        : '/queue';
+                      const slotDoc =
+                        practitioner ??
+                        (s.schedule.reference?.startsWith('Schedule/sch-')
+                          ? s.schedule.reference.slice('Schedule/sch-'.length)
+                          : undefined);
+                      const qs = new URLSearchParams({ specialty });
+                      if (slotDoc) qs.set('practitioner', slotDoc);
+                      qs.set('date', day);
+                      if (s.id) qs.set('slot', s.id);
+                      const target = isPatient ? `/book?${qs.toString()}` : '/queue?book=1';
                       return (
                         <Link
                           key={s.id}

@@ -1,10 +1,7 @@
 import type { TFunction } from 'i18next';
 import type { TimelineItem } from '@/api/clinical';
-import { specialtyName } from '@/api/terminology';
-import { VITAL_FIELDS } from './vitals';
-
-/** UCUM codes as people read them. */
-const UNITS: Readonly<Record<string, string>> = { Cel: '°C', 'mm[Hg]': 'mmHg' };
+import { specialtyName, translateKnownIcd10Title } from '@/api/terminology';
+import { normalizeVitalUnit, translateObservationName } from './vitals';
 
 const ENCOUNTER_STATUSES = ['arrived', 'in-progress', 'finished', 'cancelled'];
 const CONDITION_STATUSES = ['active', 'resolved'];
@@ -21,8 +18,12 @@ export function timelineTitle(item: TimelineItem, t: TFunction): string {
     return specialty ? `${t('timeline.visit')} · ${specialtyName(specialty)}` : t('timeline.visit');
   }
   if (item.type === 'observation') {
-    const field = VITAL_FIELDS.find((f) => f.code === item.title);
-    if (field) return t(`vitals.${field.key}`);
+    const translated = translateObservationName(item.title, t);
+    if (translated) return translated;
+  }
+  if (item.type === 'condition') {
+    const translated = translateKnownIcd10Title(item.title);
+    if (translated) return translated;
   }
   return item.title ?? t(`timeline.type.${item.type}`);
 }
@@ -41,7 +42,11 @@ export function timelineSummary(item: TimelineItem, t: TFunction): string | unde
       return CRITICALITIES.includes(s) ? t(`clinical.crit.${s}`) : s;
     case 'observation': {
       const [, value, unit] = /^(\S+) (\S+)$/.exec(s) ?? [];
-      return unit && UNITS[unit] ? `${value} ${UNITS[unit]}` : s;
+      if (value && unit) {
+        const mapped = normalizeVitalUnit(unit, t);
+        if (mapped !== unit) return `${value} ${mapped}`;
+      }
+      return s;
     }
     default:
       return s;

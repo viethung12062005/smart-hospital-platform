@@ -18,7 +18,7 @@ describe('menu by role', () => {
     ]);
   });
 
-  it('a doctor sees the queue, schedule, patients, encounters and the assistant', () => {
+  it('a doctor sees the queue, schedule, patients, encounters and the assistant (not KB governance)', () => {
     expect(hrefs(['doctor'])).toEqual([
       '/',
       '/queue',
@@ -27,8 +27,8 @@ describe('menu by role', () => {
       '/encounters',
       '/staff/extractions',
       '/assistant',
-      '/knowledge',
     ]);
+    expect(hrefs(['doctor'])).not.toContain('/knowledge');
   });
 
   it('a nurse sees front-desk registration', () => {

@@ -1,9 +1,16 @@
 import { Alert, Badge, Box, Button, Divider, Group, Modal, ScrollArea, Stack, Text, Title } from '@mantine/core';
-import { IconAlertTriangle, IconBook, IconListDetails, IconQuote } from '@tabler/icons-react';
+import {
+  IconAlertTriangle,
+  IconBook,
+  IconDownload,
+  IconListDetails,
+  IconQuote,
+  IconSparkles,
+} from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
-import { Fragment, useEffect, useRef, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { getKbDocumentContent, type Citation, type KbDocumentBlock } from '@/api/ai';
+import { getKbDocumentContent, type Citation, type KbDocumentBlock, type KbDocumentContent } from '@/api/ai';
 import { specialtyName } from '@/api/terminology';
 import { Loading, ProblemAlert } from '@/components/ui';
 import styles from './Assistant.module.css';
@@ -107,6 +114,67 @@ function formatBytes(bytes?: number | null): string | undefined {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+interface SummaryTakeaway {
+  readonly heading: string;
+  readonly summary: string;
+}
+
+/** Extract concise clinical takeaways across sections so readers see both an executive summary and the full original text. */
+function buildExecutiveSummary(blocks: readonly KbDocumentBlock[], docTitle?: string): SummaryTakeaway[] {
+  const items: SummaryTakeaway[] = [];
+  const seenHeadings = new Set<string>();
+  for (const b of blocks) {
+    if (items.length >= 5) break;
+    const heading = cleanSectionHeading(b.section, docTitle);
+    const key = heading.toLowerCase();
+    if (seenHeadings.has(key)) continue;
+    const firstLine = b.text
+      .split(/\n+/)
+      .map((l) => l.trim().replace(/^[-•*]\s+/, ''))
+      .find((l) => l.length >= 16);
+    if (!firstLine) continue;
+    seenHeadings.add(key);
+    const clipped = firstLine.length > 200 ? `${firstLine.slice(0, 197)}…` : firstLine;
+    items.push({ heading, summary: clipped });
+  }
+  return items;
+}
+
+function downloadOriginalMarkdown(doc: KbDocumentContent, deptLabel: string): void {
+  const header = [
+    `# ${doc.title}`,
+    '',
+    `- **Nguồn ban hành:** ${doc.source}`,
+    `- **Phạm vi chuyên môn:** ${deptLabel}`,
+    `- **Phiên bản:** v${doc.version}`,
+    '',
+    '---',
+    '',
+  ].join('\n');
+  const body = doc.blocks
+    .map((b) => `## ${cleanSectionHeading(b.section, doc.title)}\n\n${b.text.trim()}`)
+    .join('\n\n');
+  const blob = new Blob([header + body + '\n'], { type: 'text/markdown;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const slug =
+    doc.title
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/gi, 'd')
+      .replace(/[^a-zA-Z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .toLowerCase()
+      .slice(0, 64) || doc.id;
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${slug}-v${doc.version}.md`;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export interface KbDocumentModalProps {
   readonly documentId?: string;
   readonly fallbackTitle?: string;
@@ -121,6 +189,9 @@ export interface KbDocumentModalProps {
  */
 export function KbDocumentModal({ documentId, fallbackTitle, citation, onClose }: KbDocumentModalProps) {
   const { t } = useTranslation();
+  const docKey = `${documentId ?? ''}:${citation?.index ?? 'full'}`;
+  const [toggledKey, setToggledKey] = useState<string | undefined>();
+  const summaryOpen = citation ? toggledKey === docKey : toggledKey !== docKey;
   const highlightedRef = useRef<HTMLDivElement | null>(null);
   const sectionRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
@@ -219,8 +290,66 @@ export function KbDocumentModal({ documentId, fallbackTitle, citation, onClose }
                 {t('kb.source')}: <strong>{doc.source}</strong>
               </Text>
             </Group>
+            {blocks.length > 0 && (
+              <Group gap={6}>
+                <Button
+                  size="xs"
+                  variant={summaryOpen ? 'filled' : 'default'}
+                  leftSection={<IconSparkles size={14} />}
+                  onClick={() => setToggledKey((prev) => (prev === docKey ? undefined : docKey))}
+                >
+                  {summaryOpen ? 'Ẩn tóm tắt' : 'Xem tóm tắt trọng tâm'}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="light"
+                  leftSection={<IconDownload size={14} />}
+                  onClick={() =>
+                    downloadOriginalMarkdown(
+                      doc,
+                      doc.department === HOSPITAL_WIDE ? t('kb.hospitalWide') : specialtyName(doc.department),
+                    )
+                  }
+                >
+                  Tải văn bản gốc (.md)
+                </Button>
+              </Group>
+            )}
           </Group>
         )}
+
+        {doc &&
+          summaryOpen &&
+          blocks.length > 0 &&
+          (() => {
+            const takeaways = buildExecutiveSummary(blocks, doc.title);
+            if (takeaways.length === 0) return null;
+            return (
+              <Box
+                p="sm"
+                style={{
+                  backgroundColor: 'var(--shp-teal-soft)',
+                  border: '1px solid var(--shp-hair)',
+                  borderRadius: '8px',
+                }}
+              >
+                <Group gap={6} mb={6} align="center">
+                  <IconSparkles size={15} color="var(--shp-teal-d)" />
+                  <Text size="xs" fw={700} c="teal.9">
+                    Tóm tắt trọng tâm phác đồ
+                  </Text>
+                </Group>
+                <Stack gap={4}>
+                  {takeaways.map((item, idx) => (
+                    <Text key={`sum-${idx}`} size="xs" style={{ lineHeight: 1.55 }}>
+                      <strong style={{ color: 'var(--shp-teal-d)' }}>• {item.heading}:</strong>{' '}
+                      {renderInlineBold(item.summary)}
+                    </Text>
+                  ))}
+                </Stack>
+              </Box>
+            );
+          })()}
 
         {doc && blocks.length >= 3 && (
           <Box
@@ -234,7 +363,7 @@ export function KbDocumentModal({ documentId, fallbackTitle, citation, onClose }
             <Group gap={6} mb={6} align="center">
               <IconListDetails size={14} color="var(--shp-teal-d)" />
               <Text size="xs" fw={600} c="dimmed">
-                Mục lục phác đồ ({blocks.length} phần)
+                Mục lục văn bản gốc ({blocks.length} phần)
               </Text>
             </Group>
             <Group gap={6} wrap="wrap">
@@ -262,7 +391,7 @@ export function KbDocumentModal({ documentId, fallbackTitle, citation, onClose }
           </Box>
         )}
 
-        <Divider label={t('kb.fullDocument')} labelPosition="left" />
+        <Divider label="Văn bản gốc toàn văn" labelPosition="left" />
 
         {query.isLoading && <Loading />}
         {query.error && <ProblemAlert error={query.error} />}

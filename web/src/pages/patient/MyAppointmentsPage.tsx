@@ -219,14 +219,34 @@ export function MyAppointmentsPage() {
                   <>
                     <dt>{t('appt.rescheduledFrom')}</dt>
                     <dd>
-                      {detail.data.extension
-                        .find((e) => e.url.endsWith('rescheduled-from'))
-                        ?.valueReference?.reference?.replace('Appointment/', '')}
+                      {(() => {
+                        const prevId = detail.data.extension
+                          .find((e) => e.url.endsWith('rescheduled-from'))
+                          ?.valueReference?.reference?.replace('Appointment/', '');
+                        const prev = prevId ? (appts.data ?? []).find((x) => x.id === prevId) : undefined;
+                        if (prev) {
+                          return `${vnDateTime(prev.start)} · ${resolveParticipantName(prev, 'Practitioner', practitionerNames)}`;
+                        }
+                        return prevId ? `Mã lịch cũ #${prevId.slice(-6)}` : '—';
+                      })()}
                     </dd>
                   </>
                 )}
               </dl>
-              <Group justify="flex-end">
+              <Group justify="space-between">
+                <div>
+                  {detail.data.status === 'fulfilled' && (
+                    <Button
+                      component={Link}
+                      to="/documents"
+                      size="xs"
+                      variant="light"
+                      onClick={() => setViewingId(undefined)}
+                    >
+                      {t('nav.myDocuments')}
+                    </Button>
+                  )}
+                </div>
                 <Button variant="default" onClick={() => setViewingId(undefined)}>
                   {t('common.close')}
                 </Button>
