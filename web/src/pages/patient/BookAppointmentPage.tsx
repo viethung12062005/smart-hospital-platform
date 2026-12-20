@@ -31,9 +31,12 @@ function slotDoctorId(slot: Slot | undefined): string | undefined {
   return undefined;
 }
 
-function isMorning(slot: Slot): boolean {
-  if (!slot.start) return true;
-  return dayjs(slot.start).tz(VN_TIMEZONE).hour() < 12;
+function slotBand(slot: Slot): 'morning' | 'afternoon' | 'evening' {
+  if (!slot.start) return 'morning';
+  const hour = dayjs(slot.start).tz(VN_TIMEZONE).hour();
+  if (hour < 12) return 'morning';
+  if (hour < 17) return 'afternoon';
+  return 'evening';
 }
 
 /**
@@ -198,8 +201,9 @@ export function BookAppointmentPage() {
         return {
           key,
           doctorName: g.name,
-          morning: sorted.filter(isMorning),
-          afternoon: sorted.filter((s) => !isMorning(s)),
+          morning: sorted.filter((s) => slotBand(s) === 'morning'),
+          afternoon: sorted.filter((s) => slotBand(s) === 'afternoon'),
+          evening: sorted.filter((s) => slotBand(s) === 'evening'),
           total: sorted.length,
         };
       })
@@ -378,6 +382,30 @@ export function BookAppointmentPage() {
                           </Group>
                           <div className="shp-slots">
                             {group.afternoon.map((s) => (
+                              <button
+                                key={s.id}
+                                type="button"
+                                role="option"
+                                aria-selected={activeSlot?.id === s.id}
+                                className={`shp-slot ${activeSlot?.id === s.id ? 'is-on' : ''}`}
+                                onClick={() => choose(() => setSlot(s))}
+                              >
+                                {vnTime(s.start)}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {group.evening.length > 0 && (
+                        <div>
+                          <Group gap={5} mb={5}>
+                            <IconClock size={12} color="var(--shp-teal-d)" />
+                            <Text size="xs" fw={700} style={{ color: 'var(--shp-teal-d)' }}>
+                              Ca tối ({group.evening.length})
+                            </Text>
+                          </Group>
+                          <div className="shp-slots">
+                            {group.evening.map((s) => (
                               <button
                                 key={s.id}
                                 type="button"

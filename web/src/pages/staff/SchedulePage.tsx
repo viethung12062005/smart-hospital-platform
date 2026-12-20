@@ -133,7 +133,11 @@ export function SchedulePage() {
   }
   const times = [...new Set(allSlots.map((s) => formatTime(s.start)))].sort();
   const morningTimes = times.filter((tm) => Number(tm.slice(0, 2)) < 12);
-  const afternoonTimes = times.filter((tm) => Number(tm.slice(0, 2)) >= 12);
+  const afternoonTimes = times.filter((tm) => {
+    const hr = Number(tm.slice(0, 2));
+    return hr >= 12 && hr < 17;
+  });
+  const eveningTimes = times.filter((tm) => Number(tm.slice(0, 2)) >= 17);
 
   const openDefaultBatchBlock = () => {
     const todayStr = dayjs().tz(VN_TIMEZONE).format('YYYY-MM-DD');
@@ -369,8 +373,27 @@ export function SchedulePage() {
 
                     {afternoonTimes.length > 0 && (
                       <>
-                        <div className="band">Ca chiều (Từ 12:00)</div>
+                        <div className="band">
+                          {eveningTimes.length > 0 ? 'Ca chiều (12:00 – 17:00)' : 'Ca chiều (Từ 12:00)'}
+                        </div>
                         {afternoonTimes.map((time) => (
+                          <Row
+                            key={time}
+                            time={time}
+                            days={days}
+                            byKey={byKey}
+                            appointmentForSlot={appointmentForSlot}
+                            patientNames={patientNames}
+                            onPick={canBlockSlots ? setSelected : undefined}
+                          />
+                        ))}
+                      </>
+                    )}
+
+                    {eveningTimes.length > 0 && (
+                      <>
+                        <div className="band">Ca tối (Từ 17:00)</div>
+                        {eveningTimes.map((time) => (
                           <Row
                             key={time}
                             time={time}

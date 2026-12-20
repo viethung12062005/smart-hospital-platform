@@ -483,3 +483,24 @@ def test_booking_intent_auto_attaches_5min_proposal_and_slot_click_switches_opti
         assert "09:30 ngày 10/12/2026" in b2["pendingAction"]["summary"]
         doc = deps.db.pending_actions.find_one({"_id": b2["pendingAction"]["actionId"]})
         assert doc["arguments"]["slotId"] == slot_2
+
+
+def test_evening_shift_filters_only_evening_slots() -> None:
+    from shp_ai.booking.service import _filter_and_pick_slots
+    from shp_ai.booking.tools import SEARCH_SLOTS, validate_args
+
+    validated = validate_args(
+        SEARCH_SLOTS,
+        {"specialty": "cardiology", "from": "2026-12-10", "to": "2026-12-11", "shift": "evening"},
+    )
+    assert validated["shift"] == "evening"
+
+    slots = [
+        {"id": "s-morn", "start": "2026-12-10T01:30:00Z"},  # 08:30 VN
+        {"id": "s-aft", "start": "2026-12-10T07:00:00Z"},  # 14:00 VN
+        {"id": "s-eve1", "start": "2026-12-10T11:30:00Z"},  # 18:30 VN
+        {"id": "s-eve2", "start": "2026-12-10T13:00:00Z"},  # 20:00 VN
+    ]
+    assert [s["id"] for s in _filter_and_pick_slots(slots, "morning")] == ["s-morn"]
+    assert [s["id"] for s in _filter_and_pick_slots(slots, "afternoon")] == ["s-aft"]
+    assert [s["id"] for s in _filter_and_pick_slots(slots, "evening")] == ["s-eve1", "s-eve2"]

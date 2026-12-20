@@ -151,6 +151,15 @@ export async function registerSelf(input: RegistrationInput, idempotencyKey: str
   return data;
 }
 
+/** Normalize Vietnamese local mobile/landline numbers (0xxxxxxxxx) to strict E.164 (+84xxxxxxxxx) for FHIR Patient.telecom. */
+export function toE164Phone(raw: string): string {
+  const cleaned = raw.trim().replace(/[\s()-]+/g, '');
+  if (/^0\d{8,10}$/.test(cleaned)) {
+    return `+84${cleaned.slice(1)}`;
+  }
+  return cleaned;
+}
+
 /**
  * C3: a nurse creates a record for a patient who has no account (same duplicate check as C1). With `overrideReason`
  * the request is sent with `?forceCreate=true` and `X-Duplicate-Override-Reason`, after the nurse has verified in
@@ -161,18 +170,33 @@ export async function createPatientAtDesk(
   idempotencyKey: string,
   overrideReason?: string,
 ): Promise<Patient> {
+  const family = input.family.trim();
+  const given = input.given.trim().split(/\s+/).filter(Boolean);
+  const fullText = [family, ...given].filter(Boolean).join(' ');
+  const email = input.email?.trim();
+  const city = input.city?.trim();
+  const district = input.district?.trim();
   const patient: Patient = {
     resourceType: 'Patient',
     active: true,
-    name: [{ family: input.family.trim(), given: input.given.trim().split(/\s+/).filter(Boolean) }],
+    name: [{ use: 'official', text: fullText, family, given }],
     gender: input.gender,
     birthDate: input.birthDate,
     telecom: [
-      { system: 'phone', value: input.phone.trim() },
-      ...(input.email?.trim() ? [{ system: 'email' as const, value: input.email.trim() }] : []),
+      { system: 'phone', value: toE164Phone(input.phone) },
+      ...(email ? [{ system: 'email' as const, value: email }] : []),
     ],
-    address: [{ city: input.city?.trim() || undefined, district: input.district?.trim() || undefined }],
-    communication: [{ language: { coding: [{ code: input.language }] }, preferred: true }],
+    ...(city || district
+      ? {
+          address: [
+            {
+              ...(city ? { city } : {}),
+              ...(district ? { district } : {}),
+            },
+          ],
+        }
+      : {}),
+    communication: [{ language: { coding: [{ system: 'urn:ietf:bcp:47', code: input.language }] } }],
   };
   const { data } = await apiRequest<Patient>(overrideReason ? '/fhir/Patient?forceCreate=true' : '/fhir/Patient', {
     method: 'POST',
@@ -188,9 +212,31 @@ export async function updatePatient(
   patient: Patient,
   etag: string | undefined,
 ): Promise<{ patient: Patient; etag?: string }> {
+  const normalizedAddresses = (patient.address ?? [])
+    .map((a) => ({
+      ...(a.text?.trim() ? { text: a.text.trim() } : {}),
+      ...(a.city?.trim() ? { city: a.city.trim() } : {}),
+      ...(a.district?.trim() ? { district: a.district.trim() } : {}),
+    }))
+    .filter((a) => Object.keys(a).length > 0);
+  const normalized: Patient = {
+    ...patient,
+    ...(patient.telecom
+      ? {
+          telecom: patient.telecom.map((t) =>
+            t.system === 'phone' && t.value ? { ...t, value: toE164Phone(t.value) } : t,
+          ),
+        }
+      : {}),
+    ...(patient.address !== undefined
+      ? normalizedAddresses.length > 0
+        ? { address: normalizedAddresses }
+        : { address: undefined }
+      : {}),
+  };
   const { data, etag: saved } = await apiRequest<Patient>(`/fhir/Patient/${patient.id}`, {
     method: 'PUT',
-    body: patient,
+    body: normalized,
     ifMatch: etag,
   });
   return { patient: data, etag: saved ?? etagOf(data) };
