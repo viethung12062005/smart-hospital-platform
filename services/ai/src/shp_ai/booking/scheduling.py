@@ -5,6 +5,7 @@ scheduling/clinical enforce the patient's permissions (see public doctor directo
 book/cancel only for themselves or a linked record).
 """
 
+import urllib.parse
 import uuid
 from collections.abc import Callable
 from datetime import date
@@ -139,21 +140,50 @@ class SchedulingClient:
 
     # ---------------- S8: find slots ----------------
     def search_slots(
-        self, specialty: str, start: date, end: date, practitioner_id: str | None = None, limit: int = 40
+        self,
+        specialty: str,
+        start: date,
+        end: date,
+        practitioner_id: str | None = None,
+        limit: int = 100,
+        max_pages: int = 5,
     ) -> list[dict[str, Any]]:
-        params: dict[str, Any] = {
+        base_params: dict[str, Any] = {
             "specialty": specialty,
             "status": "free",
             "start": [f"ge{start.isoformat()}", f"lt{end.isoformat()}"],
-            "_count": limit,
+            "_count": min(max(limit, 1), 100),
         }
         if practitioner_id:
-            params["practitioner"] = f"Practitioner/{practitioner_id}"
-        res = self._call("GET", "/fhir/Slot", params=params, headers=self._headers())
-        if res.status_code != 200:
-            raise ShpError(self._problem_code(res))
-        bundle = res.json()
-        return [e["resource"] for e in bundle.get("entry", [])]
+            base_params["practitioner"] = f"Practitioner/{practitioner_id}"
+        slots: list[dict[str, Any]] = []
+        page_token: str | None = None
+        for _ in range(max_pages):
+            params = dict(base_params)
+            if page_token:
+                params["_page_token"] = page_token
+            res = self._call("GET", "/fhir/Slot", params=params, headers=self._headers())
+            if res.status_code != 200:
+                raise ShpError(self._problem_code(res))
+            bundle = res.json()
+            slots.extend(e["resource"] for e in bundle.get("entry", []) if isinstance(e, dict) and "resource" in e)
+            next_url = next(
+                (
+                    str(lnk.get("url") or "")
+                    for lnk in (bundle.get("link") or [])
+                    if isinstance(lnk, dict) and lnk.get("relation") == "next"
+                ),
+                "",
+            )
+            if not next_url:
+                break
+            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(next_url).query)
+            tokens = qs.get("_page_token", [])
+            next_tok = tokens[0] if tokens else None
+            if not next_tok or next_tok == page_token:
+                break
+            page_token = next_tok
+        return slots
 
     # ---------------- S13: my own appointments ----------------
     def my_appointments(self, patient_id: str, status: str = "booked") -> list[dict[str, Any]]:
