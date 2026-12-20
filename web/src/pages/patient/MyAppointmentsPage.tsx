@@ -13,12 +13,12 @@ import {
   appointmentSpecialty,
   cancelAppointment,
   getAppointment,
-  participantName,
   searchAppointments,
 } from '@/api/scheduling';
 import { CANCEL_REASONS, specialtyName } from '@/api/terminology';
 import { vnDateTime } from '@/api/vnTime';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
+import { resolveParticipantName, usePractitionerNames } from '@/hooks/useDirectoryNames';
 import { isRefreshedAfterConflict, useConflictReload } from './appointmentConflict';
 import { ConflictReloadAlert } from './ConflictReloadAlert';
 import { RescheduleModal } from './RescheduleModal';
@@ -35,6 +35,7 @@ function cancelReasonDisplay(appt: Appointment): string | undefined {
 export function MyAppointmentsPage() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const practitionerNames = usePractitionerNames();
   const [tab, setTab] = useState<string | null>('upcoming');
   const [viewingId, setViewingId] = useState<string | undefined>();
   const [rescheduling, setRescheduling] = useState<Appointment | undefined>();
@@ -140,7 +141,7 @@ export function MyAppointmentsPage() {
                     <tr key={a.id}>
                       <td className="strong">{vnDateTime(a.start)}</td>
                       <td>
-                        {participantName(a, 'Practitioner')}
+                        {resolveParticipantName(a, 'Practitioner', practitionerNames)}
                         {appointmentComment(a) && <span className="sub">{appointmentComment(a)}</span>}
                       </td>
                       <td>{specialtyName(appointmentSpecialty(a))}</td>
@@ -195,7 +196,7 @@ export function MyAppointmentsPage() {
                 <dt>{t('appt.when')}</dt>
                 <dd className="strong">{vnDateTime(detail.data.start)}</dd>
                 <dt>{t('appt.doctor')}</dt>
-                <dd>{participantName(detail.data, 'Practitioner')}</dd>
+                <dd>{resolveParticipantName(detail.data, 'Practitioner', practitionerNames)}</dd>
                 <dt>{t('appt.specialty')}</dt>
                 <dd>{specialtyName(appointmentSpecialty(detail.data))}</dd>
                 <dt>{t('appt.status')}</dt>
@@ -248,7 +249,7 @@ export function MyAppointmentsPage() {
           <>
             <Text fw={600}>{vnDateTime(cancelTarget.start)}</Text>
             <Text size="sm" c="dimmed" mb="md">
-              {participantName(cancelTarget, 'Practitioner')}
+              {resolveParticipantName(cancelTarget, 'Practitioner', practitionerNames)}
             </Text>
             <Select
               label={t('appt.cancelReason')}

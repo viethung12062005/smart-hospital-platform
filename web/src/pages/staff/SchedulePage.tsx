@@ -1,5 +1,5 @@
 import { Button, Group, Select, Tabs, Tooltip, UnstyledButton } from '@mantine/core';
-import type { Slot } from '@medplum/fhirtypes';
+import type { Appointment, Slot } from '@medplum/fhirtypes';
 import { IconCalendarPlus, IconChevronLeft, IconChevronRight } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
@@ -7,10 +7,11 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getMe, searchPractitioners } from '@/api/clinical';
 import { formatName, formatTime, refId } from '@/api/fhir';
-import { scheduleSpecialtyCode, searchSchedules, searchSlots } from '@/api/scheduling';
+import { scheduleSpecialtyCode, searchAppointments, searchSchedules, searchSlots } from '@/api/scheduling';
 import { specialtyName } from '@/api/terminology';
 import { useAuth } from '@/auth/useAuth';
 import { Card, Loading, PageHeader, ProblemAlert } from '@/components/ui';
+import { resolveParticipantName, usePatientNames } from '@/hooks/useDirectoryNames';
 import { ScheduleManagementPanel } from './ScheduleManagementPanel';
 import { GenerateSlotsModal, SlotModal } from './SlotDialogs';
 
@@ -51,6 +52,30 @@ export function SchedulePage() {
       }),
     enabled: tab === 'calendar' && !!practitioner,
   });
+
+  const weekAppts = useQuery({
+    queryKey: ['schedule-appts', practitioner, week.format('YYYY-MM-DD')],
+    queryFn: () =>
+      searchAppointments({
+        practitioner: practitioner!,
+        from: week.format('YYYY-MM-DD'),
+        to: week.add(7, 'day').format('YYYY-MM-DD'),
+      }),
+    enabled: tab === 'calendar' && !!practitioner && !user?.roles.includes('admin'),
+  });
+
+  const patientNames = usePatientNames(weekAppts.data ?? [], !user?.roles.includes('admin'));
+  const apptBySlotId = new Map<string, Appointment>();
+  const apptByStart = new Map<string, Appointment>();
+  for (const a of weekAppts.data ?? []) {
+    if (a.status === 'cancelled') continue;
+    const sid = refId(a.slot?.[0]?.reference);
+    if (sid) apptBySlotId.set(sid, a);
+    if (a.start) apptByStart.set(dayjs(a.start).format('YYYY-MM-DD HH:mm'), a);
+  }
+  const appointmentForSlot = (s: Slot): Appointment | undefined =>
+    (s.id ? apptBySlotId.get(s.id) : undefined) ??
+    (s.start ? apptByStart.get(dayjs(s.start).format('YYYY-MM-DD HH:mm')) : undefined);
 
   const activeSchedules = useQuery({
     queryKey: ['schedules', 'active', practitioner],
@@ -188,7 +213,9 @@ export function SchedulePage() {
                       time={time}
                       days={days}
                       byKey={byKey}
-                      onPick={canManage ? setSelected : undefined}
+                      appointmentForSlot={appointmentForSlot}
+                      patientNames={patientNames}
+                      onPick={setSelected}
                     />
                   ))}
                 </div>
@@ -202,22 +229,39 @@ export function SchedulePage() {
         </Tabs.Panel>
       </Tabs>
       {generating && scheduleId && <GenerateSlotsModal scheduleId={scheduleId} onClose={() => setGenerating(false)} />}
-      {selected && <SlotModal slot={selected} onClose={() => setSelected(null)} />}
+      {selected && (
+        <SlotModal
+          slot={selected}
+          canManage={canManage}
+          appointment={appointmentForSlot(selected)}
+          patientNames={patientNames}
+          onClose={() => setSelected(null)}
+        />
+      )}
     </div>
   );
 }
 
-function Row(props: { time: string; days: dayjs.Dayjs[]; byKey: Map<string, Slot>; onPick?: (slot: Slot) => void }) {
+function Row(props: {
+  time: string;
+  days: dayjs.Dayjs[];
+  byKey: Map<string, Slot>;
+  appointmentForSlot: (s: Slot) => Appointment | undefined;
+  patientNames: ReadonlyMap<string, string>;
+  onPick?: (slot: Slot) => void;
+}) {
   const { t } = useTranslation();
   return (
     <>
       <div className="t">{props.time}</div>
       {props.days.map((d) => {
         const s = props.byKey.get(`${d.format('YYYY-MM-DD')} ${props.time}`);
+        const appt = s ? props.appointmentForSlot(s) : undefined;
+        const patLabel = appt ? ` · ${resolveParticipantName(appt, 'Patient', props.patientNames)}` : '';
         return (
           <div key={d.format()} className="c">
             {s && (
-              <Tooltip label={`${formatTime(s.start)}–${formatTime(s.end)} · ${t(`status.${s.status}`)}`}>
+              <Tooltip label={`${formatTime(s.start)}–${formatTime(s.end)} · ${t(`status.${s.status}`)}${patLabel}`}>
                 {props.onPick ? (
                   <UnstyledButton
                     w="100%"

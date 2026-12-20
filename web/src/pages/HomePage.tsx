@@ -4,10 +4,11 @@ import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { getMe } from '@/api/clinical';
-import { formatDateTime } from '@/api/fhir';
-import { participantName, searchAppointments } from '@/api/scheduling';
+import { formatDateTime, refId } from '@/api/fhir';
+import { participantRef, searchAppointments } from '@/api/scheduling';
 import { useAuth } from '@/auth/useAuth';
 import { Card, KpiTile, PageHeader, StatusChip } from '@/components/ui';
+import { resolveParticipantName, usePatientNames, usePractitionerNames } from '@/hooks/useDirectoryNames';
 import { menusFor } from '@/layout/menus';
 
 /** Home page by role: quick KPIs and shortcuts to the permitted screens. */
@@ -32,6 +33,8 @@ export function HomePage() {
           }),
   });
   const list = appts.data ?? [];
+  const practitionerNames = usePractitionerNames(isPatient);
+  const patientNames = usePatientNames(list, isStaff);
   const links = menusFor(roles)
     .flatMap((g) => g.links)
     .filter((l) => l.href !== '/');
@@ -61,22 +64,51 @@ export function HomePage() {
       )}
       <div style={{ display: 'grid', gap: 16, gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))' }}>
         {(isPatient || isStaff) && (
-          <Card title={isPatient ? t('home.upcoming') : t('home.todayAppointments')} count={list.length} flush>
+          <Card
+            title={isPatient ? t('home.upcoming') : t('home.todayAppointments')}
+            count={list.length}
+            flush
+            actions={
+              isStaff ? (
+                <Button size="xs" variant="light" component={Link} to="/queue">
+                  {t('queue.openQueue')}
+                </Button>
+              ) : undefined
+            }
+          >
             <table className="shp-tbl">
               <tbody>
-                {list.slice(0, 6).map((a) => (
-                  <tr key={a.id}>
-                    <td>
-                      <span className="strong">{formatDateTime(a.start)}</span>
-                      <span className="sub">
-                        {isPatient ? participantName(a, 'Practitioner') : participantName(a, 'Patient')}
-                      </span>
-                    </td>
-                    <td className="tight">
-                      <StatusChip status={a.status} />
-                    </td>
-                  </tr>
-                ))}
+                {list.slice(0, 6).map((a) => {
+                  const patientId = refId(participantRef(a, 'Patient'));
+                  return (
+                    <tr key={a.id}>
+                      <td>
+                        <span className="strong">{formatDateTime(a.start)}</span>
+                        <span className="sub">
+                          {isPatient ? (
+                            resolveParticipantName(a, 'Practitioner', practitionerNames)
+                          ) : patientId ? (
+                            <Link to={`/patients/${patientId}`}>
+                              {resolveParticipantName(a, 'Patient', patientNames)}
+                            </Link>
+                          ) : (
+                            resolveParticipantName(a, 'Patient', patientNames)
+                          )}
+                        </span>
+                      </td>
+                      <td className="tight">
+                        <Group gap={6} wrap="nowrap" justify="flex-end">
+                          <StatusChip status={a.status} />
+                          {isStaff && patientId && (
+                            <Button size="xs" variant="subtle" component={Link} to={`/patients/${patientId}`}>
+                              {t('queue.viewPatient')}
+                            </Button>
+                          )}
+                        </Group>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {list.length === 0 && (
                   <tr>
                     <td style={{ color: 'var(--shp-muted)' }}>{t('common.noData')}</td>

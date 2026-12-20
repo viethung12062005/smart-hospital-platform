@@ -1,14 +1,17 @@
-import { Button, Group, Modal, Stack, Text, Textarea, TextInput } from '@mantine/core';
+import { Box, Button, Divider, Group, Modal, Stack, Text, Textarea, TextInput } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
-import type { Slot } from '@medplum/fhirtypes';
+import type { Appointment, Slot } from '@medplum/fhirtypes';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { ApiError, newIdempotencyKey } from '@/api/client';
-import { blockSlot, generateSlots, unblockSlot } from '@/api/scheduling';
+import { refId } from '@/api/fhir';
+import { blockSlot, generateSlots, participantRef, unblockSlot } from '@/api/scheduling';
 import { VN_TIMEZONE, vnTime } from '@/api/vnTime';
-import { ProblemAlert } from '@/components/ui';
+import { ProblemAlert, StatusChip } from '@/components/ui';
+import { resolveParticipantName } from '@/hooks/useDirectoryNames';
 
 export const MAX_REASON_LENGTH = 200;
 
@@ -73,11 +76,18 @@ export function GenerateSlotsModal(props: { scheduleId: string; onClose: () => v
   );
 }
 
-/** S9 / S10: block a free slot with a reason, or unblock a blocked one. A booked slot returns 409 and the error is shown. */
-export function SlotModal(props: { slot: Slot; onClose: () => void }) {
+/** S9 / S10: view booked appointment details + patient record link, or (nurse/admin) block/unblock a slot. */
+export function SlotModal(props: {
+  slot: Slot;
+  canManage?: boolean;
+  appointment?: Appointment;
+  patientNames?: ReadonlyMap<string, string>;
+  onClose: () => void;
+}) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { slot } = props;
+  const { slot, canManage = true, appointment, patientNames } = props;
+  const patientId = appointment ? refId(participantRef(appointment, 'Patient')) : undefined;
   const [reason, setReason] = useState('');
   const [submitted, setSubmitted] = useState(false);
   // One key per user click, reused when the same click is retried.
@@ -144,27 +154,72 @@ export function SlotModal(props: { slot: Slot; onClose: () => void }) {
           <Text size="sm">
             {t('schedule.slotStatus')}: {t(`status.${slot.status}`)}
           </Text>
-          {blocked ? (
-            slot.comment && <Text size="sm">{slot.comment}</Text>
-          ) : (
-            <Textarea
-              label={t('schedule.slotReason')}
-              placeholder={t('schedule.slotReasonPlaceholder')}
-              value={reason}
-              onChange={(e) => setReason(e.currentTarget.value)}
-              error={submitted && reasonInvalid ? t('schedule.errReasonRequired') : undefined}
-              autosize
-              minRows={2}
-            />
+          {appointment && (
+            <Box
+              p="sm"
+              style={{
+                backgroundColor: '#F8FAFC',
+                border: '1px solid #CBD5E1',
+                borderRadius: '6px',
+              }}
+            >
+              <Stack gap={6}>
+                <Group justify="space-between" gap="xs">
+                  <Text size="sm" fw={600}>
+                    {t('appt.patient')}: {resolveParticipantName(appointment, 'Patient', patientNames)}
+                  </Text>
+                  <StatusChip status={appointment.status} />
+                </Group>
+                {appointment.description && (
+                  <Text size="xs" c="dimmed">
+                    {t('queue.slotReasonNote')}: {appointment.description}
+                  </Text>
+                )}
+                {patientId && (
+                  <Group gap="xs" mt={4}>
+                    <Button size="xs" component={Link} to={`/patients/${patientId}`} onClick={props.onClose}>
+                      {t('queue.viewPatient')}
+                    </Button>
+                    <Button size="xs" variant="light" component={Link} to="/queue" onClick={props.onClose}>
+                      {t('queue.openQueue')}
+                    </Button>
+                  </Group>
+                )}
+              </Stack>
+            </Box>
           )}
-          <Group justify="flex-end">
-            <Button variant="default" onClick={props.onClose}>
-              {t('common.cancel')}
-            </Button>
-            <Button type="submit" loading={blockMut.isPending || unblockMut.isPending}>
-              {blocked ? t('schedule.unblock') : t('schedule.block')}
-            </Button>
-          </Group>
+          {canManage ? (
+            <>
+              {appointment && <Divider />}
+              {blocked ? (
+                slot.comment && <Text size="sm">{slot.comment}</Text>
+              ) : (
+                <Textarea
+                  label={t('schedule.slotReason')}
+                  placeholder={t('schedule.slotReasonPlaceholder')}
+                  value={reason}
+                  onChange={(e) => setReason(e.currentTarget.value)}
+                  error={submitted && reasonInvalid ? t('schedule.errReasonRequired') : undefined}
+                  autosize
+                  minRows={2}
+                />
+              )}
+              <Group justify="flex-end">
+                <Button variant="default" onClick={props.onClose}>
+                  {t('common.cancel')}
+                </Button>
+                <Button type="submit" loading={blockMut.isPending || unblockMut.isPending}>
+                  {blocked ? t('schedule.unblock') : t('schedule.block')}
+                </Button>
+              </Group>
+            </>
+          ) : (
+            <Group justify="flex-end">
+              <Button variant="default" onClick={props.onClose}>
+                {t('common.close')}
+              </Button>
+            </Group>
+          )}
         </Stack>
       </form>
     </Modal>
