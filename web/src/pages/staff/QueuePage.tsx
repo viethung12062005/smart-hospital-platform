@@ -183,7 +183,7 @@ export function QueuePage() {
               <tr>
                 <th>{t('queue.time')}</th>
                 <th>{t('appt.patient')}</th>
-                <th>{t('appt.doctor')}</th>
+                {!isDoctor && <th>{t('appt.doctor')}</th>}
                 <th>{t('appt.specialty')}</th>
                 <th>{t('appt.status')}</th>
                 <th />
@@ -198,7 +198,7 @@ export function QueuePage() {
                   <tr key={a.id}>
                     <td className="strong">{formatTime(a.start)}</td>
                     <td>{patientId ? <Link to={`/patients/${patientId}`}>{patName}</Link> : patName}</td>
-                    <td>{docName}</td>
+                    {!isDoctor && <td>{docName}</td>}
                     <td>{specialtyName(appointmentSpecialty(a))}</td>
                     <td>
                       <StatusChip status={a.status} />
