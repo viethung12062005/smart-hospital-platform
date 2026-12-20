@@ -64,6 +64,8 @@ def clinical(seen: list[str], deny: bool = False) -> httpx.Client:
                 },
             )
         if path.endswith("/Observation"):
+            if "date" in req.url.params:
+                return httpx.Response(400, json={"code": "unsupported-parameter"})
             return httpx.Response(
                 200,
                 json={
@@ -81,6 +83,9 @@ def clinical(seen: list[str], deny: bool = False) -> httpx.Client:
                 },
             )
         if path.endswith("/timeline"):
+            from_param = req.url.params.get("from", "")
+            if from_param and "T" not in from_param:
+                return httpx.Response(400, json={"code": "validation-failed"})
             return httpx.Response(
                 200,
                 json={

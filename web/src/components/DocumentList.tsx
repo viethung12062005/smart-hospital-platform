@@ -1,6 +1,6 @@
-import { Alert, Anchor, Button, Group, Stack, Text } from '@mantine/core';
+import { Alert, Anchor, Button, Group, Modal, Stack, Text } from '@mantine/core';
 import type { DocumentReference } from '@medplum/fhirtypes';
-import { IconDownload, IconFileText, IconSend } from '@tabler/icons-react';
+import { IconDownload, IconExternalLink, IconEye, IconFileText, IconSend } from '@tabler/icons-react';
 import { useMutation } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -14,7 +14,7 @@ import {
 } from '@/api/documents';
 import { conceptText } from '@/api/fhir';
 import { vnDateTime, vnTime } from '@/api/vnTime';
-import { ProblemAlert } from './ui';
+import { Loading, ProblemAlert } from './ui';
 
 const CHIP = { scanning: 'info', available: 'ok', 'entered-in-error': 'muted' } as const;
 
@@ -134,12 +134,12 @@ const isLive = (link: DownloadLink) => Date.parse(link.expiresAt) > Date.now();
 
 /**
  * Opens a document (AC-05.2): asks for a link only when the user wants the file, because every link is audited, and
- * starts the download with it. The link stays usable until it expires; after that the storage would answer with a bare
- * 403 page, so the screen offers a new link instead.
+ * views it directly without forcing a download to disk, plus offers an inline preview modal right on the page.
  */
 function DocumentLink({ documentId, name }: { readonly documentId: string; readonly name: string }) {
   const { t } = useTranslation();
   const [expired, setExpired] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const mountedRef = useRef(true);
   const abortRef = useRef<AbortController>();
   const blobUrlRef = useRef<string>();
@@ -150,7 +150,7 @@ function DocumentLink({ documentId, name }: { readonly documentId: string; reado
     blobUrlRef.current = undefined;
   };
   const link = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (_mode: 'tab' | 'inline') => {
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
@@ -180,10 +180,14 @@ function DocumentLink({ documentId, name }: { readonly documentId: string; reado
       }
       return l;
     },
-    onSuccess: (l) => {
+    onSuccess: (l, mode) => {
       if (!mountedRef.current) return;
       setExpired(false);
-      openLink(l);
+      if (mode === 'inline') {
+        setPreviewOpen(true);
+      } else {
+        openLink(l);
+      }
     },
   });
   const currentUrl = link.data?.url;
@@ -206,66 +210,151 @@ function DocumentLink({ documentId, name }: { readonly documentId: string; reado
     const remainingMs = Number.isFinite(parsed) ? Math.min(2_147_483_647, Math.max(0, parsed - Date.now())) : 300_000;
     const timer = setTimeout(() => {
       revokeCurrentBlob();
-      if (mountedRef.current) setExpired(true);
+      if (mountedRef.current) {
+        setExpired(true);
+        setPreviewOpen(false);
+      }
     }, remainingMs);
     return () => clearTimeout(timer);
   }, [currentUrl, expiresAt]);
 
-  if (link.data && !expired) {
-    const current = link.data;
-    const isObjectUrl = current.url.startsWith('blob:');
-    return (
-      <div>
-        <Anchor
-          size="sm"
-          href={current.url}
-          download={isObjectUrl ? current.fileName : undefined}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={t('documents.openAgainOf', { name })}
-          onClick={(e) => {
-            // the timer of a sleeping tab runs late
-            if (!isLive(current)) {
-              e.preventDefault();
-              revokeCurrentBlob();
-              setExpired(true);
-            }
-          }}
-        >
-          {t('documents.openAgain')}
-        </Anchor>
-        <Text size="xs" style={{ color: 'var(--shp-muted)' }}>
-          {t('documents.linkUntil', { time: vnTime(current.expiresAt) })}
-        </Text>
-      </div>
-    );
+  const activeLink = link.data && !expired ? link.data : undefined;
+  const isImage = activeLink?.contentType?.toLowerCase().startsWith('image/') ?? false;
+
+  function handleInlineView() {
+    if (activeLink && isLive(activeLink)) {
+      setPreviewOpen(true);
+      return;
+    }
+    link.mutate('inline');
   }
+
   return (
     <div>
-      <Button
-        size="xs"
-        leftSection={<IconDownload size={14} />}
-        loading={link.isPending}
-        aria-label={t(expired ? 'documents.newLinkOf' : 'documents.openOf', { name })}
-        onClick={() => link.mutate()}
-      >
-        {t(expired ? 'documents.newLink' : 'documents.open')}
-      </Button>
+      {activeLink ? (
+        <Group gap={6} align="center" wrap="wrap">
+          <Button size="xs" variant="light" leftSection={<IconEye size={14} />} onClick={handleInlineView}>
+            Xem trực tiếp
+          </Button>
+          <Anchor
+            size="sm"
+            href={activeLink.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label={t('documents.openAgainOf', { name })}
+            onClick={(e) => {
+              if (!isLive(activeLink)) {
+                e.preventDefault();
+                revokeCurrentBlob();
+                setExpired(true);
+              }
+            }}
+          >
+            {t('documents.openAgain')}
+          </Anchor>
+          <Text size="xs" style={{ color: 'var(--shp-muted)' }}>
+            ({t('documents.linkUntil', { time: vnTime(activeLink.expiresAt) })})
+          </Text>
+        </Group>
+      ) : (
+        <Group gap={6} wrap="nowrap">
+          <Button
+            size="xs"
+            variant="light"
+            leftSection={<IconEye size={14} />}
+            loading={link.isPending && link.variables === 'inline'}
+            onClick={handleInlineView}
+          >
+            Xem trực tiếp
+          </Button>
+          <Button
+            size="xs"
+            leftSection={<IconExternalLink size={14} />}
+            loading={link.isPending && link.variables === 'tab'}
+            aria-label={t(expired ? 'documents.newLinkOf' : 'documents.openOf', { name })}
+            onClick={() => link.mutate('tab')}
+          >
+            {t(expired ? 'documents.newLink' : 'documents.open')}
+          </Button>
+        </Group>
+      )}
       {expired && (
         <Text size="xs" mt={4} role="status">
           {t('documents.linkExpired')}
         </Text>
       )}
       <ProblemAlert error={displayError} messages={{ 'invalid-state-transition': t('documents.notAvailable') }} />
+
+      <Modal
+        opened={previewOpen && Boolean(activeLink)}
+        onClose={() => setPreviewOpen(false)}
+        title={
+          <Text fw={700} size="md">
+            {name}
+          </Text>
+        }
+        size="80rem"
+        closeButtonProps={{ 'aria-label': t('common.close') }}
+      >
+        {!activeLink ? (
+          <Loading />
+        ) : (
+          <Stack gap="sm">
+            <Group justify="flex-end" gap="xs">
+              <Button
+                component="a"
+                href={activeLink.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                size="xs"
+                variant="light"
+                leftSection={<IconExternalLink size={14} />}
+              >
+                Mở trong tab mới
+              </Button>
+              <Button
+                component="a"
+                href={activeLink.url}
+                download={activeLink.fileName || 'tai-lieu-y-te'}
+                size="xs"
+                variant="default"
+                leftSection={<IconDownload size={14} />}
+              >
+                Tải xuống máy
+              </Button>
+            </Group>
+            <div
+              style={{
+                border: '1px solid var(--shp-hair)',
+                borderRadius: 8,
+                background: '#f3f5f6',
+                overflow: 'auto',
+                maxHeight: '74vh',
+                display: 'flex',
+                justifyContent: 'center',
+              }}
+            >
+              {isImage ? (
+                <img src={activeLink.url} alt={name} style={{ maxWidth: '100%', height: 'auto', display: 'block' }} />
+              ) : (
+                <iframe
+                  src={activeLink.url}
+                  title={name}
+                  style={{ width: '100%', height: '72vh', border: 0, display: 'block' }}
+                />
+              )}
+            </div>
+          </Stack>
+        )}
+      </Modal>
     </div>
   );
 }
 
-/** The link answers with Content-Disposition: attachment (or a blob: object URL), so the new tab starts the download. */
+/** Opens the document directly in a new browser tab for viewing (never forces a disk download). */
 function openLink(link: DownloadLink): void {
   const a = document.createElement('a');
   a.href = link.url;
-  if (link.url.startsWith('blob:') && link.fileName) a.download = link.fileName;
   a.target = '_blank';
   a.rel = 'noopener noreferrer';
   a.click();
