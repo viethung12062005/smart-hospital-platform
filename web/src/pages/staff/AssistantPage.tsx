@@ -1,4 +1,4 @@
-import { ActionIcon, Alert, Button, Group, Modal, Stack, Text, Textarea } from '@mantine/core';
+import { ActionIcon, Alert, Button, Group, Text, Textarea } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { IconInfoCircle, IconPlus, IconSend, IconSquare, IconThumbDown, IconThumbUp } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
@@ -9,6 +9,7 @@ import { listConversations, sendFeedback, type Citation } from '@/api/ai';
 import { ApiError } from '@/api/client';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert } from '@/components/ui';
 import styles from './Assistant.module.css';
+import { KbDocumentModal } from './KbDocumentModal';
 import { useAssistant, type Turn } from './useAssistant';
 
 const MIN_LENGTH = 3;
@@ -126,40 +127,13 @@ export function AssistantPage() {
           </Text>
         </Card>
       </div>
-      <Modal
-        opened={!!opened}
+      <KbDocumentModal
+        documentId={opened?.documentId}
+        fallbackTitle={opened?.title}
+        citation={opened}
         onClose={() => setOpened(undefined)}
-        title={opened ? `[${opened.index}] ${opened.title}` : ''}
-        size="lg"
-        closeButtonProps={{ 'aria-label': t('common.close') }}
-      >
-        {opened && <CitationDetail citation={opened} />}
-      </Modal>
+      />
     </div>
-  );
-}
-
-function CitationDetail({ citation }: { readonly citation: Citation }) {
-  const { t } = useTranslation();
-  return (
-    <Stack gap="xs">
-      <Text size="sm">
-        <b>{t('assistant.section')}:</b> {citation.section || '-'}
-      </Text>
-      {citation.page != null && (
-        <Text size="sm">
-          <b>{t('assistant.page')}:</b> {citation.page}
-        </Text>
-      )}
-      {citation.quote && (
-        <blockquote className={styles.quote} aria-label={t('assistant.quote')}>
-          {citation.quote}
-        </blockquote>
-      )}
-      <Text size="xs" c="dimmed">
-        {t('assistant.document')}: {citation.documentId}
-      </Text>
-    </Stack>
   );
 }
 

@@ -214,6 +214,12 @@ export const vi = {
     replaced: 'Đã thay tệp "{{title}}" (phiên bản {{version}}), cần duyệt lại',
     removed: 'Đã gỡ "{{title}}"',
     indexError: 'Lập chỉ mục lỗi: {{error}}',
+    view: 'Xem',
+    viewDoc: 'Xem toàn bộ tài liệu {{title}}',
+    citedBadge: 'Phần được trích dẫn',
+    fullDocument: 'Toàn văn tài liệu',
+    pageLabel: 'Trang {{page}}',
+    noContent: 'Tài liệu không có nội dung văn bản.',
   },
   usage: {
     title: 'Chi phí và mức dùng AI',

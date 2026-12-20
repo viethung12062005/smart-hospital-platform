@@ -177,6 +177,61 @@ def test_api_permissions_and_audit(api: Any) -> None:
         assert all("Phác đồ" not in str(a) for a in audits)
 
 
+def test_kb_content_viewer_and_scope(api: Any) -> None:
+    tc, _deps = api()
+    md = b"# Phac do Tim mach\n\n## 1. Chan doan\nHuyet ap >= 140/90 mmHg.\n\n## 2. Dieu tri\nKhoi tri phoi hop.\n"
+    with tc:
+        r = tc.post(
+            "/api/v1/ai/kb/documents",
+            headers=bearer(**ADMIN),
+            files={"file": ("cardio.md", md, "text/markdown")},
+            data={
+                "title": "Phác đồ Tim mạch",
+                "source": "BYT 2026",
+                "department": "cardiology",
+                "allowedRoles": ["doctor"],
+            },
+        )
+        assert r.status_code == 201
+        doc_id = r.json()["id"]
+
+        # Admin & cardiology doctor can read full parsed blocks
+        for actor in (ADMIN, DOCTOR):
+            res = tc.get(f"/api/v1/ai/kb/documents/{doc_id}/content", headers=bearer(**actor))
+            assert res.status_code == 200
+            body = res.json()
+            assert body["title"] == "Phác đồ Tim mạch"
+            assert len(body["blocks"]) == 2
+            assert "1. Chan doan" in body["blocks"][0]["section"]
+            assert "140/90" in body["blocks"][0]["text"]
+
+        # Nurse is blocked because allowedRoles=["doctor"] only; patient is blocked (403)
+        assert tc.get(f"/api/v1/ai/kb/documents/{doc_id}/content", headers=bearer(**NURSE)).status_code == 403
+        assert tc.get(f"/api/v1/ai/kb/documents/{doc_id}/content", headers=bearer(**PATIENT)).status_code == 403
+
+        # Another department's document is forbidden for cardiology doctor
+        r2 = tc.post(
+            "/api/v1/ai/kb/documents",
+            headers=bearer(**ADMIN),
+            files={"file": ("derm.md", b"# Da lieu\n\n## 1. Cham soc\nDuong am hang ngay.\n", "text/markdown")},
+            data={
+                "title": "Phác đồ Da liễu",
+                "source": "BYT 2026",
+                "department": "dermatology",
+                "allowedRoles": ["doctor", "nurse"],
+            },
+        )
+        assert r2.status_code == 201
+        derm_id = r2.json()["id"]
+        assert tc.get(f"/api/v1/ai/kb/documents/{derm_id}/content", headers=bearer(**DOCTOR)).status_code == 403
+        assert tc.get(f"/api/v1/ai/kb/documents/{derm_id}/content", headers=bearer(**ADMIN)).status_code == 200
+
+        # Retired document returns 404 for doctor, 200 for admin
+        assert tc.post(f"/api/v1/ai/kb/documents/{doc_id}/retire", headers=bearer(**ADMIN)).status_code == 200
+        assert tc.get(f"/api/v1/ai/kb/documents/{doc_id}/content", headers=bearer(**DOCTOR)).status_code == 404
+        assert tc.get(f"/api/v1/ai/kb/documents/{doc_id}/content", headers=bearer(**ADMIN)).status_code == 200
+
+
 @pytest.mark.skipif("not __import__('shp_platform.testing', fromlist=['x']).docker_available()")
 def test_opensearch_index_roundtrip() -> None:
     from testcontainers.core.container import DockerContainer

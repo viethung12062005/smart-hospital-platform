@@ -392,6 +392,32 @@ export const aiHandlers = [
     return HttpResponse.json({ items });
   }),
 
+  http.get('/api/v1/ai/kb/documents/:id/content', ({ request, params }) => {
+    const me = aiCaller(request);
+    if (!me) return problem(request, 'unauthenticated');
+    if (!isAdmin(me) && !me.roles.includes('doctor') && !me.roles.includes('nurse'))
+      return problem(request, 'forbidden');
+    const doc = kb.find((d) => d.id === params.id) ?? kb[0];
+    if (!doc) return problem(request, 'not-found');
+    return HttpResponse.json({
+      ...doc,
+      blocks: [
+        {
+          index: 0,
+          section: '4. Điều trị > 4.2 Chỉ định chuyển tuyến',
+          page: 12,
+          text: 'Chuyển tuyến khi huyết áp ≥ 180/110 mmHg có triệu chứng cơ năng hoặc tổn thương cơ quan đích.',
+        },
+        {
+          index: 1,
+          section: '5. Theo dõi định kỳ',
+          page: 13,
+          text: 'Hẹn tái khám sau 2–4 tuần để đánh giá đáp ứng điều trị và tác dụng phụ thuốc.',
+        },
+      ],
+    });
+  }),
+
   http.post('/api/v1/ai/kb/documents', async ({ request }) => {
     const me = aiCaller(request);
     if (!me) return problem(request, 'unauthenticated');

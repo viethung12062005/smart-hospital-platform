@@ -214,6 +214,12 @@ export const en: Messages = {
     replaced: 'Replaced the file of "{{title}}" (version {{version}}), approval needed again',
     removed: 'Removed "{{title}}"',
     indexError: 'Indexing failed: {{error}}',
+    view: 'View',
+    viewDoc: 'View full document {{title}}',
+    citedBadge: 'Cited passage',
+    fullDocument: 'Full document',
+    pageLabel: 'Page {{page}}',
+    noContent: 'No readable text content found in this document.',
   },
   usage: {
     title: 'AI usage and cost',

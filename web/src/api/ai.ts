@@ -496,6 +496,22 @@ export async function retireKbDocument(id: string): Promise<KbDocument> {
   return data;
 }
 
+export interface KbDocumentBlock {
+  readonly index: number;
+  readonly section: string;
+  readonly page: number;
+  readonly text: string;
+}
+
+export interface KbDocumentContent extends KbDocument {
+  readonly blocks: readonly KbDocumentBlock[];
+}
+
+export async function getKbDocumentContent(id: string): Promise<KbDocumentContent> {
+  const { data } = await apiRequest<KbDocumentContent>(`/api/v1/ai/kb/documents/${encodeURIComponent(id)}/content`);
+  return data;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // AI10: usage and cost
 // ---------------------------------------------------------------------------------------------------------------
