@@ -52,6 +52,7 @@ def router(deps: Callable[[], Deps], auth: Authenticator) -> APIRouter:
     r = APIRouter(prefix="/api/v1/ai/kb")
     admin = auth.require_roles("admin")
     reviewer = auth.require_roles("doctor", "admin")
+    reader = auth.require_roles("doctor", "nurse", "admin")
 
     def index_in_background(doc_id: str) -> None:
         d = deps()
@@ -62,6 +63,20 @@ def router(deps: Callable[[], Deps], auth: Authenticator) -> APIRouter:
         d = deps()
         scope = None if "admin" in p.roles else d.directory.departments(p)
         return {"items": [public(x) for x in d.kb.list_documents(scope, status)]}
+
+    @r.get("/documents/{doc_id}/content")
+    def get_content(doc_id: str, p: Annotated[Principal, Depends(reader)]) -> dict[str, Any]:
+        d = deps()
+        is_admin = "admin" in p.roles
+        scope = None if is_admin else d.directory.departments(p)
+        doc, blocks = d.kb.read_content(doc_id, scope, p.roles, is_admin)
+        return {
+            **public(doc),
+            "blocks": [
+                {"index": i, "section": b.section, "page": b.page, "text": b.text}
+                for i, b in enumerate(blocks)
+            ],
+        }
 
     @r.post("/documents", status_code=201)
     async def upload(

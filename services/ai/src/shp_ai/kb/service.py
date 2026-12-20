@@ -9,7 +9,7 @@
 
 import hashlib
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -215,6 +215,26 @@ class KnowledgeBase:
         if status:
             q["status"] = status
         return list(self.db.kb_documents.find(q).sort("updatedAt", -1).limit(200))
+
+    def read_content(
+        self,
+        doc_id: str,
+        actor_departments: tuple[str, ...] | None,
+        actor_roles: Iterable[str],
+        is_admin: bool,
+    ) -> tuple[Doc, list[parsers.Block]]:
+        doc = self.get(doc_id)
+        if not is_admin:
+            if doc.get("status") == "retired":
+                raise ShpError("not-found")
+            if doc["department"] != HOSPITAL_WIDE and doc["department"] not in (actor_departments or ()):
+                raise ShpError("forbidden")
+            if not (set(actor_roles) & set(doc.get("allowedRoles") or ())):
+                raise ShpError("forbidden")
+        data = self.blobs.get(self.container, doc["blobPath"])
+        if hashlib.sha256(data).hexdigest() != doc["sha256"]:
+            raise parsers.ParseError("file in the store does not match the hash")
+        return doc, parsers.parse(data, doc["contentType"])
 
     # ---------------- internal ----------------
     def _store(self, doc_id: str, version: int, data: bytes, ctype: str) -> Doc:

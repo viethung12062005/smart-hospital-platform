@@ -1,6 +1,6 @@
 import { Alert, Button, Checkbox, FileInput, Group, Modal, Select, Stack, Text, TextInput } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
-import { IconFileUpload, IconUpload } from '@tabler/icons-react';
+import { IconEye, IconFileUpload, IconUpload } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useState, type FormEvent } from 'react';
@@ -20,6 +20,7 @@ import { ApiError } from '@/api/client';
 import { SPECIALTIES, specialtyName } from '@/api/terminology';
 import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, KpiTile, Loading, PageHeader, ProblemAlert } from '@/components/ui';
+import { KbDocumentModal } from './KbDocumentModal';
 
 const STATUSES: readonly KbStatus[] = ['draft', 'approved', 'indexed', 'retired'];
 const CHIP: Record<KbStatus, string> = { draft: 'info', approved: 'violet', indexed: 'ok', retired: 'muted' };
@@ -60,6 +61,7 @@ export function KnowledgeBasePage() {
   const isAdmin = !!user?.roles.includes('admin');
   const [filter, setFilter] = useState<KbStatus | undefined>();
   const [uploading, setUploading] = useState(false);
+  const [viewing, setViewing] = useState<KbDocument | undefined>();
   const [replacing, setReplacing] = useState<KbDocument | undefined>();
   const [removing, setRemoving] = useState<KbDocument | undefined>();
 
@@ -164,6 +166,15 @@ export function KnowledgeBasePage() {
                   <td>{d.updatedAt ? dayjs(d.updatedAt).format('DD/MM/YYYY HH:mm') : '-'}</td>
                   <td className="tight">
                     <Group gap={4} wrap="nowrap">
+                      <Button
+                        size="xs"
+                        variant="light"
+                        leftSection={<IconEye size={14} />}
+                        aria-label={t('kb.viewDoc', { title: d.title })}
+                        onClick={() => setViewing(d)}
+                      >
+                        {t('kb.view')}
+                      </Button>
                       {d.status === 'draft' && (
                         <Button
                           size="xs"
@@ -204,6 +215,11 @@ export function KnowledgeBasePage() {
         )}
       </Card>
 
+      <KbDocumentModal
+        documentId={viewing?.id}
+        fallbackTitle={viewing?.title}
+        onClose={() => setViewing(undefined)}
+      />
       <UploadModal
         opened={uploading}
         onClose={() => setUploading(false)}
