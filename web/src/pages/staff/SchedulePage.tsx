@@ -7,16 +7,11 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getMe, searchPractitioners } from '@/api/clinical';
 import { formatName, formatTime, refId } from '@/api/fhir';
-import {
-  participantName,
-  scheduleSpecialtyCode,
-  searchAppointments,
-  searchSchedules,
-  searchSlots,
-} from '@/api/scheduling';
+import { scheduleSpecialtyCode, searchAppointments, searchSchedules, searchSlots } from '@/api/scheduling';
 import { specialtyName } from '@/api/terminology';
 import { useAuth } from '@/auth/useAuth';
 import { Card, Loading, PageHeader, ProblemAlert } from '@/components/ui';
+import { resolveParticipantName, usePatientNames } from '@/hooks/useDirectoryNames';
 import { ScheduleManagementPanel } from './ScheduleManagementPanel';
 import { GenerateSlotsModal, SlotModal } from './SlotDialogs';
 
@@ -69,6 +64,7 @@ export function SchedulePage() {
     enabled: tab === 'calendar' && !!practitioner && !user?.roles.includes('admin'),
   });
 
+  const patientNames = usePatientNames(weekAppts.data ?? [], !user?.roles.includes('admin'));
   const apptBySlotId = new Map<string, Appointment>();
   const apptByStart = new Map<string, Appointment>();
   for (const a of weekAppts.data ?? []) {
@@ -218,6 +214,7 @@ export function SchedulePage() {
                       days={days}
                       byKey={byKey}
                       appointmentForSlot={appointmentForSlot}
+                      patientNames={patientNames}
                       onPick={setSelected}
                     />
                   ))}
@@ -237,6 +234,7 @@ export function SchedulePage() {
           slot={selected}
           canManage={canManage}
           appointment={appointmentForSlot(selected)}
+          patientNames={patientNames}
           onClose={() => setSelected(null)}
         />
       )}
@@ -249,6 +247,7 @@ function Row(props: {
   days: dayjs.Dayjs[];
   byKey: Map<string, Slot>;
   appointmentForSlot: (s: Slot) => Appointment | undefined;
+  patientNames: ReadonlyMap<string, string>;
   onPick?: (slot: Slot) => void;
 }) {
   const { t } = useTranslation();
@@ -258,7 +257,7 @@ function Row(props: {
       {props.days.map((d) => {
         const s = props.byKey.get(`${d.format('YYYY-MM-DD')} ${props.time}`);
         const appt = s ? props.appointmentForSlot(s) : undefined;
-        const patLabel = appt ? ` · ${participantName(appt, 'Patient')}` : '';
+        const patLabel = appt ? ` · ${resolveParticipantName(appt, 'Patient', props.patientNames)}` : '';
         return (
           <div key={d.format()} className="c">
             {s && (

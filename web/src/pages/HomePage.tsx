@@ -5,9 +5,10 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { getMe } from '@/api/clinical';
 import { formatDateTime, refId } from '@/api/fhir';
-import { participantName, participantRef, searchAppointments } from '@/api/scheduling';
+import { participantRef, searchAppointments } from '@/api/scheduling';
 import { useAuth } from '@/auth/useAuth';
 import { Card, KpiTile, PageHeader, StatusChip } from '@/components/ui';
+import { resolveParticipantName, usePatientNames, usePractitionerNames } from '@/hooks/useDirectoryNames';
 import { menusFor } from '@/layout/menus';
 
 /** Home page by role: quick KPIs and shortcuts to the permitted screens. */
@@ -32,6 +33,8 @@ export function HomePage() {
           }),
   });
   const list = appts.data ?? [];
+  const practitionerNames = usePractitionerNames(isPatient);
+  const patientNames = usePatientNames(list, isStaff);
   const links = menusFor(roles)
     .flatMap((g) => g.links)
     .filter((l) => l.href !== '/');
@@ -83,11 +86,13 @@ export function HomePage() {
                         <span className="strong">{formatDateTime(a.start)}</span>
                         <span className="sub">
                           {isPatient ? (
-                            participantName(a, 'Practitioner')
+                            resolveParticipantName(a, 'Practitioner', practitionerNames)
                           ) : patientId ? (
-                            <Link to={`/patients/${patientId}`}>{participantName(a, 'Patient')}</Link>
+                            <Link to={`/patients/${patientId}`}>
+                              {resolveParticipantName(a, 'Patient', patientNames)}
+                            </Link>
                           ) : (
-                            participantName(a, 'Patient')
+                            resolveParticipantName(a, 'Patient', patientNames)
                           )}
                         </span>
                       </td>

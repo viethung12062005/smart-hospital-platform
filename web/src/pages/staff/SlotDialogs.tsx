@@ -8,9 +8,10 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { ApiError, newIdempotencyKey } from '@/api/client';
 import { refId } from '@/api/fhir';
-import { blockSlot, generateSlots, participantName, participantRef, unblockSlot } from '@/api/scheduling';
+import { blockSlot, generateSlots, participantRef, unblockSlot } from '@/api/scheduling';
 import { VN_TIMEZONE, vnTime } from '@/api/vnTime';
 import { ProblemAlert, StatusChip } from '@/components/ui';
+import { resolveParticipantName } from '@/hooks/useDirectoryNames';
 
 export const MAX_REASON_LENGTH = 200;
 
@@ -76,10 +77,16 @@ export function GenerateSlotsModal(props: { scheduleId: string; onClose: () => v
 }
 
 /** S9 / S10: view booked appointment details + patient record link, or (nurse/admin) block/unblock a slot. */
-export function SlotModal(props: { slot: Slot; canManage?: boolean; appointment?: Appointment; onClose: () => void }) {
+export function SlotModal(props: {
+  slot: Slot;
+  canManage?: boolean;
+  appointment?: Appointment;
+  patientNames?: ReadonlyMap<string, string>;
+  onClose: () => void;
+}) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { slot, canManage = true, appointment } = props;
+  const { slot, canManage = true, appointment, patientNames } = props;
   const patientId = appointment ? refId(participantRef(appointment, 'Patient')) : undefined;
   const [reason, setReason] = useState('');
   const [submitted, setSubmitted] = useState(false);
@@ -159,7 +166,7 @@ export function SlotModal(props: { slot: Slot; canManage?: boolean; appointment?
               <Stack gap={6}>
                 <Group justify="space-between" gap="xs">
                   <Text size="sm" fw={600}>
-                    {t('appt.patient')}: {participantName(appointment, 'Patient')}
+                    {t('appt.patient')}: {resolveParticipantName(appointment, 'Patient', patientNames)}
                   </Text>
                   <StatusChip status={appointment.status} />
                 </Group>

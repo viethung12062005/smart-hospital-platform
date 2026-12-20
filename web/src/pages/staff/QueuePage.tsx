@@ -15,6 +15,7 @@ import { specialtyName } from '@/api/terminology';
 import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, KpiTile, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
 import { vnToday } from '@/api/vnTime';
+import { resolveParticipantName, usePatientNames, usePractitionerNames } from '@/hooks/useDirectoryNames';
 import { useConflictReload } from '@/pages/patient/appointmentConflict';
 import { RescheduleModal } from '@/pages/patient/RescheduleModal';
 import { CccdSupplementModal } from './CccdSupplementModal';
@@ -91,10 +92,12 @@ export function QueuePage() {
   });
 
   const all = (appts.data ?? []).map(conflict.current);
+  const practitionerNames = usePractitionerNames();
+  const patientNames = usePatientNames(all);
   const rows = all.filter(
     (a) =>
       (!status || a.status === status) &&
-      participantName(a, 'Patient').toLowerCase().includes(text.trim().toLowerCase()),
+      resolveParticipantName(a, 'Patient', patientNames).toLowerCase().includes(text.trim().toLowerCase()),
   );
   const isNurse = !!user?.roles.includes('nurse');
   const isDoctor = !!user?.roles.includes('doctor');
@@ -189,17 +192,13 @@ export function QueuePage() {
             <tbody>
               {rows.map((a) => {
                 const patientId = refId(participantRef(a, 'Patient'));
+                const patName = resolveParticipantName(a, 'Patient', patientNames);
+                const docName = resolveParticipantName(a, 'Practitioner', practitionerNames);
                 return (
                   <tr key={a.id}>
                     <td className="strong">{formatTime(a.start)}</td>
-                    <td>
-                      {patientId ? (
-                        <Link to={`/patients/${patientId}`}>{participantName(a, 'Patient')}</Link>
-                      ) : (
-                        participantName(a, 'Patient')
-                      )}
-                    </td>
-                    <td>{participantName(a, 'Practitioner')}</td>
+                    <td>{patientId ? <Link to={`/patients/${patientId}`}>{patName}</Link> : patName}</td>
+                    <td>{docName}</td>
                     <td>{specialtyName(appointmentSpecialty(a))}</td>
                     <td>
                       <StatusChip status={a.status} />
