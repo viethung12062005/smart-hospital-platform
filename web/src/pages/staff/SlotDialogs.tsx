@@ -1,16 +1,31 @@
-import { Box, Button, Divider, Group, Modal, Stack, Text, Textarea, TextInput } from '@mantine/core';
+import {
+  Alert,
+  Badge,
+  Box,
+  Button,
+  Divider,
+  Group,
+  Modal,
+  SegmentedControl,
+  SimpleGrid,
+  Stack,
+  Text,
+  Textarea,
+  TextInput,
+} from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import type { Appointment, Slot } from '@medplum/fhirtypes';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { IconAlertTriangle, IconCalendarOff } from '@tabler/icons-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
-import { useRef, useState, type FormEvent } from 'react';
+import { useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { ApiError, newIdempotencyKey } from '@/api/client';
 import { refId } from '@/api/fhir';
-import { blockSlot, generateSlots, participantRef, unblockSlot } from '@/api/scheduling';
+import { blockSlot, generateSlots, participantRef, searchSlots, unblockSlot } from '@/api/scheduling';
 import { VN_TIMEZONE, vnTime } from '@/api/vnTime';
-import { ProblemAlert, StatusChip } from '@/components/ui';
+import { Loading, ProblemAlert, StatusChip } from '@/components/ui';
 import { resolveParticipantName } from '@/hooks/useDirectoryNames';
 
 export const MAX_REASON_LENGTH = 200;
@@ -220,6 +235,287 @@ export function SlotModal(props: {
               </Button>
             </Group>
           )}
+        </Stack>
+      </form>
+    </Modal>
+  );
+}
+
+export type BatchShift = 'all' | 'morning' | 'afternoon';
+export type BatchActionMode = 'block' | 'unblock';
+
+const QUICK_LEAVE_REASONS = [
+  'Nghỉ phép',
+  'Họp chuyên môn',
+  'Hội chẩn liên khoa',
+  'Đi công tác / Hội thảo',
+  'Bận công tác đột xuất',
+] as const;
+
+function matchesShift(slot: Slot, shift: BatchShift): boolean {
+  if (shift === 'all' || !slot.start) return true;
+  const hour = dayjs(slot.start).tz(VN_TIMEZONE).hour();
+  return shift === 'morning' ? hour < 12 : hour >= 12;
+}
+
+async function runInBatches<T>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<void>) {
+  let cursor = 0;
+  const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (cursor < items.length) {
+      const idx = cursor++;
+      const item = items[idx];
+      if (item !== undefined) await worker(item);
+    }
+  });
+  await Promise.all(runners);
+}
+
+/**
+ * Batch block / unblock slots by shift (full day / morning / afternoon) and date range (S9 / S10),
+ * so doctors and nurses never have to click 15-minute slots one by one when taking leave.
+ */
+export function BatchBlockModal(props: {
+  readonly practitionerId: string;
+  readonly initialFrom: string;
+  readonly initialTo: string;
+  readonly initialMode?: BatchActionMode;
+  readonly onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const [mode, setMode] = useState<BatchActionMode>(props.initialMode ?? 'block');
+  const [from, setFrom] = useState(props.initialFrom);
+  const [to, setTo] = useState(props.initialTo);
+  const [shift, setShift] = useState<BatchShift>('all');
+  const [reason, setReason] = useState('');
+  const [submitted, setSubmitted] = useState(false);
+
+  const rangeValid = Boolean(from && to && !dayjs(to).isBefore(dayjs(from), 'day'));
+  const rangeDays = rangeValid ? dayjs(to).diff(dayjs(from), 'day') + 1 : 0;
+  const rangeTooLong = rangeDays > 31;
+
+  const rangeSlots = useQuery({
+    queryKey: ['schedule-batch-preview', props.practitionerId, from, to],
+    queryFn: () =>
+      searchSlots({
+        practitioner: props.practitionerId,
+        from,
+        to: dayjs(to).add(1, 'day').format('YYYY-MM-DD'),
+        status: 'free,busy,busy-unavailable',
+      }),
+    enabled: rangeValid && !rangeTooLong && Boolean(props.practitionerId),
+  });
+
+  const matchingInShift = useMemo(
+    () =>
+      (rangeSlots.data ?? []).filter((s) => {
+        if (!s.start) return false;
+        const d = dayjs(s.start).tz(VN_TIMEZONE).format('YYYY-MM-DD');
+        return d >= from && d <= to && matchesShift(s, shift);
+      }),
+    [rangeSlots.data, from, to, shift],
+  );
+
+  const freeSlots = useMemo(() => matchingInShift.filter((s) => s.status === 'free'), [matchingInShift]);
+  const blockedSlots = useMemo(() => matchingInShift.filter((s) => s.status === 'busy-unavailable'), [matchingInShift]);
+  const bookedSlots = useMemo(() => matchingInShift.filter((s) => s.status === 'busy'), [matchingInShift]);
+
+  const targets = mode === 'block' ? freeSlots : blockedSlots;
+  const trimmedReason = reason.trim();
+  const reasonInvalid = mode === 'block' && (trimmedReason.length < 1 || trimmedReason.length > MAX_REASON_LENGTH);
+
+  const batchMut = useMutation({
+    mutationFn: async () => {
+      let succeeded = 0;
+      let skipped = 0;
+      await runInBatches(targets, 6, async (slot) => {
+        try {
+          if (mode === 'block') {
+            await blockSlot(slot, trimmedReason, newIdempotencyKey());
+          } else {
+            await unblockSlot(slot, newIdempotencyKey());
+          }
+          succeeded += 1;
+        } catch (err) {
+          if (err instanceof ApiError && (err.status === 409 || err.status === 412)) {
+            skipped += 1;
+            return;
+          }
+          throw err;
+        }
+      });
+      return { succeeded, skipped };
+    },
+    onSuccess: ({ succeeded, skipped }) => {
+      const actionText =
+        mode === 'block' ? `Đã chặn ${succeeded} khung giờ khám` : `Đã mở lại ${succeeded} khung giờ khám`;
+      const suffix = skipped > 0 ? ` (${skipped} khung giờ vừa thay đổi được bỏ qua)` : '';
+      notifications.show({ color: 'teal', message: `${actionText}${suffix}.` });
+      void queryClient.invalidateQueries({ queryKey: ['schedule'] });
+      props.onClose();
+    },
+  });
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    setSubmitted(true);
+    if (!rangeValid || rangeTooLong || reasonInvalid || targets.length === 0) return;
+    batchMut.mutate();
+  };
+
+  return (
+    <Modal
+      opened
+      onClose={props.onClose}
+      centered
+      size="lg"
+      title={
+        <Group gap="xs">
+          <IconCalendarOff size={18} color="var(--shp-teal)" />
+          <Text fw={700}>Báo nghỉ / Chặn hoặc mở lịch nhanh theo ca</Text>
+        </Group>
+      }
+    >
+      <form noValidate onSubmit={handleSubmit}>
+        <Stack gap="sm">
+          <ProblemAlert error={rangeSlots.error ?? batchMut.error} />
+
+          <SegmentedControl
+            fullWidth
+            value={mode}
+            onChange={(v) => setMode(v as BatchActionMode)}
+            data={[
+              { value: 'block', label: 'Chặn lịch nghỉ' },
+              { value: 'unblock', label: 'Mở lại lịch đã chặn' },
+            ]}
+          />
+
+          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+            <TextInput
+              type="date"
+              label="Từ ngày"
+              value={from}
+              onChange={(e) => setFrom(e.currentTarget.value)}
+              error={!rangeValid ? 'Ngày kết thúc phải từ ngày bắt đầu trở đi.' : undefined}
+            />
+            <TextInput
+              type="date"
+              label="Đến ngày"
+              value={to}
+              onChange={(e) => setTo(e.currentTarget.value)}
+              error={rangeTooLong ? 'Chọn tối đa 31 ngày mỗi lần thao tác.' : undefined}
+            />
+          </SimpleGrid>
+
+          <div>
+            <Text size="sm" fw={500} mb={4}>
+              Ca làm việc trong ngày
+            </Text>
+            <SegmentedControl
+              fullWidth
+              value={shift}
+              onChange={(v) => setShift(v as BatchShift)}
+              data={[
+                { value: 'all', label: 'Cả ngày' },
+                { value: 'morning', label: 'Ca sáng (< 12:00)' },
+                { value: 'afternoon', label: 'Ca chiều (≥ 12:00)' },
+              ]}
+            />
+          </div>
+
+          {mode === 'block' && (
+            <Stack gap={6}>
+              <Group gap={6} wrap="wrap">
+                <Text size="xs" c="dimmed">
+                  Chọn nhanh lý do:
+                </Text>
+                {QUICK_LEAVE_REASONS.map((preset) => (
+                  <Button
+                    key={preset}
+                    type="button"
+                    size="compact-xs"
+                    variant={reason === preset ? 'filled' : 'light'}
+                    onClick={() => setReason(preset)}
+                  >
+                    {preset}
+                  </Button>
+                ))}
+              </Group>
+              <Textarea
+                label={t('schedule.slotReason')}
+                placeholder="Ví dụ: Họp hội đồng chuyên môn / Nghỉ phép"
+                value={reason}
+                onChange={(e) => setReason(e.currentTarget.value)}
+                error={submitted && reasonInvalid ? t('schedule.errReasonRequired') : undefined}
+                autosize
+                minRows={2}
+              />
+            </Stack>
+          )}
+
+          <Box
+            p="sm"
+            style={{
+              backgroundColor: 'var(--shp-bg)',
+              border: '1px solid var(--shp-hair)',
+              borderRadius: '8px',
+            }}
+          >
+            {rangeSlots.isLoading ? (
+              <Loading />
+            ) : (
+              <Stack gap={6}>
+                <Group justify="space-between" wrap="wrap" gap="xs">
+                  <Text size="sm" fw={600}>
+                    {mode === 'block'
+                      ? `Khung giờ trống sẽ được chặn: ${freeSlots.length} slot`
+                      : `Khung giờ đang chặn sẽ được mở lại: ${blockedSlots.length} slot`}
+                  </Text>
+                  <Group gap={6}>
+                    <Badge variant="light">{freeSlots.length} trống</Badge>
+                    <Badge variant="light" color="blue">
+                      {bookedSlots.length} đã đặt
+                    </Badge>
+                    <Badge variant="light" color="gray">
+                      {blockedSlots.length} đã chặn
+                    </Badge>
+                  </Group>
+                </Group>
+                {targets.length === 0 && rangeValid && !rangeTooLong && (
+                  <Text size="xs" c="dimmed">
+                    {mode === 'block'
+                      ? 'Không có khung giờ trống nào trong khoảng ngày / ca đã chọn để chặn.'
+                      : 'Không có khung giờ đang bị chặn nào trong khoảng ngày / ca đã chọn để mở lại.'}
+                  </Text>
+                )}
+              </Stack>
+            )}
+          </Box>
+
+          {mode === 'block' && bookedSlots.length > 0 && (
+            <Alert
+              color="orange"
+              variant="light"
+              icon={<IconAlertTriangle size={16} />}
+              title={`Giữ nguyên ${bookedSlots.length} khung giờ đã có bệnh nhân đặt`}
+            >
+              Hệ thống chỉ chặn các khung giờ còn trống và không tự hủy lịch của bệnh nhân đã đặt. Nếu cần nghỉ vào giờ
+              đã có hẹn, vui lòng báo điều dưỡng đổi lịch cho bệnh nhân trước.
+            </Alert>
+          )}
+
+          <Group justify="flex-end" mt="xs">
+            <Button variant="default" onClick={props.onClose} disabled={batchMut.isPending}>
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="submit"
+              loading={batchMut.isPending}
+              disabled={!rangeValid || rangeTooLong || rangeSlots.isLoading || targets.length === 0}
+            >
+              {mode === 'block' ? `Chặn ${freeSlots.length} khung giờ` : `Mở lại ${blockedSlots.length} khung giờ`}
+            </Button>
+          </Group>
         </Stack>
       </form>
     </Modal>

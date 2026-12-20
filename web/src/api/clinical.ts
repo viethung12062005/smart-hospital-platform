@@ -257,7 +257,8 @@ const observationTime = (o: Observation) => o.effectiveDateTime ?? o.effectivePe
  */
 export async function searchEncounters(q: { patient?: string; status?: string }): Promise<Encounter[]> {
   if (!q.patient) return [];
-  const qs = new URLSearchParams({ patient: q.patient, _count: '100' });
+  const patientRef = q.patient.startsWith('Patient/') ? q.patient : `Patient/${q.patient}`;
+  const qs = new URLSearchParams({ patient: patientRef, _count: '100' });
   const { data } = await apiRequest<Bundle>(`/fhir/Encounter?${qs}`);
   const items = bundleEntries<Encounter>(data);
   const filtered = q.status ? items.filter((e) => e.status === q.status) : items;
@@ -410,8 +411,10 @@ export async function createCondition(c: Condition): Promise<Condition> {
 
 /** C17: a wrong diagnosis is never deleted; it is marked entered-in-error (If-Match = the shown version). */
 export async function markConditionEnteredInError(c: Condition): Promise<Condition> {
+  const rawClinicalCode = c.clinicalStatus?.coding?.[0]?.code === 'resolved' ? 'resolved' : 'active';
   const body: Condition = {
     ...c,
+    clinicalStatus: { coding: [{ system: CONDITION_CLINICAL, code: rawClinicalCode }] },
     verificationStatus: { coding: [{ system: CONDITION_VERIFICATION, code: 'entered-in-error' }] },
   };
   const { data } = await apiRequest<Condition>(`/fhir/Condition/${c.id}`, {
@@ -468,6 +471,39 @@ export function isVisitDiagnosis(c: Condition, encounterId: string): boolean {
     c.encounter?.reference === `Encounter/${encounterId}` &&
     c.category?.[0]?.coding?.[0]?.code === 'encounter-diagnosis' &&
     c.verificationStatus?.coding?.[0]?.code !== 'entered-in-error'
+  );
+}
+
+/**
+ * Resolve the Encounter created for a specific checked-in or fulfilled Appointment (`Appointment/{id}`).
+ * Matches `e.appointment[].reference` first (production `EncounterIntake`), then falls back to same-day + practitioner
+ * for legacy or mock encounters without `e.appointment`.
+ */
+export function resolveAppointmentEncounter(
+  appointmentId: string | undefined,
+  appointmentStart: string | undefined,
+  practitionerRef: string | undefined,
+  encounters: readonly Encounter[],
+): Encounter | undefined {
+  if (appointmentId) {
+    const exact = encounters.find((e) => e.appointment?.some((r) => r.reference === `Appointment/${appointmentId}`));
+    if (exact) return exact;
+  }
+  if (!appointmentStart) return undefined;
+  const apptDay = new Date(Date.parse(appointmentStart) + 7 * 3600_000).toISOString().slice(0, 10);
+  const sameDay = encounters.filter((e) => {
+    if (!e.period?.start || e.status === 'cancelled') return false;
+    const encDay = new Date(Date.parse(e.period.start) + 7 * 3600_000).toISOString().slice(0, 10);
+    if (encDay !== apptDay) return false;
+    if (practitionerRef && e.participant?.length) {
+      return e.participant.some((p) => p.individual?.reference === practitionerRef);
+    }
+    return true;
+  });
+  return (
+    sameDay.find((e) => e.status === 'in-progress') ??
+    sameDay.find((e) => e.status === 'arrived') ??
+    sameDay.find((e) => e.status === 'finished')
   );
 }
 

@@ -267,18 +267,50 @@ export const aiHandlers = [
       return problem(request, 'forbidden');
     }
 
-    const fallback = patientId === 'p-002';
+    const isP002 = patientId === 'p-002';
 
     return HttpResponse.json({
       generatedAt: new Date().toISOString(),
-      label: fallback ? 'Danh sách có cấu trúc từ hồ sơ' : 'Do AI tạo, cần bác sĩ kiểm tra',
-      ...(fallback ? { mode: 'structured-timeline' } : {}),
-      sections: {
-        chronicConditions: [],
-        allergies: [],
-        recentVisits: [],
-        abnormalResults: [],
-      },
+      label: 'Do AI tạo, cần bác sĩ kiểm tra',
+      sections: isP002
+        ? {
+            chronicConditions: [
+              {
+                text: 'Tăng huyết áp vô căn đang điều trị ngoại trú ổn định [1]',
+                sources: ['Condition/c-001'],
+                time: '2024-03-02T02:30:00Z',
+              },
+              {
+                text: 'Đái tháo đường típ 2 theo dõi định kỳ [1]',
+                sources: ['Condition/c-002'],
+                time: '2022-08-19T02:30:00Z',
+              },
+            ],
+            allergies: [
+              {
+                text: 'Dị ứng kháng sinh nhóm Penicillin mức độ nguy cơ cao [1]',
+                sources: ['AllergyIntolerance/al-001'],
+              },
+            ],
+            recentVisits: [
+              {
+                text: 'Khám chuyên khoa Tim mạch: Tăng huyết áp tái khám [1]',
+                sources: ['Encounter/e-001'],
+              },
+            ],
+            abnormalResults: [
+              {
+                text: 'Huyết áp tâm thu đo tại phòng khám cao hơn mục tiêu (152 mmHg) [1]',
+                sources: ['Observation/o-001'],
+              },
+            ],
+          }
+        : {
+            chronicConditions: [],
+            allergies: [],
+            recentVisits: [],
+            abnormalResults: [],
+          },
       droppedItems: 0,
     });
   }),

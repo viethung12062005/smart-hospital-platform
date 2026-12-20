@@ -1,14 +1,15 @@
-import { Alert, Button, Group, TextInput } from '@mantine/core';
+import { Alert, Button, Group, TextInput, Tooltip } from '@mantine/core';
 import { DatePickerInput } from '@mantine/dates';
 import type { Appointment } from '@medplum/fhirtypes';
 import { notifications } from '@mantine/notifications';
-import { IconSearch } from '@tabler/icons-react';
+import { IconHeartbeat, IconSearch, IconStethoscope } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError } from '@/api/client';
+import { getMe, resolveAppointmentEncounter, searchEncounters } from '@/api/clinical';
 import { formatTime, refId } from '@/api/fhir';
 import { appointmentSpecialty, checkIn, participantName, participantRef, searchAppointments } from '@/api/scheduling';
 import { specialtyName } from '@/api/terminology';
@@ -36,11 +37,17 @@ type CccdTarget = {
 export function QueuePage() {
   const { t } = useTranslation();
   const { user } = useAuth();
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
+  const isNurse = !!user?.roles.includes('nurse');
+  const isDoctor = !!user?.roles.includes('doctor');
+  const isDoctorOnly = isDoctor && !isNurse;
+
   const [status, setStatus] = useState<string | undefined>();
   const [text, setText] = useState('');
   const [selectedDate, setSelectedDate] = useState<Date | null>(() => vnToday().toDate());
-  const [bookingOnBehalf, setBookingOnBehalf] = useState(false);
+  const [bookingOnBehalf, setBookingOnBehalf] = useState(() => isNurse && searchParams.get('book') === '1');
   const [cancelling, setCancelling] = useState<Appointment | undefined>();
   const [rescheduling, setRescheduling] = useState<Appointment | undefined>();
   const [checkInError, setCheckInError] = useState<{ readonly appointment: Appointment; readonly error: unknown }>();
@@ -51,11 +58,50 @@ export function QueuePage() {
   const today = vnToday();
   const activeDay = selectedDate ? dayjs(selectedDate).startOf('day') : today;
 
+  const me = useQuery({ queryKey: ['me'], queryFn: getMe, enabled: isDoctorOnly });
+  const myPractitionerRef = isDoctorOnly ? (me.data?.fhirUser ?? user?.fhirUser) : undefined;
+
   const appts = useQuery({
     queryKey: ['queue', activeDay.format('YYYY-MM-DD')],
     queryFn: () =>
       searchAppointments({ from: activeDay.format('YYYY-MM-DD'), to: activeDay.add(1, 'day').format('YYYY-MM-DD') }),
     refetchInterval: 30_000,
+  });
+
+  const openEncounterMut = useMutation({
+    mutationFn: async (a: Appointment) => {
+      const patientId = refId(participantRef(a, 'Patient'));
+      if (!patientId) return undefined;
+      const docRef = participantRef(a, 'Practitioner');
+      let list = await searchEncounters({ patient: `Patient/${patientId}` });
+      let found = resolveAppointmentEncounter(a.id, a.start, docRef, list);
+      if (!found && a.status === 'arrived') {
+        await new Promise((resolve) => setTimeout(resolve, 750));
+        list = await searchEncounters({ patient: `Patient/${patientId}` });
+        found = resolveAppointmentEncounter(a.id, a.start, docRef, list);
+      }
+      return { patientId, encounter: found };
+    },
+    onSuccess: (res) => {
+      if (!res) return;
+      if (res.encounter?.id) {
+        navigate(`/encounters/${res.encounter.id}`, {
+          state: { backTo: '/queue', backLabel: t('nav.queue') },
+        });
+        return;
+      }
+      notifications.show({
+        color: 'orange',
+        message:
+          'Phiếu khám vừa check-in đang được khởi tạo đồng bộ. Đã mở hồ sơ bệnh nhân — vui lòng thử lại sau vài giây.',
+      });
+      navigate(`/patients/${res.patientId}`, {
+        state: { backTo: '/queue', backLabel: t('nav.queue') },
+      });
+    },
+    onError: (e) => {
+      notifications.show({ color: 'red', message: e instanceof ApiError ? e.message : t('error.title') });
+    },
   });
 
   const checkInMut = useMutation({
@@ -91,7 +137,9 @@ export function QueuePage() {
     },
   });
 
-  const all = (appts.data ?? []).map(conflict.current);
+  const all = (appts.data ?? [])
+    .map(conflict.current)
+    .filter((a) => !myPractitionerRef || participantRef(a, 'Practitioner') === myPractitionerRef);
   const practitionerNames = usePractitionerNames();
   const patientNames = usePatientNames(all);
   const rows = all.filter(
@@ -99,8 +147,6 @@ export function QueuePage() {
       (!status || a.status === status) &&
       resolveParticipantName(a, 'Patient', patientNames).toLowerCase().includes(text.trim().toLowerCase()),
   );
-  const isNurse = !!user?.roles.includes('nurse');
-  const isDoctor = !!user?.roles.includes('doctor');
   const isWindowError =
     checkInError?.error instanceof ApiError &&
     (checkInError.error.code === 'checkin-out-of-window' || checkInError.error.code === 'business-rule');
@@ -109,7 +155,11 @@ export function QueuePage() {
     <div className="shp-page">
       <PageHeader
         title={t('queue.title')}
-        sub={`${activeDay.format('dddd, DD/MM/YYYY')} · ${t('queue.sub')}`}
+        sub={`${activeDay.format('dddd, DD/MM/YYYY')} · ${
+          isDoctorOnly
+            ? 'Khi bệnh nhân được điều dưỡng Check-in (trạng thái Đã đến), phiếu khám sẽ tự động mở để bác sĩ bắt đầu khám.'
+            : t('queue.sub')
+        }`}
         actions={
           isNurse ? <Button onClick={() => setBookingOnBehalf(true)}>{t('queue.bookOnBehalf')}</Button> : undefined
         }
@@ -183,7 +233,7 @@ export function QueuePage() {
               <tr>
                 <th>{t('queue.time')}</th>
                 <th>{t('appt.patient')}</th>
-                {!isDoctor && <th>{t('appt.doctor')}</th>}
+                {!isDoctorOnly && <th>{t('appt.doctor')}</th>}
                 <th>{t('appt.specialty')}</th>
                 <th>{t('appt.status')}</th>
                 <th />
@@ -197,24 +247,58 @@ export function QueuePage() {
                 return (
                   <tr key={a.id}>
                     <td className="strong">{formatTime(a.start)}</td>
-                    <td>{patientId ? <Link to={`/patients/${patientId}`}>{patName}</Link> : patName}</td>
-                    {!isDoctor && <td>{docName}</td>}
+                    <td>
+                      {patientId ? (
+                        <Link to={`/patients/${patientId}`} state={{ backTo: '/queue', backLabel: t('nav.queue') }}>
+                          {patName}
+                        </Link>
+                      ) : (
+                        patName
+                      )}
+                    </td>
+                    {!isDoctorOnly && <td>{docName}</td>}
                     <td>{specialtyName(appointmentSpecialty(a))}</td>
                     <td>
                       <StatusChip status={a.status} />
                     </td>
                     <td className="tight">
                       <Group gap={4} wrap="nowrap">
-                        {isDoctor && patientId && (
+                        {isDoctorOnly && patientId && (
                           <>
-                            <Button size="xs" variant="light" component={Link} to={`/patients/${patientId}`}>
-                              {t('queue.viewPatient')}
-                            </Button>
-                            {(a.status === 'arrived' || a.status === 'booked') && (
-                              <Button size="xs" component={Link} to={`/encounters?patient=${patientId}`}>
+                            {a.status === 'arrived' && (
+                              <Button
+                                size="xs"
+                                leftSection={<IconStethoscope size={14} />}
+                                loading={openEncounterMut.isPending && openEncounterMut.variables?.id === a.id}
+                                onClick={() => openEncounterMut.mutate(a)}
+                              >
                                 {t('queue.startEncounter')}
                               </Button>
                             )}
+                            {a.status === 'booked' && (
+                              <Tooltip label="Phiếu khám được tự động mở ngay khi điều dưỡng quầy tiếp đón Check-in cho bệnh nhân.">
+                                <span className="shp-chip shp-chip--muted">Chờ ĐD check-in</span>
+                              </Tooltip>
+                            )}
+                            {a.status === 'fulfilled' && (
+                              <Button
+                                size="xs"
+                                variant="default"
+                                loading={openEncounterMut.isPending && openEncounterMut.variables?.id === a.id}
+                                onClick={() => openEncounterMut.mutate(a)}
+                              >
+                                Xem phiếu khám
+                              </Button>
+                            )}
+                            <Button
+                              size="xs"
+                              variant="light"
+                              component={Link}
+                              to={`/patients/${patientId}`}
+                              state={{ backTo: '/queue', backLabel: t('nav.queue') }}
+                            >
+                              {t('queue.viewPatient')}
+                            </Button>
                           </>
                         )}
                         {isNurse && a.status === 'booked' && (
@@ -241,15 +325,26 @@ export function QueuePage() {
                           </>
                         )}
                         {isNurse && a.status === 'arrived' && (
-                          <Button
-                            size="xs"
-                            variant="subtle"
-                            color="red"
-                            style={{ color: '#a61e1e' }}
-                            onClick={() => setCancelling(a)}
-                          >
-                            {t('appt.cancel')}
-                          </Button>
+                          <>
+                            <Button
+                              size="xs"
+                              variant="light"
+                              leftSection={<IconHeartbeat size={14} />}
+                              loading={openEncounterMut.isPending && openEncounterMut.variables?.id === a.id}
+                              onClick={() => openEncounterMut.mutate(a)}
+                            >
+                              Ghi sinh hiệu
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="subtle"
+                              color="red"
+                              style={{ color: '#a61e1e' }}
+                              onClick={() => setCancelling(a)}
+                            >
+                              {t('appt.cancel')}
+                            </Button>
+                          </>
                         )}
                         {isNurse && patientId && (
                           <Button
@@ -281,7 +376,18 @@ export function QueuePage() {
           </table>
         )}
       </Card>
-      {bookingOnBehalf && <BookOnBehalfModal onClose={() => setBookingOnBehalf(false)} />}
+      {bookingOnBehalf && (
+        <BookOnBehalfModal
+          onClose={() => {
+            setBookingOnBehalf(false);
+            if (searchParams.get('book') === '1') {
+              const next = new URLSearchParams(searchParams);
+              next.delete('book');
+              setSearchParams(next, { replace: true });
+            }
+          }}
+        />
+      )}
       {rescheduling && (
         <RescheduleModal
           appointment={conflict.current(rescheduling)}

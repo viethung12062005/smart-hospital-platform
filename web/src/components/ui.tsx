@@ -1,8 +1,39 @@
 import { Alert, Center, Loader, Text } from '@mantine/core';
-import { IconAlertTriangle } from '@tabler/icons-react';
+import { IconAlertTriangle, IconArrowLeft } from '@tabler/icons-react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link, useLocation } from 'react-router-dom';
 import { ApiError, NetworkError } from '@/api/client';
+
+export interface BackNavState {
+  readonly backTo?: string;
+  readonly backLabel?: string;
+}
+
+/** Contextual back link bar above detail screens (uses <div> instead of <nav> to keep a single primary navigation landmark). */
+export function BackBar(props: { readonly to: string; readonly label: string; readonly right?: ReactNode }) {
+  const { t } = useTranslation();
+  const location = useLocation();
+  const navState = location.state as BackNavState | null | undefined;
+  const validDynamicTarget =
+    navState?.backTo && navState.backTo.startsWith('/') && !navState.backTo.startsWith('//')
+      ? navState.backTo
+      : undefined;
+  const target = validDynamicTarget ?? props.to;
+  const destLabel = validDynamicTarget && navState?.backLabel ? navState.backLabel : props.label;
+
+  return (
+    <div className="shp-backbar">
+      <Link className="shp-backlink" to={target}>
+        <IconArrowLeft size={15} aria-hidden />
+        <span>
+          {t('common.back')}: {destLabel}
+        </span>
+      </Link>
+      {props.right && <div>{props.right}</div>}
+    </div>
+  );
+}
 
 /** Page header per the design system: title, subtitle, action buttons on the right. */
 export function PageHeader(props: { readonly title: string; readonly sub?: string; readonly actions?: ReactNode }) {
@@ -91,9 +122,13 @@ export function KpiTile(props: {
   );
 }
 
-export function EmptyState(props: { readonly title: string; readonly children?: ReactNode }) {
+export function EmptyState(props: {
+  readonly title: string;
+  readonly compact?: boolean;
+  readonly children?: ReactNode;
+}) {
   return (
-    <div className="shp-empty">
+    <div className={props.compact ? 'shp-empty shp-empty--compact' : 'shp-empty'}>
       <div className="big">{props.title}</div>
       {props.children}
     </div>

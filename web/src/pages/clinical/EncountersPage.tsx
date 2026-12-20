@@ -1,15 +1,18 @@
-import { Group, SegmentedControl, Select } from '@mantine/core';
+import { Alert, Button, Group, SegmentedControl, Select, Stack, Text } from '@mantine/core';
 import type { Encounter } from '@medplum/fhirtypes';
+import { IconInfoCircle } from '@tabler/icons-react';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { getMe, getPatient, searchEncounters, searchPatients } from '@/api/clinical';
-import { conceptText, formatDateTime, formatName, refId } from '@/api/fhir';
+import { conceptText, formatDateTime, formatName, formatTime, refId } from '@/api/fhir';
 import { participantRef, searchAppointments } from '@/api/scheduling';
+import { specialtyName } from '@/api/terminology';
 import { vnToday } from '@/api/vnTime';
 import { useAuth } from '@/auth/useAuth';
-import { Card, EmptyState, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
+import { PatientBanner } from '@/components/PatientSummary';
+import { BackBar, Card, EmptyState, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
 import { usePractitionerNames } from '@/hooks/useDirectoryNames';
 
 async function loadClinicEncounters(selectedPatient: string | null, status: string): Promise<Encounter[]> {
@@ -49,9 +52,11 @@ async function loadClinicEncounters(selectedPatient: string | null, status: stri
 export function EncountersPage() {
   const { t } = useTranslation();
   const { user } = useAuth();
-  const isDoctorOnly = Boolean(user?.roles.includes('doctor') && !user?.roles.includes('nurse'));
+  const location = useLocation();
+  const isNurse = Boolean(user?.roles.includes('nurse'));
+  const isDoctorOnly = Boolean(user?.roles.includes('doctor') && !isNurse);
   const me = useQuery({ queryKey: ['me'], queryFn: getMe, enabled: isDoctorOnly });
-  const myPractitionerRef = isDoctorOnly ? me.data?.fhirUser : undefined;
+  const myPractitionerRef = isDoctorOnly ? (me.data?.fhirUser ?? user?.fhirUser) : undefined;
 
   const [params, setParams] = useSearchParams();
   const selectedPatient = params.get('patient');
@@ -67,6 +72,17 @@ export function EncountersPage() {
     enabled: !!selectedPatient,
     staleTime: 5 * 60_000,
     retry: false,
+  });
+
+  const today = vnToday();
+  const selectedPatientTodayAppts = useQuery({
+    queryKey: ['encounter-selected-patient-today', selectedPatient, today.format('YYYY-MM-DD')],
+    queryFn: () =>
+      searchAppointments({
+        from: today.format('YYYY-MM-DD'),
+        to: today.add(1, 'day').format('YYYY-MM-DD'),
+      }),
+    enabled: !!selectedPatient,
   });
 
   const patientMatches = useQuery({
@@ -142,16 +158,35 @@ export function EncountersPage() {
     return opts;
   }, [patientMatches.data, selectedPatient, selectedPatientQuery.data]);
 
+  const bookedTodayForSelected = useMemo(() => {
+    if (!selectedPatient) return undefined;
+    return (selectedPatientTodayAppts.data ?? []).find(
+      (a) =>
+        participantRef(a, 'Patient') === `Patient/${selectedPatient}` &&
+        a.status === 'booked' &&
+        (!myPractitionerRef || participantRef(a, 'Practitioner') === myPractitionerRef),
+    );
+  }, [selectedPatient, selectedPatientTodayAppts.data, myPractitionerRef]);
+
+  const hasActiveTodayEncounter = visibleEncounters.some((e) => e.status === 'arrived' || e.status === 'in-progress');
+  const currentBackState = { backTo: location.pathname + location.search, backLabel: t('nav.encounters') };
+
   return (
     <div className="shp-page">
+      {selectedPatient && (
+        <BackBar
+          to={`/patients/${selectedPatient}`}
+          label={selectedPatientQuery.data ? `Hồ sơ: ${formatName(selectedPatientQuery.data.name)}` : t('nav.patients')}
+        />
+      )}
       <PageHeader
         title={t('encounter.title')}
         sub={t('encounter.sub')}
         actions={
-          <Group gap="sm">
+          <Group gap="sm" wrap="wrap">
             <Select
               aria-label={t('appt.patient')}
-              placeholder={t('patient.searchHint', { defaultValue: 'Tìm bệnh nhân...' })}
+              placeholder="Lọc theo tên / SĐT / mã BN..."
               searchable
               clearable
               nothingFoundMessage={patientQuery.trim().length < 2 ? undefined : t('common.noData')}
@@ -160,7 +195,7 @@ export function EncountersPage() {
               value={selectedPatient}
               onChange={setSelectedPatient}
               data={patientOptions}
-              w={240}
+              w={280}
             />
             <SegmentedControl
               value={status}
@@ -176,48 +211,147 @@ export function EncountersPage() {
         }
       />
       <ProblemAlert error={encounters.error} />
-      <Card flush count={visibleEncounters.length} title={t('encounter.title')}>
-        {(isDoctorOnly && me.isLoading) || encounters.isLoading ? (
-          <Loading />
-        ) : visibleEncounters.length === 0 ? (
-          <EmptyState title={t('common.noData')} />
-        ) : (
-          <table className="shp-tbl">
-            <thead>
-              <tr>
-                <th>{t('encounter.period')}</th>
-                <th>{t('appt.patient')}</th>
-                <th>{t('encounter.reason')}</th>
-                {!isDoctorOnly && <th>{t('appt.doctor')}</th>}
-                <th>{t('appt.status')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visibleEncounters.map((e) => {
-                const pid = refId(e.subject);
-                const patName = e.subject?.display || (pid ? (patientNames.get(pid) ?? `BN #${pid.slice(-6)}`) : '');
-                const docId = refId(e.participant?.[0]?.individual);
-                const docName =
-                  e.participant?.[0]?.individual?.display ||
-                  (docId ? (practitionerNames.get(docId) ?? `BS #${docId.slice(-6)}`) : '');
-                return (
-                  <tr key={e.id}>
-                    <td className="strong">
-                      <Link to={`/encounters/${e.id}`}>{formatDateTime(e.period?.start)}</Link>
-                    </td>
-                    <td>{pid ? <Link to={`/patients/${pid}`}>{patName}</Link> : patName}</td>
-                    <td>{conceptText(e.reasonCode?.[0])}</td>
-                    {!isDoctorOnly && <td>{docName}</td>}
-                    <td>
-                      <StatusChip status={e.status} />
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+      <Stack gap="md">
+        {selectedPatient && selectedPatientQuery.data && (
+          <PatientBanner
+            patient={selectedPatientQuery.data}
+            actions={
+              <Group gap="xs">
+                <Button component={Link} to={`/patients/${selectedPatient}`} size="xs" variant="light">
+                  {t('queue.viewPatient')}
+                </Button>
+                <Button size="xs" variant="default" onClick={() => setSelectedPatient(null)}>
+                  Xem tất cả BN
+                </Button>
+              </Group>
+            }
+          />
         )}
-      </Card>
+
+        {selectedPatient && bookedTodayForSelected && !hasActiveTodayEncounter && (
+          <Alert
+            color="blue"
+            variant="light"
+            icon={<IconInfoCircle size={18} />}
+            title={`Lịch hẹn hôm nay lúc ${formatTime(bookedTodayForSelected.start)} chưa được Check-in`}
+          >
+            <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+              <Text size="sm" style={{ flex: 1, minWidth: 240 }}>
+                {isNurse
+                  ? 'Phiếu khám hôm nay chỉ được mở sau khi điều dưỡng thực hiện Check-in cho bệnh nhân tại Hàng đợi hôm nay.'
+                  : 'Phiếu khám hôm nay sẽ tự động được tạo ngay khi điều dưỡng quầy tiếp đón Check-in cho bệnh nhân. Bác sĩ có thể mở hồ sơ bệnh nhân để xem trước tiền sử và tài liệu.'}
+              </Text>
+              {isNurse ? (
+                <Button component={Link} to="/queue" size="xs">
+                  {t('queue.openQueue')}
+                </Button>
+              ) : (
+                <Button component={Link} to={`/patients/${selectedPatient}`} size="xs" variant="light">
+                  {t('queue.viewPatient')}
+                </Button>
+              )}
+            </Group>
+          </Alert>
+        )}
+
+        <Card flush count={visibleEncounters.length} title={t('encounter.title')}>
+          {(isDoctorOnly && me.isLoading) || encounters.isLoading ? (
+            <Loading />
+          ) : visibleEncounters.length === 0 ? (
+            <EmptyState
+              title={
+                selectedPatient
+                  ? status === 'all'
+                    ? 'Bệnh nhân chưa có phiếu khám nào được mở'
+                    : 'Không có phiếu khám nào khớp bộ lọc trạng thái'
+                  : t('common.noData')
+              }
+            />
+          ) : (
+            <table className="shp-tbl">
+              <thead>
+                <tr>
+                  <th>{t('encounter.period')}</th>
+                  <th>{t('appt.patient')}</th>
+                  <th>{t('encounter.reason')}</th>
+                  {!isDoctorOnly && <th>{t('appt.doctor')}</th>}
+                  <th>{t('appt.status')}</th>
+                  <th style={{ textAlign: 'right' }}>{t('appt.actions')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visibleEncounters.map((e) => {
+                  const pid = refId(e.subject);
+                  const patName = e.subject?.display || (pid ? (patientNames.get(pid) ?? `BN #${pid.slice(-6)}`) : '');
+                  const docId = refId(e.participant?.[0]?.individual);
+                  const docName =
+                    e.participant?.[0]?.individual?.display ||
+                    (docId ? (practitionerNames.get(docId) ?? `BS #${docId.slice(-6)}`) : '');
+                  const specCode = e.serviceType?.coding?.[0]?.code;
+                  const isActive = e.status === 'arrived' || e.status === 'in-progress';
+                  // IMPORTANT: Keep row action link labels free of digits (\d) so `getByRole('link', { name: /\d/ })` uniquely matches the date link.
+                  const openLabel =
+                    e.status === 'in-progress'
+                      ? 'Tiếp tục khám'
+                      : e.status === 'arrived'
+                        ? 'Mở phiếu khám'
+                        : 'Xem phiếu khám';
+                  return (
+                    <tr key={e.id}>
+                      <td className="strong">
+                        <Link to={`/encounters/${e.id}`} state={currentBackState}>
+                          {formatDateTime(e.period?.start)}
+                        </Link>
+                      </td>
+                      <td>
+                        {pid ? (
+                          <Link to={`/patients/${pid}`} state={currentBackState}>
+                            {patName}
+                          </Link>
+                        ) : (
+                          patName
+                        )}
+                      </td>
+                      <td>
+                        <div>{conceptText(e.reasonCode?.[0]) || 'Khám ngoại trú'}</div>
+                        {specCode && <span className="sub">{specialtyName(specCode)}</span>}
+                      </td>
+                      {!isDoctorOnly && <td>{docName}</td>}
+                      <td>
+                        <StatusChip status={e.status} />
+                      </td>
+                      <td className="tight">
+                        <Group gap={6} wrap="nowrap" justify="flex-end">
+                          <Button
+                            component={Link}
+                            to={`/encounters/${e.id}`}
+                            state={currentBackState}
+                            size="xs"
+                            variant={isActive ? 'filled' : 'default'}
+                          >
+                            {openLabel}
+                          </Button>
+                          {pid && (
+                            <Button
+                              component={Link}
+                              to={`/patients/${pid}`}
+                              state={currentBackState}
+                              size="xs"
+                              variant="subtle"
+                            >
+                              Hồ sơ BN
+                            </Button>
+                          )}
+                        </Group>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </Card>
+      </Stack>
     </div>
   );
 }

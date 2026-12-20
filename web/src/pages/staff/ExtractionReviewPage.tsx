@@ -555,7 +555,14 @@ function ReviewForm({
   }
 
   return (
-    <Card title="Đối chiếu tài liệu gốc & phê duyệt chỉ số trích xuất">
+    <Card
+      title="Đối chiếu tài liệu gốc & phê duyệt chỉ số trích xuất"
+      actions={
+        <Button component={Link} to="/staff/extractions" variant="default" size="xs">
+          {t('common.close')}
+        </Button>
+      }
+    >
       <Stack gap="md">
         <Group justify="space-between" align="center" wrap="wrap" gap="md">
           <Group gap="md" wrap="nowrap">
@@ -601,7 +608,6 @@ function ReviewForm({
             component={Link}
             to={`/patients/${encodeURIComponent(detail.patientId)}`}
             variant="light"
-            color="teal"
             size="sm"
             leftSection={<IconUser size={16} />}
           >

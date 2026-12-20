@@ -1143,9 +1143,11 @@ export const handlers = [
   http.post(
     '/fhir/Slot/:id/$block',
     authed(async ({ request, params, me }) => {
-      if (!canManageSchedule(me)) return outcome(request, 403, 'forbidden');
       const slot = db.slots.find((s) => s.id === params['id']);
       if (!slot) return outcome(request, 404, 'not-found');
+      const schedule = db.schedules.find((sch) => `Schedule/${sch.id}` === slot.schedule?.reference);
+      const canBlockOwn = me.roles.includes('doctor') && schedule?.actor?.[0]?.reference === me.fhirUser;
+      if (!canManageSchedule(me) && !canBlockOwn) return outcome(request, 403, 'forbidden');
       const ifMatch = request.headers.get('If-Match');
       if (!ifMatch) return outcome(request, 428, 'precondition-required');
       if (ifMatch !== `W/"${slot.meta?.versionId ?? '1'}"`) return outcome(request, 412, 'version-conflict');
@@ -1164,9 +1166,11 @@ export const handlers = [
   http.post(
     '/fhir/Slot/:id/$unblock',
     authed(({ request, params, me }) => {
-      if (!canManageSchedule(me)) return outcome(request, 403, 'forbidden');
       const slot = db.slots.find((s) => s.id === params['id']);
       if (!slot) return outcome(request, 404, 'not-found');
+      const schedule = db.schedules.find((sch) => `Schedule/${sch.id}` === slot.schedule?.reference);
+      const canBlockOwn = me.roles.includes('doctor') && schedule?.actor?.[0]?.reference === me.fhirUser;
+      if (!canManageSchedule(me) && !canBlockOwn) return outcome(request, 403, 'forbidden');
       const ifMatch = request.headers.get('If-Match');
       if (!ifMatch) return outcome(request, 428, 'precondition-required');
       if (ifMatch !== `W/"${slot.meta?.versionId ?? '1'}"`) return outcome(request, 412, 'version-conflict');
@@ -1296,7 +1300,8 @@ export const handlers = [
     authed(({ request, me }) => {
       const qs = new URL(request.url).searchParams;
       const patient = me.roles.includes('patient') ? me.fhirUser : qs.get('patient');
-      const practitioner = qs.get('practitioner');
+      const isDoctorOnly = me.roles.includes('doctor') && !me.roles.includes('nurse');
+      const practitioner = isDoctorOnly && me.fhirUser ? me.fhirUser : qs.get('practitioner');
       const status = qs.get('status')?.split(',');
       const list = db.appointments
         .filter(
@@ -1499,6 +1504,41 @@ export const handlers = [
       if (minutes < -60 || minutes > 30) return outcome(request, 422, 'checkin-out-of-window');
       appt.status = 'arrived';
       appt.meta = { versionId: String(Number(appt.meta?.versionId ?? '1') + 1) };
+      const patActor = appt.participant?.find((p) => p.actor?.reference?.startsWith('Patient/'))?.actor;
+      const docActor = appt.participant?.find((p) => p.actor?.reference?.startsWith('Practitioner/'))?.actor;
+      const alreadyLinked = db.encounters.some((e) =>
+        e.appointment?.some((r) => r.reference === `Appointment/${appt.id}`),
+      );
+      if (!alreadyLinked && patActor?.reference) {
+        const unlinkedSameDay = db.encounters.find(
+          (e) =>
+            !e.appointment?.length &&
+            e.status === 'arrived' &&
+            e.subject?.reference === patActor.reference &&
+            (!docActor?.reference || e.participant?.some((p) => p.individual?.reference === docActor.reference)),
+        );
+        if (unlinkedSameDay) {
+          unlinkedSameDay.appointment = [{ reference: `Appointment/${appt.id}` }];
+        } else {
+          db.encounters.push({
+            resourceType: 'Encounter',
+            id: `e-ci-${appt.id}`,
+            meta: { versionId: '1' },
+            status: 'arrived',
+            class: { system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode', code: 'AMB', display: 'Ngoại trú' },
+            subject: { reference: patActor.reference, display: patActor.display },
+            ...(docActor?.reference
+              ? { participant: [{ individual: { reference: docActor.reference, display: docActor.display } }] }
+              : {}),
+            appointment: [{ reference: `Appointment/${appt.id}` }],
+            serviceType: (appt.serviceType ?? appt.specialty)?.[0],
+            period: { start: dayjs().format() },
+            ...(appt.comment || appt.description
+              ? { reasonCode: [{ text: appt.comment ?? appt.description ?? '' }] }
+              : {}),
+          });
+        }
+      }
       return withEtag(appt);
     }),
   ),
@@ -2036,6 +2076,22 @@ export const handlers = [
     authed(({ request }) => {
       const patient = new URL(request.url).searchParams.get('patient');
       return HttpResponse.json(bundle(db.conditions.filter((c) => c.subject?.reference === patient)));
+    }),
+  ),
+
+  http.get(
+    '/fhir/Condition/:id',
+    authed(({ request, params }) => {
+      const found = db.conditions.find((c) => c.id === params['id']);
+      return found ? HttpResponse.json(found) : outcome(request, 404, 'not-found');
+    }),
+  ),
+
+  http.get(
+    '/fhir/Observation/:id',
+    authed(({ request, params }) => {
+      const found = db.observations.find((o) => o.id === params['id']);
+      return found ? HttpResponse.json(found) : outcome(request, 404, 'not-found');
     }),
   ),
 

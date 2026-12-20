@@ -116,7 +116,7 @@ export function AppRoutes() {
               <Route path="staff/extractions" element={route(['doctor', 'nurse'], <ExtractionReviewPage />)} />
               <Route path="staff/extractions/:id" element={route(['doctor', 'nurse'], <ExtractionReviewPage />)} />
               <Route path="assistant" element={route(['doctor', 'nurse'], <AssistantPage />)} />
-              <Route path="knowledge" element={route(['doctor', 'admin'], <KnowledgeBasePage />)} />
+              <Route path="knowledge" element={route(['admin'], <KnowledgeBasePage />)} />
               <Route path="ai-usage" element={route(['admin'], <AiUsagePage />)} />
               <Route path="audit" element={route(['admin', 'dpo'], <AuditPage />)} />
               <Route path="*" element={<NotFound />} />

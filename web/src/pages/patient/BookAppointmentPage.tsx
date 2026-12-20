@@ -29,11 +29,19 @@ export function BookAppointmentPage() {
   const today = vnToday();
   const [specialty, setSpecialty] = useState<string | null>(params.get('specialty'));
   const [practitioner, setPractitioner] = useState<string | null>(params.get('practitioner'));
-  const [date, setDate] = useState<Date | null>(() => vnToday().add(1, 'day').toDate());
+  const [date, setDate] = useState<Date | null>(() => {
+    const rawDate = params.get('date');
+    if (rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+      const parsed = dayjs(rawDate);
+      if (parsed.isValid()) return parsed.toDate();
+    }
+    return vnToday().add(1, 'day').toDate();
+  });
   const [slot, setSlot] = useState<Slot | undefined>();
   const [comment, setComment] = useState('');
   const [step, setStep] = useState(params.get('specialty') ? 1 : 0);
-  const [selectedPatient, setSelectedPatient] = useState<string | null>(null);
+  const [selectedPatient, setSelectedPatient] = useState<string | null>(params.get('patient'));
+  const initialSlotId = params.get('slot');
   const idemKey = useRef<string | undefined>(undefined);
   const submitting = useRef(false);
 
@@ -77,12 +85,14 @@ export function BookAppointmentPage() {
       }),
     enabled: !!specialty && !!practitioner && !!day,
   });
+  const preselectedSlot = !slot && initialSlotId ? (slots.data ?? []).find((s) => s.id === initialSlotId) : undefined;
+  const activeSlot = slot ?? preselectedSlot;
 
   const book = useMutation({
     mutationFn: () => {
       idemKey.current ??= newIdempotencyKey();
       return bookAppointment({
-        slotId: slot!.id!,
+        slotId: activeSlot!.id!,
         patient: targetPatient!,
         comment: comment.trim() || undefined,
         idempotencyKey: idemKey.current,
@@ -108,7 +118,7 @@ export function BookAppointmentPage() {
 
   /** Prevent rapid double-click before React re-renders with `book.isPending = true`. */
   function handleConfirm(): void {
-    if (submitting.current || book.isPending || !slot || !targetPatient) return;
+    if (submitting.current || book.isPending || !activeSlot || !targetPatient) return;
     submitting.current = true;
     book.mutate();
   }
@@ -236,8 +246,8 @@ export function BookAppointmentPage() {
                     key={s.id}
                     type="button"
                     role="option"
-                    aria-selected={slot?.id === s.id}
-                    className={`shp-slot ${slot?.id === s.id ? 'is-on' : ''}`}
+                    aria-selected={activeSlot?.id === s.id}
+                    className={`shp-slot ${activeSlot?.id === s.id ? 'is-on' : ''}`}
                     onClick={() => choose(() => setSlot(s))}
                   >
                     {vnTime(s.start)}
@@ -249,10 +259,10 @@ export function BookAppointmentPage() {
               <Button variant="default" onClick={() => setStep(0)}>
                 {t('common.back')}
               </Button>
-              <Button disabled={!slot} onClick={() => setStep(2)}>
+              <Button disabled={!activeSlot} onClick={() => setStep(2)}>
                 {t('common.next')}
               </Button>
-              {!slot && (
+              {!activeSlot && (
                 <Text size="xs" c="dimmed">
                   {t('book.pickSlot')}
                 </Text>
@@ -261,7 +271,7 @@ export function BookAppointmentPage() {
           </Stack>
         )}
 
-        {step === 2 && slot && (
+        {step === 2 && activeSlot && (
           <Stack maw={640}>
             <Text fw={600}>{t('book.summary')}</Text>
             {patientOptions.length > 1 && (
@@ -286,7 +296,7 @@ export function BookAppointmentPage() {
               <dt>{t('book.doctor')}</dt>
               <dd>{doctorLabel}</dd>
               <dt>{t('book.when')}</dt>
-              <dd className="strong">{vnDateTime(slot.start)}</dd>
+              <dd className="strong">{vnDateTime(activeSlot.start)}</dd>
             </dl>
             <Textarea
               label={t('book.comment')}
@@ -332,7 +342,7 @@ export function BookAppointmentPage() {
                               schedule: {
                                 reference: opt.practitionerId
                                   ? `Schedule/sch-${opt.practitionerId}`
-                                  : (slot.schedule?.reference ?? ''),
+                                  : (activeSlot.schedule?.reference ?? ''),
                               },
                             });
                           })
