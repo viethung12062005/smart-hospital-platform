@@ -1,57 +1,99 @@
-import { Button, Group, Select, SimpleGrid, Stack, Text } from '@mantine/core';
-import { DatePickerInput, type DatesRangeValue } from '@mantine/dates';
+import {
+  ActionIcon,
+  Badge,
+  Box,
+  Button,
+  Group,
+  SegmentedControl,
+  Select,
+  SimpleGrid,
+  Stack,
+  Text,
+} from '@mantine/core';
+import { DatePickerInput } from '@mantine/dates';
 import type { Slot } from '@medplum/fhirtypes';
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
+import { IconChevronLeft, IconChevronRight, IconClock, IconStethoscope } from '@tabler/icons-react';
+import { useQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { formatName } from '@/api/fhir';
-import { searchDoctors, searchSlotPage } from '@/api/scheduling';
+import { searchDoctors, searchSlots } from '@/api/scheduling';
 import { SPECIALTIES, specialtyName } from '@/api/terminology';
-import { VN_TIMEZONE, vnDay, vnDayLabel, vnTime } from '@/api/vnTime';
+import { VN_TIMEZONE, vnDayLabel, vnTime } from '@/api/vnTime';
 import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert } from '@/components/ui';
 
-const MAX_RANGE_DAYS = 31;
-const PAGE_SIZE = 20;
 /** For a patient the server only returns slots up to now + 30 days. */
 const PATIENT_MAX_DAYS_AHEAD = 30;
+
+type ShiftFilter = 'all' | 'morning' | 'afternoon';
 
 /** Today's Vietnam calendar day as a local midnight `Date`, the form the date picker works with. */
 function vnToday(): dayjs.Dayjs {
   return dayjs(dayjs().tz(VN_TIMEZONE).format('YYYY-MM-DD'));
 }
 
-/** Groups slots (already sorted by start) by their day in Vietnam time. */
-function groupByDay(slots: readonly Slot[]): [string, Slot[]][] {
-  const groups = new Map<string, Slot[]>();
-  for (const s of slots) {
-    const day = vnDay(s.start);
-    groups.set(day, [...(groups.get(day) ?? []), s]);
+function extractSlotPractitionerId(slot: Slot, selectedPractitioner: string | null): string | undefined {
+  if (selectedPractitioner) return selectedPractitioner;
+  for (const ext of slot.extension ?? []) {
+    if (ext.url?.endsWith('/practitioner') && ext.valueReference?.reference) {
+      return ext.valueReference.reference.replace(/^Practitioner\//, '');
+    }
   }
-  return [...groups.entries()];
+  const schedRef = slot.schedule?.reference;
+  if (schedRef?.startsWith('Schedule/sch-')) {
+    return schedRef.slice('Schedule/sch-'.length);
+  }
+  return undefined;
+}
+
+function isMorningSlot(slot: Slot): boolean {
+  if (!slot.start) return true;
+  return dayjs(slot.start).tz(VN_TIMEZONE).hour() < 12;
+}
+
+interface DoctorSlotGroup {
+  readonly key: string;
+  readonly practitionerId?: string;
+  readonly doctorName: string;
+  readonly morning: readonly Slot[];
+  readonly afternoon: readonly Slot[];
+  readonly total: number;
 }
 
 /**
- * Free slot search (S8): specialty, optional doctor and a date range, a keyset-paginated list of times.
- * Only the S8 endpoint serves the slots; times are shown in Vietnam time whatever the browser zone is.
+ * Single-day free slot search (S8): select specialty, pick 1 examination day (with a 7-day quick strip),
+ * filter by doctor or shift, and browse all free slots of that day grouped cleanly by Doctor Card
+ * without clicking "Xem thêm" repeatedly across days.
  */
 export function SlotSearchPage() {
   const { t } = useTranslation();
   const { user } = useAuth();
   const isPatient = !!user?.roles.includes('patient');
   const today = vnToday();
+  const maxPatientDay = today.add(PATIENT_MAX_DAYS_AHEAD, 'day');
+
   const [specialty, setSpecialty] = useState<string | null>(null);
   const [practitioner, setPractitioner] = useState<string | null>(null);
-  const [range, setRange] = useState<DatesRangeValue>(() => {
-    const start = vnToday();
-    return [start.add(1, 'day').toDate(), start.add(7, 'day').toDate()];
-  });
-  const from = range[0] ? dayjs(range[0]).format('YYYY-MM-DD') : undefined;
-  // A single picked day means that day only.
-  const to = range[1] ? dayjs(range[1]).format('YYYY-MM-DD') : from;
-  const tooLong = !!from && !!to && dayjs(to).diff(dayjs(from), 'day') + 1 > MAX_RANGE_DAYS;
+  const [shift, setShift] = useState<ShiftFilter>('all');
+  const [selectedDate, setSelectedDate] = useState<Date | null>(() => vnToday().add(1, 'day').toDate());
+
+  const activeDay = selectedDate ? dayjs(selectedDate).startOf('day') : today.add(1, 'day');
+  const dayIso = activeDay.format('YYYY-MM-DD');
+  const nextDayIso = activeDay.add(1, 'day').format('YYYY-MM-DD');
+
+  const canGoPrev = activeDay.isAfter(today, 'day');
+  const canGoNext = !isPatient || activeDay.isBefore(maxPatientDay, 'day');
+
+  // 7-day quick strip starting from today (or centered near activeDay while staying in valid window)
+  const quickDays = useMemo(() => {
+    const startOffset = Math.max(0, activeDay.diff(today, 'day') - 2);
+    return Array.from({ length: 7 }, (_, idx) => today.add(startOffset + idx, 'day')).filter(
+      (d) => !isPatient || !d.isAfter(maxPatientDay, 'day'),
+    );
+  }, [activeDay, today, isPatient, maxPatientDay]);
 
   const doctors = useQuery({
     queryKey: ['doctors', specialty],
@@ -62,125 +104,263 @@ export function SlotSearchPage() {
     () => (doctors.data ?? []).map((d) => ({ value: d.practitioner.id!, label: formatName(d.practitioner.name) })),
     [doctors.data],
   );
+  const doctorNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const d of doctors.data ?? []) {
+      if (d.practitioner.id) map.set(d.practitioner.id, formatName(d.practitioner.name));
+    }
+    return map;
+  }, [doctors.data]);
 
-  const slots = useInfiniteQuery({
-    queryKey: ['slot-search', specialty, practitioner, from, to],
-    queryFn: ({ pageParam }) =>
-      searchSlotPage({
+  const daySlotsQuery = useQuery({
+    queryKey: ['slot-search-day', specialty, practitioner, dayIso],
+    queryFn: () =>
+      searchSlots({
         specialty: specialty ?? undefined,
         practitioner: practitioner ?? undefined,
-        fromDate: from!,
-        toDate: to!,
-        pageToken: pageParam,
-        count: PAGE_SIZE,
+        from: dayIso,
+        to: nextDayIso,
+        status: 'free',
       }),
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (last) => last.nextPageToken,
-    enabled: !!specialty && !!from && !!to && !tooLong,
+    enabled: !!specialty && !!selectedDate,
   });
-  const all = (slots.data?.pages ?? []).flatMap((p) => p.slots);
-  const groups = groupByDay(all);
+
+  const filteredSlots = useMemo(() => {
+    const raw = (daySlotsQuery.data ?? []).filter(
+      (s) => s.start && dayjs(s.start).tz(VN_TIMEZONE).format('YYYY-MM-DD') === dayIso,
+    );
+    if (shift === 'all') return raw;
+    return raw.filter((s) => (shift === 'morning' ? isMorningSlot(s) : !isMorningSlot(s)));
+  }, [daySlotsQuery.data, dayIso, shift]);
+
+  const doctorGroups = useMemo<DoctorSlotGroup[]>(() => {
+    const byDoc = new Map<string, { pid?: string; name: string; slots: Slot[] }>();
+    for (const s of filteredSlots) {
+      const pid = extractSlotPractitionerId(s, practitioner);
+      const key = pid ?? s.schedule?.reference ?? 'unknown';
+      const resolvedName =
+        (pid ? doctorNameById.get(pid) : undefined) ??
+        s.schedule?.display ??
+        (specialty ? `Bác sĩ ${specialtyName(specialty)}` : 'Bác sĩ chuyên khoa');
+      const entry = byDoc.get(key) ?? { pid, name: resolvedName, slots: [] };
+      entry.slots.push(s);
+      byDoc.set(key, entry);
+    }
+    return [...byDoc.entries()]
+      .map(([key, g]) => {
+        const sorted = [...g.slots].sort((a, b) => (a.start ?? '').localeCompare(b.start ?? ''));
+        const morning = sorted.filter(isMorningSlot);
+        const afternoon = sorted.filter((s) => !isMorningSlot(s));
+        return {
+          key,
+          practitionerId: g.pid,
+          doctorName: g.name,
+          morning,
+          afternoon,
+          total: sorted.length,
+        };
+      })
+      .sort((a, b) => a.doctorName.localeCompare(b.doctorName, 'vi'));
+  }, [filteredSlots, practitioner, doctorNameById, specialty]);
+
+  function renderTimeChips(group: DoctorSlotGroup, items: readonly Slot[], bandLabel: string) {
+    if (items.length === 0 || !specialty) return null;
+    return (
+      <div>
+        <Group gap={6} mb={6}>
+          <IconClock size={13} color="var(--shp-teal-d)" />
+          <Text size="xs" fw={700} style={{ color: 'var(--shp-teal-d)' }}>
+            {bandLabel} ({items.length})
+          </Text>
+        </Group>
+        <div
+          role="list"
+          aria-label={`${group.doctorName} - ${bandLabel}`}
+          style={{ display: 'flex', flexWrap: 'wrap', gap: 7 }}
+        >
+          {items.map((s) => {
+            const qs = new URLSearchParams({ specialty, date: dayIso });
+            if (group.practitionerId) qs.set('practitioner', group.practitionerId);
+            if (s.id) qs.set('slot', s.id);
+            const target = isPatient ? `/book?${qs.toString()}` : '/queue?book=1';
+            const startStr = vnTime(s.start);
+            return (
+              <Link
+                key={s.id}
+                to={target}
+                role="listitem"
+                className="shp-slot"
+                style={{
+                  textDecoration: 'none',
+                  padding: '7px 13px',
+                  borderRadius: 8,
+                  fontWeight: 700,
+                  fontSize: 13,
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+                title={`${startStr} · ${group.doctorName}`}
+              >
+                {startStr}
+              </Link>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="shp-page">
-      <PageHeader title={t('slotSearch.title')} sub={t('slotSearch.sub')} />
+      <PageHeader
+        title={t('slotSearch.title')}
+        sub="Chọn ngày khám và chuyên khoa để xem lịch trống theo từng bác sĩ"
+      />
       <Card>
-        <SimpleGrid cols={{ base: 1, sm: 3 }}>
-          <Select
-            label={t('specialty.label')}
-            placeholder={t('specialty.pick')}
-            data={SPECIALTIES.map((s) => ({ value: s.code, label: s.display }))}
-            value={specialty}
-            onChange={(v) => {
-              setSpecialty(v);
-              setPractitioner(null);
-            }}
-            searchable
-          />
-          <Select
-            label={t('book.doctor')}
-            placeholder={t('slotSearch.doctorAny')}
-            data={doctorOptions}
-            value={practitioner}
-            onChange={setPractitioner}
-            disabled={!specialty}
-            clearable
-          />
-          <DatePickerInput
-            type="range"
-            label={t('slotSearch.dates')}
-            value={range}
-            onChange={setRange}
-            minDate={today.toDate()}
-            maxDate={isPatient ? today.add(PATIENT_MAX_DAYS_AHEAD, 'day').toDate() : undefined}
-            valueFormat="DD/MM/YYYY"
-            error={tooLong ? t('slotSearch.maxRange') : undefined}
-          />
-        </SimpleGrid>
+        <Stack gap="sm">
+          <SimpleGrid cols={{ base: 1, sm: 3 }}>
+            <Select
+              label={t('specialty.label')}
+              placeholder={t('specialty.pick')}
+              data={SPECIALTIES.map((s) => ({ value: s.code, label: s.display }))}
+              value={specialty}
+              onChange={(v) => {
+                setSpecialty(v);
+                setPractitioner(null);
+              }}
+              searchable
+            />
+            <Select
+              label={t('book.doctor')}
+              placeholder={
+                doctorOptions.length > 0 ? `Tất cả bác sĩ (${doctorOptions.length})` : t('slotSearch.doctorAny')
+              }
+              data={doctorOptions}
+              value={practitioner}
+              onChange={setPractitioner}
+              disabled={!specialty}
+              searchable
+              clearable
+            />
+            <div>
+              <Text size="sm" fw={500} mb={4}>
+                Ngày khám
+              </Text>
+              <Group gap={6} wrap="nowrap">
+                <ActionIcon
+                  variant="default"
+                  size="lg"
+                  aria-label="Ngày trước"
+                  disabled={!canGoPrev}
+                  onClick={() => canGoPrev && setSelectedDate(activeDay.subtract(1, 'day').toDate())}
+                >
+                  <IconChevronLeft size={16} />
+                </ActionIcon>
+                <DatePickerInput
+                  style={{ flex: 1 }}
+                  aria-label="Ngày khám"
+                  value={selectedDate}
+                  onChange={setSelectedDate}
+                  minDate={today.toDate()}
+                  maxDate={isPatient ? maxPatientDay.toDate() : undefined}
+                  valueFormat="DD/MM/YYYY"
+                />
+                <ActionIcon
+                  variant="default"
+                  size="lg"
+                  aria-label="Ngày tiếp theo"
+                  disabled={!canGoNext}
+                  onClick={() => canGoNext && setSelectedDate(activeDay.add(1, 'day').toDate())}
+                >
+                  <IconChevronRight size={16} />
+                </ActionIcon>
+              </Group>
+            </div>
+          </SimpleGrid>
+
+          <Group justify="space-between" align="center" wrap="wrap" gap="xs">
+            <Group gap={6} wrap="wrap">
+              {quickDays.map((d) => {
+                const iso = d.format('YYYY-MM-DD');
+                const selected = iso === dayIso;
+                const isTodayChip = d.isSame(today, 'day');
+                return (
+                  <Button
+                    key={iso}
+                    size="compact-sm"
+                    variant={selected ? 'filled' : 'light'}
+                    onClick={() => setSelectedDate(d.toDate())}
+                  >
+                    {isTodayChip ? `Hôm nay (${d.format('DD/MM')})` : d.format('ddd DD/MM')}
+                  </Button>
+                );
+              })}
+            </Group>
+            <SegmentedControl
+              size="xs"
+              value={shift}
+              onChange={(v) => setShift(v as ShiftFilter)}
+              data={[
+                { value: 'all', label: 'Cả ngày' },
+                { value: 'morning', label: 'Buổi sáng (< 12:00)' },
+                { value: 'afternoon', label: 'Buổi chiều (≥ 12:00)' },
+              ]}
+            />
+          </Group>
+        </Stack>
       </Card>
 
-      <Card title={t('slotSearch.list')}>
-        <Stack>
-          <ProblemAlert error={slots.error} />
+      <Card
+        title={specialty ? `${vnDayLabel(dayIso)} · ${specialtyName(specialty)}` : t('slotSearch.list')}
+        actions={
+          specialty && !daySlotsQuery.isLoading ? (
+            <Group gap={6}>
+              <Badge variant="light">{doctorGroups.length} bác sĩ có lịch trống</Badge>
+              <span className="shp-chip shp-chip--teal">{filteredSlots.length} khung giờ</span>
+            </Group>
+          ) : undefined
+        }
+      >
+        <Stack gap="md">
+          <ProblemAlert error={daySlotsQuery.error} />
           {!specialty ? (
-            <Text size="sm" c="dimmed">
-              {t('slotSearch.pickSpecialty')}
-            </Text>
-          ) : slots.isLoading ? (
+            <EmptyState title={t('slotSearch.pickSpecialty')} />
+          ) : daySlotsQuery.isLoading ? (
             <Loading />
-          ) : groups.length === 0 ? (
-            <EmptyState title={t('slotSearch.none')} />
+          ) : doctorGroups.length === 0 ? (
+            <EmptyState title="Không còn khung giờ khám trống trong ngày này — hãy chọn ngày kế tiếp ở thanh ngày phía trên" />
           ) : (
-            <>
-              <Text size="sm" c="dimmed">
-                {specialtyName(specialty)}
-              </Text>
-              {groups.map(([day, daySlots]) => (
-                <div key={day}>
-                  <Text fw={600} size="sm" mb={6}>
-                    {vnDayLabel(day)}
-                  </Text>
-                  <div className="shp-slots" role="list" aria-label={vnDayLabel(day)}>
-                    {daySlots.map((s) => {
-                      const slotDoc =
-                        practitioner ??
-                        (s.schedule.reference?.startsWith('Schedule/sch-')
-                          ? s.schedule.reference.slice('Schedule/sch-'.length)
-                          : undefined);
-                      const qs = new URLSearchParams({ specialty });
-                      if (slotDoc) qs.set('practitioner', slotDoc);
-                      qs.set('date', day);
-                      if (s.id) qs.set('slot', s.id);
-                      const target = isPatient ? `/book?${qs.toString()}` : '/queue?book=1';
-                      return (
-                        <Link
-                          key={s.id}
-                          to={target}
-                          role="listitem"
-                          className="shp-slot"
-                          style={{ textDecoration: 'none' }}
-                          title={s.schedule.display}
-                        >
-                          {vnTime(s.start)}
-                          {s.schedule.display ? ` · ${s.schedule.display}` : ''}
-                        </Link>
-                      );
-                    })}
-                  </div>
-                </div>
+            <Stack gap="sm">
+              {doctorGroups.map((group) => (
+                <Box
+                  key={group.key}
+                  p="md"
+                  style={{
+                    backgroundColor: 'var(--shp-bg)',
+                    border: '1px solid var(--shp-hair)',
+                    borderRadius: 12,
+                  }}
+                >
+                  <Group justify="space-between" align="center" mb="sm" wrap="wrap" gap="xs">
+                    <Group gap="xs">
+                      <IconStethoscope size={18} color="var(--shp-teal)" />
+                      <div>
+                        <Text fw={700} size="sm">
+                          {group.doctorName}
+                        </Text>
+                        <Text size="xs" c="dimmed">
+                          Chuyên khoa {specialtyName(specialty)}
+                        </Text>
+                      </div>
+                    </Group>
+                    <span className="shp-chip shp-chip--teal">{group.total} khung giờ trống</span>
+                  </Group>
+                  <Stack gap="xs">
+                    {renderTimeChips(group, group.morning, 'Ca sáng')}
+                    {renderTimeChips(group, group.afternoon, 'Ca chiều')}
+                  </Stack>
+                </Box>
               ))}
-              {slots.hasNextPage && (
-                <Group>
-                  <Button
-                    variant="default"
-                    onClick={() => void slots.fetchNextPage()}
-                    loading={slots.isFetchingNextPage}
-                  >
-                    {t('slotSearch.loadMore')}
-                  </Button>
-                </Group>
-              )}
-            </>
+            </Stack>
           )}
         </Stack>
       </Card>

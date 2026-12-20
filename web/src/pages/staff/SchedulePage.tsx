@@ -1,20 +1,27 @@
 import { Button, Group, Select, Stack, Tabs, Text, Tooltip, UnstyledButton } from '@mantine/core';
 import type { Appointment, Slot } from '@medplum/fhirtypes';
-import { IconCalendarOff, IconCalendarPlus, IconChevronLeft, IconChevronRight } from '@tabler/icons-react';
+import { IconCalendarOff, IconCalendarPlus, IconChevronLeft, IconChevronRight, IconSend } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { Fragment, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { getMe, searchPractitioners } from '@/api/clinical';
 import { formatName, formatTime, refId } from '@/api/fhir';
-import { scheduleSpecialtyCode, searchAppointments, searchSchedules, searchSlots } from '@/api/scheduling';
+import {
+  listLeaveRequests,
+  scheduleSpecialtyCode,
+  searchAppointments,
+  searchSchedules,
+  searchSlots,
+} from '@/api/scheduling';
 import { specialtyName } from '@/api/terminology';
 import { VN_TIMEZONE } from '@/api/vnTime';
 import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, KpiTile, Loading, PageHeader, ProblemAlert } from '@/components/ui';
 import { resolveParticipantName, usePatientNames } from '@/hooks/useDirectoryNames';
+import { LeaveRequestsPanel } from './LeaveRequestsPanel';
 import { ScheduleManagementPanel } from './ScheduleManagementPanel';
-import { BatchBlockModal, GenerateSlotsModal, SlotModal } from './SlotDialogs';
+import { BatchBlockModal, GenerateSlotsModal, LeaveRequestModal, SlotModal } from './SlotDialogs';
 
 const COLOR: Record<string, string> = { free: 'teal', busy: 'info', 'busy-unavailable': 'muted' };
 
@@ -40,6 +47,7 @@ export function SchedulePage() {
   const [generating, setGenerating] = useState(false);
   const [selected, setSelected] = useState<Slot | null>(null);
   const [batchRange, setBatchRange] = useState<{ from: string; to: string } | null>(null);
+  const [leaveModalDate, setLeaveModalDate] = useState<string | null>(null);
 
   const me = useQuery({ queryKey: ['me'], queryFn: getMe, enabled: isDoctor });
   const practitioners = useQuery({ queryKey: ['practitioners'], queryFn: searchPractitioners, enabled: !isDoctor });
@@ -86,11 +94,19 @@ export function SchedulePage() {
   const activeSchedules = useQuery({
     queryKey: ['schedules', 'active', practitioner],
     queryFn: () => searchSchedules({ actor: practitioner!, active: true }),
-    enabled: canManage && tab === 'calendar' && !!practitioner,
+    enabled: !!practitioner,
   });
-  // A doctor has at most one active schedule per specialty; with several, the user picks the one to generate for.
+  // A doctor has at most one active schedule per specialty; with several, the user picks the one to act on.
   const schedules = activeSchedules.data ?? [];
   const scheduleId = schedules.find((s) => s.id === chosenSchedule)?.id ?? schedules[0]?.id;
+
+  const pendingLeaves = useQuery({
+    queryKey: ['leave-requests', 'pending-badge', isDoctor ? practitioner : 'all'],
+    queryFn: () => listLeaveRequests({ status: 'pending' }),
+    enabled: canManage || (isDoctor && !!practitioner),
+  });
+  const pendingLeaveCount = pendingLeaves.data?.length ?? 0;
+  const tomorrowVn = dayjs().tz(VN_TIMEZONE).add(1, 'day').format('YYYY-MM-DD');
 
   const days = Array.from({ length: 7 }, (_, i) => week.add(i, 'day'));
   const allSlots = slots.data ?? [];
@@ -127,6 +143,10 @@ export function SchedulePage() {
     setBatchRange({ from: defDate, to: defDate });
   };
 
+  const openDefaultLeaveRequest = () => {
+    setLeaveModalDate(tomorrowVn);
+  };
+
   const calendarActions =
     tab === 'calendar' ? (
       <Group gap="xs" wrap="wrap">
@@ -147,7 +167,7 @@ export function SchedulePage() {
             searchable
           />
         )}
-        {canManage && schedules.length > 1 && (
+        {schedules.length > 1 && (
           <Select
             size="sm"
             w={200}
@@ -161,15 +181,25 @@ export function SchedulePage() {
             allowDeselect={false}
           />
         )}
-        {canBlockSlots && (
+        {isDoctor && (
           <Button
-            variant={isDoctor ? 'filled' : 'light'}
+            size="sm"
+            leftSection={<IconSend size={15} />}
+            disabled={!practitioner || !scheduleId}
+            onClick={openDefaultLeaveRequest}
+          >
+            Gửi đơn xin nghỉ phép
+          </Button>
+        )}
+        {canManage && (
+          <Button
+            variant="light"
             size="sm"
             leftSection={<IconCalendarOff size={16} />}
             disabled={!practitioner}
             onClick={openDefaultBatchBlock}
           >
-            Báo nghỉ / Chặn lịch nhanh
+            Chặn / Mở lịch trực tiếp
           </Button>
         )}
         {canManage && (
@@ -223,6 +253,7 @@ export function SchedulePage() {
       <Tabs value={tab} onChange={(v) => setTab(v ?? 'calendar')} keepMounted={false}>
         <Tabs.List mb="md">
           <Tabs.Tab value="calendar">{t('schedule.tabCalendar')}</Tabs.Tab>
+          <Tabs.Tab value="leaves">Đơn xin nghỉ phép{pendingLeaveCount > 0 ? ` (${pendingLeaveCount})` : ''}</Tabs.Tab>
           <Tabs.Tab value="manage">{t('schedule.tabManage')}</Tabs.Tab>
         </Tabs.List>
 
@@ -275,7 +306,7 @@ export function SchedulePage() {
                               ? 'Nghỉ'
                               : `${st.free} trống · ${st.busy} đặt${st.blocked > 0 ? ` · ${st.blocked} chặn` : ''}`}
                           </div>
-                          {canBlockSlots && dayTotal > 0 && (
+                          {canManage && dayTotal > 0 && (
                             <button
                               type="button"
                               aria-label={`Chặn / Mở ngày ${d.format('DD/MM/YYYY')}`}
@@ -293,6 +324,26 @@ export function SchedulePage() {
                               }}
                             >
                               Chặn / Mở ngày
+                            </button>
+                          )}
+                          {isDoctor && dayTotal > 0 && dKey >= tomorrowVn && scheduleId && (
+                            <button
+                              type="button"
+                              aria-label={`Xin nghỉ ngày ${d.format('DD/MM/YYYY')}`}
+                              onClick={() => setLeaveModalDate(dKey)}
+                              style={{
+                                marginTop: 5,
+                                padding: '2px 8px',
+                                fontSize: 10.5,
+                                fontWeight: 700,
+                                borderRadius: 999,
+                                border: 'none',
+                                cursor: 'pointer',
+                                backgroundColor: '#ffffff',
+                                color: 'var(--shp-teal-d)',
+                              }}
+                            >
+                              Xin nghỉ ngày
                             </button>
                           )}
                         </div>
@@ -339,23 +390,34 @@ export function SchedulePage() {
           </Stack>
         </Tabs.Panel>
 
+        <Tabs.Panel value="leaves">
+          <LeaveRequestsPanel
+            canManage={canManage}
+            isDoctor={isDoctor}
+            practitioners={practitioners.data}
+            onOpenCreateLeave={isDoctor && scheduleId ? openDefaultLeaveRequest : undefined}
+          />
+        </Tabs.Panel>
+
         <Tabs.Panel value="manage">
           <ScheduleManagementPanel
             canManage={canManage}
             onOpenBatchBlock={
-              canBlockSlots
-                ? () => {
-                    setTab('calendar');
-                    openDefaultBatchBlock();
-                  }
-                : undefined
+              isDoctor && scheduleId
+                ? openDefaultLeaveRequest
+                : canManage
+                  ? () => {
+                      setTab('calendar');
+                      openDefaultBatchBlock();
+                    }
+                  : undefined
             }
           />
         </Tabs.Panel>
       </Tabs>
 
       {generating && scheduleId && <GenerateSlotsModal scheduleId={scheduleId} onClose={() => setGenerating(false)} />}
-      {batchRange && practitioner && (
+      {batchRange && canManage && practitioner && (
         <BatchBlockModal
           practitionerId={practitioner}
           initialFrom={batchRange.from}
@@ -363,12 +425,23 @@ export function SchedulePage() {
           onClose={() => setBatchRange(null)}
         />
       )}
+      {leaveModalDate && scheduleId && practitioner && (
+        <LeaveRequestModal
+          scheduleId={scheduleId}
+          practitionerId={practitioner}
+          initialFrom={leaveModalDate}
+          initialTo={leaveModalDate}
+          onClose={() => setLeaveModalDate(null)}
+        />
+      )}
       {selected && (
         <SlotModal
           slot={selected}
           canManage={canBlockSlots}
+          isDoctor={isDoctor}
           appointment={appointmentForSlot(selected)}
           patientNames={patientNames}
+          onRequestLeave={isDoctor && scheduleId ? (dateStr) => setLeaveModalDate(dateStr) : undefined}
           onClose={() => setSelected(null)}
         />
       )}

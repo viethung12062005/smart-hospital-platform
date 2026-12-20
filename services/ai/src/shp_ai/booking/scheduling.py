@@ -1,7 +1,8 @@
-"""Client for scheduling's public API using the patient's own token (AI-29; 12 §5).
+"""Client for scheduling's and clinical's public directory APIs using the patient's own token (AI-29; 12 §5).
 
 The bot has no service token of its own: every call reuses the user's `Authorization` unchanged, so
-scheduling enforces the patient's permissions (see free slots only, book/cancel only for themselves or a linked record).
+scheduling/clinical enforce the patient's permissions (see public doctor directory & free slots only,
+book/cancel only for themselves or a linked record).
 """
 
 import uuid
@@ -23,11 +24,40 @@ class SlotConflictError(ShpError):
         super().__init__("slot-unavailable")
 
 
+def _format_practitioner_name(resource: dict[str, Any]) -> str:
+    names = resource.get("name") or []
+    if not names or not isinstance(names, list):
+        return ""
+    first = names[0] if isinstance(names[0], dict) else {}
+    text = str(first.get("text") or "").strip()
+    if text:
+        return text
+    prefix = " ".join(str(x).strip() for x in (first.get("prefix") or []) if str(x).strip())
+    family = str(first.get("family") or "").strip()
+    given = " ".join(str(x).strip() for x in (first.get("given") or []) if str(x).strip())
+    full = " ".join(part for part in (family, given) if part)
+    if prefix and not full.lower().startswith(prefix.lower()):
+        return f"{prefix} {full}".strip()
+    if full and not full.upper().startswith("BS"):
+        return f"BS. {full}"
+    return full
+
+
 class SchedulingClient:
-    def __init__(self, base_url: str, token: Callable[[], str], http: httpx.Client | None = None) -> None:
+    def __init__(
+        self,
+        base_url: str,
+        token: Callable[[], str],
+        http: httpx.Client | None = None,
+        clinical_url: str | None = None,
+        clinical_http: httpx.Client | None = None,
+    ) -> None:
         self._base = base_url.rstrip("/")
         self._token = token
         self._http = http or httpx.Client(timeout=8.0)
+        self._clinical_base = clinical_url.rstrip("/") if clinical_url else None
+        self._clinical_http = clinical_http or (httpx.Client(timeout=6.0) if self._clinical_base else None)
+        self._doctor_cache: dict[str, list[dict[str, str]]] = {}
 
     def _headers(self, idempotency_key: str | None = None, if_match: str | None = None) -> dict[str, str]:
         h = {"Authorization": f"Bearer {self._token()}"}
@@ -53,9 +83,63 @@ class SchedulingClient:
         except (ValueError, KeyError, IndexError, TypeError):
             return "forbidden" if res.status_code == 403 else "validation-failed"
 
+    # ---------------- C9: public doctor directory by specialty ----------------
+    def list_doctors(self, specialty: str) -> list[dict[str, str]]:
+        if specialty in self._doctor_cache:
+            return self._doctor_cache[specialty]
+        if not self._clinical_base or not self._clinical_http:
+            return []
+        try:
+            roles_res = self._clinical_http.get(
+                f"{self._clinical_base}/fhir/PractitionerRole",
+                params={"_count": 100},
+                headers=self._headers(),
+            )
+            pracs_res = self._clinical_http.get(
+                f"{self._clinical_base}/fhir/Practitioner",
+                params={"_count": 100},
+                headers=self._headers(),
+            )
+            if roles_res.status_code != 200 or pracs_res.status_code != 200:
+                return []
+            practitioners: dict[str, str] = {}
+            for entry in pracs_res.json().get("entry", []):
+                res = entry.get("resource") or {}
+                if res.get("resourceType") == "Practitioner" and res.get("id"):
+                    practitioners[str(res["id"])] = _format_practitioner_name(res)
+            for entry in roles_res.json().get("entry", []):
+                res = entry.get("resource") or {}
+                if res.get("resourceType") == "Practitioner" and res.get("id"):
+                    practitioners[str(res["id"])] = _format_practitioner_name(res)
+            doctors: list[dict[str, str]] = []
+            seen: set[str] = set()
+            for entry in roles_res.json().get("entry", []):
+                role = entry.get("resource") or {}
+                if role.get("resourceType") != "PractitionerRole" or role.get("active") is False:
+                    continue
+                codes = [
+                    c.get("code")
+                    for sp in (role.get("specialty") or [])
+                    for c in (sp.get("coding") or [])
+                    if isinstance(c, dict)
+                ]
+                if specialty not in codes:
+                    continue
+                ref = str((role.get("practitioner") or {}).get("reference") or "")
+                pid = ref.split("/", 1)[1] if "/" in ref else ref
+                if not pid or pid in seen:
+                    continue
+                seen.add(pid)
+                display = practitioners.get(pid) or str((role.get("practitioner") or {}).get("display") or pid)
+                doctors.append({"practitionerId": pid, "name": display})
+            self._doctor_cache[specialty] = doctors
+            return doctors
+        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+            return []
+
     # ---------------- S8: find slots ----------------
     def search_slots(
-        self, specialty: str, start: date, end: date, practitioner_id: str | None = None, limit: int = 10
+        self, specialty: str, start: date, end: date, practitioner_id: str | None = None, limit: int = 40
     ) -> list[dict[str, Any]]:
         params: dict[str, Any] = {
             "specialty": specialty,

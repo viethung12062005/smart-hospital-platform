@@ -136,12 +136,13 @@ export function AddChildModal(props: { readonly onClose: () => void }) {
   );
 }
 
-/** C24 -> C25: request an OTP to an adult relative's phone on file, then confirm with the 6-digit OTP. */
+/** C24 -> C25: request an OTP to an adult relative's email or phone on file, then confirm with the 6-digit OTP. */
 export function AddRelativeModal(props: { readonly onClose: () => void }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [name, setName] = useState('');
   const [birthDate, setBirthDate] = useState('');
+  const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [scope, setScope] = useState<'booking' | 'records'>('booking');
   const [requestId, setRequestId] = useState<string | undefined>();
@@ -150,7 +151,14 @@ export function AddRelativeModal(props: { readonly onClose: () => void }) {
   const [submittedStep2, setSubmittedStep2] = useState(false);
 
   const reqMut = useMutation({
-    mutationFn: () => requestRelativeLink({ name, birthDate, phone, scope }),
+    mutationFn: () =>
+      requestRelativeLink({
+        name,
+        birthDate,
+        phone: phone.trim() || undefined,
+        email: email.trim() || undefined,
+        scope,
+      }),
     onSuccess: (res) => {
       setRequestId(res.requestId);
     },
@@ -169,7 +177,13 @@ export function AddRelativeModal(props: { readonly onClose: () => void }) {
     },
   });
 
-  const step1Valid = !!name.trim() && !!birthDate && !!phone.trim();
+  const nameParts = name.trim().split(/\s+/).filter(Boolean);
+  const nameValid = nameParts.length >= 2;
+  const trimmedEmail = email.trim();
+  const trimmedPhone = phone.trim();
+  const emailInvalid = Boolean(trimmedEmail) && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmedEmail);
+  const hasContact = Boolean(trimmedEmail) || Boolean(trimmedPhone);
+  const step1Valid = nameValid && !!birthDate && hasContact && !emailInvalid;
   const otpValid = /^\d{6}$/.test(otp.trim());
 
   function submitRequest(e: FormEvent): void {
@@ -187,20 +201,28 @@ export function AddRelativeModal(props: { readonly onClose: () => void }) {
   }
 
   return (
-    <Modal opened onClose={props.onClose} title={t('relatives.relativeTitle')}>
+    <Modal opened onClose={props.onClose} title={t('relatives.relativeTitle')} size="lg">
       {!requestId ? (
         <form onSubmit={submitRequest} noValidate>
           <Stack gap="sm">
             <Text size="sm" c="dimmed">
-              {t('relatives.relativeHint')}
+              Nhập họ tên, ngày sinh và <strong>Email</strong> (để nhận mã OTP 6 số gửi trực tiếp về hộp thư) hoặc{' '}
+              <strong>Số điện thoại</strong> đã lưu trong hồ sơ bệnh viện của người thân.
             </Text>
-            <TextInput
-              label={t('relatives.fullName')}
-              value={name}
-              onChange={(e) => setName(e.currentTarget.value)}
-              error={submittedStep1 && !name.trim() ? t('relatives.errRequired') : undefined}
-            />
             <SimpleGrid cols={{ base: 1, sm: 2 }}>
+              <TextInput
+                label={t('relatives.fullName')}
+                placeholder="Ví dụ: Trần Thị Bình"
+                value={name}
+                onChange={(e) => setName(e.currentTarget.value)}
+                error={
+                  submittedStep1 && !name.trim()
+                    ? t('relatives.errRequired')
+                    : submittedStep1 && !nameValid
+                      ? 'Vui lòng nhập đầy đủ họ và tên (ít nhất 2 từ).'
+                      : undefined
+                }
+              />
               <TextInput
                 type="date"
                 label={t('relatives.birthDate')}
@@ -208,11 +230,28 @@ export function AddRelativeModal(props: { readonly onClose: () => void }) {
                 onChange={(e) => setBirthDate(e.currentTarget.value)}
                 error={submittedStep1 && !birthDate ? t('relatives.errRequired') : undefined}
               />
+            </SimpleGrid>
+            <SimpleGrid cols={{ base: 1, sm: 2 }}>
+              <TextInput
+                type="email"
+                label="Email nhận mã OTP"
+                placeholder="nguoi-than@gmail.com"
+                value={email}
+                onChange={(e) => setEmail(e.currentTarget.value)}
+                error={
+                  submittedStep1 && emailInvalid
+                    ? 'Địa chỉ email không hợp lệ.'
+                    : submittedStep1 && !hasContact
+                      ? 'Vui lòng nhập Email hoặc Số điện thoại.'
+                      : undefined
+                }
+              />
               <TextInput
                 label={t('relatives.phone')}
+                placeholder="0901234567 (tùy chọn nếu đã nhập Email)"
                 value={phone}
                 onChange={(e) => setPhone(e.currentTarget.value)}
-                error={submittedStep1 && !phone.trim() ? t('relatives.errRequired') : undefined}
+                error={submittedStep1 && !hasContact ? t('relatives.errRequired') : undefined}
               />
             </SimpleGrid>
             <Radio.Group
@@ -248,7 +287,9 @@ export function AddRelativeModal(props: { readonly onClose: () => void }) {
         <form onSubmit={submitConfirm} noValidate>
           <Stack gap="sm">
             <Alert color="blue" variant="light">
-              {t('relatives.otpSent')}
+              {trimmedEmail
+                ? `Nếu thông tin trùng khớp với hồ sơ tại viện, mã OTP gồm 6 chữ số đã được gửi tới email ${trimmedEmail}.`
+                : t('relatives.otpSent')}
             </Alert>
             <TextInput
               label={t('relatives.otpLabel')}

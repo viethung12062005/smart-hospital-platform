@@ -420,3 +420,74 @@ export async function unblockSlot(slot: Slot, idempotencyKey: string): Promise<S
   });
   return data;
 }
+
+export type LeaveShift = 'all' | 'morning' | 'afternoon';
+export type LeaveRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+
+export interface LeaveRequest {
+  readonly id: string;
+  readonly versionId: number;
+  readonly scheduleId: string;
+  readonly practitionerId: string;
+  readonly practitionerDisplay?: string | null;
+  readonly specialty: string;
+  readonly fromDate: string;
+  readonly toDate: string;
+  readonly shift: LeaveShift;
+  readonly reason: string;
+  readonly status: LeaveRequestStatus;
+  readonly requestedBy: string;
+  readonly createdAt: string;
+  readonly reviewedBy?: string | null;
+  readonly reviewedByRole?: string | null;
+  readonly reviewedAt?: string | null;
+  readonly reviewNote?: string | null;
+  readonly blockedSlotsCount: number;
+  readonly freeSlotsCount: number;
+  readonly bookedConflictCount: number;
+}
+
+/** S19: list doctor leave requests (Nurse/Admin see all or filter by practitioner; Doctor sees own). */
+export async function listLeaveRequests(params?: {
+  status?: string;
+  practitionerId?: string;
+}): Promise<LeaveRequest[]> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set('status', params.status);
+  if (params?.practitionerId) qs.set('practitionerId', params.practitionerId);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  const { data } = await apiRequest<{ items: LeaveRequest[] }>(`/api/v1/scheduling/leave-requests${suffix}`);
+  return data.items;
+}
+
+/** S20: submit a doctor leave request for coordinator/admin approval (requires >= 1 day notice). */
+export async function submitLeaveRequest(
+  scheduleId: string,
+  input: { fromDate: string; toDate: string; shift: LeaveShift; reason: string },
+): Promise<LeaveRequest> {
+  const { data } = await apiRequest<LeaveRequest>(`/api/v1/scheduling/schedules/${scheduleId}/leave-requests`, {
+    method: 'POST',
+    body: input,
+  });
+  return data;
+}
+
+/** S21: cancel a pending leave request. */
+export async function cancelLeaveRequest(leaveRequestId: string): Promise<LeaveRequest> {
+  const { data } = await apiRequest<LeaveRequest>(`/api/v1/scheduling/leave-requests/${leaveRequestId}/cancel`, {
+    method: 'POST',
+  });
+  return data;
+}
+
+/** S22: approve or reject a pending leave request (Nurse or Admin only; auto-blocks free slots on approval). */
+export async function reviewLeaveRequest(
+  leaveRequestId: string,
+  input: { decision: 'approved' | 'rejected'; note?: string },
+): Promise<LeaveRequest> {
+  const { data } = await apiRequest<LeaveRequest>(`/api/v1/scheduling/leave-requests/${leaveRequestId}/review`, {
+    method: 'POST',
+    body: input,
+  });
+  return data;
+}

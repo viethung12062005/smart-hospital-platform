@@ -1,4 +1,5 @@
-import { Button, Group, Text } from '@mantine/core';
+import { Alert, Button, Group, Text } from '@mantine/core';
+import { IconUserPlus } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useTranslation } from 'react-i18next';
@@ -86,6 +87,29 @@ export function HomePage() {
           date: dayjs().format('dddd, DD/MM/YYYY'),
         })}
       />
+      {isPatient && me.isSuccess && !me.data?.fhirUser && (
+        <Alert
+          mb="md"
+          variant="light"
+          icon={<IconUserPlus size={18} />}
+          title="Hoàn tất hồ sơ bệnh nhân mới để đặt lịch khám"
+        >
+          <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+            <Text size="sm" style={{ flex: 1, minWidth: 260 }}>
+              Tài khoản của bạn chưa gắn mã bệnh nhân (MRN). Vui lòng khai báo thông tin hành chính để tạo hồ sơ bệnh
+              nhân mới, hoặc liên kết với hồ sơ đã từng khám tại bệnh viện.
+            </Text>
+            <Group gap="xs">
+              <Button size="xs" component={Link} to="/profile" leftSection={<IconUserPlus size={14} />}>
+                Đăng ký hồ sơ mới
+              </Button>
+              <Button size="xs" variant="default" component={Link} to="/claim-record">
+                Liên kết hồ sơ đã có
+              </Button>
+            </Group>
+          </Group>
+        </Alert>
+      )}
       {(isPatient || isStaff || isAdmin || isDpo) && (
         <div className="shp-kpis">
           {isPatient && (

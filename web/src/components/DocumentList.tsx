@@ -1,4 +1,4 @@
-import { Alert, Anchor, Button, Group, Modal, Stack, Text } from '@mantine/core';
+import { Alert, Button, Group, Modal, Stack, Text } from '@mantine/core';
 import type { DocumentReference } from '@medplum/fhirtypes';
 import { IconDownload, IconExternalLink, IconEye, IconFileText, IconSend } from '@tabler/icons-react';
 import { useMutation } from '@tanstack/react-query';
@@ -13,7 +13,7 @@ import {
   type DownloadLink,
 } from '@/api/documents';
 import { conceptText } from '@/api/fhir';
-import { vnDateTime, vnTime } from '@/api/vnTime';
+import { vnDateTime } from '@/api/vnTime';
 import { Loading, ProblemAlert } from './ui';
 
 const CHIP = { scanning: 'info', available: 'ok', 'entered-in-error': 'muted' } as const;
@@ -226,63 +226,23 @@ function DocumentLink({ documentId, name }: { readonly documentId: string; reado
       setPreviewOpen(true);
       return;
     }
+    revokeCurrentBlob();
+    setExpired(false);
     link.mutate('inline');
   }
 
   return (
     <div>
-      {activeLink ? (
-        <Group gap={6} align="center" wrap="wrap">
-          <Button size="xs" variant="light" leftSection={<IconEye size={14} />} onClick={handleInlineView}>
-            Xem trực tiếp
-          </Button>
-          <Anchor
-            size="sm"
-            href={activeLink.url}
-            target="_blank"
-            rel="noopener noreferrer"
-            aria-label={t('documents.openAgainOf', { name })}
-            onClick={(e) => {
-              if (!isLive(activeLink)) {
-                e.preventDefault();
-                revokeCurrentBlob();
-                setExpired(true);
-              }
-            }}
-          >
-            {t('documents.openAgain')}
-          </Anchor>
-          <Text size="xs" style={{ color: 'var(--shp-muted)' }}>
-            ({t('documents.linkUntil', { time: vnTime(activeLink.expiresAt) })})
-          </Text>
-        </Group>
-      ) : (
-        <Group gap={6} wrap="nowrap">
-          <Button
-            size="xs"
-            variant="light"
-            leftSection={<IconEye size={14} />}
-            loading={link.isPending && link.variables === 'inline'}
-            onClick={handleInlineView}
-          >
-            Xem trực tiếp
-          </Button>
-          <Button
-            size="xs"
-            leftSection={<IconExternalLink size={14} />}
-            loading={link.isPending && link.variables === 'tab'}
-            aria-label={t(expired ? 'documents.newLinkOf' : 'documents.openOf', { name })}
-            onClick={() => link.mutate('tab')}
-          >
-            {t(expired ? 'documents.newLink' : 'documents.open')}
-          </Button>
-        </Group>
-      )}
-      {expired && (
-        <Text size="xs" mt={4} role="status">
-          {t('documents.linkExpired')}
-        </Text>
-      )}
+      <Button
+        size="xs"
+        variant="light"
+        leftSection={<IconEye size={14} />}
+        loading={link.isPending}
+        aria-label={`Xem tài liệu ${name}`}
+        onClick={handleInlineView}
+      >
+        Xem tài liệu
+      </Button>
       <ProblemAlert error={displayError} messages={{ 'invalid-state-transition': t('documents.notAvailable') }} />
 
       <Modal
@@ -309,6 +269,15 @@ function DocumentLink({ documentId, name }: { readonly documentId: string; reado
                 size="xs"
                 variant="light"
                 leftSection={<IconExternalLink size={14} />}
+                onClick={(e) => {
+                  if (!isLive(activeLink)) {
+                    e.preventDefault();
+                    revokeCurrentBlob();
+                    setExpired(true);
+                    setPreviewOpen(false);
+                    link.mutate('tab');
+                  }
+                }}
               >
                 Mở trong tab mới
               </Button>

@@ -339,3 +339,82 @@ def test_the_deadline_stops_the_loop_at_ten_seconds(monkeypatch: pytest.MonkeyPa
     )
     assert result.reply == booking_service.DEFAULT_REPLY_NO_CONVERGENCE
     assert result.rounds_used == 0 and result.options == []
+
+
+def test_calendar_context_date_coercion_vn_timezone_and_doctor_lookup() -> None:
+    from shp_ai.booking.scheduling import SchedulingClient
+    from shp_ai.booking.service import (
+        _build_calendar_context,
+        _normalize_llm_tool_args,
+        format_slot,
+    )
+    from shp_ai.booking.tools import LIST_DOCTORS, validate_args
+
+    cal = _build_calendar_context()
+    assert "07/12/2026" in cal and "2026-12-07" in cal and "<current_calendar>" in cal
+
+    # Coerces DD/MM/YYYY and expands single-day from==to to exclusive next day
+    norm = _normalize_llm_tool_args(
+        SEARCH_SLOTS, {"specialty": "cardiology", "from": "10/12/2026", "to": "10/12/2026", "shift": "morning"}
+    )
+    validated = validate_args(SEARCH_SLOTS, norm)
+    assert validated["from"] == "2026-12-10"
+    assert validated["to"] == "2026-12-11"
+    assert validated["shift"] == "morning"
+    assert validate_args(LIST_DOCTORS, {"specialty": "cardiology"}) == {"specialty": "cardiology"}
+
+    # Formats UTC 01:30Z as 08:30 Vietnam time (+07:00) with doctor display name
+    slot = {
+        "id": SLOT_ID,
+        "start": "2026-12-11T01:30:00Z",
+        "extension": [
+            {
+                "url": "https://shp.example.org/fhir/StructureDefinition/practitioner",
+                "valueReference": {"reference": "Practitioner/doc-1"},
+            }
+        ],
+    }
+    opt = format_slot(slot, {"doc-1": "BS. Lê Minh Quân"})
+    assert "08:30" in opt.label and "11/12" in opt.label and "BS. Lê Minh Quân" in opt.label
+
+    # SchedulingClient.list_doctors joins PractitionerRole + Practitioner by specialty
+    def clinical_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/fhir/PractitionerRole":
+            return httpx.Response(
+                200,
+                json={
+                    "entry": [
+                        {
+                            "resource": {
+                                "resourceType": "PractitionerRole",
+                                "active": True,
+                                "practitioner": {"reference": "Practitioner/doc-1"},
+                                "specialty": [{"coding": [{"code": "cardiology"}]}],
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "entry": [
+                    {
+                        "resource": {
+                            "resourceType": "Practitioner",
+                            "id": "doc-1",
+                            "name": [{"family": "Lê", "given": ["Minh Quân"]}],
+                        }
+                    }
+                ]
+            },
+        )
+
+    client = SchedulingClient(
+        "http://scheduling.test",
+        lambda: "tok",
+        http=scheduling_mock(),
+        clinical_url="http://clinical.test",
+        clinical_http=httpx.Client(transport=httpx.MockTransport(clinical_handler)),
+    )
+    assert client.list_doctors("cardiology") == [{"practitionerId": "doc-1", "name": "BS. Lê Minh Quân"}]

@@ -42,7 +42,8 @@ export interface CreateDependentInput {
 export interface RequestRelativeLinkInput {
   readonly name: string;
   readonly birthDate: string;
-  readonly phone: string;
+  readonly phone?: string;
+  readonly email?: string;
   readonly scope: 'booking' | 'records';
 }
 
@@ -532,14 +533,18 @@ export async function createDependentProfile(input: CreateDependentInput): Promi
   return data;
 }
 
-/** C24: request an OTP link to an adult relative's record. Response is non-enumerating. */
+/** C24: request an OTP link to an adult relative's record (sends structured Name + phone/email). */
 export async function requestRelativeLink(input: RequestRelativeLinkInput): Promise<{ requestId: string }> {
+  const parts = input.name.trim().split(/\s+/).filter(Boolean);
+  const family = parts[0] ?? '';
+  const given = parts.slice(1);
   const { data } = await apiRequest<{ requestId: string }>('/api/v1/me/profile-links', {
     method: 'POST',
     body: {
-      name: input.name.trim(),
+      name: { family, given },
       birthDate: input.birthDate,
-      phone: input.phone.trim(),
+      ...(input.phone?.trim() ? { phone: input.phone.trim() } : {}),
+      ...(input.email?.trim() ? { email: input.email.trim().toLowerCase() } : {}),
       scope: input.scope,
     },
   });

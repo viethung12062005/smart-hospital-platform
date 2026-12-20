@@ -70,12 +70,12 @@ describe('documents of a patient (WEB-25; D1, D2, D4, D5, D6)', () => {
 
     // scanning: named as such and not openable
     expect(await screen.findByText('Đang quét mã độc')).toBeInTheDocument();
-    expect(within(rowOf('Sinh hóa máu (mẫu)')).queryByRole('button', { name: /Mở/ })).not.toBeInTheDocument();
+    expect(within(rowOf('Sinh hóa máu (mẫu)')).queryByRole('button', { name: /Xem tài liệu/ })).not.toBeInTheDocument();
     // the signed link is the only credential: the access token never goes to the storage
     expect(puts).toEqual([{ auth: null, type: 'application/pdf' }]);
 
     await user.click(screen.getByRole('button', { name: 'Kiểm tra lại' }));
-    expect(await screen.findByRole('button', { name: 'Mở Sinh hóa máu (mẫu)' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Xem tài liệu Sinh hóa máu (mẫu)' })).toBeInTheDocument();
     expect(screen.queryByText('Đang quét mã độc')).not.toBeInTheDocument();
     server.events.removeAllListeners();
   });
@@ -104,7 +104,9 @@ describe('documents of a patient (WEB-25; D1, D2, D4, D5, D6)', () => {
     );
     renderApp('/patients/p-002', 'nurse');
     expect(await screen.findByText('Đang quét mã độc')).toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: 'Mở Phiếu mẫu' }, { timeout: 8_000 })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('button', { name: 'Xem tài liệu Phiếu mẫu' }, { timeout: 8_000 }),
+    ).toBeInTheDocument();
     expect(lists).toBe(2);
   });
 
@@ -181,7 +183,7 @@ describe('documents of a patient (WEB-25; D1, D2, D4, D5, D6)', () => {
     expect(submit()).toBeDisabled();
   });
 
-  it('opens a document through a link that stops being offered when it expires (AC-05.2)', async () => {
+  it('opens a document inline and transparently refreshes the link after expiry without row clutter (AC-05.2)', async () => {
     const user = userEvent.setup();
     let links = 0;
     server.use(
@@ -189,7 +191,7 @@ describe('documents of a patient (WEB-25; D1, D2, D4, D5, D6)', () => {
         links += 1;
         return HttpResponse.json({
           url: `https://storage.test/file-${links}`,
-          expiresAt: new Date(Date.now() + (links === 1 ? 400 : 300_000)).toISOString(),
+          expiresAt: new Date(Date.now() + (links === 1 ? 300 : 300_000)).toISOString(),
           fileName: 'original.pdf',
           contentType: 'application/pdf',
         });
@@ -198,26 +200,30 @@ describe('documents of a patient (WEB-25; D1, D2, D4, D5, D6)', () => {
     renderApp('/patients/p-002', 'doctor');
     const name = 'Kết quả xét nghiệm máu (mẫu)';
     // nothing is asked for (and audited) before the user wants the file
-    const open = await screen.findByRole('button', { name: `Mở ${name}` });
+    const open = await screen.findByRole('button', { name: `Xem tài liệu ${name}` });
     expect(links).toBe(0);
     await user.click(open);
 
-    await waitFor(() => expect(opened).toEqual(['https://storage.test/file-1']));
-    expect(await screen.findByText('Liên kết đã hết hạn.')).toBeInTheDocument();
-    expect(screen.queryByRole('link', { name: `Mở lại ${name}` })).not.toBeInTheDocument();
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByTitle(name)).toHaveAttribute('src', 'https://storage.test/file-1');
+    expect(screen.queryByText(/Liên kết dùng được đến/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Mở lại')).not.toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: `Lấy liên kết mới cho ${name}` }));
-    const again = await screen.findByRole('link', { name: `Mở lại ${name}` });
-    expect(again).toHaveAttribute('href', 'https://storage.test/file-2');
-    expect(opened).toHaveLength(2);
+    // Wait past the 300ms TTL of link 1 -> preview closes cleanly; clicking Xem tài liệu again transparently fetches link 2
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    await user.click(screen.getByRole('button', { name: `Xem tài liệu ${name}` }));
+    const dialog2 = await screen.findByRole('dialog');
+    expect(within(dialog2).getByTitle(name)).toHaveAttribute('src', 'https://storage.test/file-2');
+    expect(links).toBe(2);
 
-    // the tab slept past the expiry, so its timer has not run: the click must not open a dead link
+    // Clicking "Mở trong tab mới" after the tab slept past expiry does not follow a dead link; it refreshes cleanly
     const now = Date.now();
     vi.spyOn(Date, 'now').mockReturnValue(now + 600_000);
+    const openTab = within(dialog2).getByRole('link', { name: 'Mở trong tab mới' });
     act(() => {
-      fireEvent.click(again);
+      fireEvent.click(openTab);
     });
-    expect(await screen.findByText('Liên kết đã hết hạn.')).toBeInTheDocument();
+    await waitFor(() => expect(opened).toEqual(['https://storage.test/file-3']));
   });
 
   it('opens a same-origin /api/v1/documents/:id/content link with Bearer auth and creates a blob: URL', async () => {
@@ -252,13 +258,10 @@ describe('documents of a patient (WEB-25; D1, D2, D4, D5, D6)', () => {
     );
     const { unmount } = renderApp('/patients/p-002', 'doctor');
     const name = 'Kết quả xét nghiệm máu (mẫu)';
-    await user.click(await screen.findByRole('button', { name: `Mở ${name}` }));
-    await waitFor(() => expect(opened).toEqual(['blob:http://localhost/doc-blob-1']));
+    await user.click(await screen.findByRole('button', { name: `Xem tài liệu ${name}` }));
+    const dialog = await screen.findByRole('dialog');
     expect(seenAuth).toMatch(/^Bearer /);
-    expect(await screen.findByRole('link', { name: `Mở lại ${name}` })).toHaveAttribute(
-      'href',
-      'blob:http://localhost/doc-blob-1',
-    );
+    expect(within(dialog).getByTitle(name)).toHaveAttribute('src', 'blob:http://localhost/doc-blob-1');
     unmount();
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:http://localhost/doc-blob-1');
   });
@@ -299,7 +302,7 @@ describe('documents of a patient (WEB-25; D1, D2, D4, D5, D6)', () => {
 
     const { unmount } = renderApp('/patients/p-002', 'doctor');
     const name = 'Kết quả xét nghiệm máu (mẫu)';
-    await user.click(await screen.findByRole('button', { name: `Mở ${name}` }));
+    await user.click(await screen.findByRole('button', { name: `Xem tài liệu ${name}` }));
     await waitFor(() => expect(contentRequested).toBe(true));
 
     unmount();
@@ -330,7 +333,7 @@ describe('documents of a patient (WEB-25; D1, D2, D4, D5, D6)', () => {
     );
     renderApp('/patients/p-002', 'doctor');
     const name = 'Kết quả xét nghiệm máu (mẫu)';
-    await user.click(await screen.findByRole('button', { name: `Mở ${name}` }));
+    await user.click(await screen.findByRole('button', { name: `Xem tài liệu ${name}` }));
     expect(await screen.findByRole('alert')).toBeInTheDocument();
     expect(opened).toEqual([]);
     expect(
@@ -349,7 +352,7 @@ describe('documents of a patient (WEB-25; D1, D2, D4, D5, D6)', () => {
       ),
     );
     renderApp('/patients/p-002', 'doctor');
-    await user.click(await screen.findByRole('button', { name: 'Mở Kết quả xét nghiệm máu (mẫu)' }));
+    await user.click(await screen.findByRole('button', { name: 'Xem tài liệu Kết quả xét nghiệm máu (mẫu)' }));
     expect(await screen.findByText(/Tài liệu chưa sẵn sàng/)).toBeInTheDocument();
     expect(opened).toEqual([]);
   });
@@ -393,7 +396,9 @@ describe('documents of a patient (WEB-25; D1, D2, D4, D5, D6)', () => {
 
   it('a nurse may open but not release', async () => {
     renderApp('/patients/p-002', 'nurse');
-    expect(await screen.findByRole('button', { name: 'Mở Kết quả xét nghiệm máu (mẫu)' })).toBeInTheDocument();
+    expect(
+      await screen.findByRole('button', { name: 'Xem tài liệu Kết quả xét nghiệm máu (mẫu)' }),
+    ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Phát hành/ })).not.toBeInTheDocument();
   });
 
@@ -430,7 +435,7 @@ describe('documents of a patient (WEB-25; D1, D2, D4, D5, D6)', () => {
     expect(card.getAllByText(/Tài liệu số/).map((e) => e.textContent)).toEqual(['Tài liệu số 2', 'Tài liệu số 1']);
     // entered in error: shown as such, never openable
     expect(card.getByText('Ghi nhầm')).toBeInTheDocument();
-    expect(card.queryByRole('button', { name: 'Mở Tài liệu số 1' })).not.toBeInTheDocument();
+    expect(card.queryByRole('button', { name: 'Xem tài liệu Tài liệu số 1' })).not.toBeInTheDocument();
   });
 });
 
@@ -438,8 +443,10 @@ describe('my documents (US-039, AC-05.3)', () => {
   it('a patient sees and opens only the released documents', async () => {
     const user = userEvent.setup();
     renderApp('/documents', 'patient');
-    await user.click(await screen.findByRole('button', { name: 'Mở Công thức máu (mẫu)' }));
-    await waitFor(() => expect(opened).toHaveLength(1));
+    await user.click(await screen.findByRole('button', { name: 'Xem tài liệu Công thức máu (mẫu)' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.queryByText(/Liên kết dùng được đến/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Mở lại')).not.toBeInTheDocument();
     expect(screen.queryByText('Giấy chuyển tuyến (mẫu)')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Phát hành|Tải lên/ })).not.toBeInTheDocument();
   });

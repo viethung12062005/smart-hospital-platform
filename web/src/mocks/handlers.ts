@@ -14,10 +14,10 @@ import type {
 import dayjs from 'dayjs';
 import { http, HttpResponse, type HttpResponseResolver } from 'msw';
 import type { ManagedProfile, ProfileRelationship, ProfileScope } from '@/api/clinical';
-import type { ScheduleTemplateInput } from '@/api/scheduling';
+import type { LeaveRequest, LeaveShift, ScheduleTemplateInput } from '@/api/scheduling';
 import type { TimelineItem, TimelineType } from '@/api/clinical';
 import { SPECIALTIES } from '@/api/terminology';
-import { vnToday } from '@/api/vnTime';
+import { VN_TIMEZONE, vnToday } from '@/api/vnTime';
 import { decodeJwtPayload, rolesFromClaims, type Role } from '@/auth/roles';
 import { MOCK_USERS } from '@/auth/session';
 import {
@@ -349,6 +349,29 @@ const canReadSchedule = (me: Caller) =>
 const canManageSchedule = (me: Caller) => me.roles.includes('nurse') || me.roles.includes('admin');
 const isDoctorOnly = (me: Caller) => me.roles.includes('doctor') && !canManageSchedule(me);
 
+function matchingLeaveSlots(scheduleId: string, fromDate: string, toDate: string, shift: LeaveShift) {
+  return db.slots.filter((s) => {
+    if (s.schedule?.reference !== `Schedule/${scheduleId}` || !s.start) return false;
+    const dt = dayjs(s.start).tz(VN_TIMEZONE);
+    const dayStr = dt.format('YYYY-MM-DD');
+    if (dayStr < fromDate || dayStr > toDate) return false;
+    if (shift === 'morning') return dt.hour() < 12;
+    if (shift === 'afternoon') return dt.hour() >= 12;
+    return true;
+  });
+}
+
+function enrichLeaveImpact(r: LeaveRequest): LeaveRequest {
+  const slots = matchingLeaveSlots(r.scheduleId, r.fromDate, r.toDate, r.shift);
+  let freeSlotsCount = 0;
+  let bookedConflictCount = 0;
+  for (const s of slots) {
+    if (s.status === 'free') freeSlotsCount += 1;
+    else if (s.status === 'busy') bookedConflictCount += 1;
+  }
+  return { ...r, freeSlotsCount, bookedConflictCount };
+}
+
 function outcome(request: Request, status: number, code: string, extra: Partial<OperationOutcome> = {}) {
   const en = request.headers.get('Accept-Language')?.startsWith('en');
   const msg = MESSAGES[code] ?? ['Lỗi', 'Error'];
@@ -580,15 +603,24 @@ export const handlers = [
     authed(async ({ request, me }) => {
       if (!me.roles.includes('patient')) return problemJson(request, 403, 'forbidden');
       const body = (await request.json()) as {
-        name?: string;
+        name?: string | { family?: string; given?: string[] };
         birthDate?: string;
         phone?: string;
+        email?: string;
         scope?: 'booking' | 'records';
       };
+      const fullName =
+        typeof body.name === 'string'
+          ? body.name.trim()
+          : [body.name?.family?.trim() ?? '', ...(body.name?.given ?? []).map((g) => g.trim())]
+              .filter(Boolean)
+              .join(' ');
+      const phoneVal = body.phone?.trim() ?? '';
+      const emailVal = body.email?.trim().toLowerCase() ?? '';
       if (
-        !body.name?.trim() ||
+        fullName.split(/\s+/).filter(Boolean).length < 2 ||
         !body.birthDate ||
-        !body.phone?.trim() ||
+        (!phoneVal && !emailVal) ||
         (body.scope !== 'booking' && body.scope !== 'records')
       ) {
         return problemJson(request, 400, 'validation-failed');
@@ -600,8 +632,9 @@ export const handlers = [
       const match = db.patients.find(
         (p) =>
           p.birthDate === body.birthDate &&
-          strip(patientFullName(p)) === strip(body.name!) &&
-          p.telecom?.some((t) => t.value === body.phone!.trim()) &&
+          strip(patientFullName(p)) === strip(fullName) &&
+          (!phoneVal || p.telecom?.some((t) => normalizePhone(t.value ?? '') === normalizePhone(phoneVal))) &&
+          (!emailVal || p.telecom?.some((t) => t.system === 'email' && (t.value ?? '').toLowerCase() === emailVal)) &&
           today.diff(dayjs(p.birthDate), 'year') >= 16,
       );
       const requestId = `req-link-${++linkSeq}`;
@@ -1154,8 +1187,29 @@ export const handlers = [
       const body = (await request.json()) as { reason?: string };
       const reason = body.reason?.trim() ?? '';
       if (reason.length < 1 || reason.length > 200) return outcome(request, 400, 'validation-failed');
+      const doctorOnly = isDoctorOnly(me);
+      if (doctorOnly && reason.startsWith('Nghỉ phép đã duyệt:')) {
+        return outcome(request, 400, 'validation-failed');
+      }
       if (slot.status === 'busy') return outcome(request, 409, 'slot-has-appointment');
       if (slot.status !== 'free') return outcome(request, 409, 'invalid-state-transition');
+      if (doctorOnly) {
+        if (!slot.start || dayjs(slot.start).diff(dayjs(), 'minute') < 240) {
+          return outcome(request, 422, 'cancellation-too-late');
+        }
+        const vnDay = dayjs(slot.start).tz(VN_TIMEZONE).format('YYYY-MM-DD');
+        const quickToday = db.slots.filter(
+          (s) =>
+            s.schedule?.reference === slot.schedule?.reference &&
+            s.status === 'busy-unavailable' &&
+            Boolean(s.start) &&
+            dayjs(s.start).tz(VN_TIMEZONE).format('YYYY-MM-DD') === vnDay &&
+            !(s.comment ?? '').startsWith('Nghỉ phép đã duyệt:'),
+        ).length;
+        if (quickToday >= 2) {
+          return outcome(request, 422, 'outside-booking-window');
+        }
+      }
       slot.status = 'busy-unavailable';
       slot.comment = reason;
       slot.meta = { versionId: String(Number(slot.meta?.versionId ?? '1') + 1) };
@@ -1175,10 +1229,200 @@ export const handlers = [
       if (!ifMatch) return outcome(request, 428, 'precondition-required');
       if (ifMatch !== `W/"${slot.meta?.versionId ?? '1'}"`) return outcome(request, 412, 'version-conflict');
       if (slot.status !== 'busy-unavailable') return outcome(request, 409, 'invalid-state-transition');
+      if (isDoctorOnly(me)) {
+        if (!slot.start || dayjs(slot.start).diff(dayjs(), 'minute') < 240) {
+          return outcome(request, 422, 'cancellation-too-late');
+        }
+        if ((slot.comment ?? '').startsWith('Nghỉ phép đã duyệt:')) {
+          return outcome(request, 409, 'invalid-state-transition');
+        }
+      }
       slot.status = 'free';
       delete slot.comment;
       slot.meta = { versionId: String(Number(slot.meta?.versionId ?? '1') + 1) };
       return withEtag(slot);
+    }),
+  ),
+
+  http.get(
+    '/api/v1/scheduling/leave-requests',
+    authed(({ request, me }) => {
+      if (!canReadSchedule(me)) return problemJson(request, 403, 'forbidden');
+      const url = new URL(request.url);
+      const status = url.searchParams.get('status')?.trim() || undefined;
+      let practitionerId =
+        url.searchParams
+          .get('practitionerId')
+          ?.replace(/^Practitioner\//, '')
+          .trim() || undefined;
+      if (isDoctorOnly(me)) {
+        const ownId = me.fhirUser?.replace(/^Practitioner\//, '');
+        if (!ownId) return problemJson(request, 403, 'forbidden');
+        if (practitionerId && practitionerId !== ownId) return problemJson(request, 403, 'forbidden');
+        practitionerId = ownId;
+      }
+      const items = db.leaveRequests
+        .filter((r) => (!status || r.status === status) && (!practitionerId || r.practitionerId === practitionerId))
+        .map((r) => enrichLeaveImpact(r))
+        .sort((a, b) => {
+          const pa = a.status === 'pending' ? 0 : 1;
+          const pb = b.status === 'pending' ? 0 : 1;
+          if (pa !== pb) return pa - pb;
+          return a.fromDate.localeCompare(b.fromDate) || b.createdAt.localeCompare(a.createdAt);
+        });
+      return HttpResponse.json({ items });
+    }),
+  ),
+
+  http.post(
+    '/api/v1/scheduling/schedules/:id/leave-requests',
+    authed(async ({ request, params, me }) => {
+      const schedule = db.schedules.find((s) => s.id === params['id']);
+      if (!schedule) return problemJson(request, 404, 'not-found');
+      const canSubmitOwn = me.roles.includes('doctor') && schedule.actor?.[0]?.reference === me.fhirUser;
+      if (!canManageSchedule(me) && !canSubmitOwn) return problemJson(request, 403, 'forbidden');
+      if (schedule.active === false) return problemJson(request, 409, 'invalid-state-transition');
+
+      const body = (await request.json()) as {
+        fromDate?: string;
+        toDate?: string;
+        shift?: LeaveShift;
+        reason?: string;
+      };
+      const fromDate = body.fromDate?.trim() ?? '';
+      const toDate = body.toDate?.trim() ?? '';
+      const shift = body.shift;
+      const reason = body.reason?.trim() ?? '';
+      if (
+        !/^\d{4}-\d{2}-\d{2}$/.test(fromDate) ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(toDate) ||
+        toDate < fromDate ||
+        !shift ||
+        !['all', 'morning', 'afternoon'].includes(shift) ||
+        reason.length < 1 ||
+        reason.length > 300
+      ) {
+        return problemJson(request, 400, 'validation-failed');
+      }
+
+      const todayVn = vnToday();
+      const minDate = todayVn.add(1, 'day').format('YYYY-MM-DD');
+      const maxHorizon = todayVn.add(90, 'day').format('YYYY-MM-DD');
+      const spanDays = dayjs(toDate).diff(dayjs(fromDate), 'day') + 1;
+      if (fromDate < minDate || spanDays > 30 || toDate > maxHorizon) {
+        return problemJson(request, 422, 'outside-booking-window');
+      }
+
+      const practitionerId = schedule.actor?.[0]?.reference?.replace(/^Practitioner\//, '') ?? '';
+      const overlapping = db.leaveRequests.some(
+        (r) =>
+          r.practitionerId === practitionerId &&
+          r.status === 'pending' &&
+          r.fromDate <= toDate &&
+          r.toDate >= fromDate &&
+          (r.shift === 'all' || shift === 'all' || r.shift === shift),
+      );
+      if (overlapping) return problemJson(request, 409, 'invalid-state-transition');
+
+      const created: LeaveRequest = enrichLeaveImpact({
+        id: `lr-${++scheduleSeq}-${Date.now()}`,
+        versionId: 1,
+        scheduleId: schedule.id!,
+        practitionerId,
+        practitionerDisplay: schedule.actor?.[0]?.display ?? null,
+        specialty: schedule.specialty?.[0]?.coding?.[0]?.code ?? 'general',
+        fromDate,
+        toDate,
+        shift,
+        reason,
+        status: 'pending',
+        requestedBy: me.sub,
+        createdAt: new Date().toISOString(),
+        reviewedBy: null,
+        reviewedByRole: null,
+        reviewedAt: null,
+        reviewNote: null,
+        blockedSlotsCount: 0,
+        freeSlotsCount: 0,
+        bookedConflictCount: 0,
+      });
+      db.leaveRequests.unshift(created);
+      return HttpResponse.json(created, { status: 201 });
+    }),
+  ),
+
+  http.post(
+    '/api/v1/scheduling/leave-requests/:id/cancel',
+    authed(({ request, params, me }) => {
+      const idx = db.leaveRequests.findIndex((r) => r.id === params['id']);
+      const existing = idx >= 0 ? db.leaveRequests[idx] : undefined;
+      if (!existing) {
+        if (!canManageSchedule(me) && !me.roles.includes('doctor')) return problemJson(request, 403, 'forbidden');
+        return problemJson(request, 404, 'not-found');
+      }
+      const canCancelOwn = me.roles.includes('doctor') && `Practitioner/${existing.practitionerId}` === me.fhirUser;
+      if (!canManageSchedule(me) && !canCancelOwn) return problemJson(request, 403, 'forbidden');
+      if (existing.status !== 'pending') return problemJson(request, 409, 'invalid-state-transition');
+      const updated: LeaveRequest = enrichLeaveImpact({
+        ...existing,
+        versionId: existing.versionId + 1,
+        status: 'cancelled',
+      });
+      db.leaveRequests[idx] = updated;
+      return HttpResponse.json(updated);
+    }),
+  ),
+
+  http.post(
+    '/api/v1/scheduling/leave-requests/:id/review',
+    authed(async ({ request, params, me }) => {
+      if (!canManageSchedule(me)) return problemJson(request, 403, 'forbidden');
+      const idx = db.leaveRequests.findIndex((r) => r.id === params['id']);
+      const existing = idx >= 0 ? db.leaveRequests[idx] : undefined;
+      if (!existing) return problemJson(request, 404, 'not-found');
+      if (existing.status !== 'pending') return problemJson(request, 409, 'invalid-state-transition');
+
+      const body = (await request.json()) as { decision?: string; note?: string };
+      const decision = body.decision?.trim();
+      const note = body.note?.trim() ?? '';
+      if (decision !== 'approved' && decision !== 'rejected') {
+        return problemJson(request, 400, 'validation-failed');
+      }
+      if (decision === 'rejected' && note.length < 1) {
+        return problemJson(request, 400, 'validation-failed');
+      }
+      if (note.length > 300) return problemJson(request, 400, 'validation-failed');
+
+      let blockedCount = 0;
+      if (decision === 'approved') {
+        const blockComment = `Nghỉ phép đã duyệt: ${existing.reason}`.slice(0, 200);
+        for (const slot of matchingLeaveSlots(
+          existing.scheduleId,
+          existing.fromDate,
+          existing.toDate,
+          existing.shift,
+        )) {
+          if (slot.status === 'free') {
+            slot.status = 'busy-unavailable';
+            slot.comment = blockComment;
+            slot.meta = { versionId: String(Number(slot.meta?.versionId ?? '1') + 1) };
+            blockedCount += 1;
+          }
+        }
+      }
+
+      const updated: LeaveRequest = enrichLeaveImpact({
+        ...existing,
+        versionId: existing.versionId + 1,
+        status: decision,
+        reviewedBy: me.sub,
+        reviewedByRole: me.roles.includes('admin') ? 'admin' : 'nurse',
+        reviewedAt: new Date().toISOString(),
+        reviewNote: note || null,
+        blockedSlotsCount: blockedCount,
+      });
+      db.leaveRequests[idx] = updated;
+      return HttpResponse.json(updated);
     }),
   ),
 

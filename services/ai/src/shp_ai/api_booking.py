@@ -32,6 +32,17 @@ def ensure_indexes(db: Any) -> None:
     pending.ensure_indexes(db)
 
 
+def _resolve_patient_id(d: Deps, p: Principal) -> str:
+    """Resolve FHIR Patient UUID from identity directory when available; fall back to token subject in unit tests."""
+    try:
+        fu = d.directory.fhir_user(p)
+        if isinstance(fu, str) and fu.startswith("Patient/"):
+            return fu.split("/", 1)[1]
+    except ShpError:
+        pass
+    return p.subject
+
+
 def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> None:
     r = APIRouter(prefix="/api/v1/ai/booking")
     patient = auth.require_roles("patient")
@@ -46,9 +57,16 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 "createdAt", 1
             )
         ]
-        scheduling = SchedulingClient(d.settings.scheduling_url, lambda: p.token, d.extras.get("scheduling_http"))
+        patient_id = _resolve_patient_id(d, p)
+        scheduling = SchedulingClient(
+            d.settings.scheduling_url,
+            lambda: p.token,
+            d.extras.get("scheduling_http"),
+            clinical_url=d.settings.clinical_url,
+            clinical_http=d.extras.get("clinical_http"),
+        )
         try:
-            turn = run_turn(d.router, scheduling, p.subject, history, body.message)
+            turn = run_turn(d.router, scheduling, patient_id, history, body.message)
         except BookingUnavailableError:
             record_audit(
                 d,
@@ -103,11 +121,19 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         if action is None or action["conversationId"] not in own_convo_ids:
             raise ShpError("forbidden" if action else "not-found")
         action = pending.get_for_confirm(d.db, action_id, action["conversationId"])
-        scheduling = SchedulingClient(d.settings.scheduling_url, lambda: p.token, d.extras.get("scheduling_http"))
+        patient_id = _resolve_patient_id(d, p)
+        scheduling = SchedulingClient(
+            d.settings.scheduling_url,
+            lambda: p.token,
+            d.extras.get("scheduling_http"),
+            clinical_url=d.settings.clinical_url,
+            clinical_http=d.extras.get("clinical_http"),
+        )
         try:
             if action["tool"] == pending.BOOK:
+                target_patient = action["arguments"].get("patientId") or patient_id
                 result = scheduling.book(
-                    action["arguments"]["slotId"], p.subject, action["arguments"].get("comment"), idempotency_key
+                    action["arguments"]["slotId"], target_patient, action["arguments"].get("comment"), idempotency_key
                 )
             else:
                 etag = request.headers.get("if-match", "*")

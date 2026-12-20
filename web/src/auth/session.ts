@@ -74,6 +74,11 @@ export async function signIn(returnTo = '/'): Promise<void> {
   await oidc().signinRedirect({ state: { returnTo } });
 }
 
+/** OIDC Initiating User Registration (`prompt=create`): opens Keycloak's patient sign-up flow directly. */
+export async function signUp(returnTo = '/profile'): Promise<void> {
+  await oidc().signinRedirect({ state: { returnTo }, extraQueryParams: { prompt: 'create' } });
+}
+
 export async function completeSignIn(): Promise<string> {
   const user = await oidc().signinRedirectCallback();
   const state = user.state as { returnTo?: string } | undefined;
@@ -99,6 +104,14 @@ export const MOCK_USERS: Record<Role, SessionUser> = {
 
 export function signInMock(role: Role): SessionUser {
   const user = MOCK_USERS[role];
+  mockUser = { ...user, token: `mock.${btoa(JSON.stringify({ sub: user.sub, roles: user.roles }))}.sig` };
+  return user;
+}
+
+/** Mock mode: sign in as a brand-new patient account without a linked FHIR Patient record yet. */
+export function signInMockNewPatient(): SessionUser {
+  const sub = `mock-new-patient-${Date.now()}`;
+  const user: SessionUser = { sub, name: 'Bệnh nhân mới', roles: ['patient'] };
   mockUser = { ...user, token: `mock.${btoa(JSON.stringify({ sub: user.sub, roles: user.roles }))}.sig` };
   return user;
 }

@@ -703,4 +703,52 @@ export const aiHandlers = [
     const body = (await request.json()) as { decision: string };
     return HttpResponse.json({ id: String(params['id']), status: body.decision, review: null });
   }),
+
+  // ---- AI7/AI8: patient booking chatbot (default mock demo handler; tests override via server.use) ----
+  http.post('/api/v1/ai/booking/chat', async ({ request }) => {
+    const me = aiCaller(request);
+    if (!me) return problem(request, 'unauthenticated');
+    if (!me.roles.includes('patient')) return problem(request, 'forbidden');
+    const body = (await request.json()) as { conversationId?: string | null; message?: string };
+    const msg = (body.message ?? '').trim();
+    const cid = body.conversationId || 'conv-mock-booking-1';
+
+    if (/lúc \d{2}:\d{2}|BS\.|chọn khung giờ/i.test(msg)) {
+      return HttpResponse.json({
+        conversationId: cid,
+        reply:
+          'Mình đã chuẩn bị thẻ đề xuất đặt lịch ngay bên dưới, bạn kiểm tra lại thông tin và bấm Xác nhận để hoàn tất nhé.',
+        options: [],
+        pendingAction: {
+          actionId: 'act-mock-001',
+          summary: `Đặt lịch khám Tim mạch: ${msg}`,
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        },
+      });
+    }
+
+    return HttpResponse.json({
+      conversationId: cid,
+      reply:
+        'Hiện tại chuyên khoa **Tim mạch** đang có **BS. Lê Minh Quân** và **BS. Phạm Thu Trang** phụ trách khám.\n' +
+        'Mình tìm thấy các khung giờ trống buổi sáng phù hợp nhất, bạn bấm chọn khung giờ bên dưới để mình tạo đề xuất đặt lịch nhé:',
+      options: [
+        { slotId: 'mock-slot-1', label: 'Thứ Sáu, 25/12 lúc 08:30 — BS. Lê Minh Quân' },
+        { slotId: 'mock-slot-2', label: 'Thứ Sáu, 25/12 lúc 09:15 — BS. Lê Minh Quân' },
+        { slotId: 'mock-slot-3', label: 'Thứ Sáu, 25/12 lúc 10:00 — BS. Phạm Thu Trang' },
+      ],
+      pendingAction: null,
+    });
+  }),
+
+  http.post('/api/v1/ai/booking/actions/:id/confirm', ({ request }) => {
+    const me = aiCaller(request);
+    if (!me) return problem(request, 'unauthenticated');
+    if (!me.roles.includes('patient')) return problem(request, 'forbidden');
+    if (!request.headers.get('Idempotency-Key')) return problem(request, 'idempotency-key-required');
+    return HttpResponse.json({
+      status: 'done',
+      result: { resourceType: 'Appointment', id: 'appt-mock-confirmed', status: 'booked' },
+    });
+  }),
 ];

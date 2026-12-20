@@ -151,9 +151,12 @@ public class RecordClaims {
     String challengeId = null;
     // exactly one candidate, and the number in it (the one matched) has codes left
     if (candidates.size() == 1 && attempts.codesSentTo(phoneHash, WINDOW) < MAX_CODES_PER_NUMBER) {
+      Document matchedDoc = candidates.getFirst();
+      String storedEmail = AdultRelativeLinks.extractStoredEmail(matchedDoc);
+      String otpTarget = storedEmail != null ? storedEmail : phone;
       try {
-        challengeId = otp.send(PURPOSE, phone, "vi");
-        patientId = candidates.getFirst().getString("_id");
+        challengeId = otp.send(PURPOSE, otpTarget, "vi");
+        patientId = matchedDoc.getString("_id");
       } catch (RuntimeException e) {
         // the answer stays the same; the person can ask again or go to the counter
         LOG.warn("No code sent for a record claim: {}", e.getClass().getSimpleName());

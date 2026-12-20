@@ -13,6 +13,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import org.hl7.fhir.r4.model.Bundle;
+import org.hl7.fhir.r4.model.Extension;
+import org.hl7.fhir.r4.model.Reference;
 import org.hl7.fhir.r4.model.Slot;
 import org.shp.authz.Principal;
 import org.shp.fhir.FhirJson;
@@ -182,6 +184,13 @@ public class SlotSearchController {
       Slot slot = FhirJson.parse(r.content(), Slot.class);
       slot.setId(r.id().toString());
       slot.setComment(null);
+      if (r.practitionerId() != null) {
+        slot.setExtension(
+            List.of(
+                new Extension(
+                    "https://shp.example.org/fhir/StructureDefinition/practitioner",
+                    new Reference("Practitioner/" + r.practitionerId()))));
+      }
       resources.add(slot);
     }
     Bundle bundle =
