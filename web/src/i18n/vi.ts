@@ -220,6 +220,9 @@ export const vi = {
     fullDocument: 'Toàn văn tài liệu',
     pageLabel: 'Trang {{page}}',
     noContent: 'Tài liệu không có nội dung văn bản.',
+    retiredTitle: 'Tài liệu đã hết hiệu lực',
+    retiredWarning:
+      'Tài liệu này đã bị gỡ bỏ và không còn được áp dụng trong thực hành lâm sàng. Vui lòng tham khảo phiên bản mới nhất.',
   },
   usage: {
     title: 'Chi phí và mức dùng AI',

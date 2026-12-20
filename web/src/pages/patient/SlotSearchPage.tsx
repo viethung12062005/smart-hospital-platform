@@ -5,6 +5,7 @@ import { useInfiniteQuery, useQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { formatName } from '@/api/fhir';
 import { searchDoctors, searchSlotPage } from '@/api/scheduling';
 import { SPECIALTIES, specialtyName } from '@/api/terminology';
@@ -140,12 +141,24 @@ export function SlotSearchPage() {
                     {vnDayLabel(day)}
                   </Text>
                   <div className="shp-slots" role="list" aria-label={vnDayLabel(day)}>
-                    {daySlots.map((s) => (
-                      <span key={s.id} role="listitem" className="shp-slot" title={s.schedule.display}>
-                        {vnTime(s.start)}
-                        {s.schedule.display ? ` · ${s.schedule.display}` : ''}
-                      </span>
-                    ))}
+                    {daySlots.map((s) => {
+                      const target = isPatient
+                        ? `/book?specialty=${encodeURIComponent(specialty)}${practitioner ? `&practitioner=${encodeURIComponent(practitioner)}` : ''}`
+                        : '/queue';
+                      return (
+                        <Link
+                          key={s.id}
+                          to={target}
+                          role="listitem"
+                          className="shp-slot"
+                          style={{ textDecoration: 'none' }}
+                          title={s.schedule.display}
+                        >
+                          {vnTime(s.start)}
+                          {s.schedule.display ? ` · ${s.schedule.display}` : ''}
+                        </Link>
+                      );
+                    })}
                   </div>
                 </div>
               ))}

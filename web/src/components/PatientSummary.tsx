@@ -4,6 +4,23 @@ import { useTranslation } from 'react-i18next';
 import { ageFrom, conceptText, formatDate, formatDateTime, formatName } from '@/api/fhir';
 import { Card } from './ui';
 
+function formatVitalValue(o: Observation): string {
+  if (o.valueQuantity?.value !== undefined) {
+    return `${o.valueQuantity.value} ${o.valueQuantity.unit ?? ''}`.trim();
+  }
+  if (o.component && o.component.length >= 2) {
+    const sys = o.component.find((c) => c.code?.coding?.some((cd) => cd.code === '8480-6')) ?? o.component[0];
+    const dia = o.component.find((c) => c.code?.coding?.some((cd) => cd.code === '8462-4')) ?? o.component[1];
+    const sVal = sys?.valueQuantity?.value;
+    const dVal = dia?.valueQuantity?.value;
+    const unit = sys?.valueQuantity?.unit ?? dia?.valueQuantity?.unit ?? 'mmHg';
+    if (sVal !== undefined && dVal !== undefined) {
+      return `${sVal}/${dVal} ${unit}`;
+    }
+  }
+  return o.valueString ?? '—';
+}
+
 /**
  * Patient record summary: follows the layout of the previous PoC portal's PatientSummary (allergy, diagnosis, vital-sign blocks),
  * rewritten for SHP's FHIR data. High-severity allergies are shown in red so doctors see them immediately.
@@ -54,9 +71,11 @@ export function PatientSummary(props: {
           : props.allergies.map((a) => (
               <Group key={a.id} justify="space-between" mb={6}>
                 <Text size="sm">{conceptText(a.code)}</Text>
-                <Badge color={a.criticality === 'high' ? 'red.9' : 'dark'} variant="light" size="sm">
-                  {a.criticality}
-                </Badge>
+                {a.criticality && (
+                  <Badge color={a.criticality === 'high' ? 'red.9' : 'dark'} variant="light" size="sm">
+                    {t(`clinical.crit.${a.criticality}`, { defaultValue: a.criticality })}
+                  </Badge>
+                )}
               </Group>
             ))}
       </Card>
@@ -85,9 +104,7 @@ export function PatientSummary(props: {
             {props.vitals.map((o) => (
               <div key={o.id} style={{ display: 'contents' }}>
                 <dt title={formatDateTime(o.effectiveDateTime)}>{conceptText(o.code)}</dt>
-                <dd style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>
-                  {o.valueQuantity?.value} {o.valueQuantity?.unit}
-                </dd>
+                <dd style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 600 }}>{formatVitalValue(o)}</dd>
               </div>
             ))}
           </dl>

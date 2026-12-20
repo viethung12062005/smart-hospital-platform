@@ -21,10 +21,15 @@ export function PatientDetailPage() {
   const { user } = useAuth();
   const [breakGlassOpen, setBreakGlassOpen] = useState(false);
   const patient = useQuery({ queryKey: ['patient', id], queryFn: () => getPatient(id) });
-  const summary = useQuery({ queryKey: ['patient-summary', id], queryFn: () => getPatientSummary(id) });
+  const summary = useQuery({
+    queryKey: ['patient-summary', id],
+    queryFn: () => getPatientSummary(id),
+    enabled: !!patient.data,
+  });
   const encounters = useQuery({
     queryKey: ['encounters', id],
     queryFn: () => searchEncounters({ patient: `Patient/${id}` }),
+    enabled: !!patient.data,
   });
 
   if (patient.isLoading) return <Loading />;

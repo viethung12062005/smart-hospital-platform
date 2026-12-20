@@ -66,7 +66,9 @@ export function PatientsPage() {
                   <td style={{ fontFamily: 'var(--shp-mono)' }}>
                     {p.identifier?.find((i) => i.system === 'urn:shp:mrn')?.value}
                   </td>
-                  <td className="strong">{formatName(p.name)}</td>
+                  <td className="strong">
+                    <Link to={`/patients/${p.id}`}>{formatName(p.name)}</Link>
+                  </td>
                   <td>{formatBirthDate(p.birthDate)}</td>
                   <td>{t(`gender.${p.gender ?? 'unknown'}`)}</td>
                   <td className="tight">

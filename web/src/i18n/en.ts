@@ -220,6 +220,9 @@ export const en: Messages = {
     fullDocument: 'Full document',
     pageLabel: 'Page {{page}}',
     noContent: 'No readable text content found in this document.',
+    retiredTitle: 'Document retired',
+    retiredWarning:
+      'This document has been retired and is no longer in effect. Please consult the latest approved protocol.',
   },
   usage: {
     title: 'AI usage and cost',

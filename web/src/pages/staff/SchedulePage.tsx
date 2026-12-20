@@ -232,7 +232,7 @@ export function SchedulePage() {
       {selected && (
         <SlotModal
           slot={selected}
-          canManage={canManage}
+          canManage={canManage || !!isDoctor}
           appointment={appointmentForSlot(selected)}
           patientNames={patientNames}
           onClose={() => setSelected(null)}

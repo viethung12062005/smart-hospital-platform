@@ -226,10 +226,15 @@ def test_kb_content_viewer_and_scope(api: Any) -> None:
         assert tc.get(f"/api/v1/ai/kb/documents/{derm_id}/content", headers=bearer(**DOCTOR)).status_code == 403
         assert tc.get(f"/api/v1/ai/kb/documents/{derm_id}/content", headers=bearer(**ADMIN)).status_code == 200
 
-        # Retired document returns 404 for doctor, 200 for admin
+        # Retired doc returns status="retired" + empty blocks for doctor, full blocks for admin
         assert tc.post(f"/api/v1/ai/kb/documents/{doc_id}/retire", headers=bearer(**ADMIN)).status_code == 200
-        assert tc.get(f"/api/v1/ai/kb/documents/{doc_id}/content", headers=bearer(**DOCTOR)).status_code == 404
-        assert tc.get(f"/api/v1/ai/kb/documents/{doc_id}/content", headers=bearer(**ADMIN)).status_code == 200
+        doc_retired = tc.get(f"/api/v1/ai/kb/documents/{doc_id}/content", headers=bearer(**DOCTOR))
+        assert doc_retired.status_code == 200
+        assert doc_retired.json()["status"] == "retired"
+        assert doc_retired.json()["blocks"] == []
+        admin_retired = tc.get(f"/api/v1/ai/kb/documents/{doc_id}/content", headers=bearer(**ADMIN))
+        assert admin_retired.status_code == 200
+        assert len(admin_retired.json()["blocks"]) == 2
 
 
 @pytest.mark.skipif("not __import__('shp_platform.testing', fromlist=['x']).docker_available()")

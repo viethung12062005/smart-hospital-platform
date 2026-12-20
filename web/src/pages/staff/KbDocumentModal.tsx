@@ -1,5 +1,5 @@
-import { Badge, Box, Divider, Group, Modal, ScrollArea, Stack, Text, Title } from '@mantine/core';
-import { IconBook, IconQuote } from '@tabler/icons-react';
+import { Alert, Badge, Box, Divider, Group, Modal, ScrollArea, Stack, Text, Title } from '@mantine/core';
+import { IconAlertTriangle, IconBook, IconQuote } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { Fragment, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -175,7 +175,13 @@ export function KbDocumentModal({ documentId, fallbackTitle, citation, onClose }
         {query.isLoading && <Loading />}
         {query.error && <ProblemAlert error={query.error} />}
 
-        {doc && blocks.length === 0 && (
+        {doc && doc.status === 'retired' && (
+          <Alert color="red" variant="light" icon={<IconAlertTriangle size={18} />} title={t('kb.retiredTitle')}>
+            {t('kb.retiredWarning')}
+          </Alert>
+        )}
+
+        {doc && blocks.length === 0 && doc.status !== 'retired' && (
           <Text size="sm" c="dimmed">
             {t('kb.noContent')}
           </Text>
