@@ -37,7 +37,9 @@ public class SlotFactsResolver implements ResourceContextResolver {
       throw new ShpException("not-found");
     }
 
-    var record = repository.findById(id).orElseThrow(() -> new ShpException("not-found"));
-    return ResourceContext.builder().practitionerId(record.practitionerId().toString()).build();
+    return repository
+        .findById(id)
+        .map(r -> ResourceContext.builder().practitionerId(r.practitionerId().toString()).build())
+        .orElseGet(ResourceContext::empty);
   }
 }

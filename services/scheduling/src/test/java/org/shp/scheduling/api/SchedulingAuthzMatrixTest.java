@@ -302,6 +302,11 @@ class SchedulingAuthzMatrixTest {
     UUID patientA = UUID.randomUUID();
     UUID patientB = UUID.randomUUID();
     UUID appointmentOfA = insertAppointment(patientA, schedulePractitioner);
+    UUID slotOfFixture =
+        jdbc.sql("SELECT slot_id FROM scheduling.appointment WHERE id = ?")
+            .param(appointmentOfA)
+            .query(UUID.class)
+            .single();
     String foreignDoctor = UUID.randomUUID().toString();
     // A patient whose linked profile is a third person: the link must not open B's data either.
     List<LinkedProfile> linkedToSomeoneElse =
@@ -465,7 +470,53 @@ class SchedulingAuthzMatrixTest {
                         "GET",
                         "/api/v1/scheduling/schedules/" + scheduleId + "/templates",
                         tokenFor("doctor", schedulePractitioner.toString(), List.of()),
-                        null)));
+                        null)),
+            new ConditionalCase(
+                "POST /fhir/Slot/{id}/$block",
+                "doctor",
+                "self-practitioner: a slot the doctor does not own",
+                403,
+                () ->
+                    HttpRequest.newBuilder(url("/fhir/Slot/" + slotOfFixture + "/$block"))
+                        .header(
+                            HttpHeaders.AUTHORIZATION,
+                            "Bearer " + tokenFor("doctor", foreignDoctor, List.of()))
+                        .header(HttpHeaders.CONTENT_TYPE, "application/json")
+                        .header(HttpHeaders.IF_MATCH, "W/\"1\"")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"reason\":\"Leave\"}"))
+                        .build(),
+                () ->
+                    HttpRequest.newBuilder(url("/fhir/Slot/" + slotOfFixture + "/$block"))
+                        .header(
+                            HttpHeaders.AUTHORIZATION,
+                            "Bearer "
+                                + tokenFor("doctor", schedulePractitioner.toString(), List.of()))
+                        .header(HttpHeaders.CONTENT_TYPE, "application/json")
+                        .header(HttpHeaders.IF_MATCH, "W/\"9\"")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"reason\":\"Leave\"}"))
+                        .build()),
+            new ConditionalCase(
+                "POST /fhir/Slot/{id}/$unblock",
+                "doctor",
+                "self-practitioner: a slot the doctor does not own",
+                403,
+                () ->
+                    HttpRequest.newBuilder(url("/fhir/Slot/" + slotOfFixture + "/$unblock"))
+                        .header(
+                            HttpHeaders.AUTHORIZATION,
+                            "Bearer " + tokenFor("doctor", foreignDoctor, List.of()))
+                        .header(HttpHeaders.IF_MATCH, "W/\"1\"")
+                        .POST(HttpRequest.BodyPublishers.noBody())
+                        .build(),
+                () ->
+                    HttpRequest.newBuilder(url("/fhir/Slot/" + slotOfFixture + "/$unblock"))
+                        .header(
+                            HttpHeaders.AUTHORIZATION,
+                            "Bearer "
+                                + tokenFor("doctor", schedulePractitioner.toString(), List.of()))
+                        .header(HttpHeaders.IF_MATCH, "W/\"9\"")
+                        .POST(HttpRequest.BodyPublishers.noBody())
+                        .build()));
 
     Set<String> required = new java.util.TreeSet<>();
     for (Guarded g : guarded()) {
