@@ -4,10 +4,11 @@ import { useQueries, useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
-import { getPatient, searchEncounters, searchPatients } from '@/api/clinical';
+import { getMe, getPatient, searchEncounters, searchPatients } from '@/api/clinical';
 import { conceptText, formatDateTime, formatName, refId } from '@/api/fhir';
 import { participantRef, searchAppointments } from '@/api/scheduling';
 import { vnToday } from '@/api/vnTime';
+import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
 import { usePractitionerNames } from '@/hooks/useDirectoryNames';
 
@@ -47,6 +48,11 @@ async function loadClinicEncounters(selectedPatient: string | null, status: stri
 /** Encounter list filtered by status and optional patient search (respecting C12 patient-scoped Encounter API). */
 export function EncountersPage() {
   const { t } = useTranslation();
+  const { user } = useAuth();
+  const isDoctorOnly = Boolean(user?.roles.includes('doctor') && !user?.roles.includes('nurse'));
+  const me = useQuery({ queryKey: ['me'], queryFn: getMe, enabled: isDoctorOnly });
+  const myPractitionerRef = isDoctorOnly ? me.data?.fhirUser : undefined;
+
   const [params, setParams] = useSearchParams();
   const selectedPatient = params.get('patient');
   const [status, setStatus] = useState('all');
@@ -72,18 +78,25 @@ export function EncountersPage() {
   const encounters = useQuery({
     queryKey: ['encounters-list', selectedPatient, status],
     queryFn: () => loadClinicEncounters(selectedPatient, status),
+    enabled: !isDoctorOnly || Boolean(myPractitionerRef),
   });
 
-  const practitionerNames = usePractitionerNames();
+  const visibleEncounters = useMemo(() => {
+    const all = encounters.data ?? [];
+    if (!isDoctorOnly || !myPractitionerRef) return all;
+    return all.filter((e) => e.participant?.some((p) => p.individual?.reference === myPractitionerRef));
+  }, [encounters.data, isDoctorOnly, myPractitionerRef]);
+
+  const practitionerNames = usePractitionerNames(!isDoctorOnly);
   const missingPatientIds = useMemo(() => {
     const ids = new Set<string>();
-    for (const e of encounters.data ?? []) {
+    for (const e of visibleEncounters) {
       if (e.subject?.display) continue;
       const pid = refId(e.subject);
       if (pid) ids.add(pid);
     }
     return [...ids].slice(0, 30);
-  }, [encounters.data]);
+  }, [visibleEncounters]);
 
   const patientLookups = useQueries({
     queries: missingPatientIds.map((id) => ({
@@ -163,10 +176,10 @@ export function EncountersPage() {
         }
       />
       <ProblemAlert error={encounters.error} />
-      <Card flush count={encounters.data?.length} title={t('encounter.title')}>
-        {encounters.isLoading ? (
+      <Card flush count={visibleEncounters.length} title={t('encounter.title')}>
+        {(isDoctorOnly && me.isLoading) || encounters.isLoading ? (
           <Loading />
-        ) : (encounters.data ?? []).length === 0 ? (
+        ) : visibleEncounters.length === 0 ? (
           <EmptyState title={t('common.noData')} />
         ) : (
           <table className="shp-tbl">
@@ -175,12 +188,12 @@ export function EncountersPage() {
                 <th>{t('encounter.period')}</th>
                 <th>{t('appt.patient')}</th>
                 <th>{t('encounter.reason')}</th>
-                <th>{t('appt.doctor')}</th>
+                {!isDoctorOnly && <th>{t('appt.doctor')}</th>}
                 <th>{t('appt.status')}</th>
               </tr>
             </thead>
             <tbody>
-              {(encounters.data ?? []).map((e) => {
+              {visibleEncounters.map((e) => {
                 const pid = refId(e.subject);
                 const patName = e.subject?.display || (pid ? (patientNames.get(pid) ?? `BN #${pid.slice(-6)}`) : '');
                 const docId = refId(e.participant?.[0]?.individual);
@@ -194,7 +207,7 @@ export function EncountersPage() {
                     </td>
                     <td>{pid ? <Link to={`/patients/${pid}`}>{patName}</Link> : patName}</td>
                     <td>{conceptText(e.reasonCode?.[0])}</td>
-                    <td>{docName}</td>
+                    {!isDoctorOnly && <td>{docName}</td>}
                     <td>
                       <StatusChip status={e.status} />
                     </td>
