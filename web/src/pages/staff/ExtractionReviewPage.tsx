@@ -5,7 +5,6 @@ import {
   Button,
   Divider,
   Group,
-  Paper,
   Select,
   SimpleGrid,
   Stack,
@@ -58,14 +57,16 @@ const DOC_TYPE_META: Readonly<Record<string, { label: string; color: string }>> 
 };
 
 const FIELD_LABELS: Readonly<Record<string, string>> = {
-  glucose: 'Đường huyết (Glucose)',
+  glucose: 'Đường huyết lúc đói (Glucose)',
   hba1c: 'HbA1c',
   cholesterol: 'Cholesterol toàn phần',
   ldl: 'LDL-Cholesterol',
   hdl: 'HDL-Cholesterol',
   triglyceride: 'Triglyceride',
-  creatinine: 'Creatinine máu',
+  creatinine: 'Creatinine huyết thanh',
+  egfr: 'Độ lọc cầu thận (eGFR)',
   urea: 'Ure máu',
+  uric_acid: 'Acid Uric máu',
   ast: 'Men gan AST (GOT)',
   alt: 'Men gan ALT (GPT)',
   hemoglobin: 'Hemoglobin (Hb)',
@@ -78,13 +79,13 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   medication: 'Tên thuốc',
   dosage: 'Liều dùng',
   frequency: 'Tần suất dùng',
-  duration: 'Thời gian dùng',
+  duration: 'Thời gian điều trị',
   route: 'Đường dùng',
   reason: 'Lý do chuyển tuyến',
   urgency: 'Mức độ ưu tiên',
-  diagnosis: 'Chẩn đoán',
+  diagnosis: 'Chẩn đoán lâm sàng',
   department: 'Chuyên khoa tiếp nhận',
-  facility: 'Cơ sở y tế',
+  facility: 'Cơ sở y tế chuyển đến',
   notes: 'Ghi chú lâm sàng',
 };
 
@@ -207,9 +208,9 @@ export function ExtractionReviewPage() {
     <div className="shp-page">
       <PageHeader
         title={t('extraction.title')}
-        sub="Kiểm tra thông tin bệnh nhân, đối chiếu tài liệu gốc và phê duyệt các chỉ số lâm sàng do AI trích xuất trước khi lưu vào bệnh án."
+        sub="Kiểm tra danh tính bệnh nhân, đối chiếu tài liệu scan/PDF gốc và xác nhận chỉ số OCR do AI trích xuất trước khi ghi vào bệnh án."
       />
-      <Stack gap="lg">
+      <Stack gap="md">
         <Card>
           <Group align="flex-end" wrap="wrap" gap="md">
             <Select
@@ -225,16 +226,16 @@ export function ExtractionReviewPage() {
             />
             <TextInput
               label="Tìm nhanh (Tên BN, Mã BN, Tên phiếu)"
-              placeholder="Ví dụ: Nguyễn Văn, BN-..., Xét nghiệm..."
+              placeholder="Ví dụ: Nguyễn Thị Lan, BN-2026, Sinh hóa..."
               leftSection={<IconSearch size={15} />}
-              w={300}
+              w={310}
               value={keyword}
               onChange={(e) => setKeyword(e.currentTarget.value)}
             />
             <TextInput
               label={t('extraction.patient')}
-              placeholder="Lọc theo UUID bệnh nhân (tùy chọn)"
-              w={260}
+              placeholder="Lọc theo mã định danh BN"
+              w={240}
               value={patient}
               onChange={(e) => {
                 setPatient(e.currentTarget.value);
@@ -254,14 +255,14 @@ export function ExtractionReviewPage() {
 
         <ProblemAlert error={queue.error} />
 
-        <Card title={`Hàng chờ duyệt (${t(`extraction.${status}`)})`} count={items.length}>
+        <Card title={`Hàng chờ duyệt (${t(`extraction.${status}`)})`} count={items.length} flush={items.length > 0}>
           {queue.isLoading ? (
             <Loading />
           ) : items.length === 0 ? (
-            <EmptyState title="Không có tài liệu nào khớp bộ lọc hiện tại">
+            <EmptyState title="Không có tài liệu nào trong danh sách này">
               <Text size="sm" c="dimmed">
-                Khi điều dưỡng hoặc bác sĩ tải lên phiếu xét nghiệm, đơn thuốc hoặc giấy chuyển viện, AI sẽ tự động
-                trích xuất chỉ số và đưa vào hàng chờ này.
+                Khi điều dưỡng hoặc bác sĩ tải phiếu xét nghiệm, đơn thuốc hoặc giấy chuyển viện lên hồ sơ bệnh nhân,
+                kết quả OCR sẽ xuất hiện tại đây.
               </Text>
             </EmptyState>
           ) : (
@@ -273,7 +274,7 @@ export function ExtractionReviewPage() {
                       <th>Bệnh nhân</th>
                       <th>Tài liệu cần duyệt</th>
                       <th>Thời gian tải</th>
-                      <th>Độ tin cậy AI</th>
+                      <th>Độ tin cậy OCR</th>
                       <th style={{ textAlign: 'right' }}>Thao tác</th>
                     </tr>
                   </thead>
@@ -287,12 +288,7 @@ export function ExtractionReviewPage() {
                       const isSelected = id === item.id;
                       const needsCareful = item.overallConfidence < 0.85 || !item.suggestedAccept;
                       return (
-                        <tr
-                          key={item.id}
-                          style={
-                            isSelected ? { background: 'var(--mantine-color-teal-0)', fontWeight: 500 } : undefined
-                          }
-                        >
+                        <tr key={item.id} style={isSelected ? { background: 'var(--shp-teal-soft)' } : undefined}>
                           <td>
                             <Group gap="sm" wrap="nowrap">
                               <Avatar color="teal" radius="xl" size="sm">
@@ -303,48 +299,41 @@ export function ExtractionReviewPage() {
                                   {displayPatient}
                                 </Text>
                                 <Text size="xs" c="dimmed">
-                                  {patientSub || `Mã định danh: ${item.patientId}`}
+                                  {patientSub || `Mã BN: ${item.patientId}`}
                                 </Text>
                               </div>
                             </Group>
                           </td>
                           <td>
-                            <Stack gap={2}>
-                              <Group gap="xs" wrap="wrap">
-                                <Badge size="sm" variant="light" color={docTypeColor(item.docType)}>
-                                  {typeLabel}
-                                </Badge>
-                                <Link
-                                  to={`/staff/extractions/${encodeURIComponent(item.id)}`}
-                                  style={{
-                                    fontWeight: 600,
-                                    color: 'var(--shp-ink)',
-                                    textDecoration: 'none',
-                                  }}
+                            <Stack gap={4}>
+                              <div>
+                                <span
+                                  className={`shp-chip shp-chip--${item.docType === '57133-1' ? 'violet' : item.docType === '57833-6' ? 'teal' : 'info'}`}
                                 >
-                                  {docTitle
-                                    ? `${docTitle} (${typeLabel} · ${displayPatient})`
-                                    : `${typeLabel} · ${displayPatient}`}
-                                </Link>
-                              </Group>
+                                  {typeLabel}
+                                </span>
+                              </div>
+                              <Link className="shp-link" to={`/staff/extractions/${encodeURIComponent(item.id)}`}>
+                                {docTitle ?? `${typeLabel} · ${displayPatient}`}
+                              </Link>
                             </Stack>
                           </td>
-                          <td>
+                          <td style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
                             <Text size="sm" c="dimmed">
                               {item.createdAt ? vnDateTime(item.createdAt) : '—'}
                             </Text>
                           </td>
-                          <td>
-                            <Group gap={6} wrap="wrap">
-                              <Badge variant="filled" color={item.overallConfidence >= 0.85 ? 'teal' : 'orange'}>
+                          <td style={{ whiteSpace: 'nowrap' }}>
+                            <Group gap={6} wrap="nowrap">
+                              <span className={`shp-chip shp-chip--${item.overallConfidence >= 0.85 ? 'ok' : 'warn'}`}>
                                 {Math.round(item.overallConfidence * 100)}%
-                              </Badge>
-                              <Badge variant="light" color={needsCareful ? 'orange' : 'teal'}>
+                              </span>
+                              <span className={`shp-chip shp-chip--${needsCareful ? 'warn' : 'teal'}`}>
                                 {t(needsCareful ? 'extraction.careful' : 'extraction.suggested')}
-                              </Badge>
+                              </span>
                             </Group>
                           </td>
-                          <td style={{ textAlign: 'right' }}>
+                          <td className="tight" style={{ textAlign: 'right' }}>
                             <Group gap="xs" justify="flex-end" wrap="nowrap">
                               <Button
                                 component={Link}
@@ -355,7 +344,7 @@ export function ExtractionReviewPage() {
                               >
                                 {isSelected ? 'Đang mở' : 'Mở duyệt'}
                               </Button>
-                              <Tooltip label="Xem hồ sơ bệnh án của bệnh nhân này">
+                              <Tooltip label="Xem hồ sơ bệnh án">
                                 <Button
                                   component={Link}
                                   to={`/patients/${encodeURIComponent(item.patientId)}`}
@@ -375,7 +364,7 @@ export function ExtractionReviewPage() {
                 </table>
               </div>
               {queue.data?.nextCursor && (
-                <Group justify="center" mt="md">
+                <Group justify="center" p="sm">
                   <Button variant="default" onClick={() => setCursor(queue.data.nextCursor ?? undefined)}>
                     {t('extraction.more')}
                   </Button>
@@ -558,60 +547,57 @@ function ReviewForm({
   }
 
   return (
-    <Card>
+    <Card title="Đối chiếu tài liệu gốc & phê duyệt chỉ số trích xuất">
       <Stack gap="md">
-        <Paper
-          withBorder
-          p="md"
-          radius="md"
-          style={{ background: 'var(--mantine-color-teal-0)', borderColor: 'var(--mantine-color-teal-3)' }}
-        >
-          <Group justify="space-between" align="center" wrap="wrap" gap="md">
-            <Group gap="md" wrap="nowrap">
-              <Avatar color="teal" radius="xl" size="lg">
-                {initialsOf(displayPatientName)}
-              </Avatar>
-              <div>
-                <Group gap="xs" align="center" wrap="wrap">
-                  <Text size="xs" fw={700} tt="uppercase" c="teal.9">
-                    Bệnh nhân đang kiểm duyệt
-                  </Text>
-                  <Badge size="sm" variant="filled" color={STATUS_COLOR[result]}>
-                    <p style={{ margin: 0 }}>{t(`extraction.${result}`)}</p>
-                  </Badge>
-                  <Badge size="sm" variant="light" color={docTypeColor(detail.docType)}>
-                    {docTypeLabel(detail.docType)}
-                  </Badge>
-                  <Badge size="sm" variant="outline" color={detail.overallConfidence >= 0.85 ? 'teal' : 'orange'}>
-                    Độ tin cậy tổng: {Math.round(detail.overallConfidence * 100)}%
-                  </Badge>
-                </Group>
-                <Text fw={700} size="lg" component="h2" style={{ margin: '4px 0 2px' }}>
+        <Group justify="space-between" align="center" wrap="wrap" gap="md">
+          <Group gap="md" wrap="nowrap">
+            <Avatar color="teal" radius="xl" size="lg">
+              {initialsOf(displayPatientName)}
+            </Avatar>
+            <div>
+              <Group gap="xs" align="center" wrap="wrap">
+                <Text fw={700} size="lg" component="h2" style={{ margin: 0 }}>
                   {displayPatientName}
                 </Text>
-                <Text size="sm" c="dimmed">
-                  {patientSubline || `Mã bệnh nhân: ${detail.patientId}`}
-                  {patientProfile?.phone ? ` · SĐT: ${patientProfile.phone}` : ''}
-                </Text>
-                <Text size="xs" c="dimmed" mt={2}>
-                  {documentTitle ? `Tiêu đề: ${documentTitle} · ` : ''}
-                  {preview.data?.fileName ? `Tệp gốc: ${preview.data.fileName} · ` : ''}
-                  Tải lên lúc: {detail.createdAt ? vnDateTime(detail.createdAt) : '—'}
-                </Text>
-              </div>
-            </Group>
-            <Button
-              component={Link}
-              to={`/patients/${encodeURIComponent(detail.patientId)}`}
-              variant="filled"
-              color="teal"
-              size="sm"
-              leftSection={<IconUser size={16} />}
-            >
-              Mở hồ sơ bệnh án
-            </Button>
+                <Badge size="sm" variant="filled" color={STATUS_COLOR[result]}>
+                  <p style={{ margin: 0 }}>{t(`extraction.${result}`)}</p>
+                </Badge>
+                <Badge size="sm" variant="light" color={docTypeColor(detail.docType)}>
+                  {docTypeLabel(detail.docType)}
+                </Badge>
+                <Badge size="sm" variant="outline" color={detail.overallConfidence >= 0.85 ? 'teal' : 'orange'}>
+                  OCR {Math.round(detail.overallConfidence * 100)}%
+                </Badge>
+                {detail.ocr?.engine && (
+                  <Badge size="sm" variant="light" color="gray">
+                    Engine: {detail.ocr.engine}
+                  </Badge>
+                )}
+              </Group>
+              <Text size="sm" c="dimmed" mt={2}>
+                {patientSubline || `Mã bệnh nhân: ${detail.patientId}`}
+                {patientProfile?.phone ? ` · SĐT: ${patientProfile.phone}` : ''}
+              </Text>
+              <Text size="xs" c="dimmed" mt={2}>
+                {documentTitle ? `${documentTitle} · ` : ''}
+                {preview.data?.fileName ? `Tệp: ${preview.data.fileName} · ` : ''}
+                Tải lên: {detail.createdAt ? vnDateTime(detail.createdAt) : '—'}
+              </Text>
+            </div>
           </Group>
-        </Paper>
+          <Button
+            component={Link}
+            to={`/patients/${encodeURIComponent(detail.patientId)}`}
+            variant="light"
+            color="teal"
+            size="sm"
+            leftSection={<IconUser size={16} />}
+          >
+            Mở hồ sơ bệnh án
+          </Button>
+        </Group>
+
+        <Divider />
 
         {error instanceof ApiError && error.status === 422 ? (
           <Alert color="red" role="alert" icon={<IconAlertTriangle size={18} />}>
@@ -631,64 +617,64 @@ function ReviewForm({
               <Text fw={600} size="sm" component="h3" style={{ margin: 0 }}>
                 {t('extraction.preview')}
               </Text>
-              <Group gap="xs" wrap="wrap">
-                <Button
-                  size="xs"
-                  variant="default"
-                  leftSection={<IconChevronLeft size={14} />}
-                  disabled={activePage <= 1}
-                  onClick={() => setActivePage((current) => Math.max(1, current - 1))}
-                >
-                  {t('extraction.prevPage')}
-                </Button>
-                <Text size="xs" fw={500}>
-                  {t('extraction.page')} {activePage} / {totalPages}
-                </Text>
-                <Button
-                  size="xs"
-                  variant="default"
-                  rightSection={<IconChevronRight size={14} />}
-                  disabled={activePage >= totalPages}
-                  onClick={() => setActivePage((current) => Math.min(totalPages, current + 1))}
-                >
-                  {t('extraction.nextPage')}
-                </Button>
-                {openHref && (
-                  <>
-                    <Button
-                      component="a"
-                      href={openHref}
-                      target="_blank"
-                      rel="noreferrer"
-                      size="xs"
-                      variant="light"
-                      leftSection={<IconExternalLink size={14} />}
-                    >
-                      Mở PDF tab mới
-                    </Button>
-                    <Button
-                      component="a"
-                      href={openHref}
-                      download={preview.data?.fileName || 'document.pdf'}
-                      size="xs"
-                      variant="default"
-                      leftSection={<IconDownload size={14} />}
-                    >
-                      Tải tệp gốc
-                    </Button>
-                  </>
-                )}
-              </Group>
+              {openHref && (
+                <Group gap={6} wrap="nowrap">
+                  <Button
+                    component="a"
+                    href={openHref}
+                    target="_blank"
+                    rel="noreferrer"
+                    size="xs"
+                    variant="light"
+                    leftSection={<IconExternalLink size={14} />}
+                  >
+                    Mở tab mới
+                  </Button>
+                  <Button
+                    component="a"
+                    href={openHref}
+                    download={preview.data?.fileName || 'document.pdf'}
+                    size="xs"
+                    variant="default"
+                    leftSection={<IconDownload size={14} />}
+                  >
+                    Tải tệp gốc
+                  </Button>
+                </Group>
+              )}
+            </Group>
+            <Group justify="center" align="center" gap="xs">
+              <Button
+                size="xs"
+                variant="default"
+                leftSection={<IconChevronLeft size={14} />}
+                disabled={activePage <= 1}
+                onClick={() => setActivePage((current) => Math.max(1, current - 1))}
+              >
+                {t('extraction.prevPage')}
+              </Button>
+              <Text size="xs" fw={500} style={{ fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                {t('extraction.page')} {activePage} / {totalPages}
+              </Text>
+              <Button
+                size="xs"
+                variant="default"
+                rightSection={<IconChevronRight size={14} />}
+                disabled={activePage >= totalPages}
+                onClick={() => setActivePage((current) => Math.min(totalPages, current + 1))}
+              >
+                {t('extraction.nextPage')}
+              </Button>
             </Group>
 
-            <Paper
-              withBorder
-              radius="md"
+            <div
               style={{
                 position: 'relative',
                 minHeight: 540,
                 aspectRatio: '3 / 4',
-                background: '#f8f9fa',
+                background: '#f3f5f6',
+                border: '1px solid var(--shp-hair)',
+                borderRadius: 8,
                 overflow: 'hidden',
               }}
             >
@@ -712,7 +698,7 @@ function ReviewForm({
                       })
                     }
                     onError={() => downloadUrl && setFailedUrl(downloadUrl)}
-                    style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
+                    style={{ width: '100%', height: '100%', objectFit: 'fill', display: 'block' }}
                   />
                 ) : (
                   <iframe
@@ -725,14 +711,14 @@ function ReviewForm({
                 )
               ) : (
                 <Stack align="center" justify="center" h="100%" p="xl" gap="sm">
-                  <IconFileText size={40} color="var(--mantine-color-gray-5)" />
+                  <IconFileText size={38} color="var(--shp-muted)" />
                   <Text fw={600} size="sm">
                     {t('extraction.fallback')}
                   </Text>
                   <Text size="xs" c="dimmed" ta="center" maw={340}>
                     {preview.error instanceof ApiError
                       ? preview.error.message
-                      : 'Trình duyệt không thể nhúng trực tiếp tài liệu này. Hãy bấm Mở PDF hoặc Thử lại.'}
+                      : 'Trình duyệt không thể nhúng trực tiếp tài liệu này. Hãy bấm Mở tệp hoặc Thử lại.'}
                   </Text>
                   <Group gap="xs">
                     <Button
@@ -782,40 +768,40 @@ function ReviewForm({
                           top: `${box[1] * 100}%`,
                           width: `${box[2] * 100}%`,
                           height: `${box[3] * 100}%`,
-                          border: `2px solid ${active === index ? '#d9480f' : '#1971c2'}`,
-                          background: active === index ? '#ff922b66' : '#339af033',
+                          border: `2px solid ${active === index ? '#d9480f' : '#0f6d62'}`,
+                          borderRadius: 4,
+                          background: active === index ? 'rgba(255, 146, 43, 0.28)' : 'rgba(15, 109, 98, 0.14)',
                           pointerEvents: 'auto',
+                          cursor: 'pointer',
                         }}
                       />
                     )
                   );
                 })}
               </div>
-            </Paper>
+            </div>
           </Stack>
 
-          <Stack gap="md">
+          <Stack gap="sm">
             <Group justify="space-between" align="center">
               <Text fw={600} size="sm" component="h3" style={{ margin: 0 }}>
-                Chỉ số AI trích xuất ({fields.length} trường)
+                Chỉ số AI bóc tách ({fields.length} trường)
               </Text>
               <Text size="xs" c="dimmed">
-                Bấm vào trường bất kỳ để đối chiếu vị trí trên tài liệu gốc
+                Bấm vào từng chỉ số để tô sáng vùng OCR tương ứng
               </Text>
             </Group>
 
             {fields.length === 0 ? (
               <EmptyState title="Không có trường dữ liệu nào được trích xuất" />
             ) : (
-              <Stack gap="sm">
+              <div style={{ border: '1px solid var(--shp-hair)', borderRadius: 8, overflow: 'hidden' }}>
                 {fields.map((field, index) => {
                   const isLow = field.confidence < 0.85;
                   const isActive = active === index;
                   return (
-                    <Paper
+                    <div
                       key={index}
-                      p="md"
-                      radius="md"
                       onClick={() => {
                         setActive(index);
                         setActivePage(field.page);
@@ -829,16 +815,13 @@ function ReviewForm({
                         setActivePage(field.page);
                       }}
                       style={{
-                        border: isActive
-                          ? '2px solid var(--mantine-color-blue-6)'
-                          : isLow
-                            ? '2px solid var(--mantine-color-orange-6)'
-                            : '1px solid var(--mantine-color-gray-3)',
-                        background: isLow ? 'var(--mantine-color-orange-0)' : 'var(--mantine-color-white)',
-                        transition: 'border-color 120ms ease',
+                        padding: '14px 16px',
+                        borderBottom: index === fields.length - 1 ? 'none' : '1px solid var(--shp-hair)',
+                        background: isActive ? 'var(--shp-teal-soft)' : isLow ? 'var(--shp-warn-soft)' : '#fff',
+                        transition: 'background-color 120ms ease',
                       }}
                     >
-                      <Group justify="space-between" align="center" mb="xs" wrap="wrap" gap="xs">
+                      <Group justify="space-between" align="center" mb={8} wrap="wrap" gap="xs">
                         <div>
                           <Text fw={600} size="sm" component="span">
                             {fieldDisplayName(field.name)}
@@ -887,13 +870,13 @@ function ReviewForm({
                           disabled={result !== 'needs-review'}
                         />
                       </SimpleGrid>
-                    </Paper>
+                    </div>
                   );
                 })}
-              </Stack>
+              </div>
             )}
 
-            <Divider />
+            <Divider my={4} />
 
             {encounterOptions.length > 0 ? (
               <Select

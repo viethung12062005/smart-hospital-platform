@@ -534,4 +534,141 @@ export const aiHandlers = [
             ];
     return HttpResponse.json({ items });
   }),
+
+  // ---- AI5/AI6: extraction review queue (mock demo data) ----
+  http.get('/api/v1/ai/extractions', ({ request }) => {
+    const me = aiCaller(request);
+    if (!me) return problem(request, 'unauthenticated');
+    if (!isStaff(me)) return problem(request, 'forbidden');
+    const qs = new URL(request.url).searchParams;
+    const status = qs.get('status') ?? 'needs-review';
+    const patient = qs.get('patient');
+    const all = [
+      {
+        id: 'ext-001',
+        documentId: 'd-003',
+        patientId: 'p-001',
+        status: 'needs-review',
+        docType: '11502-2',
+        overallConfidence: 0.94,
+        suggestedAccept: true,
+        createdAt: '2026-11-04T01:25:00Z',
+      },
+      {
+        id: 'ext-002',
+        documentId: 'd-004',
+        patientId: 'p-001',
+        status: 'needs-review',
+        docType: '57133-1',
+        overallConfidence: 0.78,
+        suggestedAccept: false,
+        createdAt: '2026-11-04T01:40:00Z',
+      },
+      {
+        id: 'ext-003',
+        documentId: 'd-001',
+        patientId: 'p-002',
+        status: 'needs-review',
+        docType: '11502-2',
+        overallConfidence: 0.96,
+        suggestedAccept: true,
+        createdAt: '2026-11-03T08:15:00Z',
+      },
+    ];
+    const items = all.filter((x) => x.status === status && (!patient || x.patientId === patient));
+    return HttpResponse.json({ items, nextCursor: null });
+  }),
+
+  http.get('/api/v1/ai/extractions/:id', ({ request, params }) => {
+    const me = aiCaller(request);
+    if (!me) return problem(request, 'unauthenticated');
+    if (!isStaff(me)) return problem(request, 'forbidden');
+    const id = String(params['id']);
+    if (id === 'ext-002') {
+      return HttpResponse.json({
+        id: 'ext-002',
+        documentId: 'd-004',
+        patientId: 'p-001',
+        status: 'needs-review',
+        docType: '57133-1',
+        overallConfidence: 0.78,
+        suggestedAccept: false,
+        createdAt: '2026-11-04T01:40:00Z',
+        ocr: { engine: 'rapidocr', pages: 1 },
+        review: null,
+        fields: [
+          {
+            name: 'reason',
+            value: 'Tăng huyết áp kháng trị kèm đau thắt ngực khi gắng sức',
+            unit: null,
+            confidence: 0.95,
+            page: 1,
+            bbox: [0.08, 0.42, 0.84, 0.08],
+          },
+          {
+            name: 'urgency',
+            value: 'Khẩn (trong 24 giờ)',
+            unit: null,
+            confidence: 0.76,
+            page: 1,
+            bbox: [0.08, 0.54, 0.44, 0.07],
+          },
+        ],
+      });
+    }
+    return HttpResponse.json({
+      id,
+      documentId: id === 'ext-003' ? 'd-001' : 'd-003',
+      patientId: id === 'ext-003' ? 'p-002' : 'p-001',
+      status: 'needs-review',
+      docType: '11502-2',
+      overallConfidence: 0.94,
+      suggestedAccept: true,
+      createdAt: '2026-11-04T01:25:00Z',
+      ocr: { engine: 'rapidocr', pages: 1 },
+      review: null,
+      fields: [
+        {
+          name: 'glucose',
+          value: '7.8',
+          unit: 'mmol/L',
+          confidence: 0.97,
+          page: 1,
+          bbox: [0.07, 0.39, 0.86, 0.055],
+        },
+        {
+          name: 'hba1c',
+          value: '7.4',
+          unit: '%',
+          confidence: 0.96,
+          page: 1,
+          bbox: [0.07, 0.46, 0.86, 0.055],
+        },
+        {
+          name: 'cholesterol',
+          value: '6.1',
+          unit: 'mmol/L',
+          confidence: 0.95,
+          page: 1,
+          bbox: [0.07, 0.53, 0.86, 0.055],
+        },
+        {
+          name: 'creatinine',
+          value: '98',
+          unit: 'µmol/L',
+          confidence: 0.82,
+          page: 1,
+          bbox: [0.07, 0.6, 0.86, 0.055],
+        },
+      ],
+    });
+  }),
+
+  http.post('/api/v1/ai/extractions/:id/review', async ({ request, params }) => {
+    const me = aiCaller(request);
+    if (!me) return problem(request, 'unauthenticated');
+    if (!isStaff(me)) return problem(request, 'forbidden');
+    const body = (await request.json()) as { decision: string };
+    return HttpResponse.json({ id: String(params['id']), status: body.decision, review: null });
+  }),
 ];

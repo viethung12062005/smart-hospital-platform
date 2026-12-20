@@ -14,7 +14,8 @@
   gap: 12px;
 }
 
-.brand {
+.brand,
+.brand:visited {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -24,6 +25,7 @@
   font-size: 15px;
   padding: 6px 8px;
   border-radius: 8px;
+  text-decoration: none;
 }
 
 .brand:hover {
@@ -71,7 +73,8 @@
   letter-spacing: 0.08em;
 }
 
-.link {
+.link,
+.link:visited {
   display: flex;
   align-items: center;
   text-decoration: none;
@@ -97,7 +100,8 @@
   }
 }
 
-.linkActive {
+.linkActive,
+.linkActive:visited {
   color: var(--shp-teal);
   background-color: var(--shp-teal-soft);
   border-left-color: var(--shp-teal);
