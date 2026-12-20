@@ -231,10 +231,13 @@ def _filter_and_pick_slots(slots: list[dict[str, Any]], shift: str, max_options:
     matched: list[dict[str, Any]] = []
     for s in slots:
         dt_vn = _slot_vn_datetime(s)
-        if shift == "morning" and dt_vn is not None and dt_vn.hour >= 12:
-            continue
-        if shift == "afternoon" and dt_vn is not None and dt_vn.hour < 12:
-            continue
+        if dt_vn is not None:
+            if shift == "morning" and dt_vn.hour >= 12:
+                continue
+            if shift == "afternoon" and (dt_vn.hour < 12 or dt_vn.hour >= 17):
+                continue
+            if shift == "evening" and dt_vn.hour < 17:
+                continue
         matched.append(s)
     # Diversify across doctors and time slots so 6 doctors at 07:00 don't hide 08:30 / 09:30 options.
     picked: list[dict[str, Any]] = []

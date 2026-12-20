@@ -28,7 +28,7 @@ import { Card, EmptyState, Loading, PageHeader, ProblemAlert } from '@/component
 /** For a patient the server only returns slots up to now + 30 days. */
 const PATIENT_MAX_DAYS_AHEAD = 30;
 
-type ShiftFilter = 'all' | 'morning' | 'afternoon';
+type ShiftFilter = 'all' | 'morning' | 'afternoon' | 'evening';
 
 /** Today's Vietnam calendar day as a local midnight `Date`, the form the date picker works with. */
 function vnToday(): dayjs.Dayjs {
@@ -49,9 +49,12 @@ function extractSlotPractitionerId(slot: Slot, selectedPractitioner: string | nu
   return undefined;
 }
 
-function isMorningSlot(slot: Slot): boolean {
-  if (!slot.start) return true;
-  return dayjs(slot.start).tz(VN_TIMEZONE).hour() < 12;
+function slotShiftBand(slot: Slot): Exclude<ShiftFilter, 'all'> {
+  if (!slot.start) return 'morning';
+  const hour = dayjs(slot.start).tz(VN_TIMEZONE).hour();
+  if (hour < 12) return 'morning';
+  if (hour < 17) return 'afternoon';
+  return 'evening';
 }
 
 interface DoctorSlotGroup {
@@ -60,6 +63,7 @@ interface DoctorSlotGroup {
   readonly doctorName: string;
   readonly morning: readonly Slot[];
   readonly afternoon: readonly Slot[];
+  readonly evening: readonly Slot[];
   readonly total: number;
 }
 
@@ -131,7 +135,7 @@ export function SlotSearchPage() {
       (s) => s.start && dayjs(s.start).tz(VN_TIMEZONE).format('YYYY-MM-DD') === dayIso,
     );
     if (shift === 'all') return raw;
-    return raw.filter((s) => (shift === 'morning' ? isMorningSlot(s) : !isMorningSlot(s)));
+    return raw.filter((s) => slotShiftBand(s) === shift);
   }, [daySlotsQuery.data, dayIso, shift]);
 
   const doctorGroups = useMemo<DoctorSlotGroup[]>(() => {
@@ -150,14 +154,16 @@ export function SlotSearchPage() {
     return [...byDoc.entries()]
       .map(([key, g]) => {
         const sorted = [...g.slots].sort((a, b) => (a.start ?? '').localeCompare(b.start ?? ''));
-        const morning = sorted.filter(isMorningSlot);
-        const afternoon = sorted.filter((s) => !isMorningSlot(s));
+        const morning = sorted.filter((s) => slotShiftBand(s) === 'morning');
+        const afternoon = sorted.filter((s) => slotShiftBand(s) === 'afternoon');
+        const evening = sorted.filter((s) => slotShiftBand(s) === 'evening');
         return {
           key,
           practitionerId: g.pid,
           doctorName: g.name,
           morning,
           afternoon,
+          evening,
           total: sorted.length,
         };
       })
@@ -302,8 +308,9 @@ export function SlotSearchPage() {
               onChange={(v) => setShift(v as ShiftFilter)}
               data={[
                 { value: 'all', label: 'Cả ngày' },
-                { value: 'morning', label: 'Buổi sáng (< 12:00)' },
-                { value: 'afternoon', label: 'Buổi chiều (≥ 12:00)' },
+                { value: 'morning', label: 'Ca sáng (< 12:00)' },
+                { value: 'afternoon', label: 'Ca chiều (12:00–17:00)' },
+                { value: 'evening', label: 'Ca tối (≥ 17:00)' },
               ]}
             />
           </Group>
@@ -358,6 +365,7 @@ export function SlotSearchPage() {
                   <Stack gap="xs">
                     {renderTimeChips(group, group.morning, 'Ca sáng')}
                     {renderTimeChips(group, group.afternoon, 'Ca chiều')}
+                    {renderTimeChips(group, group.evening, 'Ca tối')}
                   </Stack>
                 </Box>
               ))}

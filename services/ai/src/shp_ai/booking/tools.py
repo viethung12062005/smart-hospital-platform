@@ -36,7 +36,7 @@ SPECIALTY_LABELS_VI: dict[str, str] = {
     "endocrinology": "Nội tiết",
     "general-surgery": "Ngoại tổng quát",
 }
-SHIFTS = ("all", "morning", "afternoon")
+SHIFTS = ("all", "morning", "afternoon", "evening")
 MAX_RANGE_DAYS = 31
 # Slots are generated and displayed in hospital local time (detailed design, common conventions: Time).
 HOSPITAL_ZONE = ZoneInfo("Asia/Ho_Chi_Minh")
@@ -64,8 +64,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "name": SEARCH_SLOTS,
             "description": (
                 "Tìm khung giờ khám còn trống theo chuyên khoa và khoảng ngày (YYYY-MM-DD; `to` là cận trên không "
-                "bao gồm, ví dụ tìm ngày 2026-12-23 thì from='2026-12-23', to='2026-12-24'). Có thể lọc buổi sáng "
-                "(`morning`) hoặc buổi chiều (`afternoon`)."
+                "bao gồm, ví dụ tìm ngày 2026-12-23 thì from='2026-12-23', to='2026-12-24'). Có thể lọc ca sáng "
+                "(`morning`, < 12:00), ca chiều (`afternoon`, 12:00–16:59) hoặc ca tối (`evening`, >= 17:00)."
             ),
             "parameters": {
                 "type": "object",

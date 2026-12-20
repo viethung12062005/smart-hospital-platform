@@ -112,8 +112,11 @@ let linkSeq = 0;
 let apptSeq = 0;
 
 function duplicateOf(phone: string, birthDate: string): boolean {
+  const norm = normalizePhone(phone);
   return db.patients.some(
-    (p) => p.birthDate === birthDate && p.telecom?.some((t) => t.system === 'phone' && t.value === phone),
+    (p) =>
+      p.birthDate === birthDate &&
+      p.telecom?.some((t) => t.system === 'phone' && normalizePhone(t.value ?? '') === norm),
   );
 }
 
