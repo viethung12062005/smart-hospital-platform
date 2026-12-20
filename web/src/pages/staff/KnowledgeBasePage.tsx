@@ -215,11 +215,7 @@ export function KnowledgeBasePage() {
         )}
       </Card>
 
-      <KbDocumentModal
-        documentId={viewing?.id}
-        fallbackTitle={viewing?.title}
-        onClose={() => setViewing(undefined)}
-      />
+      <KbDocumentModal documentId={viewing?.id} fallbackTitle={viewing?.title} onClose={() => setViewing(undefined)} />
       <UploadModal
         opened={uploading}
         onClose={() => setUploading(false)}

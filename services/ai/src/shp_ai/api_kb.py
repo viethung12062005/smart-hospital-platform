@@ -73,8 +73,7 @@ def router(deps: Callable[[], Deps], auth: Authenticator) -> APIRouter:
         return {
             **public(doc),
             "blocks": [
-                {"index": i, "section": b.section, "page": b.page, "text": b.text}
-                for i, b in enumerate(blocks)
+                {"index": i, "section": b.section, "page": b.page, "text": b.text} for i, b in enumerate(blocks)
             ],
         }
 

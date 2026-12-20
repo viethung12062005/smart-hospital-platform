@@ -395,7 +395,8 @@ export const aiHandlers = [
   http.get('/api/v1/ai/kb/documents/:id/content', ({ request, params }) => {
     const me = aiCaller(request);
     if (!me) return problem(request, 'unauthenticated');
-    if (!isAdmin(me) && !me.roles.includes('doctor') && !me.roles.includes('nurse')) return problem(request, 'forbidden');
+    if (!isAdmin(me) && !me.roles.includes('doctor') && !me.roles.includes('nurse'))
+      return problem(request, 'forbidden');
     const doc = kb.find((d) => d.id === params.id) ?? kb[0];
     if (!doc) return problem(request, 'not-found');
     return HttpResponse.json({
