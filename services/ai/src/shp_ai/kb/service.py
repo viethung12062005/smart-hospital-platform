@@ -8,6 +8,8 @@
 """
 
 import hashlib
+import re
+import unicodedata
 import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -34,6 +36,59 @@ KB_SUSPICIOUS = Counter(
 )
 KB_INDEXED = Counter("shp_ai_kb_index_total", "Knowledge document indexing outcome", ["outcome"])
 Doc = dict[str, Any]
+
+_STOPWORDS = frozenset(
+    {
+        "la",
+        "cua",
+        "va",
+        "co",
+        "cho",
+        "voi",
+        "nhu",
+        "the",
+        "nao",
+        "khi",
+        "duoc",
+        "khong",
+        "trong",
+        "tai",
+        "theo",
+        "benh",
+        "nhan",
+        "phac",
+        "do",
+        "huong",
+        "dan",
+        "quy",
+        "trinh",
+        "chan",
+        "doan",
+        "dieu",
+        "tri",
+        "xu",
+        "cham",
+        "soc",
+        "bao",
+        "nhieu",
+        "can",
+        "phai",
+        "lam",
+        "gia",
+        "for",
+        "and",
+        "with",
+        "how",
+        "what",
+    }
+)
+_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+def _meaningful_tokens(text: str) -> set[str]:
+    plain = "".join(c for c in unicodedata.normalize("NFD", text.lower()) if unicodedata.category(c) != "Mn")
+    plain = plain.replace("đ", "d")
+    return {w for w in _WORD_RE.findall(plain) if len(w) >= 2 and w not in _STOPWORDS}
 
 
 def sniff(data: bytes, declared: str) -> str:
@@ -225,16 +280,37 @@ class KnowledgeBase:
     ) -> tuple[Doc, list[parsers.Block]]:
         doc = self.get(doc_id)
         if not is_admin:
-            if doc.get("status") == "retired":
-                raise ShpError("not-found")
             if doc["department"] != HOSPITAL_WIDE and doc["department"] not in (actor_departments or ()):
                 raise ShpError("forbidden")
             if not (set(actor_roles) & set(doc.get("allowedRoles") or ())):
                 raise ShpError("forbidden")
+            if doc.get("status") == "retired":
+                return doc, []
         data = self.blobs.get(self.container, doc["blobPath"])
         if hashlib.sha256(data).hexdigest() != doc["sha256"]:
             raise parsers.ParseError("file in the store does not match the hash")
         return doc, parsers.parse(data, doc["contentType"])
+
+    def find_retired_matches(self, question: str, departments: tuple[str, ...], role: str) -> list[Doc]:
+        """Return retired documents in the caller's scope whose title matches meaningful keywords in `question`."""
+        q_tokens = _meaningful_tokens(question)
+        if not q_tokens:
+            return []
+        candidates = self.db.kb_documents.find(
+            {
+                "status": "retired",
+                "department": {"$in": [*departments, HOSPITAL_WIDE]},
+                "allowedRoles": role,
+            }
+        ).sort("retiredAt", -1)
+        matched: list[tuple[int, Doc]] = []
+        for doc in candidates:
+            t_tokens = _meaningful_tokens(str(doc.get("title") or ""))
+            overlap = q_tokens & t_tokens
+            if len(overlap) >= 2 or any(len(tok) >= 6 for tok in overlap):
+                matched.append((len(overlap), doc))
+        matched.sort(key=lambda pair: pair[0], reverse=True)
+        return [doc for _, doc in matched[:3]]
 
     # ---------------- internal ----------------
     def _store(self, doc_id: str, version: int, data: bytes, ctype: str) -> Doc:

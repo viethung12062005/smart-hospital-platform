@@ -6,6 +6,7 @@ import { Link } from 'react-router-dom';
 import { getMe } from '@/api/clinical';
 import { formatDateTime, refId } from '@/api/fhir';
 import { participantRef, searchAppointments } from '@/api/scheduling';
+import { vnToday } from '@/api/vnTime';
 import { useAuth } from '@/auth/useAuth';
 import { Card, KpiTile, PageHeader, StatusChip } from '@/components/ui';
 import { resolveParticipantName, usePatientNames, usePractitionerNames } from '@/hooks/useDirectoryNames';
@@ -20,7 +21,7 @@ export function HomePage() {
   const isStaff = roles.includes('nurse') || roles.includes('doctor');
 
   const me = useQuery({ queryKey: ['me'], queryFn: getMe });
-  const today = dayjs().startOf('day');
+  const today = vnToday();
   const appts = useQuery({
     queryKey: ['home-appointments', isPatient, me.data?.fhirUser],
     enabled: (isPatient && !!me.data?.fhirUser) || isStaff,
@@ -73,7 +74,11 @@ export function HomePage() {
                 <Button size="xs" variant="light" component={Link} to="/queue">
                   {t('queue.openQueue')}
                 </Button>
-              ) : undefined
+              ) : (
+                <Button size="xs" variant="light" component={Link} to="/appointments">
+                  {t('common.view')}
+                </Button>
+              )
             }
           >
             <table className="shp-tbl">

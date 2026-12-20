@@ -176,9 +176,9 @@ describe('doctor schedule', () => {
 
 // WEB-20 (US-031): find a patient.
 describe('find a patient', () => {
-  it('no keyword yet: prompts for one and does not call the search API', async () => {
+  it('no keyword yet: loads recent patients without calling the search API', async () => {
     renderApp('/patients', 'nurse');
-    expect(await screen.findByText('Nhập từ khóa để tìm bệnh nhân.')).toBeInTheDocument();
+    expect(await screen.findByText('Bệnh nhân gần đây')).toBeInTheDocument();
   });
 
   it('searching by name finds the right patient', async () => {

@@ -44,7 +44,7 @@ public class SlotBlockController {
       consumes = {FhirJson.MEDIA_TYPE, MediaType.APPLICATION_JSON_VALUE},
       produces = {FhirJson.MEDIA_TYPE, MediaType.APPLICATION_JSON_VALUE})
   @RequireIfMatch
-  @RequireShpAuthz(resource = "Slot", action = "block")
+  @RequireShpAuthz(resource = "Slot", action = "block", context = "slotFacts")
   public ResponseEntity<String> blockSlot(
       @PathVariable String id,
       @RequestBody(required = false) String rawBody,
@@ -67,7 +67,7 @@ public class SlotBlockController {
       value = "/fhir/Slot/{id}/$unblock",
       produces = {FhirJson.MEDIA_TYPE, MediaType.APPLICATION_JSON_VALUE})
   @RequireIfMatch
-  @RequireShpAuthz(resource = "Slot", action = "block")
+  @RequireShpAuthz(resource = "Slot", action = "block", context = "slotFacts")
   public ResponseEntity<String> unblockSlot(@PathVariable String id, HttpServletRequest request) {
     UUID slotId = parseUuid(id);
     long expectedVersion = PreconditionInterceptor.expectedVersion(request);

@@ -100,6 +100,7 @@ rules:
   - { id: SLOT-UPD-ADM,    resource: Slot, action: update, role: admin,   when: [] }
   - { id: SLOT-BLOCK-NUR,  resource: Slot, action: block,  role: nurse,   when: [] }
   - { id: SLOT-BLOCK-ADM,  resource: Slot, action: block,  role: admin,   when: [] }
+  - { id: SLOT-BLOCK-DOC,  resource: Slot, action: block,  role: doctor,  when: [self-practitioner] }
   # Appointment
   - { id: APPT-BOOK-OWN,   resource: Appointment, action: book,   role: patient, when: [own] }
   - { id: APPT-BOOK-LINKED, resource: Appointment, action: book,   role: patient, when: [linked] }

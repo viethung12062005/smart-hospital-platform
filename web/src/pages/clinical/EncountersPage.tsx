@@ -1,14 +1,15 @@
 import { Group, SegmentedControl, Select } from '@mantine/core';
 import type { Encounter } from '@medplum/fhirtypes';
-import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useQueries, useQuery } from '@tanstack/react-query';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
-import { searchEncounters, searchPatients } from '@/api/clinical';
+import { getPatient, searchEncounters, searchPatients } from '@/api/clinical';
 import { conceptText, formatDateTime, formatName, refId } from '@/api/fhir';
 import { participantRef, searchAppointments } from '@/api/scheduling';
 import { vnToday } from '@/api/vnTime';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
+import { usePractitionerNames } from '@/hooks/useDirectoryNames';
 
 async function loadClinicEncounters(selectedPatient: string | null, status: string): Promise<Encounter[]> {
   const statusFilter = status === 'all' ? undefined : status;
@@ -46,10 +47,21 @@ async function loadClinicEncounters(selectedPatient: string | null, status: stri
 /** Encounter list filtered by status and optional patient search (respecting C12 patient-scoped Encounter API). */
 export function EncountersPage() {
   const { t } = useTranslation();
-  const [params] = useSearchParams();
+  const [params, setParams] = useSearchParams();
+  const selectedPatient = params.get('patient');
   const [status, setStatus] = useState('all');
   const [patientQuery, setPatientQuery] = useState('');
-  const [selectedPatient, setSelectedPatient] = useState<string | null>(() => params.get('patient'));
+  const setSelectedPatient = (v: string | null) => {
+    setParams(v ? { patient: v } : {});
+  };
+
+  const selectedPatientQuery = useQuery({
+    queryKey: ['patient-name', selectedPatient],
+    queryFn: () => getPatient(selectedPatient!),
+    enabled: !!selectedPatient,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
 
   const patientMatches = useQuery({
     queryKey: ['encounter-patient-picker', patientQuery],
@@ -62,15 +74,60 @@ export function EncountersPage() {
     queryFn: () => loadClinicEncounters(selectedPatient, status),
   });
 
-  const patientOptions = (patientMatches.data ?? [])
-    .filter((p) => p.id)
-    .map((p) => {
-      const mrn = p.identifier?.find((i) => i.system === 'urn:shp:mrn')?.value;
-      return {
-        value: p.id as string,
-        label: `${formatName(p.name)}${mrn ? ` (${mrn})` : ''}`,
-      };
+  const practitionerNames = usePractitionerNames();
+  const missingPatientIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const e of encounters.data ?? []) {
+      if (e.subject?.display) continue;
+      const pid = refId(e.subject);
+      if (pid) ids.add(pid);
+    }
+    return [...ids].slice(0, 30);
+  }, [encounters.data]);
+
+  const patientLookups = useQueries({
+    queries: missingPatientIds.map((id) => ({
+      queryKey: ['patient-name', id],
+      queryFn: () => getPatient(id),
+      staleTime: 5 * 60_000,
+      retry: false,
+    })),
+  });
+
+  const patientNames = useMemo(() => {
+    const map = new Map<string, string>();
+    missingPatientIds.forEach((id, idx) => {
+      const p = patientLookups[idx]?.data;
+      if (p) {
+        const name = formatName(p.name);
+        if (name) map.set(id, name);
+      }
     });
+    if (selectedPatient && selectedPatientQuery.data) {
+      const name = formatName(selectedPatientQuery.data.name);
+      if (name) map.set(selectedPatient, name);
+    }
+    return map;
+  }, [missingPatientIds, patientLookups, selectedPatient, selectedPatientQuery.data]);
+
+  const patientOptions = useMemo(() => {
+    const opts = (patientMatches.data ?? [])
+      .filter((p) => p.id)
+      .map((p) => {
+        const mrn = p.identifier?.find((i) => i.system === 'urn:shp:mrn')?.value;
+        return {
+          value: p.id as string,
+          label: `${formatName(p.name)}${mrn ? ` (${mrn})` : ''}`,
+        };
+      });
+    if (selectedPatient && !opts.some((o) => o.value === selectedPatient)) {
+      const p = selectedPatientQuery.data;
+      const mrn = p?.identifier?.find((i) => i.system === 'urn:shp:mrn')?.value;
+      const label = p ? `${formatName(p.name)}${mrn ? ` (${mrn})` : ''}` : `BN #${selectedPatient.slice(-6)}`;
+      opts.unshift({ value: selectedPatient, label });
+    }
+    return opts;
+  }, [patientMatches.data, selectedPatient, selectedPatientQuery.data]);
 
   return (
     <div className="shp-page">
@@ -97,6 +154,7 @@ export function EncountersPage() {
               onChange={setStatus}
               data={[
                 { value: 'all', label: t('common.all') },
+                { value: 'arrived', label: t('status.arrived') },
                 { value: 'in-progress', label: t('status.in-progress') },
                 { value: 'finished', label: t('status.finished') },
               ]}
@@ -122,21 +180,27 @@ export function EncountersPage() {
               </tr>
             </thead>
             <tbody>
-              {(encounters.data ?? []).map((e) => (
-                <tr key={e.id}>
-                  <td className="strong">
-                    <Link to={`/encounters/${e.id}`}>{formatDateTime(e.period?.start)}</Link>
-                  </td>
-                  <td>
-                    <Link to={`/patients/${refId(e.subject)}`}>{e.subject?.display}</Link>
-                  </td>
-                  <td>{conceptText(e.reasonCode?.[0])}</td>
-                  <td>{e.participant?.[0]?.individual?.display}</td>
-                  <td>
-                    <StatusChip status={e.status} />
-                  </td>
-                </tr>
-              ))}
+              {(encounters.data ?? []).map((e) => {
+                const pid = refId(e.subject);
+                const patName = e.subject?.display || (pid ? (patientNames.get(pid) ?? `BN #${pid.slice(-6)}`) : '');
+                const docId = refId(e.participant?.[0]?.individual);
+                const docName =
+                  e.participant?.[0]?.individual?.display ||
+                  (docId ? (practitionerNames.get(docId) ?? `BS #${docId.slice(-6)}`) : '');
+                return (
+                  <tr key={e.id}>
+                    <td className="strong">
+                      <Link to={`/encounters/${e.id}`}>{formatDateTime(e.period?.start)}</Link>
+                    </td>
+                    <td>{pid ? <Link to={`/patients/${pid}`}>{patName}</Link> : patName}</td>
+                    <td>{conceptText(e.reasonCode?.[0])}</td>
+                    <td>{docName}</td>
+                    <td>
+                      <StatusChip status={e.status} />
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}

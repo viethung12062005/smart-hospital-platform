@@ -220,6 +220,9 @@ export const en: Messages = {
     fullDocument: 'Full document',
     pageLabel: 'Page {{page}}',
     noContent: 'No readable text content found in this document.',
+    retiredTitle: 'Document retired',
+    retiredWarning:
+      'This document has been retired and is no longer in effect. Please consult the latest approved protocol.',
   },
   usage: {
     title: 'AI usage and cost',
@@ -568,6 +571,7 @@ export const en: Messages = {
     vitals: 'Latest vital signs',
     none: 'None',
     startSearch: 'Type to search for a patient.',
+    recentPatients: 'Recent patients',
     noCareTitle: 'You are not treating this patient',
     noCareHint:
       'You have no care relationship with this patient, so the record is closed. In an emergency, use break-glass access: it opens the record read-only for 60 minutes and the DPO is notified.',

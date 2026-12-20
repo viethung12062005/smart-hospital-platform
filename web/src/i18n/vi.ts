@@ -220,6 +220,9 @@ export const vi = {
     fullDocument: 'Toàn văn tài liệu',
     pageLabel: 'Trang {{page}}',
     noContent: 'Tài liệu không có nội dung văn bản.',
+    retiredTitle: 'Tài liệu đã hết hiệu lực',
+    retiredWarning:
+      'Tài liệu này đã bị gỡ bỏ và không còn được áp dụng trong thực hành lâm sàng. Vui lòng tham khảo phiên bản mới nhất.',
   },
   usage: {
     title: 'Chi phí và mức dùng AI',
@@ -567,6 +570,7 @@ export const vi = {
     vitals: 'Sinh hiệu gần nhất',
     none: 'Không có',
     startSearch: 'Nhập từ khóa để tìm bệnh nhân.',
+    recentPatients: 'Bệnh nhân gần đây',
     noCareTitle: 'Bạn không điều trị bệnh nhân này',
     noCareHint:
       'Bạn chưa có quan hệ điều trị với bệnh nhân này nên không mở được hồ sơ. Trong tình huống cấp cứu, hãy dùng truy cập khẩn cấp (break-glass): hồ sơ mở ở chế độ chỉ đọc trong 60 phút và DPO được thông báo.',

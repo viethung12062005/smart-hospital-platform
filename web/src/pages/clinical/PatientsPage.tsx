@@ -1,17 +1,46 @@
 import { Button, Group, TextInput } from '@mantine/core';
+import type { Patient } from '@medplum/fhirtypes';
 import { IconSearch } from '@tabler/icons-react';
 import { useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import { searchPatients } from '@/api/clinical';
-import { formatBirthDate, formatName } from '@/api/fhir';
+import { getPatient, searchPatients } from '@/api/clinical';
+import { formatBirthDate, formatName, refId } from '@/api/fhir';
+import { participantRef, searchAppointments } from '@/api/scheduling';
+import { vnToday } from '@/api/vnTime';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert } from '@/components/ui';
+
+async function loadRecentPatients(): Promise<Patient[]> {
+  const today = vnToday();
+  const appts = await searchAppointments({
+    from: today.subtract(30, 'day').format('YYYY-MM-DD'),
+    to: today.add(14, 'day').format('YYYY-MM-DD'),
+  });
+  const ids = Array.from(
+    new Set(appts.map((a) => refId(participantRef(a, 'Patient'))).filter((id): id is string => Boolean(id))),
+  ).slice(0, 20);
+  if (ids.length === 0) return [];
+  const settled = await Promise.allSettled(ids.map((id) => getPatient(id)));
+  const out: Patient[] = [];
+  for (const r of settled) {
+    if (r.status === 'fulfilled' && r.value.id) out.push(r.value);
+  }
+  return out;
+}
 
 export function PatientsPage() {
   const { t } = useTranslation();
   const [input, setInput] = useState('');
   const [query, setQuery] = useState('');
+
+  const recent = useQuery({
+    queryKey: ['patients-recent'],
+    queryFn: loadRecentPatients,
+    enabled: !query,
+    staleTime: 60_000,
+  });
+
   const patients = useQuery({
     queryKey: ['patients', query],
     queryFn: () => searchPatients(query),
@@ -22,6 +51,15 @@ export function PatientsPage() {
     e.preventDefault();
     setQuery(input.trim());
   }
+
+  function clearSearch(): void {
+    setInput('');
+    setQuery('');
+  }
+
+  const activeList = query ? (patients.data ?? []) : (recent.data ?? []);
+  const isLoading = query ? patients.isLoading : recent.isLoading;
+  const activeError = query ? patients.error : recent.error;
 
   return (
     <div className="shp-page">
@@ -39,16 +77,19 @@ export function PatientsPage() {
           <Button type="submit" disabled={input.trim().length < 2}>
             {t('common.search')}
           </Button>
+          {query && (
+            <Button variant="default" onClick={clearSearch}>
+              {t('common.cancel')}
+            </Button>
+          )}
         </Group>
       </form>
-      <ProblemAlert error={patients.error} />
-      <Card flush count={patients.data?.length} title={query ? `“${query}”` : undefined}>
-        {!query ? (
-          <EmptyState title={t('patient.startSearch')} />
-        ) : patients.isLoading ? (
+      <ProblemAlert error={activeError} />
+      <Card flush count={activeList.length} title={query ? `“${query}”` : t('patient.recentPatients')}>
+        {isLoading ? (
           <Loading />
-        ) : (patients.data ?? []).length === 0 ? (
-          <EmptyState title={t('common.noData')} />
+        ) : activeList.length === 0 ? (
+          <EmptyState title={query ? t('common.noData') : t('patient.startSearch')} />
         ) : (
           <table className="shp-tbl">
             <thead>
@@ -61,12 +102,14 @@ export function PatientsPage() {
               </tr>
             </thead>
             <tbody>
-              {(patients.data ?? []).map((p) => (
+              {activeList.map((p) => (
                 <tr key={p.id}>
                   <td style={{ fontFamily: 'var(--shp-mono)' }}>
                     {p.identifier?.find((i) => i.system === 'urn:shp:mrn')?.value}
                   </td>
-                  <td className="strong">{formatName(p.name)}</td>
+                  <td className="strong">
+                    <Link to={`/patients/${p.id}`}>{formatName(p.name)}</Link>
+                  </td>
                   <td>{formatBirthDate(p.birthDate)}</td>
                   <td>{t(`gender.${p.gender ?? 'unknown'}`)}</td>
                   <td className="tight">
