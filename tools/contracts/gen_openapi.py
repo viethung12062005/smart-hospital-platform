@@ -269,11 +269,13 @@ OPERATIONS = {
                 ],
                 "properties": {
                     "patientId": string(format="uuid"),
-                    "encounterId": string(format="uuid"),
-                    "type": string(maxLength=32),
-                    "title": string(maxLength=200),
-                    "description": string(maxLength=1000),
-                    "fileName": string(maxLength=255),
+                    # Optional fields may be omitted or null (UploadRequest.text).
+                    "encounterId": {"type": ["string", "null"], "format": "uuid"},
+                    # LOINC document types accepted by UploadRequest.TYPES.
+                    "type": enum(["11502-2", "18748-4", "57833-6", "57133-1", "34133-9", "51851-4"]),
+                    "title": {"type": ["string", "null"], "minLength": 1, "maxLength": 200},
+                    "description": {"type": ["string", "null"], "minLength": 1, "maxLength": 1000},
+                    "fileName": string(minLength=1, maxLength=255),
                     "contentType": enum([
                         "application/pdf",
                         "image/jpeg",
@@ -285,9 +287,8 @@ OPERATIONS = {
                         "maximum": 20971520,
                     },
                     "sha256": string(
-                        minLength=64,
-                        maxLength=64,
-                        description="SHA-256 checksum in hexadecimal form",
+                        pattern="^[0-9a-f]{64}$",
+                        description="SHA-256 checksum, 64 lowercase hexadecimal characters",
                     ),
                 },
             }}},
