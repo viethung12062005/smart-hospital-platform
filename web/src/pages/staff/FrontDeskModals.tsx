@@ -19,7 +19,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { searchPatients } from '@/api/clinical';
 import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
 import { formatBirthDate, formatName } from '@/api/fhir';
@@ -43,15 +43,24 @@ function patientMrn(p: Patient): string {
 export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
   const today = vnToday();
 
   const [queryInput, setQueryInput] = useState('');
   const [submittedQuery, setSubmittedQuery] = useState('');
   const [selectedPatient, setSelectedPatient] = useState<Patient | undefined>();
-  const [specialty, setSpecialty] = useState<string | null>(null);
-  const [practitioner, setPractitioner] = useState<string | null>(null);
-  const [date, setDate] = useState<Date | null>(() => vnToday().add(1, 'day').toDate());
+  const [specialty, setSpecialty] = useState<string | null>(() => searchParams.get('specialty'));
+  const [practitioner, setPractitioner] = useState<string | null>(() => searchParams.get('practitioner'));
+  const [date, setDate] = useState<Date | null>(() => {
+    const rawDate = searchParams.get('date');
+    if (rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+      const parsed = dayjs(rawDate);
+      if (parsed.isValid()) return parsed.toDate();
+    }
+    return vnToday().add(1, 'day').toDate();
+  });
   const [slot, setSlot] = useState<Slot | undefined>();
+  const initialSlotId = searchParams.get('slot');
   const [comment, setComment] = useState('');
   // The key is bound to the payload, so a retry of the same payload reuses it.
   const idemKey = useRef<{ readonly payload: string; readonly key: string } | undefined>(undefined);
@@ -87,10 +96,13 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
     enabled: !!specialty && !!practitioner && !!day,
   });
 
+  const activeSlot =
+    slot ?? (!slot && initialSlotId ? (slots.data ?? []).find((s) => s.id === initialSlotId) : undefined);
+
   const book = useMutation({
     mutationFn: () => {
       const input = {
-        slotId: slot!.id!,
+        slotId: activeSlot!.id!,
         patient: `Patient/${selectedPatient!.id!}`,
         comment: comment.trim() || undefined,
       };
@@ -133,7 +145,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
   }
 
   function handleConfirm(): void {
-    if (submitting.current || book.isPending || !selectedPatient?.id || !slot?.id) return;
+    if (submitting.current || book.isPending || !selectedPatient?.id || !activeSlot?.id) return;
     submitting.current = true;
     book.mutate();
   }
@@ -299,9 +311,9 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
                 key={s.id}
                 type="button"
                 role="option"
-                aria-selected={slot?.id === s.id}
+                aria-selected={activeSlot?.id === s.id}
                 disabled={book.isPending}
-                className={`shp-slot ${slot?.id === s.id ? 'is-on' : ''}`}
+                className={`shp-slot ${activeSlot?.id === s.id ? 'is-on' : ''}`}
                 onClick={() => choose(() => setSlot(s))}
               >
                 {vnTime(s.start)}
@@ -368,7 +380,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
           <Button
             onClick={handleConfirm}
             loading={book.isPending}
-            disabled={!selectedPatient?.id || !slot?.id || book.isPending}
+            disabled={!selectedPatient?.id || !activeSlot?.id || book.isPending}
           >
             {t('book.submit')}
           </Button>

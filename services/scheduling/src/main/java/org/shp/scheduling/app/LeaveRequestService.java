@@ -44,7 +44,7 @@ public class LeaveRequestService {
   public static final int MAX_SPAN_DAYS = 30;
   public static final int MAX_HORIZON_DAYS = 90;
 
-  private static final Set<String> VALID_SHIFTS = Set.of("all", "morning", "afternoon");
+  private static final Set<String> VALID_SHIFTS = Set.of("all", "morning", "afternoon", "evening");
   private static final Set<String> VALID_STATUSES =
       Set.of("pending", "approved", "rejected", "cancelled");
 
@@ -287,7 +287,10 @@ public class LeaveRequestService {
     if ("morning".equals(shift)) {
       return vnHour < 12;
     }
-    return vnHour >= 12;
+    if ("afternoon".equals(shift)) {
+      return vnHour >= 12 && vnHour < 17;
+    }
+    return vnHour >= 17;
   }
 
   private static String buildApprovedLeaveComment(String reason) {

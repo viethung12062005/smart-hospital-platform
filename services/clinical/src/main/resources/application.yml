@@ -34,5 +34,12 @@ shp:
     url: ${SHP_NOTIFICATION_URL:http://notification}
   document:
     url: ${SHP_DOCUMENT_URL:http://document}
+  keycloak-admin:
+    base-url: ${SHP_KEYCLOAK_ADMIN_URL:}
+    realm: ${SHP_KEYCLOAK_ADMIN_REALM:shp}
+    admin-realm: ${SHP_KEYCLOAK_ADMIN_AUTH_REALM:master}
+    client-id: ${SHP_KEYCLOAK_ADMIN_CLIENT_ID:admin-cli}
+    username: ${SHP_KEYCLOAK_ADMIN_USER:admin}
+    password: ${SHP_KEYCLOAK_ADMIN_PASSWORD:}
 server:
   port: 8080

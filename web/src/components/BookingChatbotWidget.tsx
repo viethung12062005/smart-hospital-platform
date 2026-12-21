@@ -253,9 +253,12 @@ export function BookingChatbotWidget({ defaultOpen = false }: BookingChatbotWidg
       if (err instanceof ApiError && err.status === 409) {
         const conflictOptions = err instanceof AiProblem ? (err.options ?? []) : [];
         handleConflict(conflictOptions);
-      } else if (err instanceof ApiError && (err.status === 422 || err.code === 'confirmation-expired')) {
+      } else if (err instanceof ApiError && err.code === 'confirmation-expired') {
         setPendingAction(null);
         setExpiredNotice(true);
+      } else if (err instanceof ApiError && err.status === 422) {
+        setPendingAction(null);
+        setErrorMessage(err.message);
       } else if (err instanceof ApiError) {
         setErrorMessage(err.message);
       } else if (err instanceof NetworkError) {

@@ -13,6 +13,7 @@ import { vnToday } from '@/api/vnTime';
 import { useAuth } from '@/auth/useAuth';
 import { Card, KpiTile, PageHeader, StatusChip } from '@/components/ui';
 import { resolveParticipantName, usePatientNames, usePractitionerNames } from '@/hooks/useDirectoryNames';
+import { useDisplayUserName } from '@/hooks/useDisplayUserName';
 import { menusFor } from '@/layout/menus';
 
 /** Home page by role: operational KPIs, pending actions, and shortcuts to permitted screens. */
@@ -20,6 +21,7 @@ export function HomePage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const displayName = useDisplayUserName();
   const roles = user?.roles ?? [];
   const isPatient = roles.includes('patient');
   const isNurse = roles.includes('nurse');
@@ -115,7 +117,7 @@ export function HomePage() {
   return (
     <div className="shp-page">
       <PageHeader
-        title={t('home.hello', { name: user?.name ?? '' })}
+        title={t('home.hello', { name: displayName || user?.name || '' })}
         sub={t('home.sub', {
           role: roles.map((r) => t(`role.${r}`)).join(', '),
           date: dayjs().format('dddd, DD/MM/YYYY'),
@@ -171,24 +173,32 @@ export function HomePage() {
               <KpiTile
                 value={list.filter((a) => a.status === 'booked').length}
                 label={t('status.booked')}
-                onClick={() => navigate('/queue')}
+                onClick={() => navigate('/queue?status=booked')}
               />
               <KpiTile
                 value={list.filter((a) => a.status === 'arrived').length}
                 label={t('home.waiting')}
-                onClick={() => navigate('/queue')}
+                onClick={() => navigate('/queue?status=arrived')}
               />
               <KpiTile
                 value={list.filter((a) => a.status === 'fulfilled').length}
                 label={t('status.fulfilled')}
-                onClick={() => navigate('/queue')}
+                onClick={() => navigate('/queue?status=fulfilled')}
               />
             </>
           )}
           {isAdmin && !isStaff && (
             <>
-              <KpiTile value={kbIndexedCount} label="Phác đồ đang áp dụng" onClick={() => navigate('/knowledge')} />
-              <KpiTile value={kbDraftCount} label="Bản nháp chờ duyệt" onClick={() => navigate('/knowledge')} />
+              <KpiTile
+                value={kbIndexedCount}
+                label="Phác đồ đang áp dụng"
+                onClick={() => navigate('/knowledge?status=indexed')}
+              />
+              <KpiTile
+                value={kbDraftCount}
+                label="Bản nháp chờ duyệt"
+                onClick={() => navigate('/knowledge?status=draft')}
+              />
               <KpiTile
                 value={`${tokenPercent}%`}
                 label="Hạn mức token AI hôm nay"

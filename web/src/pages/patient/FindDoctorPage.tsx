@@ -83,7 +83,13 @@ export function FindDoctorPage() {
                         {t('doctor.book')}
                       </Button>
                     ) : (
-                      <Button component={Link} to="/schedule" fullWidth mt="md" variant="light">
+                      <Button
+                        component={Link}
+                        to={`/schedule?practitioner=${encodeURIComponent(practitioner.id ?? '')}`}
+                        fullWidth
+                        mt="md"
+                        variant="light"
+                      >
                         {t('nav.schedule')}
                       </Button>
                     )}

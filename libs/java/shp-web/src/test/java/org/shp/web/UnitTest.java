@@ -78,6 +78,21 @@ class UnitTest {
     assertThat(resolver.resolve("s")).isPresent();
   }
 
+  @Test
+  void requireLinkedAndRefreshBypassStaleMissOrLinkedProfilesImmediately() {
+    var links = new TestApp.FakeLinks();
+    var clock = new MutableClock();
+    var resolver = new IdentityResolver(links, clock);
+    assertThat(resolver.resolve("s", true)).isEmpty();
+    links.links.put("s", new IdentityLink("Patient", "p1", false)); // registered < 1s later
+    assertThat(resolver.resolve("s", true)).hasValue(new IdentityLink("Patient", "p1", false));
+
+    var child = profile("c-new", "booking", null);
+    links.links.put("s", new IdentityLink("Patient", "p1", false, List.of(child)));
+    assertThat(resolver.resolve("s").orElseThrow().linkedProfiles()).isEmpty(); // still cached
+    assertThat(resolver.refresh("s").orElseThrow().linkedProfiles()).containsExactly(child);
+  }
+
   /**
    * Identity service that answers from a map, or fails like a clinical outage when {@code down}.
    */

@@ -41,7 +41,7 @@ export function PatientsPage() {
     queryKey: ['patients-recent'],
     queryFn: loadRecentPatients,
     enabled: !query,
-    staleTime: 60_000,
+    staleTime: 5 * 60_000,
   });
 
   const patients = useQuery({

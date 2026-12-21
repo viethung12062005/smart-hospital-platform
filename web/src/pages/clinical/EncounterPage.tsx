@@ -69,7 +69,15 @@ export function EncounterPage() {
 
   const start = useMutation({
     mutationFn: () => startEncounter(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['encounter', id] }),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['encounter', id] });
+      void queryClient.invalidateQueries({ queryKey: ['encounters'] });
+      void queryClient.invalidateQueries({ queryKey: ['queue'] });
+      void queryClient.invalidateQueries({ queryKey: ['home-appointments'] });
+      if (patientId) {
+        void queryClient.invalidateQueries({ queryKey: ['timeline', patientId] });
+      }
+    },
   });
 
   if (encounter.isLoading) return <Loading />;
@@ -138,9 +146,10 @@ export function EncounterPage() {
             <Stack gap="md">
               <Card title={t('encounterForm.history')}>
                 <NoteForm
-                  key={encounter.data?.etag}
+                  key={e.id}
                   encounter={e}
                   etag={encounter.data?.etag}
+                  patientId={patientId}
                   editable={canWrite && isDoctor && !finished && e.status !== 'cancelled'}
                   onSaved={(saved) => queryClient.setQueryData(['encounter', id], saved)}
                 />
@@ -193,10 +202,12 @@ export function EncounterPage() {
 function NoteForm(props: {
   readonly encounter: Encounter;
   readonly etag: string | undefined;
+  readonly patientId?: string;
   readonly editable: boolean;
   readonly onSaved: (saved: { encounter: Encounter; etag?: string }) => void;
 }) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const [reason, setReason] = useState(props.encounter.reasonCode?.[0]?.text ?? '');
   const [note, setNote] = useState(clinicalNote(props.encounter));
   const save = useMutation({
@@ -204,6 +215,15 @@ function NoteForm(props: {
     onSuccess: (saved) => {
       props.onSaved(saved);
       notifications.show({ color: 'teal', message: t('encounterForm.saved') });
+      void queryClient.invalidateQueries({ queryKey: ['encounters'] });
+      if (props.patientId) {
+        void queryClient.invalidateQueries({ queryKey: ['timeline', props.patientId] });
+      }
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.status === 412 && props.encounter.id) {
+        void queryClient.invalidateQueries({ queryKey: ['encounter', props.encounter.id] });
+      }
     },
   });
 
@@ -309,6 +329,8 @@ function VitalSigns(props: { readonly encounterId: string; readonly patientId: s
       if (saved > 0) {
         notifications.show({ color: 'teal', message: t('vitals.saved', { count: saved }) });
         await queryClient.invalidateQueries({ queryKey: ['vitals', props.patientId] });
+        void queryClient.invalidateQueries({ queryKey: ['patient-summary', props.patientId] });
+        void queryClient.invalidateQueries({ queryKey: ['timeline', props.patientId] });
       }
     },
   });

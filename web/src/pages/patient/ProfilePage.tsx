@@ -13,7 +13,13 @@ import { currentLang } from '@/i18n';
 import { Card, Loading, PageHeader, ProblemAlert } from '@/components/ui';
 import { RegistrationFields } from './RegistrationFields';
 import { DuplicateNotice } from './DuplicateNotice';
-import { isDuplicate, validateRegistration, type FieldErrors, type RegistrationDraft } from './registrationForm';
+import {
+  isDuplicate,
+  validateRegistration,
+  VN_MOBILE_PHONE_RE,
+  type FieldErrors,
+  type RegistrationDraft,
+} from './registrationForm';
 
 const EMPTY: RegistrationDraft = {
   family: '',
@@ -62,6 +68,7 @@ function SelfRegister() {
       notifications.show({ color: 'teal', message: t('profile.registered', { mrn: r.mrn }) });
       idemKey.current = undefined;
       void queryClient.invalidateQueries({ queryKey: ['me'] });
+      void queryClient.invalidateQueries({ queryKey: ['my-profiles'] });
     },
     onError: (error) => {
       // A 4xx was a definite answer; after a network error or a 5xx a retry must be the same request.
@@ -119,7 +126,10 @@ function draftOf(p: Patient): EditDraft {
 
 /** A patient may only change telecom and address; name, date of birth, gender and MRN are locked (C5). */
 function EditProfile({ patientId }: { readonly patientId: string }) {
-  const record = useQuery({ queryKey: ['patient', patientId], queryFn: () => getPatientWithVersion(patientId) });
+  const record = useQuery({
+    queryKey: ['patient-versioned', patientId],
+    queryFn: () => getPatientWithVersion(patientId),
+  });
   // Bumped after each successful save so the form restarts from the saved record. A refetch after a 412 does not
   // restart it: the typed changes and the conflict message stay, and the next save uses the fresh version.
   const [saves, setSaves] = useState(0);
@@ -162,13 +172,18 @@ function EditForm({
     onSuccess: (saved) => {
       notifications.show({ color: 'teal', message: t('profile.saved') });
       // The form restarts from the saved version at once; the refetch below only confirms it.
-      queryClient.setQueryData(['patient', patientId], saved);
+      queryClient.setQueryData(['patient-versioned', patientId], saved);
+      queryClient.setQueryData(['patient', patientId], saved.patient);
+      void queryClient.invalidateQueries({ queryKey: ['patient-versioned', patientId] });
       void queryClient.invalidateQueries({ queryKey: ['patient', patientId] });
+      void queryClient.invalidateQueries({ queryKey: ['patient-name', patientId] });
+      void queryClient.invalidateQueries({ queryKey: ['me'] });
       onSaved();
     },
     onError: (error) => {
       // 412: the record changed since it was read. Reload it so that a retry sends the current version as If-Match.
       if (error instanceof ApiError && error.status === 412) {
+        void queryClient.invalidateQueries({ queryKey: ['patient-versioned', patientId] });
         void queryClient.invalidateQueries({ queryKey: ['patient', patientId] });
       }
     },
@@ -180,7 +195,7 @@ function EditForm({
   function submit(e: FormEvent): void {
     e.preventDefault();
     const found: FieldErrors = {};
-    if (!/^(0|\+84)\d{9}$/.test(draft.phone.trim())) found.phone = 'profile.errPhone';
+    if (!VN_MOBILE_PHONE_RE.test(draft.phone.trim())) found.phone = 'profile.errPhone';
     if (draft.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(draft.email.trim())) found.email = 'profile.errEmail';
     setErrors(found);
     if (Object.keys(found).length === 0) save.mutate();

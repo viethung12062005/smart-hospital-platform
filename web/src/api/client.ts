@@ -90,16 +90,58 @@ export function etagOf(resource: Resource | undefined): string | undefined {
   return v ? `W/"${v}"` : undefined;
 }
 
+function parseRetryAfterMs(header: string | null): number {
+  if (!header) return 600;
+  const trimmed = header.trim();
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(1500, Math.max(400, Math.round(seconds * 1000)));
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.min(1500, Math.max(400, dateMs - Date.now()));
+  }
+  return 600;
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('The operation was aborted.', 'AbortError'));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('The operation was aborted.', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<ApiResponse<T>> {
-  const first = await send(path, options, await accessToken());
+  const method = options.method ?? 'GET';
+  const canRetry429 = method === 'GET' || Boolean(options.idempotencyKey);
+  let res = await send(path, options, await accessToken());
   // WEB-02: an expired session is renewed once and the request replayed (same Idempotency-Key, so a replayed
   // $book cannot create a second appointment). If the session cannot be renewed, the user signs in again.
-  if (first.status === 401 && !options.signal?.aborted) {
+  if (res.status === 401 && !options.signal?.aborted) {
     const renewed = await renewAccessToken();
-    if (renewed) return finish<T>(await send(path, options, renewed));
-    await onSessionExpired();
+    if (renewed) {
+      res = await send(path, options, renewed);
+    } else {
+      await onSessionExpired();
+      return finish<T>(res);
+    }
   }
-  return finish<T>(first);
+  for (let attempt = 0; attempt < 2 && res.status === 429 && canRetry429 && !options.signal?.aborted; attempt++) {
+    const delayMs = parseRetryAfterMs(res.headers.get('Retry-After'));
+    await sleepWithAbort(delayMs, options.signal);
+    res = await send(path, options, await accessToken());
+  }
+  return finish<T>(res);
 }
 
 async function send(path: string, options: RequestOptions, token: string | undefined): Promise<Response> {

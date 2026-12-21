@@ -301,13 +301,22 @@ describe('weekly slot calendar: generate, block, unblock (S7, S9, S10)', () => {
     expect(blocked.status).toBe('busy-unavailable');
   });
 
-  it('TC-AC-02.2 blocking a booked slot shows the 409 error and keeps the slot booked', async () => {
-    const { booked } = pinSlots();
+  it('TC-AC-02.2 hides the block form on an already-booked slot and shows 409 when concurrently booked', async () => {
+    const { free, booked } = pinSlots();
     const user = userEvent.setup();
     renderApp('/schedule', 'admin');
 
+    // Already-booked slot (08:30): hides block form and informs the user
     await user.click(await cell('08:30'));
+    const busyDialog = await screen.findByRole('dialog');
+    expect(within(busyDialog).getByText(/Khung giờ này đã có bệnh nhân đặt lịch khám/)).toBeInTheDocument();
+    expect(within(busyDialog).queryByLabelText('Lý do chặn')).not.toBeInTheDocument();
+    await user.click(within(busyDialog).getByRole('button', { name: 'Đóng' }));
+
+    // Concurrently booked slot (08:00 was free when calendar loaded, then booked before submit): shows 409 error
+    await user.click(await cell('08:00'));
     const dialog = await screen.findByRole('dialog');
+    free.status = 'busy';
     await user.type(within(dialog).getByLabelText('Lý do chặn'), 'Nghỉ đột xuất');
     await user.click(within(dialog).getByRole('button', { name: 'Chặn slot' }));
 
@@ -315,6 +324,7 @@ describe('weekly slot calendar: generate, block, unblock (S7, S9, S10)', () => {
       await within(dialog).findByText('Slot đã có lịch hẹn, hãy hủy hoặc đổi lịch hẹn trước.'),
     ).toBeInTheDocument();
     expect(booked.status).toBe('busy');
+    expect(free.status).toBe('busy');
   });
 
   it('nurse generates slots for the selected doctor (S7) and the result is reported', async () => {

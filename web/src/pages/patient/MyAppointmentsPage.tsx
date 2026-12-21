@@ -21,6 +21,7 @@ import { CANCEL_REASONS, specialtyName } from '@/api/terminology';
 import { vnDateTime } from '@/api/vnTime';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
 import { resolveParticipantName, usePractitionerNames } from '@/hooks/useDirectoryNames';
+import { useDisplayUserName } from '@/hooks/useDisplayUserName';
 import { isRefreshedAfterConflict, useConflictReload } from './appointmentConflict';
 import { ConflictReloadAlert } from './ConflictReloadAlert';
 import { RescheduleModal } from './RescheduleModal';
@@ -39,6 +40,7 @@ export function MyAppointmentsPage() {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
   const practitionerNames = usePractitionerNames();
+  const displayUserName = useDisplayUserName();
   const [tab, setTab] = useState<string | null>('upcoming');
   const [viewingId, setViewingId] = useState<string | undefined>();
   const [rescheduling, setRescheduling] = useState<Appointment | undefined>();
@@ -104,9 +106,13 @@ export function MyAppointmentsPage() {
   const profileLabels = useMemo(() => {
     const map = new Map<string, { readonly name: string; readonly relLabel: string; readonly isSelf: boolean }>();
     const ownRef = me.data?.fhirUser;
+    const resolvedSelfName =
+      me.data?.name?.trim() ||
+      (displayUserName && displayUserName !== 'Tài khoản mới' ? displayUserName : undefined) ||
+      t('relatives.rel.self');
     if (ownRef) {
       map.set(ownRef, {
-        name: me.data?.name ?? t('relatives.rel.self'),
+        name: resolvedSelfName,
         relLabel: t('relatives.rel.self'),
         isSelf: true,
       });
@@ -114,7 +120,7 @@ export function MyAppointmentsPage() {
     for (const p of (profilesQuery.data ?? []) as readonly ManagedProfile[]) {
       const ref = p.patientId.startsWith('Patient/') ? p.patientId : `Patient/${p.patientId}`;
       map.set(ref, {
-        name: p.displayName ?? p.patientId,
+        name: p.displayName?.trim() || (p.relationship === 'self' ? resolvedSelfName : p.patientId),
         relLabel: t(`relatives.rel.${p.relationship}`, { defaultValue: p.relationship }),
         isSelf: p.relationship === 'self',
       });
@@ -130,7 +136,7 @@ export function MyAppointmentsPage() {
       }
     }
     return map;
-  }, [me.data?.fhirUser, me.data?.name, me.data?.linkedProfiles, profilesQuery.data, t]);
+  }, [me.data?.fhirUser, me.data?.name, me.data?.linkedProfiles, profilesQuery.data, displayUserName, t]);
 
   const detail = useQuery({
     queryKey: ['appointment', viewingId],

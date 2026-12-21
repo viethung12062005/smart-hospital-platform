@@ -3,6 +3,8 @@ package org.shp.scheduling.app;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -31,6 +33,9 @@ public class CheckInService {
   /** Latest check-in relative to {@code start}: 30 minutes after. */
   public static final Duration AFTER_START = Duration.ofMinutes(30);
 
+  /** Hospital local timezone used for same-day nurse check-in override. */
+  public static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
   static final String EVENT_TYPE = "shp.scheduling.appointment-checked-in.v1";
 
   private final AppointmentRepository appointments;
@@ -58,6 +63,16 @@ public class CheckInService {
    */
   @Transactional
   public AppointmentRecord checkIn(UUID appointmentId, long expectedVersion, String changedBy) {
+    return checkIn(appointmentId, expectedVersion, changedBy, false);
+  }
+
+  /**
+   * Checks in a {@code booked} appointment within {@code [start - 60 min, start + 30 min]}, or
+   * anywhere on the same {@code Asia/Ho_Chi_Minh} calendar day when {@code force} is {@code true}.
+   */
+  @Transactional
+  public AppointmentRecord checkIn(
+      UUID appointmentId, long expectedVersion, String changedBy, boolean force) {
     Objects.requireNonNull(appointmentId, "appointmentId must not be null");
     Objects.requireNonNull(changedBy, "changedBy must not be null");
 
@@ -71,7 +86,13 @@ public class CheckInService {
     }
 
     Instant now = clock.instant();
-    if (now.isBefore(current.start().minus(BEFORE_START))
+    if (force) {
+      LocalDate todayVn = LocalDate.ofInstant(now, VN_ZONE);
+      LocalDate appointmentDayVn = LocalDate.ofInstant(current.start(), VN_ZONE);
+      if (!appointmentDayVn.equals(todayVn)) {
+        throw new ShpException("checkin-out-of-window");
+      }
+    } else if (now.isBefore(current.start().minus(BEFORE_START))
         || now.isAfter(current.start().plus(AFTER_START))) {
       throw new ShpException("checkin-out-of-window");
     }

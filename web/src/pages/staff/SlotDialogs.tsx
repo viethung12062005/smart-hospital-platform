@@ -44,8 +44,15 @@ export function GenerateSlotsModal(props: { scheduleId: string; onClose: () => v
   const queryClient = useQueryClient();
   // The server checks `from >= today` in Vietnam time, so the defaults use the Vietnam day.
   const today = dayjs().tz(VN_TIMEZONE).startOf('day');
-  const [from, setFrom] = useState(today.format('YYYY-MM-DD'));
-  const [to, setTo] = useState(today.add(30, 'day').format('YYYY-MM-DD'));
+  const todayIso = today.format('YYYY-MM-DD');
+  const maxToIso = today.add(30, 'day').format('YYYY-MM-DD');
+  const [from, setFrom] = useState(todayIso);
+  const [to, setTo] = useState(maxToIso);
+  const [rangeError, setRangeError] = useState(false);
+
+  const fromValid = Boolean(from && from >= todayIso && from <= maxToIso);
+  const toValid = Boolean(to && to >= from && to <= maxToIso);
+  const rangeOk = fromValid && toValid;
 
   const mut = useMutation({
     mutationFn: () => generateSlots(props.scheduleId, from, to),
@@ -65,25 +72,46 @@ export function GenerateSlotsModal(props: { scheduleId: string; onClose: () => v
         noValidate
         onSubmit={(e: FormEvent) => {
           e.preventDefault();
+          if (!rangeOk) {
+            setRangeError(true);
+            return;
+          }
+          setRangeError(false);
           mut.mutate();
         }}
       >
         <Stack gap="sm">
           <ProblemAlert error={mut.error} />
+          {rangeError && !rangeOk && (
+            <Alert color="red" title="Dữ liệu không hợp lệ.">
+              Khoảng ngày sinh slot phải bắt đầu từ hôm nay ({today.format('DD/MM/YYYY')}) và kết thúc không quá 30 ngày
+              tới ({today.add(30, 'day').format('DD/MM/YYYY')}).
+            </Alert>
+          )}
           <Text size="sm" c="dimmed">
             {t('schedule.generateHint')}
           </Text>
           <TextInput
             type="date"
             label={t('schedule.generateFrom')}
+            min={todayIso}
+            max={maxToIso}
             value={from}
-            onChange={(e) => setFrom(e.currentTarget.value)}
+            onChange={(e) => {
+              setFrom(e.currentTarget.value);
+              setRangeError(false);
+            }}
           />
           <TextInput
             type="date"
             label={t('schedule.generateTo')}
+            min={from || todayIso}
+            max={maxToIso}
             value={to}
-            onChange={(e) => setTo(e.currentTarget.value)}
+            onChange={(e) => {
+              setTo(e.currentTarget.value);
+              setRangeError(false);
+            }}
           />
           <Group justify="flex-end">
             <Button variant="default" onClick={props.onClose}>
@@ -118,6 +146,7 @@ export function SlotModal(props: {
   // One key per user click, reused when the same click is retried.
   const key = useRef(newIdempotencyKey());
   const blocked = slot.status === 'busy-unavailable';
+  const isBusy = slot.status === 'busy';
 
   const slotDateVn = slot.start ? dayjs(slot.start).tz(VN_TIMEZONE).format('YYYY-MM-DD') : '';
   const tomorrowVn = dayjs().tz(VN_TIMEZONE).add(1, 'day').format('YYYY-MM-DD');
@@ -125,7 +154,7 @@ export function SlotModal(props: {
   const doctorTooLate = isDoctor && minutesUntilStart < 240;
   const doctorApprovedLeaveLocked =
     isDoctor && blocked && Boolean((slot.comment ?? '').startsWith('Nghỉ phép đã duyệt:'));
-  const doctorCannotMutate = doctorTooLate || doctorApprovedLeaveLocked || (isDoctor && slot.status === 'busy');
+  const doctorCannotMutate = doctorTooLate || doctorApprovedLeaveLocked || isBusy;
 
   const done = (message: string) => {
     notifications.show({ color: 'teal', message });
@@ -183,7 +212,14 @@ export function SlotModal(props: {
     >
       <form noValidate onSubmit={submit}>
         <Stack gap="sm">
-          <ProblemAlert error={blockMut.error ?? unblockMut.error} />
+          <ProblemAlert
+            error={blockMut.error ?? unblockMut.error}
+            messages={{
+              'cancellation-too-late': 'Bác sĩ chỉ được tự chặn hoặc mở lại slot lẻ trước giờ khám ít nhất 4 giờ.',
+              'outside-booking-window':
+                'Bác sĩ chỉ được tự chặn nhanh tối đa 2 slot lẻ mỗi ngày. Để nghỉ theo ca hoặc nhiều ngày, vui lòng gửi Đơn xin nghỉ phép.',
+            }}
+          />
           <Text size="sm">
             {t('schedule.slotStatus')}: {t(`status.${slot.status}`)}
           </Text>
@@ -221,10 +257,16 @@ export function SlotModal(props: {
               </Stack>
             </Box>
           )}
-          {canManage ? (
+          {isBusy && (
+            <Alert color="blue" variant="light">
+              Khung giờ này đã có bệnh nhân đặt lịch khám. Không thể chặn trực tiếp; nếu cần nghỉ vào giờ này vui lòng
+              đổi hoặc hủy lịch hẹn cho bệnh nhân tại mục Hàng đợi trước.
+            </Alert>
+          )}
+          {canManage && !isBusy ? (
             <>
               {appointment && <Divider />}
-              {isDoctor && slot.status !== 'busy' && (
+              {isDoctor && (
                 <Alert
                   color={doctorApprovedLeaveLocked ? 'gray' : doctorTooLate ? 'orange' : undefined}
                   variant="light"
@@ -303,7 +345,7 @@ export function SlotModal(props: {
   );
 }
 
-export type BatchShift = 'all' | 'morning' | 'afternoon';
+export type BatchShift = 'all' | 'morning' | 'afternoon' | 'evening';
 export type BatchActionMode = 'block' | 'unblock';
 
 const QUICK_LEAVE_REASONS = [
@@ -317,7 +359,9 @@ const QUICK_LEAVE_REASONS = [
 function matchesShift(slot: Slot, shift: BatchShift): boolean {
   if (shift === 'all' || !slot.start) return true;
   const hour = dayjs(slot.start).tz(VN_TIMEZONE).hour();
-  return shift === 'morning' ? hour < 12 : hour >= 12;
+  if (shift === 'morning') return hour < 12;
+  if (shift === 'afternoon') return hour >= 12 && hour < 17;
+  return hour >= 17;
 }
 
 async function runInBatches<T>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<void>) {
@@ -480,7 +524,8 @@ export function BatchBlockModal(props: {
               data={[
                 { value: 'all', label: 'Cả ngày' },
                 { value: 'morning', label: 'Ca sáng (< 12:00)' },
-                { value: 'afternoon', label: 'Ca chiều (≥ 12:00)' },
+                { value: 'afternoon', label: 'Ca chiều (12:00–17:00)' },
+                { value: 'evening', label: 'Ca tối (≥ 17:00)' },
               ]}
             />
           </div>
@@ -697,7 +742,12 @@ export function LeaveRequestModal(props: {
     >
       <form noValidate onSubmit={handleSubmit}>
         <Stack gap="sm">
-          <ProblemAlert error={rangeSlots.error ?? submitMut.error} />
+          <ProblemAlert
+            error={rangeSlots.error ?? submitMut.error}
+            messages={{
+              'invalid-state-transition': 'Đã có đơn xin nghỉ phép đang chờ duyệt trùng với khoảng ngày này.',
+            }}
+          />
 
           <Alert variant="light" icon={<IconClock size={16} />} title="Quy trình phê duyệt & thời hạn báo trước">
             Đơn xin nghỉ theo ca hoặc cả ngày phải gửi <strong>trước ít nhất 1 ngày</strong> (từ ngày mai trở đi, tối đa
@@ -751,7 +801,8 @@ export function LeaveRequestModal(props: {
               data={[
                 { value: 'all', label: 'Cả ngày' },
                 { value: 'morning', label: 'Ca sáng (< 12:00)' },
-                { value: 'afternoon', label: 'Ca chiều (≥ 12:00)' },
+                { value: 'afternoon', label: 'Ca chiều (12:00–17:00)' },
+                { value: 'evening', label: 'Ca tối (≥ 17:00)' },
               ]}
             />
           </div>

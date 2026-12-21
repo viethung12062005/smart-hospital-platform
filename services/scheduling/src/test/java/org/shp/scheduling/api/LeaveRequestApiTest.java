@@ -361,6 +361,44 @@ class LeaveRequestApiTest {
         postJson("/api/v1/scheduling/leave-requests/" + cancelId + "/cancel", docToken, null);
     assertThat(cancelled.statusCode()).isEqualTo(200);
     assertThat(JSON.readTree(cancelled.body()).path("status").asString()).isEqualTo("cancelled");
+
+    // 7) Evening shift (>= 17:00 VN) blocks evening free slots while leaving afternoon free slots
+    LocalDate eveningDay = todayVn.plusDays(6);
+    UUID afternoonFreeDay6 =
+        insertSlot(
+            scheduleId,
+            doctorId,
+            "free",
+            ZonedDateTime.of(eveningDay, LocalTime.of(15, 0), VN_ZONE).toInstant());
+    UUID eveningFreeDay6 =
+        insertSlot(
+            scheduleId,
+            doctorId,
+            "free",
+            ZonedDateTime.of(eveningDay, LocalTime.of(18, 0), VN_ZONE).toInstant());
+
+    var eveningReq =
+        postJson(
+            "/api/v1/scheduling/schedules/" + scheduleId + "/leave-requests",
+            docToken,
+            """
+            {"fromDate":"%s","toDate":"%s","shift":"evening","reason":"Evening lecture"}
+            """
+                .formatted(eveningDay, eveningDay));
+    assertThat(eveningReq.statusCode()).isEqualTo(201);
+    String eveningId = JSON.readTree(eveningReq.body()).path("id").asString();
+
+    var eveningApproved =
+        postJson(
+            "/api/v1/scheduling/leave-requests/" + eveningId + "/review",
+            nurseToken,
+            "{\"decision\":\"approved\",\"note\":\"Evening covered\"}");
+    assertThat(eveningApproved.statusCode()).isEqualTo(200);
+    assertThat(JSON.readTree(eveningApproved.body()).path("blockedSlotsCount").asInt())
+        .isEqualTo(1);
+    assertThat(slotRepository.findById(eveningFreeDay6).orElseThrow().status())
+        .isEqualTo("busy-unavailable");
+    assertThat(slotRepository.findById(afternoonFreeDay6).orElseThrow().status()).isEqualTo("free");
   }
 
   private UUID createSchedule(UUID doctorId, String display) throws Exception {

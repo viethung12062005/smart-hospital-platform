@@ -59,7 +59,17 @@ public class AdultRelativeLinks {
 
   /** C25 result. */
   public record Linked(
-      String profileId, String patientId, String scope, String status, Instant expiresAt) {}
+      String profileId,
+      String patientId,
+      String displayName,
+      String scope,
+      String status,
+      Instant expiresAt) {
+    public Linked(
+        String profileId, String patientId, String scope, String status, Instant expiresAt) {
+      this(profileId, patientId, null, scope, status, expiresAt);
+    }
+  }
 
   /** C24 body (supports phone, email, or both; delivers OTP via email when available). */
   public record LinkRequest(
@@ -204,6 +214,17 @@ public class AdultRelativeLinks {
       }
     }
     if (patientId != null) {
+      // Remove any previously revoked or expired row for (accountSub, patientId) before inserting
+      mongo.remove(
+          Query.query(
+              Criteria.where("accountSub")
+                  .is(subject)
+                  .and("patientId")
+                  .is(patientId)
+                  .orOperator(
+                      Criteria.where("status").ne("active"),
+                      Criteria.where("expiresAt").lte(Date.from(now)))),
+          MongoProfileLinks.COLLECTION);
       // pending until the code is right; the short expiry keeps abandoned requests out of C22
       mongo.insert(
           new Document("_id", requestId)
@@ -296,6 +317,7 @@ public class AdultRelativeLinks {
       deny(subject, requestId, "profile-link: no pending link");
       throw new RecordClaims.RuleException(RecordClaims.OTP_INVALID, "No code is waiting.");
     }
+    identityResolver.evict(subject);
     audit.emit(
         record(
             subject,
@@ -305,14 +327,18 @@ public class AdultRelativeLinks {
             "profile-link: code verified"));
     String patientId = link.getString("patientId");
     String scope = link.getString("scope");
+    String displayName =
+        extractDisplayName(
+            patientId == null ? null : mongo.findById(patientId, Document.class, "patients"));
     activeOwnerSubject(patientId)
         .ifPresent(ownerSub -> profileLinkNotifier.notifyLinked(ownerSub, patientId, scope, "otp"));
-    return new Linked(requestId, patientId, scope, "active", expires);
+    return new Linked(requestId, patientId, displayName, scope, "active", expires);
   }
 
   /**
-   * C26: revoke an active profile link. Allowed for the managing account, the record owner, or a
-   * nurse; any other caller or missing/inactive link answers 404. Never deletes the Patient record.
+   * C26: revoke an active or pending profile link. Allowed for the managing account, the record
+   * owner, or a nurse; any other caller or missing/revoked link answers 404. Never deletes the
+   * Patient record.
    */
   public void revoke(Principal caller, String linkId) {
     boolean isNurse = caller.roles().contains("nurse");
@@ -321,7 +347,7 @@ public class AdultRelativeLinks {
         linkId == null || linkId.isBlank()
             ? null
             : mongo.findOne(
-                Query.query(Criteria.where("_id").is(linkId).and("status").is("active")),
+                Query.query(Criteria.where("_id").is(linkId).and("status").in("active", "pending")),
                 Document.class,
                 MongoProfileLinks.COLLECTION);
     if (link == null) {
@@ -335,6 +361,7 @@ public class AdultRelativeLinks {
               "profile-link: not found or not active"));
       throw new ShpException("not-found");
     }
+    String previousStatus = link.getString("status");
     String accountSub = link.getString("accountSub");
     String patientId = link.getString("patientId");
     boolean isManager = caller.subject() != null && caller.subject().equals(accountSub);
@@ -353,7 +380,7 @@ public class AdultRelativeLinks {
     Instant now = clock.instant();
     Document updated =
         mongo.findAndModify(
-            Query.query(Criteria.where("_id").is(linkId).and("status").is("active")),
+            Query.query(Criteria.where("_id").is(linkId).and("status").in("active", "pending")),
             new Update().set("status", "revoked").set("revokedAt", Date.from(now)),
             FindAndModifyOptions.options().returnNew(true),
             Document.class,
@@ -378,17 +405,20 @@ public class AdultRelativeLinks {
             AuditActions.SUCCESS,
             linkId,
             "profile-link: revoked"));
-    if (isNurse && !isManager && !isOwner) {
-      if (accountSub != null) {
-        profileLinkNotifier.notifyRevoked(accountSub, patientId, "nurse");
+    if ("active".equals(previousStatus)) {
+      if (isNurse && !isManager && !isOwner) {
+        if (accountSub != null) {
+          profileLinkNotifier.notifyRevoked(accountSub, patientId, "nurse");
+        }
+        activeOwnerSubject(patientId)
+            .ifPresent(ownerSub -> profileLinkNotifier.notifyRevoked(ownerSub, patientId, "nurse"));
+      } else if (isManager) {
+        activeOwnerSubject(patientId)
+            .ifPresent(
+                ownerSub -> profileLinkNotifier.notifyRevoked(ownerSub, patientId, "patient"));
+      } else if (isOwner && accountSub != null) {
+        profileLinkNotifier.notifyRevoked(accountSub, patientId, "patient");
       }
-      activeOwnerSubject(patientId)
-          .ifPresent(ownerSub -> profileLinkNotifier.notifyRevoked(ownerSub, patientId, "nurse"));
-    } else if (isManager) {
-      activeOwnerSubject(patientId)
-          .ifPresent(ownerSub -> profileLinkNotifier.notifyRevoked(ownerSub, patientId, "patient"));
-    } else if (isOwner && accountSub != null) {
-      profileLinkNotifier.notifyRevoked(accountSub, patientId, "patient");
     }
   }
 
@@ -604,6 +634,41 @@ public class AdultRelativeLinks {
                             Criteria.where("expiresAt").is(null),
                             Criteria.where("expiresAt").gt(Date.from(now))))),
         MongoProfileLinks.COLLECTION);
+  }
+
+  static String extractDisplayName(Document patientDoc) {
+    if (patientDoc == null) {
+      return null;
+    }
+    Document resource = patientDoc.get("resource", Document.class);
+    if (resource == null) {
+      return null;
+    }
+    List<?> names = resource.get("name", List.class);
+    if (names == null || names.isEmpty() || !(names.getFirst() instanceof Document nameDoc)) {
+      return null;
+    }
+    String text = nameDoc.getString("text");
+    if (text != null && !text.isBlank()) {
+      return text.strip();
+    }
+    String family = nameDoc.getString("family");
+    List<?> givenList = nameDoc.get("given", List.class);
+    StringBuilder sb = new StringBuilder();
+    if (family != null && !family.isBlank()) {
+      sb.append(family.strip());
+    }
+    if (givenList != null) {
+      for (Object g : givenList) {
+        if (g instanceof String s && !s.isBlank()) {
+          if (!sb.isEmpty()) {
+            sb.append(' ');
+          }
+          sb.append(s.strip());
+        }
+      }
+    }
+    return sb.isEmpty() ? null : sb.toString();
   }
 
   static String extractStoredEmail(Document patientDoc) {

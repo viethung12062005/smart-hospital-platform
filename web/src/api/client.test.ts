@@ -1,6 +1,7 @@
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
-import { signInMock } from '@/auth/session';
+import type { User } from 'oidc-client-ts';
+import { signInMock, toSessionUser } from '@/auth/session';
 import { setLanguage } from '@/i18n';
 import { server } from '@/mocks/server';
 import { ApiError, apiRequest, etagOf, NetworkError } from './client';
@@ -160,5 +161,46 @@ describe('apiRequest', () => {
   it('builds an ETag from meta.versionId', () => {
     expect(etagOf({ resourceType: 'Appointment', meta: { versionId: '3' } } as never)).toBe('W/"3"');
     expect(etagOf(undefined)).toBeUndefined();
+  });
+
+  it('transparently retries 429 Too Many Requests on GET up to 2 times', async () => {
+    let attempts = 0;
+    server.use(
+      http.get(url('/api/v1/me'), () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return HttpResponse.json(
+            { code: 'rate-limit-exceeded', detail: 'Too many requests' },
+            { status: 429, headers: { 'Retry-After': '0' } },
+          );
+        }
+        return HttpResponse.json({ sub: 'mock-patient', roles: ['patient'], name: 'Nguyễn Thị Lan' });
+      }),
+    );
+    const res = await apiRequest<{ name: string }>('/api/v1/me');
+    expect(attempts).toBe(2);
+    expect(res.data.name).toBe('Nguyễn Thị Lan');
+  });
+
+  it('never falls back to a UUID sub as the user display name in toSessionUser', () => {
+    const tokenPayload = btoa(JSON.stringify({ sub: '3323aa85-4b77-4dd1-851e-32c13b2e5f25', roles: ['patient'] }));
+    const fakeToken = `h.${tokenPayload}.s`;
+    const uuidOnlyUser = {
+      access_token: fakeToken,
+      profile: {
+        sub: '3323aa85-4b77-4dd1-851e-32c13b2e5f25',
+      },
+    } as unknown as User;
+    expect(toSessionUser(uuidOnlyUser).name).toBe('Tài khoản mới');
+
+    const emailUser = {
+      access_token: fakeToken,
+      profile: {
+        sub: '3323aa85-4b77-4dd1-851e-32c13b2e5f25',
+        preferred_username: '3323aa85-4b77-4dd1-851e-32c13b2e5f25',
+        email: 'lan.nguyen@shp.local',
+      },
+    } as unknown as User;
+    expect(toSessionUser(emailUser).name).toBe('lan.nguyen');
   });
 });

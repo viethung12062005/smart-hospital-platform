@@ -65,7 +65,7 @@ export function usePatientProfilesById(
     for (const id of patientIds) {
       if (id) unique.add(id);
     }
-    return [...unique].slice(0, 30);
+    return [...unique].slice(0, 20);
   }, [patientIds, enabled]);
 
   const queries = useQueries({
@@ -117,7 +117,7 @@ export function usePatientNames(appointments: readonly Appointment[], enabled = 
       const id = refId(participantRef(a, 'Patient'));
       if (id) unique.add(id);
     }
-    return [...unique].slice(0, 30);
+    return [...unique].slice(0, 20);
   }, [appointments, enabled]);
 
   return usePatientNamesById(ids, enabled);

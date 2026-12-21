@@ -18,6 +18,7 @@ import { notifications } from '@mantine/notifications';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ApiError } from '@/api/client';
 import {
   addAddendum,
   addenda,
@@ -77,6 +78,11 @@ export function FinishButton(props: { readonly encounterId: string; readonly pat
     onSuccess: async () => {
       notifications.show({ color: 'teal', message: t('clinical.finished') });
       await queryClient.invalidateQueries({ queryKey: ['encounter', props.encounterId] });
+      void queryClient.invalidateQueries({ queryKey: ['encounters'] });
+      void queryClient.invalidateQueries({ queryKey: ['queue'] });
+      void queryClient.invalidateQueries({ queryKey: ['home-appointments'] });
+      void queryClient.invalidateQueries({ queryKey: ['patient-summary', props.patientId] });
+      void queryClient.invalidateQueries({ queryKey: ['timeline', props.patientId] });
     },
   });
   return (
@@ -111,7 +117,11 @@ export function DiagnosisCard(props: {
   const [category, setCategory] = useState('encounter-diagnosis');
   const [verification, setVerification] = useState('confirmed');
   const [note, setNote] = useState('');
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['conditions', props.patientId] });
+  const refresh = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['conditions', props.patientId] });
+    void queryClient.invalidateQueries({ queryKey: ['patient-summary', props.patientId] });
+    void queryClient.invalidateQueries({ queryKey: ['timeline', props.patientId] });
+  };
 
   const icd10Options = useMemo(
     () =>
@@ -146,7 +156,15 @@ export function DiagnosisCard(props: {
       await refresh();
     },
   });
-  const retract = useMutation({ mutationFn: markConditionEnteredInError, onSuccess: refresh });
+  const retract = useMutation({
+    mutationFn: markConditionEnteredInError,
+    onSuccess: refresh,
+    onError: (err) => {
+      if (err instanceof ApiError && err.status === 412) {
+        void queryClient.invalidateQueries({ queryKey: ['conditions', props.patientId] });
+      }
+    },
+  });
 
   // this visit's diagnoses first, then the patient's underlying conditions
   const shown = (conditions.data ?? [])
@@ -303,6 +321,8 @@ export function AllergyCard(props: {
       setCriticality(null);
       setReaction('');
       await queryClient.invalidateQueries({ queryKey: ['allergies', props.patientId] });
+      void queryClient.invalidateQueries({ queryKey: ['patient-summary', props.patientId] });
+      void queryClient.invalidateQueries({ queryKey: ['timeline', props.patientId] });
     },
   });
 
@@ -389,6 +409,15 @@ export function AddendumCard(props: {
       setText('');
       notifications.show({ color: 'teal', message: t('clinical.addendumSaved') });
       await queryClient.invalidateQueries({ queryKey: ['encounter', id] });
+      const pid = props.encounter.subject?.reference?.replace(/^Patient\//, '');
+      if (pid) {
+        void queryClient.invalidateQueries({ queryKey: ['timeline', pid] });
+      }
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.status === 412) {
+        void queryClient.invalidateQueries({ queryKey: ['encounter', id] });
+      }
     },
   });
   const list = addenda(props.encounter);

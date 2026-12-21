@@ -10,7 +10,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { getMe, listMyProfiles } from '@/api/clinical';
 import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
 import { formatName } from '@/api/fhir';
-import { bookAppointment, searchDoctors, searchSlots } from '@/api/scheduling';
+import { bookAppointment, searchAppointments, searchDoctors, searchSlots } from '@/api/scheduling';
 import { SPECIALTIES, specialtyName } from '@/api/terminology';
 import { VN_TIMEZONE, vnDateTime, vnDay, vnTime, vnToday } from '@/api/vnTime';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert } from '@/components/ui';
@@ -94,6 +94,19 @@ export function BookAppointmentPage() {
   const selectedStillListed = !!selectedPatient && patientOptions.some((p) => p.value === selectedPatient);
   const targetPatient = selectedStillListed ? selectedPatient : me.data?.fhirUser;
   const targetPatientLabel = patientOptions.find((p) => p.value === targetPatient)?.label;
+  const targetIsSelf = Boolean(me.data?.fhirUser && targetPatient === me.data.fhirUser);
+  const selfUpcomingBooked = useQuery({
+    queryKey: ['appointments', 'self-quota', me.data?.fhirUser],
+    queryFn: () =>
+      searchAppointments({
+        patient: me.data!.fhirUser!,
+        status: 'booked',
+        from: dayjs().format(),
+      }),
+    enabled: step === 2 && targetIsSelf,
+  });
+  const selfAtBookedLimit =
+    targetIsSelf && (selfUpcomingBooked.data ?? []).filter((a) => dayjs(a.start).isAfter(dayjs())).length >= 3;
   const doctors = useQuery({
     queryKey: ['doctors', specialty],
     queryFn: () => searchDoctors(specialty ?? undefined),
@@ -112,7 +125,14 @@ export function BookAppointmentPage() {
       }),
     enabled: !!specialty && !!day,
   });
-  const preselectedSlot = !slot && initialSlotId ? (slots.data ?? []).find((s) => s.id === initialSlotId) : undefined;
+  const visibleSlots = useMemo(() => {
+    const now = dayjs();
+    const maxWindow = now.add(30, 'day');
+    return (slots.data ?? []).filter(
+      (s) => Boolean(s.start) && dayjs(s.start).isAfter(now) && dayjs(s.start).isBefore(maxWindow),
+    );
+  }, [slots.data]);
+  const preselectedSlot = !slot && initialSlotId ? visibleSlots.find((s) => s.id === initialSlotId) : undefined;
   const activeSlot = slot ?? preselectedSlot;
 
   const book = useMutation({
@@ -184,7 +204,7 @@ export function BookAppointmentPage() {
 
   const groupedByDoctor = useMemo(() => {
     const byDoc = new Map<string, { name: string; slots: Slot[] }>();
-    for (const s of slots.data ?? []) {
+    for (const s of visibleSlots) {
       const pid = slotDoctorId(s) ?? specificPractitioner;
       const key = pid ?? s.schedule?.reference ?? 'unknown';
       const name =
@@ -208,7 +228,7 @@ export function BookAppointmentPage() {
         };
       })
       .sort((a, b) => a.doctorName.localeCompare(b.doctorName, 'vi'));
-  }, [slots.data, specificPractitioner, doctorNameById, specialty]);
+  }, [visibleSlots, specificPractitioner, doctorNameById, specialty]);
 
   const bookApiError = book.error instanceof ApiError ? book.error : undefined;
   const rawSuggestions = useMemo(
@@ -309,11 +329,11 @@ export function BookAppointmentPage() {
             <ProblemAlert error={slots.error} />
             {slots.isLoading ? (
               <Loading />
-            ) : (slots.data ?? []).length === 0 ? (
+            ) : visibleSlots.length === 0 ? (
               <EmptyState title={t('book.noSlots')} />
             ) : specificPractitioner ? (
               <div className="shp-slots" role="listbox" aria-label={t('book.slots')}>
-                {(slots.data ?? []).map((s) => (
+                {visibleSlots.map((s) => (
                   <button
                     key={s.id}
                     type="button"
@@ -486,6 +506,17 @@ export function BookAppointmentPage() {
                 <Text size="sm">{t('book.noProfile')}</Text>
                 <Button component={Link} to="/profile" size="xs" variant="light" mt="xs">
                   {t('book.toProfile')}
+                </Button>
+              </Alert>
+            )}
+            {selfAtBookedLimit && bookApiError?.code !== 'max-future-appointments' && (
+              <Alert color="orange">
+                <Text size="sm">
+                  Bạn đang có đủ 3/3 lịch hẹn sắp tới — để đặt thêm cho bản thân vui lòng đổi hoặc hủy bớt 1 lịch tại
+                  mục Lịch hẹn của tôi, hoặc chọn đặt lịch hộ người thân ở Bước 3.
+                </Text>
+                <Button component={Link} to="/appointments" size="xs" variant="light" mt="xs">
+                  Mở Lịch hẹn của tôi
                 </Button>
               </Alert>
             )}

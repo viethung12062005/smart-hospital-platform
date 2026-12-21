@@ -44,6 +44,84 @@ def _format_practitioner_name(resource: dict[str, Any]) -> str:
     return full
 
 
+def _normalize_suggested_slot(item: Any) -> dict[str, Any] | None:
+    if not isinstance(item, dict):
+        return None
+    nested = item.get("extension")
+    if isinstance(nested, list) and "id" not in item:
+        slot_id = ""
+        practitioner = ""
+        start = ""
+        end = ""
+        for sub in nested:
+            if not isinstance(sub, dict):
+                continue
+            url = str(sub.get("url") or "")
+            if url == "reference":
+                ref = str((sub.get("valueReference") or {}).get("reference") or sub.get("valueString") or "")
+                slot_id = ref.split("/", 1)[1] if "/" in ref else ref
+            elif url == "practitioner":
+                practitioner = str((sub.get("valueReference") or {}).get("reference") or sub.get("valueString") or "")
+            elif url == "start":
+                start = str(sub.get("valueInstant") or sub.get("valueDateTime") or sub.get("valueString") or "")
+            elif url == "end":
+                end = str(sub.get("valueInstant") or sub.get("valueDateTime") or sub.get("valueString") or "")
+        if not slot_id and not start:
+            return None
+        return {"id": slot_id, "practitioner": practitioner, "start": start, "end": end}
+
+    raw_id = str(item.get("id") or "")
+    if not raw_id and isinstance(item.get("reference"), str):
+        raw_id = str(item["reference"])
+    slot_id = raw_id.split("/", 1)[1] if raw_id.startswith("Slot/") else raw_id
+    prac_raw = item.get("practitioner")
+    if isinstance(prac_raw, dict):
+        practitioner = str(prac_raw.get("reference") or "")
+    elif isinstance(prac_raw, str):
+        practitioner = prac_raw
+    else:
+        practitioner = ""
+    start = str(item.get("start") or "")
+    end = str(item.get("end") or "")
+    if not slot_id and not start:
+        return None
+    return {"id": slot_id, "practitioner": practitioner, "start": start, "end": end}
+
+
+def _extract_suggested_slots(info: Any) -> list[dict[str, Any]]:
+    if not isinstance(info, dict):
+        return []
+    raw_items: list[Any] = []
+    containers: list[Any] = [info.get("extension")]
+    for issue in info.get("issue") or []:
+        if isinstance(issue, dict):
+            containers.append(issue.get("extension"))
+    for ext in containers:
+        if isinstance(ext, dict):
+            slots = ext.get("suggested-slots")
+            if isinstance(slots, list):
+                raw_items.extend(slots)
+        elif isinstance(ext, list):
+            for entry in ext:
+                if not isinstance(entry, dict):
+                    continue
+                url = str(entry.get("url") or "")
+                if url == "suggested-slots" or url.endswith("/suggested-slots"):
+                    nested = entry.get("extension")
+                    if isinstance(nested, list):
+                        raw_items.extend(nested)
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in raw_items:
+        norm = _normalize_suggested_slot(item)
+        if norm is not None:
+            key = (str(norm["id"]), str(norm["start"]))
+            if key not in seen:
+                seen.add(key)
+                out.append(norm)
+    return out
+
+
 class SchedulingClient:
     def __init__(
         self,
@@ -82,7 +160,15 @@ class SchedulingClient:
             code = body.get("code") or body["issue"][0]["details"]["coding"][0]["code"]
             return str(code)
         except (ValueError, KeyError, IndexError, TypeError):
-            return "forbidden" if res.status_code == 403 else "validation-failed"
+            if res.status_code == 404:
+                return "not-found"
+            if res.status_code == 403:
+                return "forbidden"
+            if res.status_code == 412:
+                return "version-conflict"
+            if res.status_code == 409:
+                return "invalid-state-transition"
+            return "validation-failed"
 
     # ---------------- C9: public doctor directory by specialty ----------------
     def list_doctors(self, specialty: str) -> list[dict[str, str]]:
@@ -213,20 +299,34 @@ class SchedulingClient:
         if res.status_code == 409:
             # S11: a 409 on $book always means slot-unavailable; OperationOutcome carries extension[suggested-slots]
             info = res.json() if res.content else {}
-            suggestions = (info.get("issue", [{}])[0].get("extension", {}) or {}).get("suggested-slots") or []
-            raise SlotConflictError(suggestions)
+            raise SlotConflictError(_extract_suggested_slots(info))
         if res.status_code not in (200, 201):
             raise ShpError(self._problem_code(res))
         return dict(res.json())
 
-    # ---------------- S14: cancel appointment ----------------
-    def cancel(self, appointment_id: str, etag: str, idempotency_key: str) -> dict[str, Any]:
+    # ---------------- S12 / S14: read & cancel appointment ----------------
+    def get_appointment(self, appointment_id: str) -> tuple[dict[str, Any], str]:
+        res = self._call("GET", f"/fhir/Appointment/{appointment_id}", headers=self._headers())
+        if res.status_code != 200:
+            raise ShpError(self._problem_code(res))
+        data = dict(res.json()) if res.content else {}
+        etag = (res.headers.get("ETag") or "").strip()
+        if not etag or etag == "*":
+            meta = data.get("meta")
+            version_id = meta.get("versionId", 1) if isinstance(meta, dict) and meta.get("versionId") else 1
+            etag = f'W/"{version_id}"'
+        return data, etag
+
+    def cancel(self, appointment_id: str, etag: str | None, idempotency_key: str) -> dict[str, Any]:
+        resolved_etag = (etag or "").strip()
+        if not resolved_etag or resolved_etag == "*":
+            _, resolved_etag = self.get_appointment(appointment_id)
         body = {"resourceType": "Parameters", "parameter": [{"name": "reason", "valueCode": "patient-request"}]}
         res = self._call(
             "POST",
             f"/fhir/Appointment/{appointment_id}/$cancel",
             json=body,
-            headers=self._headers(idempotency_key=idempotency_key, if_match=etag),
+            headers=self._headers(idempotency_key=idempotency_key, if_match=resolved_etag),
         )
         if res.status_code != 200:
             raise ShpError(self._problem_code(res))

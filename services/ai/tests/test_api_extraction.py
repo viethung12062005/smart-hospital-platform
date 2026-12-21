@@ -799,7 +799,7 @@ def test_review_rejects_mismatched_vital_unit_invalid_values_and_unmapped_lab_fi
         ("bp-invalid", [{"name": "blood_pressure", "value": "invalid", "unit": "mmHg"}]),
         ("bp-unit", [{"name": "blood_pressure", "value": "120/80", "unit": "kPa"}]),
         ("glucose-nan", [{"name": "glucose", "value": "not-a-number", "unit": "mmol/L"}]),
-        ("unmapped-ldl", [{"name": "ldl", "value": 3.2, "unit": "mmol/L"}]),
+        ("unmapped-ferritin", [{"name": "ferritin", "value": 120, "unit": "ng/mL"}]),
     ]
 
     with tc:

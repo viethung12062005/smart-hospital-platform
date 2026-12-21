@@ -3,6 +3,8 @@ package org.shp.scheduling.app;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -35,8 +37,15 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Service
 public class BookingService {
-  /** BR-04: a slot can be booked at most this long before it starts. */
+  /** BR-04: a slot can be booked up to 30 calendar days ahead in hospital local time. */
   public static final Duration BOOKING_WINDOW = Duration.ofDays(30);
+
+  public static final ZoneId VN_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+
+  /** Exclusive upper bound of BR-04: end of {@code today + 30 days} in {@link #VN_ZONE}. */
+  public static Instant bookingWindowEnd(Instant now) {
+    return LocalDate.ofInstant(now, VN_ZONE).plusDays(31).atStartOfDay(VN_ZONE).toInstant();
+  }
 
   static final String EVENT_TYPE = "shp.scheduling.appointment-booked.v1";
 
@@ -108,10 +117,11 @@ public class BookingService {
     afterClaim.run();
 
     Instant now = clock.instant();
+    Instant windowEnd = bookingWindowEnd(now);
     SlotFacts slot =
         slots
-            .claimFree(cmd.slotId(), now, now.plus(BOOKING_WINDOW))
-            .orElseThrow(() -> whyNotClaimed(cmd, now));
+            .claimFree(cmd.slotId(), now, windowEnd)
+            .orElseThrow(() -> whyNotClaimed(cmd, windowEnd));
 
     AppointmentRecord draft =
         new AppointmentRecord(
@@ -144,11 +154,11 @@ public class BookingService {
   }
 
   /** Step 4, zero rows: not found 404, outside the window 422, otherwise 409. */
-  private ShpException whyNotClaimed(BookingCommand cmd, Instant now) {
+  private ShpException whyNotClaimed(BookingCommand cmd, Instant windowEnd) {
     return slots
         .find(cmd.slotId())
         .<ShpException>map(s ->
-            !s.start().isBefore(now.plus(BOOKING_WINDOW))
+            !s.start().isBefore(windowEnd)
                 ? new ShpException("outside-booking-window")
                 : new SlotUnavailableException(s.id(), s.practitionerId(), s.specialty()))
         .orElseGet(() -> new ShpException("not-found"));

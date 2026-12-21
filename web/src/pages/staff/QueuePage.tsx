@@ -11,7 +11,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError } from '@/api/client';
 import { getMe, resolveAppointmentEncounter, searchEncounters } from '@/api/clinical';
 import { formatTime, refId } from '@/api/fhir';
-import { appointmentSpecialty, checkIn, participantName, participantRef, searchAppointments } from '@/api/scheduling';
+import { appointmentSpecialty, checkIn, participantRef, searchAppointments } from '@/api/scheduling';
 import { specialtyName } from '@/api/terminology';
 import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, KpiTile, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
@@ -44,7 +44,10 @@ export function QueuePage() {
   const isDoctor = !!user?.roles.includes('doctor');
   const isDoctorOnly = isDoctor && !isNurse;
 
-  const [status, setStatus] = useState<string | undefined>();
+  const [status, setStatus] = useState<string | undefined>(() => {
+    const raw = searchParams.get('status');
+    return raw && (STATUSES as readonly string[]).includes(raw) ? raw : undefined;
+  });
   const [text, setText] = useState('');
   const [selectedDate, setSelectedDate] = useState<Date | null>(() => vnToday().toDate());
   const [bookingOnBehalf, setBookingOnBehalf] = useState(() => isNurse && searchParams.get('book') === '1');
@@ -105,7 +108,8 @@ export function QueuePage() {
   });
 
   const checkInMut = useMutation({
-    mutationFn: (a: Appointment) => checkIn(a),
+    mutationFn: ({ appointment, force }: { readonly appointment: Appointment; readonly force?: boolean }) =>
+      checkIn(appointment, { force }),
     onMutate: () => {
       setCheckInError(undefined);
     },
@@ -117,6 +121,7 @@ export function QueuePage() {
         message: t('queue.checkedIn', { name: patientName }),
       });
       void queryClient.invalidateQueries({ queryKey: ['queue'] });
+      void queryClient.invalidateQueries({ queryKey: ['home-appointments'] });
       const patientId = refId(participantRef(a, 'Patient'));
       if (patientId) {
         const target = { openId: ++nextCccdOpenId.current, patientId, patientName, afterCheckIn: true };
@@ -130,10 +135,13 @@ export function QueuePage() {
         });
       }
     },
-    onError: async (e, target) => {
+    onError: async (e, { appointment: target }) => {
       setCheckInError({ appointment: target, error: e });
       await conflict.onError(e, target);
-      notifications.show({ color: 'red', message: e instanceof ApiError ? e.message : t('error.title') });
+      const windowErr = e instanceof ApiError && (e.code === 'checkin-out-of-window' || e.code === 'business-rule');
+      if (!windowErr) {
+        notifications.show({ color: 'red', message: e instanceof ApiError ? e.message : t('error.title') });
+      }
     },
   });
 
@@ -193,10 +201,27 @@ export function QueuePage() {
             onClose={() => setCheckInError(undefined)}
             title={t('queue.checkInWindowTitle')}
           >
-            {t('queue.checkInWindowBody', {
-              name: participantName(checkInError.appointment, 'Patient'),
-              time: formatTime(checkInError.appointment.start),
-            })}
+            <div>
+              {t('queue.checkInWindowBody', {
+                name: resolveParticipantName(checkInError.appointment, 'Patient', patientNames),
+                time: formatTime(checkInError.appointment.start),
+              })}
+            </div>
+            {isNurse && activeDay.isSame(today, 'day') && (
+              <Group mt="xs">
+                <Button
+                  size="xs"
+                  color="orange"
+                  variant="filled"
+                  loading={checkInMut.isPending}
+                  onClick={() =>
+                    checkInMut.mutate({ appointment: conflict.current(checkInError.appointment), force: true })
+                  }
+                >
+                  Tiếp nhận ngoại lệ trong ngày
+                </Button>
+              </Group>
+            )}
           </Alert>
         ) : (
           <ProblemAlert error={checkInError.error} />
@@ -312,8 +337,8 @@ export function QueuePage() {
                           <>
                             <Button
                               size="xs"
-                              loading={checkInMut.isPending && checkInMut.variables?.id === a.id}
-                              onClick={() => checkInMut.mutate(a)}
+                              loading={checkInMut.isPending && checkInMut.variables?.appointment.id === a.id}
+                              onClick={() => checkInMut.mutate({ appointment: a })}
                             >
                               {t('queue.checkIn')}
                             </Button>
@@ -361,7 +386,7 @@ export function QueuePage() {
                               const target = {
                                 openId: ++nextCccdOpenId.current,
                                 patientId,
-                                patientName: participantName(a, 'Patient'),
+                                patientName: patName,
                                 afterCheckIn: false,
                               };
                               setCccdDialogs((current) => ({
@@ -390,6 +415,10 @@ export function QueuePage() {
             if (searchParams.get('book') === '1') {
               const next = new URLSearchParams(searchParams);
               next.delete('book');
+              next.delete('specialty');
+              next.delete('practitioner');
+              next.delete('date');
+              next.delete('slot');
               setSearchParams(next, { replace: true });
             }
           }}

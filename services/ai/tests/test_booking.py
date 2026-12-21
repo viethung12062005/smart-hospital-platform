@@ -57,6 +57,18 @@ def scheduling_mock(book_status: int = 201, cancel_status: int = 200) -> httpx.C
         if req.url.path == "/fhir/Appointment" and req.method == "GET":
             start = (datetime.now(UTC) + timedelta(days=1)).isoformat().replace("+00:00", "Z")
             return httpx.Response(200, json={"entry": [{"resource": {"id": APPOINTMENT_ID, "start": start}}]})
+        if req.url.path == f"/fhir/Appointment/{APPOINTMENT_ID}" and req.method == "GET":
+            start = (datetime.now(UTC) + timedelta(days=1)).isoformat().replace("+00:00", "Z")
+            return httpx.Response(
+                200,
+                headers={"ETag": 'W/"1"'},
+                json={
+                    "resourceType": "Appointment",
+                    "id": APPOINTMENT_ID,
+                    "meta": {"versionId": "1"},
+                    "start": start,
+                },
+            )
         if req.url.path == "/fhir/Appointment/$book":
             if book_status == 409:
                 return httpx.Response(
@@ -82,6 +94,7 @@ def scheduling_mock(book_status: int = 201, cancel_status: int = 200) -> httpx.C
                 book_status, json={"resourceType": "Appointment", "id": "new-appt", "status": "booked"}
             )
         if req.url.path == f"/fhir/Appointment/{APPOINTMENT_ID}/$cancel":
+            assert req.headers.get("if-match") == 'W/"1"'
             return httpx.Response(cancel_status, json={"resourceType": "Appointment", "status": "cancelled"})
         raise AssertionError(f"unexpected call {req.method} {req.url.path}")
 

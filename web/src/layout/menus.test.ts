@@ -36,8 +36,8 @@ describe('menu by role', () => {
     expect(hrefs(['patient'])).not.toContain('/registration');
   });
 
-  it('an administrator sees the schedule, knowledge base, AI cost and audit', () => {
-    expect(hrefs(['admin'])).toEqual(['/', '/schedule', '/knowledge', '/ai-usage', '/audit']);
+  it('an administrator sees the schedule, knowledge base, AI cost, staff accounts and audit', () => {
+    expect(hrefs(['admin'])).toEqual(['/', '/schedule', '/knowledge', '/ai-usage', '/staff-accounts', '/audit']);
   });
 
   it('the DPO sees the home page and audit management', () => {

@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
 import {
   approveKbDocument,
   KB_ACCEPT,
@@ -58,9 +59,13 @@ function fileProblem(file: File | null, t: (k: string) => string): string | unde
 export function KnowledgeBasePage() {
   const { t } = useTranslation();
   const { user } = useAuth();
+  const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const isAdmin = !!user?.roles.includes('admin');
-  const [filter, setFilter] = useState<KbStatus | undefined>();
+  const [filter, setFilter] = useState<KbStatus | undefined>(() => {
+    const raw = searchParams.get('status');
+    return raw && (STATUSES as readonly string[]).includes(raw) ? (raw as KbStatus) : undefined;
+  });
   const [uploading, setUploading] = useState(false);
   const [viewing, setViewing] = useState<KbDocument | undefined>();
   const [replacing, setReplacing] = useState<KbDocument | undefined>();

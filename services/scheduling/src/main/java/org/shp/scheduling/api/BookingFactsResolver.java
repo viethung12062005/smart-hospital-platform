@@ -7,8 +7,11 @@ import java.util.Objects;
 import java.util.UUID;
 import org.shp.authz.Principal;
 import org.shp.authz.ResourceContext;
+import org.shp.web.auth.IdentityInterceptor;
+import org.shp.web.auth.IdentityResolver;
 import org.shp.web.authz.ResourceContextResolver;
 import org.shp.web.errors.ShpException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -20,9 +23,16 @@ import org.springframework.stereotype.Component;
 @Component("bookingFacts")
 public class BookingFactsResolver implements ResourceContextResolver {
   private final Clock clock;
+  private final IdentityResolver identityResolver;
 
   public BookingFactsResolver(Clock clock) {
+    this(clock, null);
+  }
+
+  @Autowired
+  public BookingFactsResolver(Clock clock, IdentityResolver identityResolver) {
     this.clock = Objects.requireNonNull(clock, "clock must not be null");
+    this.identityResolver = identityResolver;
   }
 
   @Override
@@ -30,6 +40,17 @@ public class BookingFactsResolver implements ResourceContextResolver {
       HttpServletRequest request, Map<String, String> pathVariables, Principal principal) {
     BookRequest body = BookRequest.from(request);
     UUID patient = body.patientId();
+    if (principal.roles().contains("patient")) {
+      var now = clock.instant();
+      boolean missingSelf = principal.fhirUserId() == null;
+      boolean missingTarget =
+          patient != null
+              && !patient.toString().equals(principal.fhirUserId())
+              && principal.linkTo(patient.toString(), now).isEmpty();
+      if (missingSelf || missingTarget) {
+        principal = IdentityInterceptor.refreshPrincipal(request, identityResolver);
+      }
+    }
     if (patient == null) {
       if (principal.roles().contains("patient") && principal.fhirUserId() != null) {
         return ResourceContext.builder().patientId(principal.fhirUserId()).build();

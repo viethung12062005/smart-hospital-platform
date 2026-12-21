@@ -59,7 +59,11 @@ public class ObservationValidator {
     String category = category(o);
     String code = loinc(o.getCode(), "Observation.code");
     reference(o.getSubject(), "Patient", "Observation.subject", true);
-    reference(o.getEncounter(), "Encounter", "Observation.encounter", VITAL_SIGNS.equals(category));
+    reference(
+        o.getEncounter(),
+        "Encounter",
+        "Observation.encounter",
+        VITAL_SIGNS.equals(category) && !o.hasDerivedFrom());
     if (!o.hasEffectiveDateTimeType() || o.getEffectiveDateTimeType().getValue() == null) {
       throw invalid("Observation.effectiveDateTime is required.");
     }
