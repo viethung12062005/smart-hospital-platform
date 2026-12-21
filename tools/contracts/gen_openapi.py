@@ -201,7 +201,7 @@ DOCUMENT_UPLOAD_SESSION_SCHEMA = {
             "required": ["method", "url", "headers", "expiresAt"],
             "properties": {
                 "method": {"const": "PUT"},
-                "url": string(format="uri"),
+                "url": string(format="uri-reference"),
                 "headers": {
                     "type": "object",
                     "additionalProperties": string(),
@@ -255,8 +255,9 @@ OPERATIONS = {
             "name": "Idempotency-Key",
             "in": "header",
             "required": True,
-            "schema": string(minLength=1),
-            "description": "Stable key for idempotent upload creation and replay.",
+            "schema": string(minLength=8, maxLength=128, pattern="^[\\x21-\\x7E]{8,128}$"),
+            "description": "Stable key for idempotent upload creation and replay: 8-128 printable ASCII "
+                           "characters, no whitespace.",
         }],
         "requestBody": {
             "required": True,

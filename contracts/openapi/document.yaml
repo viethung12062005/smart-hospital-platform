@@ -149,8 +149,10 @@ paths:
         required: true
         schema:
           type: string
-          minLength: 1
-        description: Stable key for idempotent upload creation and replay.
+          minLength: 8
+          maxLength: 128
+          pattern: ^[\x21-\x7E]{8,128}$
+        description: 'Stable key for idempotent upload creation and replay: 8-128 printable ASCII characters, no whitespace.'
   /api/v1/documents/uploads/{uploadId}/complete:
     post:
       operationId: D2
@@ -745,7 +747,7 @@ components:
               const: PUT
             url:
               type: string
-              format: uri
+              format: uri-reference
             headers:
               type: object
               additionalProperties:
