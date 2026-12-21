@@ -216,6 +216,9 @@ SERVICE_SCHEMAS = {"audit": {
             "via": string(enum=["appointment", "encounter", "break-glass"], description="Only when care is true"),
             "validUntil": string(format="date-time", description="Only when care is true"),
         },
+        "if": {"properties": {"care": {"const": True}}, "required": ["care"]},
+        "then": {"required": ["via", "validUntil"]},
+        "else": {"not": {"anyOf": [{"required": ["via"]}, {"required": ["validUntil"]}]}},
         "additionalProperties": False,
     },
     "PractitionerRoleSummary": {
@@ -248,23 +251,29 @@ SERVICE_SCHEMAS = {"audit": {
 }}
 
 
+def ref(name: str) -> dict:
+    return {"$ref": f"#/components/schemas/{name}"}
+
+
 def internal_lookup(description: str, schema: dict, examples: dict[str, object], *, drop: tuple[str, ...] = ("400",),
-                    parameters: tuple[dict, ...] = ()) -> dict:
+                    parameters: tuple[dict, ...] = (), audited: bool = False) -> dict:
     """An internal read: no conflict, body or rate-limit errors; the answer is not to be stored by HTTP caches."""
+    responses: dict[str, dict] = {"200": {
+        "description": description,
+        "headers": {"Cache-Control": {"required": True, "schema": {"const": "no-store"}}},
+        "content": {"application/json": {
+            "schema": schema, "examples": {name: {"value": value} for name, value in examples.items()}}},
+    }}
+    if not audited:
+        responses["403"] = {
+            "description": "Insufficient permission",
+            "content": {"application/problem+json": {"schema": ref("Problem")}},
+        }
     return {
         "parameters": list(parameters),
         "drop_responses": ["409", "422", "429", *drop],
-        "responses": {"200": {
-            "description": description,
-            "headers": {"Cache-Control": {"required": True, "schema": {"const": "no-store"}}},
-            "content": {"application/json": {
-                "schema": schema, "examples": {name: {"value": value} for name, value in examples.items()}}},
-        }},
+        "responses": responses,
     }
-
-
-def ref(name: str) -> dict:
-    return {"$ref": f"#/components/schemas/{name}"}
 
 
 def fhir_id() -> dict:
@@ -291,7 +300,8 @@ OPERATIONS = {
     ("clinical", "C34"): internal_lookup(
         "Contact information; every call is audited", ref("PatientContact"),
         {"contact": {"phone": "+84900000001", "email": "synthetic.patient@example.org", "locale": "vi"},
-         "noEmail": {"phone": "+84900000002", "email": None, "locale": "en"}}),
+         "noEmail": {"phone": "+84900000002", "email": None, "locale": "en"}},
+        audited=True),
     ("clinical", "C35"): internal_lookup(
         "The ten-year age band, counted in Vietnam time", ref("PatientAgeBand"),
         {"band": {"ageBand": "30-39"}, "unknown": {"ageBand": "unknown"}}),

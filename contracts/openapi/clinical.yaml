@@ -2669,7 +2669,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '403':
-          description: Insufficient permission (audited)
+          description: Insufficient permission
           content:
             application/problem+json:
               schema:
@@ -2732,7 +2732,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '403':
-          description: Insufficient permission (audited)
+          description: Insufficient permission
           content:
             application/problem+json:
               schema:
@@ -2798,7 +2798,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '403':
-          description: Insufficient permission (audited)
+          description: Insufficient permission
           content:
             application/problem+json:
               schema:
@@ -2912,7 +2912,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '403':
-          description: Insufficient permission (audited)
+          description: Insufficient permission
           content:
             application/problem+json:
               schema:
@@ -3087,6 +3087,23 @@ components:
           type: string
           format: date-time
           description: Only when care is true
+      if:
+        properties:
+          care:
+            const: true
+        required:
+        - care
+      then:
+        required:
+        - via
+        - validUntil
+      else:
+        not:
+          anyOf:
+          - required:
+            - via
+          - required:
+            - validUntil
       additionalProperties: false
     PractitionerRoleSummary:
       type: object

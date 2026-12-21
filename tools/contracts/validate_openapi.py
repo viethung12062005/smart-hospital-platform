@@ -59,7 +59,10 @@ def bad_internal_bodies(spec: dict) -> list[str]:
                 errs.append(f"{op['operationId']}: an internal operation needs a response schema and an example")
                 continue
             for body in bodies:
-                validator = Draft202012Validator({**body["schema"], "components": spec["components"]})
+                validator = Draft202012Validator(
+                    {**body["schema"], "components": spec["components"]},
+                    format_checker=Draft202012Validator.FORMAT_CHECKER,
+                )
                 for name, example in body["examples"].items():
                     errs += [f"{op['operationId']}: example {name}: {e.message}" for e in validator.iter_errors(example["value"])]
     return errs

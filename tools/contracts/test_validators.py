@@ -102,3 +102,70 @@ class OpenApiPaths(unittest.TestCase):
         wrong = spec({"schema": schema, "examples": {"band": {"value": {"band": "30-39"}}}})
         for bad in (spec(None), spec({"schema": schema}), wrong):
             self.assertEqual(len(validate_openapi.bad_internal_bodies(bad)), 1)
+
+    def test_internal_example_format_is_checked(self):
+        import validate_openapi
+
+        def spec(valid_until):
+            return {
+                "components": {"schemas": {"Exp": {
+                    "type": "object",
+                    "required": ["validUntil"],
+                    "properties": {"validUntil": {"type": "string", "format": "date-time"}},
+                }}},
+                "paths": {"/internal/v1/x": {"get": {"operationId": "C32", "responses": {"200": {
+                    "description": "Success",
+                    "content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/Exp"},
+                        "examples": {"sample": {"value": {"validUntil": valid_until}}},
+                    }},
+                }}}}},
+            }
+
+        self.assertEqual(validate_openapi.bad_internal_bodies(spec("2026-12-31T00:00:00Z")), [])
+        errs = validate_openapi.bad_internal_bodies(spec("invalid-timestamp"))
+        self.assertEqual(len(errs), 1)
+        self.assertIn("date-time", errs[0])
+
+    def test_care_check_schema_enforces_both_variants(self):
+        import validate_openapi
+
+        clinical = yaml.safe_load(
+            (Path(__file__).resolve().parents[2] / "contracts/openapi/clinical.yaml").read_text(encoding="utf-8")
+        )
+
+        def check(value):
+            spec = {
+                "components": clinical["components"],
+                "paths": {"/internal/v1/care-relationships/check": {"get": {"operationId": "C32", "responses": {"200": {
+                    "description": "Success",
+                    "content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/CareCheck"},
+                        "examples": {"sample": {"value": value}},
+                    }},
+                }}}}},
+            }
+            return validate_openapi.bad_internal_bodies(spec)
+
+        self.assertEqual(check({"care": True, "via": "appointment", "validUntil": "2026-12-31T00:00:00Z"}), [])
+        self.assertEqual(check({"care": False}), [])
+        for invalid in (
+            {"care": True},
+            {"care": True, "via": "appointment"},
+            {"care": True, "validUntil": "2026-12-31T00:00:00Z"},
+            {"care": True, "via": "appointment", "validUntil": "invalid-timestamp"},
+            {"care": False, "via": "appointment"},
+            {"care": False, "validUntil": "2026-12-31T00:00:00Z"},
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertTrue(check(invalid))
+
+    def test_clinical_internal_403_audit_descriptions(self):
+        clinical = yaml.safe_load(
+            (Path(__file__).resolve().parents[2] / "contracts/openapi/clinical.yaml").read_text(encoding="utf-8")
+        )
+        by_id = {op["operationId"]: op for item in clinical["paths"].values() for op in item.values()}
+        for op_id in ("C30", "C32", "C33", "C35"):
+            with self.subTest(op_id=op_id):
+                self.assertEqual(by_id[op_id]["responses"]["403"]["description"], "Insufficient permission")
+        self.assertEqual(by_id["C34"]["responses"]["403"]["description"], "Insufficient permission (audited)")
