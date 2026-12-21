@@ -289,7 +289,7 @@ class IdentityApiTest {
                     }
                     """
                         .formatted(patTextId)))
-            .append("search", new Document("active", true)),
+            .append("search", new Document("mrn", "BN-2026-999951").append("active", true)),
         "patients");
     account("pat-text-sub", "Patient/" + patTextId, List.of("patient"), false);
 
@@ -312,7 +312,7 @@ class IdentityApiTest {
                     }
                     """
                         .formatted(patPartsId)))
-            .append("search", new Document("active", true)),
+            .append("search", new Document("mrn", "BN-2026-999952").append("active", true)),
         "patients");
     account("pat-parts-sub", "Patient/" + patPartsId, List.of("patient"), false);
 

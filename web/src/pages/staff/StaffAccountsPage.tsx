@@ -129,8 +129,14 @@ function slugifyUsername(role: StaffRole, given: string, family: string): string
 }
 
 function generateSamplePassword(): string {
-  const digits = String(10 + Math.floor(Math.random() * 89));
-  return `ShpStaff@2026!${digits}`;
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  const bytes = new Uint8Array(10);
+  crypto.getRandomValues(bytes);
+  let token = '';
+  for (const b of bytes) {
+    token += alphabet[b % alphabet.length];
+  }
+  return `Shp@${token}!9`;
 }
 
 function buildSampleDoctorTemplates(validFrom: string): ScheduleTemplateInput[] {

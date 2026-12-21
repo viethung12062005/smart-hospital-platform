@@ -87,14 +87,18 @@ class MeController {
     if (fhirUserId == null || fhirUserId.isBlank()) {
       return null;
     }
-    if ("Patient".equals(fhirUserType)) {
-      return patients.find(fhirUserId).map(MeController::extractPatientName).orElse(null);
-    }
-    if ("Practitioner".equals(fhirUserType)) {
-      return practitioners
-          .find("Practitioner", fhirUserId)
-          .map(MeController::extractPractitionerName)
-          .orElse(null);
+    try {
+      if ("Patient".equals(fhirUserType)) {
+        return patients.find(fhirUserId).map(MeController::extractPatientName).orElse(null);
+      }
+      if ("Practitioner".equals(fhirUserType)) {
+        return practitioners
+            .find("Practitioner", fhirUserId)
+            .map(MeController::extractPractitionerName)
+            .orElse(null);
+      }
+    } catch (RuntimeException e) {
+      return null;
     }
     return null;
   }
