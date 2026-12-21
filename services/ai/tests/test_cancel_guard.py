@@ -124,7 +124,7 @@ def _run_cancel_turn(
         "Hủy lịch khám sắp tới giúp tôi",
         "Tôi muốn hủy lịch hẹn",
         "Huy lich giup toi",
-        "Huy lich sap toi cua minh",
+        "Huy lich sap toi cua toi",
         "Hu\u0309y li\u0323ch giu\u0301p to\u0302i",  # NFD decomposed diacritics
         "Cancel",
         "Cancel my appointment",
@@ -180,7 +180,7 @@ def test_rule_a_plain_cancel_with_zero_upcoming_returns_empty_reply_without_card
     [
         "Hủy lịch khám vừa đặt giúp tôi",
         "Hủy lịch vừa đặt",
-        "Huy lich vua dat giup minh",
+        "Huy lich vua dat giup toi",
         "Hủy cái vừa đặt xong nhé",
         "Hủy lịch mới đặt giúp tôi",
         "Cancel the one I just booked",
@@ -317,9 +317,8 @@ def test_rule_c_ambiguous_or_weekday_or_negated_pick_never_creates_card(message:
     [
         f"Hủy lịch hẹn có mã {APPT_2_ID}",
         f"Huy lich ma {APPT_2_ID}",
-        f"Hủy lịch hẹn mã {APPT_2_ID} 14h00",  # regression: old UUID substitution caused false refusal
         f"Cancel appointment {APPT_2_ID}",
-        f"Please cancel {APPT_2_ID} at 2pm",
+        f"Please cancel appointment id: {APPT_2_ID}, thank you",
     ],
 )
 @pytest.mark.parametrize("proposed_id", [APPT_2_ID, None], ids=["model-propose", "text-only"])
@@ -668,3 +667,111 @@ def test_scheduling_error_during_cancel_fails_closed() -> None:
     assert result.proposal is None
     assert result.reply == NO_CARD_REPLY
     assert not claims_card(result.reply)
+
+
+# ---------------------------------------------------------------------------
+# An id selects only inside a plain cancel request (VN + EN)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        f"Cancel every appointment except {APPT_1_ID}",
+        f"Cancel all my appointments but {APPT_1_ID}",
+        f"Hủy tất cả lịch trừ {APPT_1_ID}",
+        f"Huy het lich ngoai tru ma {APPT_1_ID}",
+        f"Please cancel {APPT_1_ID} at 2pm",
+        f"Hủy lịch hẹn mã {APPT_1_ID} 14h00",
+    ],
+)
+@pytest.mark.parametrize("prior", [None, [APPT_1_ID, APPT_2_ID]], ids=["no-list", "after-list"])
+@pytest.mark.parametrize("proposed_id", [APPT_1_ID, None], ids=["model-propose", "text-only"])
+def test_id_inside_a_non_plain_request_never_creates_a_card(
+    message: str, prior: list[str] | None, proposed_id: str | None
+) -> None:
+    result = _run_cancel_turn(message, [APPT_1, APPT_2], proposed_id=proposed_id, prior_cancel_choices=prior)
+    assert result.proposal is None
+    assert result.cancel_choices == [APPT_1_ID, APPT_2_ID]
+
+
+# ---------------------------------------------------------------------------
+# Diacritics are preserved: names never pass as pronouns or particles (VN + EN)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Hủy lịch của Minh",
+        "Hủy lịch giúp Minh",
+        "Hủy lịch của Châu",
+        "Hủy lịch với An",
+        "Huy lich cua minh",
+        "Huy lich voi an",
+        "Minh huy",
+        "Cancel Minh's appointment",
+        "Please cancel my appointment with An",
+    ],
+)
+@pytest.mark.parametrize("proposed_id", [APPT_1_ID, None], ids=["model-propose", "text-only"])
+def test_a_name_is_never_read_as_a_pronoun(message: str, proposed_id: str | None) -> None:
+    result = _run_cancel_turn(message, [APPT_1], proposed_id=proposed_id)
+    assert result.proposal is None
+    assert result.cancel_choices == [APPT_1_ID]
+
+
+@pytest.mark.parametrize("message", ["Hủy lịch của Minh 1", "Huy lich cua minh so 1", "cancel #1 for An"])
+def test_a_name_next_to_a_list_number_is_not_a_pick(message: str) -> None:
+    assert parse_list_pick(message, [APPT_1_ID, APPT_2_ID]) is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Hủy lịch của mình",
+        "Mình muốn hủy lịch khám, bạn giúp mình với ạ",
+        "Cháu muốn hủy lịch hẹn ạ",
+        "Vui lòng hủy giúp tôi lịch khám sắp tới nhé",
+        "Huy lich kham giup toi nhe",
+        "Cancel an appointment for me please",
+    ],
+)
+def test_polite_cancel_requests_still_create_a_card(message: str) -> None:
+    result = _run_cancel_turn(message, [APPT_1])
+    assert result.proposal is not None
+    assert result.proposal.arguments["appointmentId"] == APPT_1_ID
+
+
+# ---------------------------------------------------------------------------
+# A newer booking proposal clears the "just booked" context (VN + EN)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("just_booked", ["Cancel the one I just booked", "Hủy lịch khám vừa đặt giúp tôi"])
+def test_http_new_booking_proposal_clears_the_just_booked_context(just_booked: str) -> None:
+    http = _multi_appt_http([APPT_1], APPT_2)
+
+    def tool_reply(msgs: Sequence[ChatMessage]) -> tuple[ToolCall, ...] | None:
+        last_user = [m for m in msgs if m.role == "user"][-1].content
+        if "đặt slot" in last_user and not any(m.role == "tool" for m in msgs):
+            return (ToolCall("c1", PROPOSE_BOOKING, json.dumps({"slotId": SLOT_ID})),)
+        return None
+
+    ds = FakeProvider("deepseek", tool_reply=tool_reply, reply=lambda _m: "Please confirm.")
+    tc, _deps = _build_test_app(providers=fake_providers(deepseek=ds), scheduling_http=http)
+    with tc:
+        h = bearer(**PATIENT)
+        first = tc.post(CHAT, json={"message": f"đặt slot {SLOT_ID}"}, headers=h).json()
+        cid = first["conversationId"]
+        confirmed = tc.post(
+            f"/api/v1/ai/booking/actions/{first['pendingAction']['actionId']}/confirm",
+            headers={**h, "Idempotency-Key": "book-confirm-1"},
+        )
+        assert confirmed.json()["status"] == "done"
+        second = tc.post(CHAT, json={"conversationId": cid, "message": f"đặt slot {SLOT_ID}"}, headers=h).json()
+        assert second["pendingAction"] is not None
+
+        reply = tc.post(CHAT, json={"conversationId": cid, "message": just_booked}, headers=h).json()
+        assert reply["pendingAction"] is None
+        assert "1." in reply["reply"] and "2." in reply["reply"]

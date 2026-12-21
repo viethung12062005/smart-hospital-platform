@@ -406,7 +406,6 @@ def test_no_cancel_card_when_the_message_names_something_else(message: str, prop
         "Cancel my appointment",
         f"Hủy lịch hẹn có mã {OWN_ID}",
         f"Cancel appointment {OWN_ID}",
-        f"Hủy lịch hẹn mã {OWN_ID} 8h30",
     ],
 )
 def test_cancel_card_names_date_time_and_doctor(message: str, proposed_id: str | None) -> None:

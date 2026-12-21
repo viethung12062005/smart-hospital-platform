@@ -5,8 +5,11 @@ A cancel confirmation card may be created ONLY when the target upcoming appointm
       and the patient has exactly one upcoming booking;
   (b) the whole message is a plain "the one just booked" cancel request and a booking was confirmed in THIS
       conversation (using the stored appointment id);
-  (c) the patient picked a number or id from a server-generated numbered list, or the message gives one of the
-      patient's own upcoming appointment ids.
+  (c) the patient picked a number or id from a server-generated numbered list, or the whole message is a plain cancel
+      request plus one of the patient's own upcoming appointment ids.
+
+Accented input must match the allowlist with its diacritics ("Minh" is a name, "mình" is a pronoun). Unaccented input
+never matches a word that may be a person's name.
 
 Questions, negations, and reschedules NEVER produce a cancel card. Any other cancel request fails closed so the
 caller replies with a deterministic numbered list and asks which appointment to cancel.
@@ -295,6 +298,68 @@ def normalize_text(text: str) -> str:
     return _SPACE_RE.sub(" ", stripped.lower()).strip()
 
 
+# Correct accented spellings of the Vietnamese allowlist words.
+_VN_ACCENTED_WORDS: dict[str, str] = {
+    word: normalize_text(word)
+    for word in (
+        "hủy huỷ lịch khám bệnh hẹn cuộc sắp tới hiện tại đã đặt đang có tôi mình cháu muốn cần của giúp giùm dùm hộ "
+        "làm ơn lòng nhờ bạn bớt ơi nhé đi ạ với vừa mới rồi tạo cái lúc nãy số mục chọn dòng"
+    ).split()
+}
+# Words whose correct spelling has no diacritics (Vietnamese and English), valid inside an accented message.
+_ASCII_WORDS = frozenset(
+    "cho em xin vui nha xong book cancel i i'd want would like need to help me please pls plz my the it appointment "
+    "booking upcoming scheduled current existing for thanks thank you just booked made created that one no number "
+    "option choice item pick select choose row line entry".split()
+)
+# Unaccented words that may be a person's name (Minh, Châu, An, Hà, Hồ, Nhã, Di).
+_NAME_LIKE_WORDS = frozenset({"minh", "chau", "an", "ha", "ho", "nha", "di"})
+_PUNCTUATION_RE = re.compile(r"[.,!~;:\"“”‘’()\[\]{}…]+")
+# Optional words that introduce a pasted id: "mã", "có mã số", "ma", "id", "with code".
+_ID_INTRO = r"(?:(?<!\w)(?:(?:có\s+|co\s+)?(?:mã|ma)(?:\s+(?:số|so))?|(?:with\s+)?(?:id|code))\s*:?\s*)?#?"
+
+
+def _lower(message: str) -> str:
+    return unicodedata.normalize("NFKC", message).replace("\u2019", "'").replace("\u2018", "'").lower()
+
+
+def _is_accented(low: str) -> bool:
+    return "đ" in low or any(unicodedata.category(ch) == "Mn" for ch in unicodedata.normalize("NFD", low))
+
+
+def _allowlist_keys(words: Sequence[str], *, accented: bool) -> list[str] | None:
+    """Map words to allowlist (unaccented) keys, or None when any word could be a name or is wrongly accented."""
+    keys: list[str] = []
+    for index, word in enumerate(words):
+        if word == "an":  # English article only directly after "cancel"; otherwise it is the name An.
+            if index == 0 or words[index - 1] != "cancel":
+                return None
+            keys.append(word)
+        elif word == _NUMBER_PLACEHOLDER:
+            keys.append(word)
+        elif not accented:
+            if word in _NAME_LIKE_WORDS:
+                return None
+            keys.append(word)
+        elif word in _VN_ACCENTED_WORDS:
+            keys.append(_VN_ACCENTED_WORDS[word])
+        elif word in _ASCII_WORDS:
+            keys.append(word)
+        else:
+            return None
+    return keys
+
+
+def _split_words(low: str) -> list[str]:
+    return [word.strip("'") for word in _PUNCTUATION_RE.sub(" ", low).split() if word.strip("'")]
+
+
+def _without_id(message: str, appointment_id: str) -> str:
+    """Remove one occurrence of `appointment_id` (and the words introducing it) from the message."""
+    pattern = _ID_INTRO + r"(?<![\w-])" + re.escape(appointment_id) + r"(?![\w-])"
+    return re.sub(pattern, " ", unicodedata.normalize("NFC", message), count=1, flags=re.IGNORECASE)
+
+
 def is_question(message: str) -> bool:
     """True when the message asks a question (e.g. policy/fee inquiry)."""
     if "?" in message or "？" in message:
@@ -377,16 +442,14 @@ def _matches_phrase_allowlist(
 
 
 def _plain_tokens(message: str) -> list[str] | None:
-    """Tokenize a plain-word message (no digits, no forbidden accented date/time/doctor words)."""
-    low = unicodedata.normalize("NFC", message).lower()
-    if _FORBIDDEN_ACCENTED_RE.search(low):
+    """Tokenize a plain-word message (no digits, names, or accented date/time/doctor words) into allowlist keys."""
+    low = _lower(message)
+    if _FORBIDDEN_ACCENTED_RE.search(low) or any(ch.isdigit() for ch in low):
         return None
-    norm = normalize_text(message)
-    if any(ch.isdigit() for ch in norm):
+    words = _split_words(low)
+    if not words:
         return None
-    cleaned = re.sub(r"[.,!~;:\"“”‘’()\[\]{}…]+", " ", norm)
-    tokens = [tok.strip("'") for tok in cleaned.split() if tok.strip("'")]
-    return tokens or None
+    return _allowlist_keys(words, accented=_is_accented(low))
 
 
 def is_plain_cancel(message: str) -> bool:
@@ -450,14 +513,19 @@ def parse_list_pick(message: str, prior_choices: Sequence[str]) -> tuple[str, in
     # Check if the patient pasted an id from the server-generated list.
     picked_id = extract_own_appointment_id(message, prior_choices, prior_choices)
     if picked_id is not None:
+        rest = _without_id(message, picked_id)
+        if not _split_words(_lower(rest)):
+            return ("id", picked_id)
+        keys = _plain_tokens(rest)
+        if keys is None or _matches_phrase_allowlist(keys, _LIST_PICK_PHRASES) is None:
+            return None
         return ("id", picked_id)
 
-    low = unicodedata.normalize("NFC", message).lower()
+    low = _lower(message)
     if _FORBIDDEN_ACCENTED_RE.search(low):
         return None
 
-    norm = normalize_text(message)
-    raw_tokens = norm.split()
+    raw_tokens = low.split()
     tokens: list[str] = []
     numbers: list[int] = []
     for raw in raw_tokens:
@@ -479,7 +547,8 @@ def parse_list_pick(message: str, prior_choices: Sequence[str]) -> tuple[str, in
 
     if len(numbers) != 1:
         return None
-    if _matches_phrase_allowlist(tokens, _LIST_PICK_PHRASES) is None:
+    keys = _allowlist_keys([t for t in tokens if t], accented=_is_accented(low))
+    if keys is None or _matches_phrase_allowlist(keys, _LIST_PICK_PHRASES) is None:
         return None
     return ("index", numbers[0])
 
@@ -510,11 +579,10 @@ def identify_cancel_target(
                 return None
             return by_id.get(str(value).lower())
 
-    # (c) Gave an own upcoming appointment id in a cancel request.
-    if has_cancel_intent(message):
-        own_id = extract_own_appointment_id(message, list(by_id.keys()), prior_cancel_choices)
-        if own_id is not None:
-            return by_id.get(own_id.lower())
+    # (c) Plain cancel request plus an own upcoming appointment id, and nothing else.
+    own_id = extract_own_appointment_id(message, list(by_id.keys()), prior_cancel_choices)
+    if own_id is not None and is_plain_cancel(_without_id(message, own_id)):
+        return by_id.get(own_id.lower())
 
     # (b) Plain "the one just booked" cancel request, when confirmed in THIS conversation.
     if is_plain_just_booked_cancel(message):

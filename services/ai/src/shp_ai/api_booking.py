@@ -116,6 +116,9 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             convo_set["cancelChoices"] = turn.cancel_choices
         elif prior_cancel_choices:
             convo_unset["cancelChoices"] = ""
+        if turn.proposal is not None and turn.proposal.tool == pending.BOOK:
+            # A newer, still unconfirmed booking makes "the one just booked" ambiguous.
+            convo_unset["lastBookedAppointmentId"] = ""
         if convo_set or convo_unset:
             update: dict[str, Any] = {}
             if convo_set:
