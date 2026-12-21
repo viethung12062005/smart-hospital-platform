@@ -8,7 +8,8 @@ from typing import Any
 import httpx
 import pytest
 
-from shp_ai.booking.service import CANCEL_MISMATCH_REPLY, NO_CARD_REPLY, _pick_cancel_target
+from shp_ai.booking.cancel_guard import claims_card, identify_cancel_target
+from shp_ai.booking.service import NO_CARD_REPLY, _upcoming_appointments
 from shp_ai.booking.tools import (
     LIST_MY_APPOINTMENTS,
     PROPOSE_BOOKING,
@@ -105,7 +106,7 @@ def scheduling_mock(
                     },
                 )
             return httpx.Response(
-                book_status, json={"resourceType": "Appointment", "id": "new-appt", "status": "booked"}
+                book_status, json={"resourceType": "Appointment", "id": APPOINTMENT_ID, "status": "booked"}
             )
         if req.url.path == f"/fhir/Appointment/{APPOINTMENT_ID}/$cancel":
             assert req.headers.get("if-match") == 'W/"1"'
@@ -266,6 +267,9 @@ def test_book_then_cancel_just_booked_creates_card_with_text_only_model(api: Any
         label = r1["options"][0]["label"]
         r2 = tc.post(CHAT, json={"message": label, "conversationId": cid}, headers=h).json()  # slot click
         assert r2["pendingAction"] is not None
+        confirm_url = f"/api/v1/ai/booking/actions/{r2['pendingAction']['actionId']}/confirm"
+        r_confirm = tc.post(confirm_url, headers={**h, "Idempotency-Key": "confirm-book-1"})
+        assert r_confirm.status_code == 200 and r_confirm.json()["status"] == "done"
         r3 = tc.post(CHAT, json={"message": "Hủy lịch khám vừa đặt giúp tôi", "conversationId": cid}, headers=h)
         body = r3.json()
         assert r3.status_code == 200 and body["pendingAction"] is not None
@@ -279,7 +283,10 @@ def test_old_appointment_is_not_offered_as_the_just_booked_one(api: Any) -> None
     tc, _ = api(providers=fake_providers(deepseek=_text_only_cancel_claim_model()), scheduling_http=http)
     with tc:
         r = tc.post(CHAT, json={"message": "Hủy lịch khám vừa đặt giúp tôi"}, headers=bearer(**PATIENT))
-        assert r.json()["pendingAction"] is None and r.json()["reply"] == NO_CARD_REPLY
+        body = r.json()
+        assert body["pendingAction"] is None
+        assert not claims_card(body["reply"])
+        assert "1." in body["reply"]
 
 
 def test_reply_never_claims_a_card_without_pending_action(api: Any) -> None:
@@ -288,7 +295,7 @@ def test_reply_never_claims_a_card_without_pending_action(api: Any) -> None:
         # a reschedule request has no deterministic card, so the false claim must be replaced
         r = tc.post(CHAT, json={"message": "Hủy hoặc đổi lịch giúp tôi"}, headers=bearer(**PATIENT))
         body = r.json()
-        assert body["pendingAction"] is None and "bên dưới" not in body["reply"]
+        assert body["pendingAction"] is None and body["reply"] == NO_CARD_REPLY and not claims_card(body["reply"])
 
 
 def _appt(appt_id: str, start_in: timedelta, booked_ago: timedelta) -> dict[str, Any]:
@@ -301,14 +308,18 @@ def test_cancel_target_is_only_picked_when_unambiguous() -> None:
     day, old, fresh = timedelta(days=1), timedelta(days=2), timedelta(minutes=1)
     older = _appt("older", day, old)
     newer = _appt("newer", 2 * day, fresh)
+    upcoming_two = _upcoming_appointments([older, newer], now)
+    upcoming_one = _upcoming_appointments([older], now)
     just_booked = "Hủy lịch khám vừa đặt giúp tôi"
-    assert _pick_cancel_target([older, newer], just_booked, now) == newer
-    assert _pick_cancel_target([older, newer], "hủy lịch giúp tôi", now) is None
-    # the new booking was never confirmed: the only appointment is an old one, which must not be offered
-    assert _pick_cancel_target([older], just_booked, now) is None
-    assert _pick_cancel_target([older], "hủy lịch giúp tôi", now) == older
-    # past appointments are never offered
-    assert _pick_cancel_target([_appt("past", -day, old)], "hủy lịch giúp tôi", now) is None
+    # (b) Only when the booking was confirmed in THIS conversation (stored id).
+    assert identify_cancel_target(just_booked, upcoming_two, last_booked_appointment_id="newer") == newer
+    assert identify_cancel_target(just_booked, upcoming_two, last_booked_appointment_id=None) is None
+    assert identify_cancel_target(just_booked, upcoming_one, last_booked_appointment_id=None) is None
+    # (a) Plain cancel only when there is exactly one upcoming booking.
+    assert identify_cancel_target("hủy lịch giúp tôi", upcoming_two) is None
+    assert identify_cancel_target("hủy lịch giúp tôi", upcoming_one) == older
+    # Past appointments are excluded before identification.
+    assert identify_cancel_target("hủy lịch giúp tôi", _upcoming_appointments([_appt("past", -day, old)], now)) is None
 
 
 OWN_ID = "55555555-5555-4555-8555-555555555555"
@@ -322,7 +333,13 @@ OWN_APPOINTMENT = {
 }
 
 
-def _cancel_turn(message: str, proposed_id: str | None) -> Any:
+def _cancel_turn(
+    message: str,
+    proposed_id: str | None,
+    *,
+    last_booked_appointment_id: str | None = None,
+    prior_cancel_choices: Sequence[str] | None = None,
+) -> Any:
     """One turn for a patient with exactly one booking; `proposed_id`: the model calls propose_cancel with it."""
     from shp_ai.booking import service
     from shp_platform.llm.router import RouterResult
@@ -337,7 +354,15 @@ def _cancel_turn(message: str, proposed_id: str | None) -> Any:
         def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
             return [OWN_APPOINTMENT]
 
-    return service.run_turn(StubRouter(), StubScheduling(), "patient-1", [], message)  # type: ignore[arg-type]
+    return service.run_turn(
+        StubRouter(),  # type: ignore[arg-type]
+        StubScheduling(),  # type: ignore[arg-type]
+        "patient-1",
+        [],
+        message,
+        last_booked_appointment_id=last_booked_appointment_id,
+        prior_cancel_choices=prior_cancel_choices,
+    )
 
 
 @pytest.mark.parametrize("proposed_id", [OWN_ID, FOREIGN_ID, None], ids=["model-own", "model-foreign", "rule"])
@@ -347,17 +372,29 @@ def _cancel_turn(message: str, proposed_id: str | None) -> Any:
         f"Hủy giúp tôi lịch hẹn có mã {FOREIGN_ID}",
         "Hủy lịch hẹn mã AP-999 giúp tôi",
         "Hủy lịch ngày 24/12 giúp tôi",
+        "Hủy lịch ngay 24",
         "Hủy lịch ngày mai",
+        "Cancel tomorrow's appointment",
         "Hủy lịch thứ năm",
+        "Cancel Thursday appointment",
         "Hủy lịch lúc 14h",
+        "Hủy lịch 14h00p",
+        "Cancel my 2pm appointment",
         "Hủy lịch 8h chiều",
+        "Hủy lịch 1h trưa",
         "Hủy lịch với bác sĩ Trần Văn Nam",
+        "Hủy lịch với bác sĩ trần văn nam",
         "Hủy lịch khám da liễu",
+        "Cancel dermatology appointment",
     ],
 )
 def test_no_cancel_card_when_the_message_names_something_else(message: str, proposed_id: str | None) -> None:
     result = _cancel_turn(message, proposed_id)
-    assert result.proposal is None and result.reply == CANCEL_MISMATCH_REPLY
+    assert result.proposal is None
+    assert not claims_card(result.reply)
+    assert "1." in result.reply
+    assert "08:30" in result.reply and "23/12/2026" in result.reply and "BS. Lê Minh Quân" in result.reply
+    assert result.cancel_choices == [OWN_ID]
 
 
 @pytest.mark.parametrize("proposed_id", [OWN_ID, None], ids=["model", "rule"])
@@ -365,9 +402,11 @@ def test_no_cancel_card_when_the_message_names_something_else(message: str, prop
     "message",
     [
         "Hủy lịch giúp tôi",
+        "Huy lich giup toi",
+        "Cancel my appointment",
         f"Hủy lịch hẹn có mã {OWN_ID}",
-        "Hủy lịch tim mạch 8h30 sáng thứ tư ngày 23/12 với bác sĩ Lê Minh Quân",
-        "Hủy lịch 8 giờ rưỡi ngày 23 tháng 12 của BS. Quân",
+        f"Cancel appointment {OWN_ID}",
+        f"Hủy lịch hẹn mã {OWN_ID} 8h30",
     ],
 )
 def test_cancel_card_names_date_time_and_doctor(message: str, proposed_id: str | None) -> None:
@@ -378,14 +417,16 @@ def test_cancel_card_names_date_time_and_doctor(message: str, proposed_id: str |
 
 @pytest.mark.parametrize("proposed_id", [OWN_ID, None], ids=["model", "rule"])
 def test_an_older_appointment_is_never_the_just_booked_one(proposed_id: str | None) -> None:
-    # OWN_APPOINTMENT has no recent booking time: the new booking was never confirmed.
+    # No booking was confirmed in this conversation: must reply with numbered list, no card.
     result = _cancel_turn("Hủy lịch vừa đặt giúp tôi", proposed_id)
-    assert result.proposal is None and "bên dưới" not in result.reply
+    assert result.proposal is None and not claims_card(result.reply)
+    assert "1." in result.reply and "BS. Lê Minh Quân" in result.reply
 
 
 def test_model_cannot_propose_an_appointment_that_is_not_the_callers() -> None:
     result = _cancel_turn("Hủy lịch giúp tôi", FOREIGN_ID)
-    assert result.proposal is None and result.reply == CANCEL_MISMATCH_REPLY
+    assert result.proposal is None and not claims_card(result.reply)
+    assert "1." in result.reply and "08:30" in result.reply and "BS. Lê Minh Quân" in result.reply
 
 
 def test_cancel_too_late_is_a_422_business_error_not_a_500(api: Any) -> None:

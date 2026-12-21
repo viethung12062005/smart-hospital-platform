@@ -1,101 +1,529 @@
-"""Does a cancel request name something that is not true of the appointment about to be offered? (AC-14.1, AC-14.2)
+"""Fail-closed cancel target identification for the booking chatbot (AC-14.1, AC-14.2).
 
-The cancel card is built by a model or by a rule, so what the patient named (appointment id, date, time, doctor,
-specialty) is checked here against the target. When in doubt the answer is "mismatch": no card is better than a card
-for the wrong appointment.
+A cancel confirmation card may be created ONLY when the target upcoming appointment is positively identified:
+  (a) the whole message is a plain cancel request using only allowlisted words (no date/time/doctor/specialty details)
+      and the patient has exactly one upcoming booking;
+  (b) the whole message is a plain "the one just booked" cancel request and a booking was confirmed in THIS
+      conversation (using the stored appointment id);
+  (c) the patient picked a number or id from a server-generated numbered list, or the message gives one of the
+      patient's own upcoming appointment ids.
+
+Questions, negations, and reschedules NEVER produce a cancel card. Any other cancel request fails closed so the
+caller replies with a deterministic numbered list and asks which appointment to cancel.
 """
 
 import re
 import unicodedata
-from datetime import datetime, timedelta
-
-from shp_ai.booking.tools import SPECIALTY_LABELS_VI
+from collections.abc import Sequence
+from typing import Any
 
 _UUID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
-_CODE_RE = re.compile(r"\bmã(?:\s+(?:số|lịch|hẹn|là))*\s*[:#]?\s*([a-z0-9-]*\d[a-z0-9-]*)", re.IGNORECASE)
-_ISO_DATE_RE = re.compile(r"(?<!\d)\d{4}-(\d{1,2})-(\d{1,2})(?!\d)")
-_DAY_MONTH_RE = re.compile(r"(?<![\d/])(\d{1,2})(?:/|\s+tháng\s+)(\d{1,2})(?![\d])", re.IGNORECASE)
-_TIME_RE = re.compile(
-    r"(?<![\d/:])(\d{1,2})\s*(?:h|g|giờ|:)\s*(\d{2})?(?!\w)(?!\s*(?:nữa|trước|đồng))"
-    r"(?:\s*(rưỡi))?(?:\s*(sáng|trưa|chiều|tối|am|pm))?",
+_TOKEN_ID_RE = re.compile(r"[a-z0-9][a-z0-9_-]*", re.IGNORECASE)
+_SPACE_RE = re.compile(r"\s+")
+
+# Accented Vietnamese words that denote times, dates, weekdays, doctors, specialties, or codes.
+# Checked on NFC lowercase text before stripping diacritics so e.g. "tối" (evening) can never collide with "tôi" (I).
+_FORBIDDEN_ACCENTED_RE = re.compile(
+    r"(?<!\w)(?:tối|sáng|trưa|chiều|ngày|tháng|năm|tuần|thứ|hôm|mai|kia|mốt|bác|sĩ|sỹ|khoa|mã)(?!\w)",
     re.IGNORECASE,
 )
-_WEEKDAY_RE = re.compile(r"\b(?:thứ\s+(hai|ba|tư|năm|sáu|bảy|[2-7])|(chủ\s+nhật))\b", re.IGNORECASE)
-_WEEKDAYS = {"hai": 0, "2": 0, "ba": 1, "3": 1, "tư": 2, "4": 2, "năm": 3, "5": 3, "sáu": 4, "6": 4, "bảy": 5, "7": 5}
-_RELATIVE_DAYS = (
-    (re.compile(r"\bhôm\s+nay\b", re.IGNORECASE), 0),
-    (re.compile(r"\b(?:ngày|sáng|trưa|chiều|tối|hôm|lịch)\s+mai\b", re.IGNORECASE), 1),
-    (re.compile(r"\bngày\s+(?:kia|mốt)\b", re.IGNORECASE), 2),
+
+# Diacritic-aware Vietnamese negation markers ("đừng" is kept distinct from "đúng").
+_VN_NEGATION_ACCENTED_RE = re.compile(r"(?<!\w)(?:không|đừng|chưa|thôi|khỏi)(?!\w)", re.IGNORECASE)
+
+# ASCII-normalized negation markers (Vietnamese without diacritics + English).
+# Note: "no" followed by a number ("no 1", "no. 1") means "number 1", not negation.
+_NEGATION_NORM_RE = re.compile(
+    r"\b(?:"
+    r"khong|ko|k\s+(?:huy|can|muon)|chua|thoi|khoi"
+    r"|dung\s+(?:huy|xoa|bo|lam|cancel)"
+    r"|giu\s+(?:lai|nguyen)|de\s+lai|bo\s+qua|nham"
+    r"|don'?t|do\s+not|didn'?t|did\s+not|doesn'?t|does\s+not"
+    r"|won'?t|will\s+not|wouldn'?t|would\s+not|can'?t|cannot"
+    r"|never|not|nope|nah|stop|keep|retain|hold\s+on|changed\s+my\s+mind|mistake|accidentally"
+    r")\b|\bno\b(?!\.?\s*\d)",
+    re.IGNORECASE,
 )
-_DOCTOR_RE = re.compile(r"(?:\bbác\s+s[ĩỹ]|\bbs\b\.?|\bdr\b\.?)\s*((?:[^\W\d_]+[ \t]*){1,5})", re.IGNORECASE)
+
+# ASCII-normalized question markers (Vietnamese + English). Any literal "?" / "？" is also a question.
+_QUESTION_NORM_RE = re.compile(
+    r"\b(?:"
+    r"co\b[^.!?\n]*\bkhong"
+    r"|duoc\s+khong|phai\s+khong|khong\s+(?:nhi|vay|a|ha|ban)"
+    r"|mat\s+phi|phi\s+huy|quy\s+dinh|chinh\s+sach"
+    r"|bao\s+nhieu|bao\s+lau|nhu\s+the\s+nao|ra\s+sao|la\s+gi|khi\s+nao|luc\s+nao|tai\s+sao|vi\s+sao"
+    r"|may\s+(?:gio|tieng)|cho\s+hoi|muon\s+hoi|xin\s+hoi|hoi\s+ve"
+    r"|what|how|when|where|why|which|who|whether"
+    r"|policy|policies|fee|fees|charge|charges|cost|refund|penalty|penalties|rule|rules|allowed|explain|tell\s+me"
+    r")\b|^\s*(?:can|could|may|might|do|does|did|is|are|will|would|should)\b",
+    re.IGNORECASE,
+)
+
+_RESCHEDULE_NORM_RE = re.compile(
+    r"\b(?:"
+    r"doi\s+(?:lich|hen|gio|ngay|sang)|chuyen\s+lich|thay\s+doi"
+    r"|reschedule|postpone"
+    r"|move\s+(?:my\s+|the\s+)?(?:appointment|booking)"
+    r"|change\s+(?:my\s+|the\s+)?(?:appointment|booking|time|date)"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Cancel intent detection: accented "hủy"/"huỷ" or English "cancel", or unaccented "huy" when not a person's name.
+_CANCEL_EXACT_RE = re.compile(r"(?<!\w)(?:hủy|huỷ|cancel)(?!\w)", re.IGNORECASE)
+_TITLE_BEFORE_HUY_RE = re.compile(
+    r"\b(?:bac\s+si|bs\.?|dr\.?|ts\.?|pgs\.?|gs\.?|anh|chi|chu|co|ong|ba)\s+huy\b",
+    re.IGNORECASE,
+)
+_BOOKING_PHRASE_NORM_RE = re.compile(
+    r"\b(?:dat\s+(?:lich|kham|hen)|muon\s+dat|tim\s+lich|book\s+(?:an?\s+)?appointment)\b",
+    re.IGNORECASE,
+)
+
+# Card-claim detection (Vietnamese + English): catches replies claiming a confirmation card/proposal is shown
+# or instructing the user to click Confirm, while ignoring negated statements ("chưa tạo thẻ...", "no card").
+_NEGATED_CLAIM_PREFIX_RE = re.compile(
+    r"(?:\b(?:chua|khong|no|not|never|without|haven'?t|hasn'?t|didn'?t|cannot|can'?t)\b(?:\s+\w+){0,3}\s*)$",
+    re.IGNORECASE,
+)
+_CARD_CLAIM_PATTERNS = (
+    # Vietnamese card / proposal claims (avoid matching "co the" / "cu the" / "nhu the")
+    re.compile(
+        r"(?:(?<!\bco )(?<!\bcu )(?<!\bnhu )\bthe\s+(?:xac\s+nhan|de\s+xuat|huy|dat)|\bde\s+xuat\s+(?:huy|dat))\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:(?<!\bco )(?<!\bcu )(?<!\bnhu )\bthe|\bde\s+xuat)"
+        r"[^.\n]{0,80}\b(?:ben\s+duoi|xac\s+nhan|san\s+sang|hien\s+thi)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:bam|nhan|chon|an|click)\s+(?:nut\s+)?xac\s+nhan\b", re.IGNORECASE),
+    re.compile(r"\bxac\s+nhan[^.\n]{0,40}\bben\s+duoi\b", re.IGNORECASE),
+    # English card / proposal claims
+    re.compile(r"\b(?:confirmation|cancel(?:lation)?|booking|proposal|action)\s+card\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:card|proposal|pending\s+action)[^.\n]{0,80}\b(?:below|ready|prepared|created|shown|confirm)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:click|press|tap|hit|select|use)\s+(?:the\s+)?confirm(?:\s+button)?\b", re.IGNORECASE),
+    re.compile(r"\bconfirm[^.\n]{0,40}\bbelow\b", re.IGNORECASE),
+)
+_NON_CARD_THE_ACCENTED_RE = re.compile(r"(?<!\w)(?:thể|thế)(?!\w)", re.IGNORECASE)
+
+_CANCEL_CORE_PHRASES: frozenset[tuple[str, ...]] = frozenset(
+    {
+        ("huy",),
+        ("toi", "huy"),
+        ("minh", "huy"),
+        ("em", "huy"),
+        ("cancel",),
+    }
+)
+
+_PLAIN_CANCEL_PHRASES: frozenset[tuple[str, ...]] = _CANCEL_CORE_PHRASES | frozenset(
+    {
+        # Vietnamese appointment nouns & general non-identifying qualifiers
+        ("lich",),
+        ("lich", "kham"),
+        ("lich", "kham", "benh"),
+        ("lich", "hen"),
+        ("cuoc", "hen"),
+        ("sap", "toi"),
+        ("hien", "tai"),
+        ("da", "dat"),
+        ("dang", "co"),
+        # Vietnamese pronouns only in grammatical subject/possessive/benefactive phrases
+        # (prevents bare "toi"/"minh" from matching "huy lich toi" [evening] or a person's name)
+        ("toi", "muon"),
+        ("toi", "can"),
+        ("minh", "muon"),
+        ("minh", "can"),
+        ("em", "muon"),
+        ("em", "can"),
+        ("chau", "muon"),
+        ("chau", "can"),
+        ("muon",),
+        ("can",),
+        ("cua", "toi"),
+        ("cua", "minh"),
+        ("cua", "em"),
+        ("cua", "chau"),
+        ("giup", "toi"),
+        ("giup", "minh"),
+        ("giup", "em"),
+        ("giup", "chau"),
+        ("gium", "toi"),
+        ("gium", "minh"),
+        ("gium", "em"),
+        ("dum", "toi"),
+        ("dum", "minh"),
+        ("dum", "em"),
+        ("ho", "toi"),
+        ("ho", "minh"),
+        ("ho", "em"),
+        ("cho", "toi"),
+        ("cho", "minh"),
+        ("cho", "em"),
+        ("giup",),
+        ("gium",),
+        ("dum",),
+        ("ho",),
+        # Vietnamese polite fillers
+        ("xin",),
+        ("vui", "long"),
+        ("lam", "on"),
+        ("nho",),
+        ("nho", "ban"),
+        ("ban",),
+        ("bot",),
+        ("oi",),
+        ("nhe",),
+        ("nha",),
+        ("di",),
+        ("a",),
+        ("voi",),
+        # English plain cancel words & phrases
+        ("i", "want", "to"),
+        ("i", "would", "like", "to"),
+        ("i'd", "like", "to"),
+        ("i", "need", "to"),
+        ("want", "to"),
+        ("would", "like", "to"),
+        ("need", "to"),
+        ("help", "me"),
+        ("please", "help", "me"),
+        ("my",),
+        ("the",),
+        ("an",),
+        ("it",),
+        ("appointment",),
+        ("booking",),
+        ("upcoming",),
+        ("scheduled",),
+        ("current",),
+        ("existing",),
+        ("please",),
+        ("pls",),
+        ("plz",),
+        ("for", "me"),
+        ("thanks",),
+        ("thank", "you"),
+    }
+)
+
+_JUST_BOOKED_CORE_PHRASES: frozenset[tuple[str, ...]] = frozenset(
+    {
+        # Vietnamese
+        ("vua", "dat"),
+        ("moi", "dat"),
+        ("vua", "dat", "xong"),
+        ("moi", "dat", "xong"),
+        ("vua", "roi"),
+        ("vua", "xong"),
+        ("moi", "xong"),
+        ("vua", "book"),
+        ("moi", "book"),
+        ("vua", "tao"),
+        ("moi", "tao"),
+        # English
+        ("just", "booked"),
+        ("i", "just", "booked"),
+        ("that", "i", "just", "booked"),
+        ("just", "made"),
+        ("i", "just", "made"),
+        ("that", "i", "just", "made"),
+        ("just", "scheduled"),
+        ("i", "just", "scheduled"),
+        ("that", "i", "just", "scheduled"),
+        ("just", "created"),
+        ("i", "just", "created"),
+        ("that", "i", "just", "created"),
+    }
+)
+
+_JUST_BOOKED_PHRASES: frozenset[tuple[str, ...]] = (
+    _PLAIN_CANCEL_PHRASES
+    | _JUST_BOOKED_CORE_PHRASES
+    | frozenset(
+        {
+            ("cai",),
+            ("the", "one"),
+            ("one",),
+            ("that",),
+            ("luc", "nay"),
+        }
+    )
+)
+
+_NUMBER_PLACEHOLDER = "<N>"
+_LIST_PICK_PHRASES: frozenset[tuple[str, ...]] = _PLAIN_CANCEL_PHRASES | frozenset(
+    {
+        (_NUMBER_PLACEHOLDER,),
+        ("so",),
+        ("muc",),
+        ("cai",),
+        ("chon",),
+        ("dong",),
+        ("number",),
+        ("no",),
+        ("option",),
+        ("choice",),
+        ("item",),
+        ("pick",),
+        ("select",),
+        ("choose",),
+        ("row",),
+        ("line",),
+        ("entry",),
+        ("toi", "chon"),
+        ("minh", "chon"),
+        ("em", "chon"),
+        ("i", "pick"),
+        ("i", "choose"),
+        ("i", "select"),
+    }
+)
+
+_INLINE_NO_NUM_RE = re.compile(r"^(?:no\.|#)(\d+)$", re.IGNORECASE)
 
 
-def named_ids(message: str) -> set[str]:
-    """Appointment ids and codes written in the message, lower case."""
-    text = unicodedata.normalize("NFC", message)
-    codes = {m.lower() for m in _CODE_RE.findall(_UUID_RE.sub(" ", text))}
-    return {m.lower() for m in _UUID_RE.findall(text)} | codes
+def normalize_text(text: str) -> str:
+    """Fold Unicode diacritics (including đ/Đ) and curly apostrophes to lowercase ASCII and collapse whitespace."""
+    nfc = unicodedata.normalize("NFC", text)
+    folded = nfc.replace("đ", "d").replace("Đ", "d").replace("\u2019", "'").replace("\u2018", "'")
+    stripped = "".join(ch for ch in unicodedata.normalize("NFKD", folded) if unicodedata.category(ch) != "Mn")
+    return _SPACE_RE.sub(" ", stripped.lower()).strip()
 
 
-def _named_doctor(text: str) -> set[str]:
-    words: set[str] = set()
-    for match in _DOCTOR_RE.finditer(text):
-        for word in match.group(1).split():
-            if not word[0].isupper():
-                break
-            words.add(word.casefold())
-    return words
+def is_question(message: str) -> bool:
+    """True when the message asks a question (e.g. policy/fee inquiry)."""
+    if "?" in message or "？" in message:
+        return True
+    return bool(_QUESTION_NORM_RE.search(normalize_text(message)))
 
 
-def _time_matches(found: tuple[str, str, str, str], start: datetime) -> bool:
-    hour_text, minute_text, half, period = found
-    hour = int(hour_text)
-    if period.casefold() in ("chiều", "tối", "pm") and hour < 12:
-        hour += 12
-    minute = 30 if half else int(minute_text) if minute_text else None
-    return hour == start.hour and (minute is None or minute == start.minute)
+def is_negation(message: str) -> bool:
+    """True when the message refuses, cancels out, or negates a cancellation."""
+    low = unicodedata.normalize("NFC", message).lower()
+    if _VN_NEGATION_ACCENTED_RE.search(low):
+        return True
+    return bool(_NEGATION_NORM_RE.search(normalize_text(message)))
 
 
-def contradicts(
+def is_reschedule(message: str) -> bool:
+    """True when the message asks to reschedule or change rather than purely cancel."""
+    return bool(_RESCHEDULE_NORM_RE.search(normalize_text(message)))
+
+
+def is_question_or_negation(message: str) -> bool:
+    return is_question(message) or is_negation(message)
+
+
+def has_cancel_intent(message: str) -> bool:
+    """True when the message expresses intent to cancel (excluding questions, negations, and reschedules)."""
+    if is_question_or_negation(message) or is_reschedule(message):
+        return False
+    low = unicodedata.normalize("NFC", message).lower()
+    if _CANCEL_EXACT_RE.search(low):
+        return True
+    norm = normalize_text(message)
+    if not re.search(r"\bhuy\b", norm):
+        return False
+    if _TITLE_BEFORE_HUY_RE.search(norm) or _BOOKING_PHRASE_NORM_RE.search(norm):
+        return False
+    return True
+
+
+def claims_card(text: str) -> bool:
+    """True when a reply claims a confirmation/cancel/booking card is shown or asks the user to click Confirm."""
+    cleaned = _NON_CARD_THE_ACCENTED_RE.sub(" ", unicodedata.normalize("NFC", text))
+    norm = normalize_text(cleaned)
+    for pattern in _CARD_CLAIM_PATTERNS:
+        for match in pattern.finditer(norm):
+            prefix = norm[max(0, match.start() - 40) : match.start()]
+            if not _NEGATED_CLAIM_PREFIX_RE.search(prefix):
+                return True
+    return False
+
+
+def _matches_phrase_allowlist(
+    tokens: Sequence[str], phrases: frozenset[tuple[str, ...]]
+) -> list[tuple[str, ...]] | None:
+    """Segment `tokens` exclusively into tuples from `phrases`, or return None."""
+    n = len(tokens)
+    if n == 0:
+        return None
+    max_len = max(len(p) for p in phrases)
+    dp: list[tuple[str, ...] | None] = [None] * (n + 1)
+    dp[0] = ()
+    for i in range(n):
+        if dp[i] is None:
+            continue
+        for length in range(1, min(max_len, n - i) + 1):
+            cand = tuple(tokens[i : i + length])
+            if cand in phrases and dp[i + length] is None:
+                dp[i + length] = cand
+    if dp[n] is None:
+        return None
+    out: list[tuple[str, ...]] = []
+    idx = n
+    while idx > 0:
+        phrase = dp[idx]
+        assert phrase is not None
+        out.append(phrase)
+        idx -= len(phrase)
+    out.reverse()
+    return out
+
+
+def _plain_tokens(message: str) -> list[str] | None:
+    """Tokenize a plain-word message (no digits, no forbidden accented date/time/doctor words)."""
+    low = unicodedata.normalize("NFC", message).lower()
+    if _FORBIDDEN_ACCENTED_RE.search(low):
+        return None
+    norm = normalize_text(message)
+    if any(ch.isdigit() for ch in norm):
+        return None
+    cleaned = re.sub(r"[.,!~;:\"“”‘’()\[\]{}…]+", " ", norm)
+    tokens = [tok.strip("'") for tok in cleaned.split() if tok.strip("'")]
+    return tokens or None
+
+
+def is_plain_cancel(message: str) -> bool:
+    """Rule (a): the whole message is a plain cancel request with no other details."""
+    if is_question_or_negation(message) or is_reschedule(message):
+        return False
+    tokens = _plain_tokens(message)
+    if not tokens:
+        return False
+    seg = _matches_phrase_allowlist(tokens, _PLAIN_CANCEL_PHRASES)
+    return seg is not None and any(phrase in _CANCEL_CORE_PHRASES for phrase in seg)
+
+
+def is_plain_just_booked_cancel(message: str) -> bool:
+    """Rule (b): the whole message is a plain 'cancel the one I just booked' request."""
+    if is_question_or_negation(message) or is_reschedule(message):
+        return False
+    tokens = _plain_tokens(message)
+    if not tokens:
+        return False
+    seg = _matches_phrase_allowlist(tokens, _JUST_BOOKED_PHRASES)
+    return (
+        seg is not None
+        and any(phrase in _CANCEL_CORE_PHRASES for phrase in seg)
+        and any(phrase in _JUST_BOOKED_CORE_PHRASES for phrase in seg)
+    )
+
+
+def extract_own_appointment_id(
     message: str,
-    appointment_id: str,
-    start: datetime,
-    specialty_code: str | None,
-    doctor: str | None,
-    now: datetime,
-) -> bool:
-    """True when the message names an id, date, time, doctor or specialty the appointment does not have.
+    own_ids: Sequence[str],
+    prior_choices: Sequence[str] = (),
+) -> str | None:
+    """Rule (c) ID match: return the single own upcoming appointment id given in `message`, or None."""
+    own_by_lower = {aid.lower(): aid for aid in own_ids if aid}
+    if not own_by_lower:
+        return None
+    found_uuids = list(dict.fromkeys(m.lower() for m in _UUID_RE.findall(message)))
+    if len(found_uuids) > 1:
+        return None
+    if len(found_uuids) == 1:
+        return own_by_lower.get(found_uuids[0])
+    # Non-UUID ids are accepted only when explicitly offered in `prior_choices`.
+    prior_own = {cid.lower(): own_by_lower[cid.lower()] for cid in prior_choices if cid.lower() in own_by_lower}
+    if not prior_own:
+        return None
+    tokens = {tok.lower() for tok in _TOKEN_ID_RE.findall(message)}
+    matched = [prior_own[tok] for tok in tokens if tok in prior_own]
+    return matched[0] if len(matched) == 1 else None
 
-    `start` and `now` are in hospital local time.
+
+def parse_list_pick(message: str, prior_choices: Sequence[str]) -> tuple[str, int | str] | None:
+    """Rule (c) list pick: parse a number or id selected from a server-generated numbered list.
+
+    Returns ("index", 1_based_int) or ("id", choice_id), or None when the message is not a list pick.
+    Out-of-range integers still return ("index", n) so the caller can fail closed and re-show the list.
     """
-    text = unicodedata.normalize("NFC", message)
-    if any(named != appointment_id.lower() for named in named_ids(text)):
-        return True
-    text = _UUID_RE.sub(" ", text)
+    if not prior_choices or is_question_or_negation(message) or is_reschedule(message):
+        return None
 
-    days_months = {(int(d), int(m)) for d, m in _DAY_MONTH_RE.findall(text)}
-    days_months |= {(int(d), int(m)) for m, d in _ISO_DATE_RE.findall(text)}
-    days_months |= {
-        ((now + timedelta(days=n)).day, (now + timedelta(days=n)).month) for r, n in _RELATIVE_DAYS if r.search(text)
-    }
-    if days_months and (start.day, start.month) not in days_months:
-        return True
+    # Check if the patient pasted an id from the server-generated list.
+    picked_id = extract_own_appointment_id(message, prior_choices, prior_choices)
+    if picked_id is not None:
+        return ("id", picked_id)
 
-    weekdays = {6 if sunday else _WEEKDAYS[name.casefold()] for name, sunday in _WEEKDAY_RE.findall(text)}
-    if weekdays and start.weekday() not in weekdays:
-        return True
+    low = unicodedata.normalize("NFC", message).lower()
+    if _FORBIDDEN_ACCENTED_RE.search(low):
+        return None
 
-    times = _TIME_RE.findall(text)
-    if times and not any(_time_matches(found, start) for found in times):
-        return True
+    norm = normalize_text(message)
+    raw_tokens = norm.split()
+    tokens: list[str] = []
+    numbers: list[int] = []
+    for raw in raw_tokens:
+        stripped = raw.strip('.,!~;()[]"“”‘’…')
+        if not stripped:
+            continue
+        inline = _INLINE_NO_NUM_RE.match(stripped)
+        if inline:
+            if stripped.startswith("no"):
+                tokens.append("no")
+            numbers.append(int(inline.group(1)))
+            tokens.append(_NUMBER_PLACEHOLDER)
+            continue
+        if stripped.isdigit():
+            numbers.append(int(stripped))
+            tokens.append(_NUMBER_PLACEHOLDER)
+            continue
+        tokens.append(stripped.strip("'"))
 
-    named = _named_doctor(text)
-    if named and not named <= set(unicodedata.normalize("NFC", doctor or "").casefold().split()):
-        return True
+    if len(numbers) != 1:
+        return None
+    if _matches_phrase_allowlist(tokens, _LIST_PICK_PHRASES) is None:
+        return None
+    return ("index", numbers[0])
 
-    specialties = {
-        code
-        for code, label in SPECIALTY_LABELS_VI.items()
-        if re.search(rf"\b{re.escape(label)}\b", text, re.IGNORECASE)
-    }
-    return bool(specialties) and specialty_code is not None and specialty_code not in specialties
+
+def identify_cancel_target(
+    message: str,
+    upcoming: Sequence[dict[str, Any]],
+    *,
+    last_booked_appointment_id: str | None = None,
+    prior_cancel_choices: Sequence[str] = (),
+) -> dict[str, Any] | None:
+    """Return the single upcoming appointment positively identified by `message`, or None to fail closed."""
+    if is_question_or_negation(message) or is_reschedule(message):
+        return None
+    by_id = {str(a["id"]).lower(): a for a in upcoming if a.get("id")}
+    if not by_id:
+        return None
+
+    # (c) Picked a number or id from a server-generated numbered list.
+    if prior_cancel_choices:
+        pick = parse_list_pick(message, prior_cancel_choices)
+        if pick is not None:
+            kind, value = pick
+            if kind == "index":
+                assert isinstance(value, int)
+                if 1 <= value <= len(prior_cancel_choices):
+                    return by_id.get(prior_cancel_choices[value - 1].lower())
+                return None
+            return by_id.get(str(value).lower())
+
+    # (c) Gave an own upcoming appointment id in a cancel request.
+    if has_cancel_intent(message):
+        own_id = extract_own_appointment_id(message, list(by_id.keys()), prior_cancel_choices)
+        if own_id is not None:
+            return by_id.get(own_id.lower())
+
+    # (b) Plain "the one just booked" cancel request, when confirmed in THIS conversation.
+    if is_plain_just_booked_cancel(message):
+        if last_booked_appointment_id:
+            return by_id.get(last_booked_appointment_id.lower())
+        return None
+
+    # (a) Plain cancel request with no other details and exactly one upcoming booking.
+    if is_plain_cancel(message) and len(upcoming) == 1:
+        return upcoming[0]
+
+    return None
