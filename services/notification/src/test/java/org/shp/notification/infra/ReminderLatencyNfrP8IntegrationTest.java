@@ -5,10 +5,14 @@ import static org.junit.jupiter.api.Assertions.*;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 import io.micrometer.core.instrument.Timer;
+import io.micrometer.core.instrument.distribution.CountAtBucket;
+import io.micrometer.core.instrument.simple.SimpleConfig;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -51,7 +55,11 @@ class ReminderLatencyNfrP8IntegrationTest {
     mongo.dropCollection("reminders");
 
     MongoReminderWorkQueue queue = new MongoReminderWorkQueue(mongo);
-    SimpleMeterRegistry metrics = new SimpleMeterRegistry();
+    // A long step keeps the time-windowed histogram buckets from expiring during a slow run.
+    SimpleConfig metricsConfig =
+        key -> "simple.step".equals(key) ? Duration.ofHours(1).toString() : null;
+    SimpleMeterRegistry metrics =
+        new SimpleMeterRegistry(metricsConfig, io.micrometer.core.instrument.Clock.SYSTEM);
     AtomicInteger providerCalls = new AtomicInteger();
 
     NotificationChannel fakeProvider =
@@ -139,16 +147,27 @@ class ReminderLatencyNfrP8IntegrationTest {
 
     double onTimeRatio = onTime / (double) TOTAL;
 
+    CountAtBucket sloBucket =
+        Arrays.stream(latency.takeSnapshot().histogramCounts())
+            .filter(bucket -> bucket.bucket(TimeUnit.SECONDS) == 300)
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("No 300 s SLO bucket on the latency metric"));
+    long metricOnTime = (long) sloBucket.count();
+    // TOTAL as the denominator, so a reminder that was never recorded counts as a miss.
+    double metricOnTimeRatio = metricOnTime / (double) TOTAL;
+
     System.out.printf(
         "TC-NFR-P8: total=%d, sent=%d, metricCount=%d, "
-            + "maxLatencySeconds=%.3f, onTimeRatio=%.4f%n",
-        TOTAL, sent, latency.count(), maxLatencySeconds, onTimeRatio);
+            + "maxLatencySeconds=%.3f, onTimeRatio=%.4f, metricOnTimeRatio=%.4f%n",
+        TOTAL, sent, latency.count(), maxLatencySeconds, onTimeRatio, metricOnTimeRatio);
 
     assertEquals(TOTAL, processed);
     assertEquals(TOTAL, providerCalls.get());
     assertEquals(TOTAL, latency.count());
     assertEquals(TOTAL, sent);
 
-    assertTrue(onTimeRatio >= REQUIRED_RATIO, "NFR-P8 requires >= 99%% within 300 seconds");
+    assertTrue(
+        metricOnTimeRatio >= REQUIRED_RATIO, "NFR-P8 requires >= 99% within 300 seconds (metric)");
+    assertEquals(onTime, metricOnTime, "Metric and persisted delivery results disagree");
   }
 }
