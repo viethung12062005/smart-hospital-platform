@@ -41,17 +41,24 @@ class RegistrationApiTest extends ClinicalApiTestBase {
 
   @Test
   void registrationCreatesThePatientAndLinksTheAccount() throws Exception {
-    var r =
-        call(
-            "POST",
-            "/api/v1/registration",
-            token("acc-1", "patient"),
-            body("0901234567", "1985-03-14"));
+    String patToken = token("acc-1", "patient");
+    // Warm IdentityResolver miss-cache before registration
+    var beforeMe = call("GET", "/api/v1/me", patToken, null);
+    assertThat(beforeMe.statusCode()).isEqualTo(200);
+    assertThat(json(beforeMe).get("fhirUser").isNull()).isTrue();
+
+    var r = call("POST", "/api/v1/registration", patToken, body("0901234567", "1985-03-14"));
 
     assertThat(r.statusCode()).isEqualTo(201);
     String patientId = json(r).get("patientId").asString();
     String mrn = json(r).get("mrn").asString();
     assertThat(mrn).matches("BN-\\d{4}-\\d{6}");
+
+    // IdentityResolver cache was evicted so /api/v1/me reflects the new record immediately
+    var afterMe = call("GET", "/api/v1/me", patToken, null);
+    assertThat(afterMe.statusCode()).isEqualTo(200);
+    assertThat(json(afterMe).get("fhirUser").asString()).isEqualTo("Patient/" + patientId);
+    assertThat(json(afterMe).get("name").asString()).isEqualTo("Nguyen Van An");
 
     Document stored = mongo.findById(patientId, Document.class, "patients");
     assertThat(stored.get("search", Document.class).getString("mrn")).isEqualTo(mrn);

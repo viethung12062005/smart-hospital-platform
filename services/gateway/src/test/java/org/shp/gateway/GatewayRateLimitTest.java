@@ -108,6 +108,8 @@ class GatewayRateLimitTest {
     }
   }
 
+  static final HttpClient HTTP = HttpClient.newHttpClient();
+
   @Autowired Environment env;
 
   /** One user per test so counters do not affect each other. */
@@ -141,9 +143,7 @@ class GatewayRateLimitTest {
     if (headers.length > 0) {
       b.headers(headers);
     }
-    try (var c = HttpClient.newHttpClient()) {
-      return c.send(b.build(), HttpResponse.BodyHandlers.ofString());
-    }
+    return HTTP.send(b.build(), HttpResponse.BodyHandlers.ofString());
   }
 
   List<Integer> burst(int n, String method, String path, String token, String... headers)
@@ -158,15 +158,13 @@ class GatewayRateLimitTest {
   @Test
   void defaultLimitAllowsTheBurstThenReturns429WithRetryAfter() throws Exception {
     String t = token("u-" + UUID.randomUUID());
-    List<Integer> codes = burst(30, "GET", "/fhir/Slot", t);
+    List<Integer> codes = burst(120, "GET", "/fhir/Slot", t);
     assertThat(codes).containsOnly(200);
-    // While sending 30 requests the bucket has already replenished a few tokens (2/second); sending
-    // faster than the replenish rate
-    // must hit 429. 60 requests are ample even on a slow CI machine (only if each request takes >
-    // 0.5 seconds would it not hit).
+    // While sending 120 requests the bucket has already replenished a few tokens (10/second);
+    // sending faster than the replenish rate must hit 429.
     var limited = send("GET", "/fhir/Slot", t);
     int extra = 1;
-    while (limited.statusCode() == 200 && extra < 60) {
+    while (limited.statusCode() == 200 && extra < 300) {
       limited = send("GET", "/fhir/Slot", t);
       extra++;
     }
@@ -181,7 +179,7 @@ class GatewayRateLimitTest {
   void limitsAreCountedPerUser() throws Exception {
     String a = token("u-" + UUID.randomUUID());
     String b = token("u-" + UUID.randomUUID());
-    burst(40, "GET", "/fhir/Slot", a);
+    burst(140, "GET", "/fhir/Slot", a);
     assertThat(send("GET", "/fhir/Slot", b).statusCode()).isEqualTo(200);
   }
 
@@ -244,10 +242,10 @@ class GatewayRateLimitTest {
     assertThat(policy("POST", "/api/v1/registration")).isEqualTo(RateLimitFilter.REGISTRATION);
     assertThat(policy("GET", "/fhir/Appointment/$book")).isEqualTo(RateLimitFilter.DEFAULT);
     assertThat(policy("GET", "/fhir/Slot")).isEqualTo(RateLimitFilter.DEFAULT);
-    // number of requests per minute / hour matches the table
-    assertThat(perMinute(RateLimitFilter.DEFAULT)).isEqualTo(120);
+    // number of requests per minute / hour matches the policy configuration
+    assertThat(perMinute(RateLimitFilter.DEFAULT)).isEqualTo(600);
     assertThat(perMinute(RateLimitFilter.BOOKING)).isEqualTo(10);
-    assertThat(perMinute(RateLimitFilter.PATIENT_SEARCH)).isEqualTo(60);
+    assertThat(perMinute(RateLimitFilter.PATIENT_SEARCH)).isEqualTo(120);
     assertThat(perMinute(RateLimitFilter.AI)).isEqualTo(20);
     assertThat(perMinute(RateLimitFilter.REGISTRATION) * 60).isEqualTo(5);
   }

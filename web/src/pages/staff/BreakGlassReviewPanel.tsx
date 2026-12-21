@@ -1,4 +1,5 @@
-import { Button, Group, Modal, Radio, Stack, Text, Textarea } from '@mantine/core';
+import { Alert, Button, Group, Modal, Radio, Stack, Text, Textarea } from '@mantine/core';
+import { IconInfoCircle } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -146,6 +147,13 @@ export function BreakGlassReviewPanel() {
 
   return (
     <Stack gap="md">
+      {!permissions.canReview && (
+        <Alert color="blue" variant="light" icon={<IconInfoCircle size={18} />}>
+          Chế độ giám sát vận hành (Quản trị viên): Lý do lâm sàng chi tiết và thao tác đánh giá hậu kiểm chỉ dành riêng
+          cho Cán bộ bảo vệ dữ liệu (DPO) nhằm bảo mật dữ liệu y tế theo nguyên tắc tách biệt nhiệm vụ.
+        </Alert>
+      )}
+
       {!selected && <ProblemAlert error={review.error} />}
 
       {success && (

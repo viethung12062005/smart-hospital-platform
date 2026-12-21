@@ -154,6 +154,7 @@ export const en: Messages = {
   nav: {
     extractions: 'Extraction review',
     groupAudit: 'Audit and oversight',
+    staffAccounts: 'Staff Accounts',
     audit: 'Audit management',
     groupMain: 'Overview',
     groupRecord: 'Records',
@@ -607,8 +608,8 @@ export const en: Messages = {
     deskDuplicateBody:
       'A record with this phone number and date of birth already exists, so no new record was created. Search for the patient first. If you have checked in person (for example an identity document) that this is a different person, you can create the record anyway with a reason; the override is audited.',
     overrideReason: 'Reason for creating anyway',
-    overrideReasonHint: '10 to 200 characters, without diacritics.',
-    overrideReasonLength: 'The reason must be 10 to 200 characters long.',
+    overrideReasonHint: '10 to 180 characters, without diacritics.',
+    overrideReasonLength: 'The reason must be 10 to 180 characters long.',
     overrideReasonAscii: 'Type the reason without diacritics (Latin letters, digits and punctuation only).',
     createAnyway: 'Create anyway',
     openRecord: 'Open the record',

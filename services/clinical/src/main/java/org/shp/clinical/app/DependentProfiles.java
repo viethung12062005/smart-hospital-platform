@@ -24,9 +24,11 @@ import org.shp.clinical.infra.MongoProfileLinks;
 import org.shp.clinical.infra.PatientRepository;
 import org.shp.data.mongo.MongoResourceStore.Entry;
 import org.shp.events.Uuids;
+import org.shp.web.auth.IdentityResolver;
 import org.shp.web.errors.ErrorCatalog;
 import org.shp.web.errors.ErrorInfo;
 import org.shp.web.errors.ShpException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -73,7 +75,18 @@ public class DependentProfiles {
       String displayName,
       String relationship,
       String scope,
-      Instant expiresAt) {}
+      String status,
+      Instant expiresAt) {
+    public Profile(
+        String profileId,
+        String patientId,
+        String displayName,
+        String relationship,
+        String scope,
+        Instant expiresAt) {
+      this(profileId, patientId, displayName, relationship, scope, "active", expiresAt);
+    }
+  }
 
   /** C23 body. */
   public record DependentRequest(
@@ -82,11 +95,22 @@ public class DependentProfiles {
   private final PatientRepository patients;
   private final MongoTemplate mongo;
   private final Clock clock;
+  private final IdentityResolver identityResolver;
 
   public DependentProfiles(PatientRepository patients, MongoTemplate mongo, Clock clock) {
+    this(patients, mongo, clock, null);
+  }
+
+  @Autowired
+  public DependentProfiles(
+      PatientRepository patients,
+      MongoTemplate mongo,
+      Clock clock,
+      IdentityResolver identityResolver) {
     this.patients = patients;
     this.mongo = mongo;
     this.clock = clock;
+    this.identityResolver = identityResolver;
   }
 
   /**
@@ -98,12 +122,13 @@ public class DependentProfiles {
     if (ownPatientId != null) {
       patients
           .find(ownPatientId)
-          .ifPresent(
-              e -> out.add(new Profile("self", ownPatientId, name(e), "self", "full", null)));
+          .ifPresent(e ->
+              out.add(new Profile("self", ownPatientId, name(e), "self", "full", "active", null)));
     }
     for (Document link : links(accountSub)) {
       String patientId = link.getString("patientId");
       boolean active = "active".equals(link.getString("status"));
+      String status = active ? "active" : "pending";
       Optional<Entry> e = patients.find(patientId);
       String display =
           e.map(DependentProfiles::name).map(n -> active ? n : shorten(n)).orElse(null);
@@ -115,6 +140,7 @@ public class DependentProfiles {
               display,
               link.getString("relationship"),
               link.getString("scope"),
+              status,
               exp == null ? null : exp.toInstant()));
     }
     return out;
@@ -195,7 +221,10 @@ public class DependentProfiles {
                         .append("expiresAt", null)
                         .append("createdAt", Date.from(now)),
                     MongoProfileLinks.COLLECTION));
-    return new Profile(linkId, created.id(), text, "guardian", "full", null);
+    if (identityResolver != null) {
+      identityResolver.evict(accountSub);
+    }
+    return new Profile(linkId, created.id(), text, "guardian", "full", "active", null);
   }
 
   /** The account's links that count against the limit: pending or active, not expired. */

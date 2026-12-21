@@ -269,6 +269,109 @@ class IdentityApiTest {
     var r = call("GET", "/api/v1/me", token("new-sub", "patient"), null);
     assertThat(r.statusCode()).isEqualTo(200);
     assertThat(json(r).get("fhirUser").isNull()).isTrue();
+    assertThat(json(r).get("name").isNull()).isTrue();
+  }
+
+  @Test
+  void meResolvesDisplayNameForPatientAndPractitioner() throws Exception {
+    String patTextId = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e51";
+    mongo.insert(
+        new Document("_id", patTextId)
+            .append("versionId", 1)
+            .append(
+                "resource",
+                Document.parse(
+                    """
+                    {
+                      "resourceType": "Patient",
+                      "id": "%s",
+                      "name": [ { "text": "Nguyễn Văn An", "family": "Nguyễn", "given": ["Văn", "An"] } ]
+                    }
+                    """
+                        .formatted(patTextId)))
+            .append("search", new Document("active", true)),
+        "patients");
+    account("pat-text-sub", "Patient/" + patTextId, List.of("patient"), false);
+
+    var r1 = call("GET", "/api/v1/me", token("pat-text-sub", "patient"), null);
+    assertThat(r1.statusCode()).isEqualTo(200);
+    assertThat(json(r1).get("name").asString()).isEqualTo("Nguyễn Văn An");
+
+    String patPartsId = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e52";
+    mongo.insert(
+        new Document("_id", patPartsId)
+            .append("versionId", 1)
+            .append(
+                "resource",
+                Document.parse(
+                    """
+                    {
+                      "resourceType": "Patient",
+                      "id": "%s",
+                      "name": [ { "family": "Trần", "given": ["Thị", "Bình"] } ]
+                    }
+                    """
+                        .formatted(patPartsId)))
+            .append("search", new Document("active", true)),
+        "patients");
+    account("pat-parts-sub", "Patient/" + patPartsId, List.of("patient"), false);
+
+    var r2 = call("GET", "/api/v1/me", token("pat-parts-sub", "patient"), null);
+    assertThat(r2.statusCode()).isEqualTo(200);
+    assertThat(json(r2).get("name").asString()).isEqualTo("Trần Thị Bình");
+
+    String pracTextId = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e53";
+    mongo.insert(
+        new Document("_id", pracTextId)
+            .append("versionId", 1)
+            .append(
+                "resource",
+                Document.parse(
+                    """
+                    {
+                      "resourceType": "Practitioner",
+                      "id": "%s",
+                      "name": [ { "text": "BS.CKI Lê Minh Châu", "prefix": ["BS.CKI"] } ]
+                    }
+                    """
+                        .formatted(pracTextId)))
+            .append("search", new Document("staffCode", "NV-5353").append("active", true)),
+        "practitioners");
+    account("prac-text-sub", "Practitioner/" + pracTextId, List.of("doctor"), false);
+
+    var r3 = call("GET", "/api/v1/me", token("prac-text-sub", "doctor"), null);
+    assertThat(r3.statusCode()).isEqualTo(200);
+    assertThat(json(r3).get("name").asString()).isEqualTo("BS.CKI Lê Minh Châu");
+
+    String pracPartsId = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e54";
+    mongo.insert(
+        new Document("_id", pracPartsId)
+            .append("versionId", 1)
+            .append(
+                "resource",
+                Document.parse(
+                    """
+                    {
+                      "resourceType": "Practitioner",
+                      "id": "%s",
+                      "name": [ { "prefix": ["TS.BS"], "family": "Phạm", "given": ["Quốc", "Hùng"] } ]
+                    }
+                    """
+                        .formatted(pracPartsId)))
+            .append("search", new Document("staffCode", "NV-5454").append("active", true)),
+        "practitioners");
+    account("prac-parts-sub", "Practitioner/" + pracPartsId, List.of("doctor"), false);
+
+    var r4 = call("GET", "/api/v1/me", token("prac-parts-sub", "doctor"), null);
+    assertThat(r4.statusCode()).isEqualTo(200);
+    assertThat(json(r4).get("name").asString()).isEqualTo("TS.BS Phạm Quốc Hùng");
+
+    // Linked to a non-existent FHIR resource -> name is null
+    account(
+        "dangling-sub", "Patient/0192f8a4-6c1e-7b2a-9f00-000000000099", List.of("patient"), false);
+    var r5 = call("GET", "/api/v1/me", token("dangling-sub", "patient"), null);
+    assertThat(r5.statusCode()).isEqualTo(200);
+    assertThat(json(r5).get("name").isNull()).isTrue();
   }
 
   @Test
@@ -476,6 +579,31 @@ class IdentityApiTest {
   void lockRejectsAMissingFlagAndAnUnknownSubject() throws Exception {
     assertThat(put("pat-sub", admin(), "{}").statusCode()).isEqualTo(400);
     assertThat(put("nobody", admin(), "{\"disabled\":true}").statusCode()).isEqualTo(404);
+  }
+
+  @Test
+  void staffProvisioningAndResetTotpReturn503WhenKeycloakAdminIsNotConfigured() throws Exception {
+    String provisionBody =
+        """
+        {
+          "fhirUser": "Practitioner/%s",
+          "roles": ["doctor"],
+          "username": "dr.unconfigured",
+          "email": "dr@hospital.test",
+          "password": "StrongPassword#1",
+          "firstName": "Châu",
+          "lastName": "Lê",
+          "requireTotp": true
+        }
+        """
+            .formatted(DOCTOR_ID);
+    var provRes = call("POST", "/api/v1/admin/users", admin(), provisionBody);
+    assertThat(provRes.statusCode()).isEqualTo(503);
+    assertThat(json(provRes).get("code").asString()).isEqualTo("dependency-unavailable");
+
+    var resetRes = put("pat-sub", admin(), "{\"resetTotp\":true}");
+    assertThat(resetRes.statusCode()).isEqualTo(503);
+    assertThat(json(resetRes).get("code").asString()).isEqualTo("dependency-unavailable");
   }
 
   // ---------------------------------------------------------------- CLN-33 linkedProfiles

@@ -25,6 +25,7 @@ import {
 } from '@/api/clinical';
 import { vnToday } from '@/api/vnTime';
 import { ProblemAlert } from '@/components/ui';
+import { VN_MOBILE_PHONE_RE } from './registrationForm';
 
 /** C23: add a dependent child (< 16 years old) with mandatory guardian declaration. */
 export function AddChildModal(props: { readonly onClose: () => void }) {
@@ -182,8 +183,9 @@ export function AddRelativeModal(props: { readonly onClose: () => void }) {
   const trimmedEmail = email.trim();
   const trimmedPhone = phone.trim();
   const emailInvalid = Boolean(trimmedEmail) && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmedEmail);
+  const phoneInvalid = Boolean(trimmedPhone) && !VN_MOBILE_PHONE_RE.test(trimmedPhone);
   const hasContact = Boolean(trimmedEmail) || Boolean(trimmedPhone);
-  const step1Valid = nameValid && !!birthDate && hasContact && !emailInvalid;
+  const step1Valid = nameValid && !!birthDate && hasContact && !emailInvalid && !phoneInvalid;
   const otpValid = /^\d{6}$/.test(otp.trim());
 
   function submitRequest(e: FormEvent): void {
@@ -251,7 +253,13 @@ export function AddRelativeModal(props: { readonly onClose: () => void }) {
                 placeholder="0901234567 (tùy chọn nếu đã nhập Email)"
                 value={phone}
                 onChange={(e) => setPhone(e.currentTarget.value)}
-                error={submittedStep1 && !hasContact ? t('relatives.errRequired') : undefined}
+                error={
+                  submittedStep1 && phoneInvalid
+                    ? t('profile.errPhone')
+                    : submittedStep1 && !hasContact
+                      ? t('relatives.errRequired')
+                      : undefined
+                }
               />
             </SimpleGrid>
             <Radio.Group

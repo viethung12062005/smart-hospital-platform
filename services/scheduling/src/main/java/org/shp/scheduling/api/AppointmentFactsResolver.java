@@ -11,6 +11,8 @@ import org.shp.events.audit.AuditSink;
 import org.shp.events.audit.AuthzAudit;
 import org.shp.scheduling.domain.AppointmentSearchCriteria.AppointmentRow;
 import org.shp.scheduling.infra.AppointmentSearchRepository;
+import org.shp.web.auth.IdentityInterceptor;
+import org.shp.web.auth.IdentityResolver;
 import org.shp.web.authz.ResourceContextResolver;
 import org.shp.web.errors.ShpException;
 import org.springframework.context.annotation.Bean;
@@ -32,8 +34,11 @@ public class AppointmentFactsResolver {
   public static final String ATTR_APPOINTMENT = "shp.scheduling.appointment";
 
   @Bean("appointmentReadFacts")
-  ResourceContextResolver appointmentReadFacts(
-      AppointmentSearchRepository repository, AuditSink audit, Clock clock) {
+  public ResourceContextResolver appointmentReadFacts(
+      AppointmentSearchRepository repository,
+      AuditSink audit,
+      Clock clock,
+      IdentityResolver identityResolver) {
     return (request, pathVariables, principal) -> {
       String rawId = pathVariables.get("id");
       UUID uuid = parseUuidOrNull(rawId);
@@ -63,21 +68,28 @@ public class AppointmentFactsResolver {
           repository.findById(uuid).orElseThrow(() -> new ShpException("not-found"));
       request.setAttribute(ATTR_APPOINTMENT, row);
 
+      String targetPatientId = row.patientId().toString();
       var facts =
           ResourceContext.builder()
-              .patientId(row.patientId().toString())
+              .patientId(targetPatientId)
               .practitionerId(row.practitionerId().toString());
       if (nurse) {
         return facts.build();
       }
       if (patient) {
+        var now = clock.instant();
+        if (principal.fhirUserId() == null
+            || (!targetPatientId.equals(principal.fhirUserId())
+                && principal.linkTo(targetPatientId, now).isEmpty())) {
+          principal = IdentityInterceptor.refreshPrincipal(request, identityResolver);
+        }
         // ADR-0018: an active link (any scope) shows the appointments of the managed profile
-        facts.linkedFrom(principal, row.patientId().toString(), clock.instant());
+        facts.linkedFrom(principal, targetPatientId, now);
       }
       ResourceContext ctx = facts.build();
 
       boolean doctorOwn = doctor && row.practitionerId().toString().equals(principal.fhirUserId());
-      boolean patientOwn = patient && row.patientId().toString().equals(principal.fhirUserId());
+      boolean patientOwn = patient && targetPatientId.equals(principal.fhirUserId());
       if (doctorOwn || patientOwn || ctx.linkedProfile()) {
         return ctx;
       }
@@ -89,7 +101,8 @@ public class AppointmentFactsResolver {
   }
 
   @Bean("appointmentSearchFacts")
-  ResourceContextResolver appointmentSearchFacts(Clock clock) {
+  public ResourceContextResolver appointmentSearchFacts(
+      Clock clock, IdentityResolver identityResolver) {
     return (request, pathVariables, principal) -> {
       if (principal.roles().contains("nurse")) {
         return ResourceContext.empty();
@@ -97,16 +110,22 @@ public class AppointmentFactsResolver {
       if (principal.roles().contains("doctor") && principal.fhirUserId() != null) {
         return ResourceContext.builder().practitionerId(principal.fhirUserId()).build();
       }
-      if (principal.roles().contains("patient") && principal.fhirUserId() != null) {
+      if (principal.roles().contains("patient")) {
         String requestedLinkedId =
             extractSinglePatientParamId(request.getParameterValues("patient"));
-        if (requestedLinkedId != null
-            && principal.linkTo(requestedLinkedId, clock.instant()).isPresent()) {
-          return ResourceContext.builder()
-              .linkedFrom(principal, requestedLinkedId, clock.instant())
-              .build();
+        var now = clock.instant();
+        if (principal.fhirUserId() == null
+            || (requestedLinkedId != null
+                && !requestedLinkedId.equals(principal.fhirUserId())
+                && principal.linkTo(requestedLinkedId, now).isEmpty())) {
+          principal = IdentityInterceptor.refreshPrincipal(request, identityResolver);
         }
-        return ResourceContext.builder().patientId(principal.fhirUserId()).build();
+        if (principal.fhirUserId() != null) {
+          if (requestedLinkedId != null && principal.linkTo(requestedLinkedId, now).isPresent()) {
+            return ResourceContext.builder().linkedFrom(principal, requestedLinkedId, now).build();
+          }
+          return ResourceContext.builder().patientId(principal.fhirUserId()).build();
+        }
       }
       return ResourceContext.empty();
     };

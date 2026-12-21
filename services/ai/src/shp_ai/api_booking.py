@@ -152,7 +152,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                     action["arguments"]["slotId"], target_patient, action["arguments"].get("comment"), idempotency_key
                 )
             else:
-                etag = request.headers.get("if-match", "*")
+                etag = request.headers.get("if-match")
                 result = scheduling.cancel(action["arguments"]["appointmentId"], etag, idempotency_key)
         except SlotConflictError as exc:
             record_audit(d, p, request, action="update", resource=f"PendingAction/{action_id}", outcome="denied")

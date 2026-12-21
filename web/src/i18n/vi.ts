@@ -153,6 +153,7 @@ export const vi = {
   nav: {
     extractions: 'Đánh giá trích xuất',
     groupAudit: 'Kiểm tra và giám sát',
+    staffAccounts: 'Quản lý nhân sự',
     audit: 'Nhật ký kiểm tra',
     groupMain: 'Tổng quan',
     groupRecord: 'Hồ sơ',
@@ -606,8 +607,8 @@ export const vi = {
     deskDuplicateBody:
       'Đã có hồ sơ trùng số điện thoại và ngày sinh nên chưa tạo hồ sơ mới. Hãy tìm bệnh nhân trước. Nếu đã kiểm tra trực tiếp (ví dụ giấy tờ tùy thân) và đây là người khác, bạn có thể vẫn tạo hồ sơ kèm lý do; thao tác này được ghi nhật ký kiểm toán.',
     overrideReason: 'Lý do vẫn tạo hồ sơ',
-    overrideReasonHint: '10 đến 200 ký tự, gõ không dấu.',
-    overrideReasonLength: 'Lý do cần từ 10 đến 200 ký tự.',
+    overrideReasonHint: '10 đến 180 ký tự, gõ không dấu.',
+    overrideReasonLength: 'Lý do cần từ 10 đến 180 ký tự.',
     overrideReasonAscii: 'Hãy gõ lý do không dấu (chỉ chữ cái Latin, số và dấu câu).',
     createAnyway: 'Vẫn tạo hồ sơ',
     openRecord: 'Mở hồ sơ',

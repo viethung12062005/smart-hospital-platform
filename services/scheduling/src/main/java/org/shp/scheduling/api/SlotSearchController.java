@@ -24,6 +24,7 @@ import org.shp.fhir.search.PageTokens;
 import org.shp.fhir.search.SearchBundles;
 import org.shp.fhir.search.SearchParser;
 import org.shp.fhir.search.SearchQuery;
+import org.shp.scheduling.app.BookingService;
 import org.shp.scheduling.domain.SlotRecord;
 import org.shp.scheduling.domain.SlotSearchCriteria;
 import org.shp.scheduling.domain.SpecialtyCatalog;
@@ -50,7 +51,6 @@ public class SlotSearchController {
   private static final String KEY_ID = "id";
   private static final int MAX_COUNT = 100;
   private static final Duration MAX_RANGE = Duration.ofDays(31);
-  private static final Duration BOOKING_WINDOW = Duration.ofDays(30);
   private static final SearchParser SEARCH_PARSER = SearchParser.standard();
 
   private final SlotSearchCache cache;
@@ -124,9 +124,10 @@ public class SlotSearchController {
       fromDefaultedNow = true;
       toDefaultedNow = true;
     }
-    // BR-04: a patient can only book up to 30 days ahead, so nothing later is offered.
-    if (patient && to.isAfter(now.plus(BOOKING_WINDOW))) {
-      to = now.plus(BOOKING_WINDOW);
+    // BR-04: a patient can only book up to 30 calendar days ahead, so nothing later is offered.
+    Instant windowEnd = BookingService.bookingWindowEnd(now);
+    if (patient && to.isAfter(windowEnd)) {
+      to = windowEnd;
       toDefaultedNow = true;
     }
     boolean emptyRange = !to.isAfter(from);

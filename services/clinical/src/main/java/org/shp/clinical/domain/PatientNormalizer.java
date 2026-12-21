@@ -13,6 +13,9 @@ import java.util.regex.Pattern;
  */
 public final class PatientNormalizer {
   private static final Pattern MARKS = Pattern.compile("\\p{M}+");
+  private static final Pattern PARENTHESIZED_NOISE =
+      Pattern.compile("\\(\\s*(?:test|demo|synthetic|fake|sample)\\s*\\)");
+  private static final Pattern PUNCTUATION = Pattern.compile("[(),.\\-]+");
   private static final Pattern SPACES = Pattern.compile("\\s+");
   private static final Pattern PHONE_SEPARATORS = Pattern.compile("[\\s.\\-()]");
 
@@ -24,7 +27,8 @@ public final class PatientNormalizer {
   private PatientNormalizer() {}
 
   /**
-   * Unicode NFD, remove diacritics, {@code đ} to {@code d}, lowercase, split on whitespace. "Nguyễn
+   * Unicode NFD, remove diacritics, {@code đ} to {@code d}, lowercase, strip synthetic
+   * parenthesized noise (such as {@code (test)}) and punctuation, then split on whitespace. "Nguyễn
    * Văn An" gives {@code [nguyen, van, an]}.
    */
   public static List<String> nameTokens(String name) {
@@ -37,7 +41,9 @@ public final class PatientNormalizer {
             .replaceAll("")
             .toLowerCase(Locale.ROOT)
             .replace('đ', 'd');
-    return Arrays.stream(SPACES.split(plain)).filter(t -> !t.isEmpty()).toList();
+    String cleaned =
+        PUNCTUATION.matcher(PARENTHESIZED_NOISE.matcher(plain).replaceAll(" ")).replaceAll(" ");
+    return Arrays.stream(SPACES.split(cleaned.strip())).filter(t -> !t.isEmpty()).toList();
   }
 
   /**

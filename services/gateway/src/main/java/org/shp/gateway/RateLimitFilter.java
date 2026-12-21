@@ -48,9 +48,9 @@ class RateLimitFilter implements GlobalFilter, Ordered {
   static final Policy BOOKING =
       new Policy("booking", 1, 10 * 6, 6, false); // $book, $reschedule 10/minute
   static final Policy PATIENT_SEARCH =
-      new Policy("patient-search", 1, 10, 1, false); // 60/minute, burst 10
+      new Policy("patient-search", 2, 30, 1, false); // 120/minute, burst 30
   static final Policy AI = new Policy("ai", 1, 10 * 3, 3, false); // 20/minute, burst 10
-  static final Policy DEFAULT = new Policy("default", 2, 30, 1, false); // 120/minute, burst 30
+  static final Policy DEFAULT = new Policy("default", 10, 120, 1, false); // 600/minute, burst 120
   static final List<Policy> ALL = List.of(REGISTRATION, BOOKING, PATIENT_SEARCH, AI, DEFAULT);
 
   private final RedisRateLimiter limiter;

@@ -90,7 +90,11 @@ def router(deps: Callable[[], Deps], auth: Authenticator) -> APIRouter:
         d = deps()
         data = await _read_limited(file)
         doc = d.kb.upload(
-            NewDocument(title, source, department, tuple(allowedRoles)), data, file.content_type or "", p.subject
+            NewDocument(title, source, department, tuple(allowedRoles)),
+            data,
+            file.content_type or "",
+            p.subject,
+            filename=file.filename or "",
         )
         record_audit(d, p, request, action="create", resource=f"KnowledgeDocument/{doc['_id']}")
         return public(doc)
@@ -100,7 +104,13 @@ def router(deps: Callable[[], Deps], auth: Authenticator) -> APIRouter:
         request: Request, doc_id: str, p: Annotated[Principal, Depends(admin)], file: Annotated[UploadFile, File()]
     ) -> dict[str, Any]:
         d = deps()
-        doc = d.kb.replace(doc_id, await _read_limited(file), file.content_type or "", p.subject)
+        doc = d.kb.replace(
+            doc_id,
+            await _read_limited(file),
+            file.content_type or "",
+            p.subject,
+            filename=file.filename or "",
+        )
         record_audit(d, p, request, action="update", resource=f"KnowledgeDocument/{doc_id}")
         return public(doc)
 

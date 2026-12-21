@@ -109,6 +109,78 @@ def _slot_vn_datetime(slot: dict[str, Any]) -> datetime | None:
         return None
 
 
+def _extract_appointment_details(
+    appt: dict[str, Any],
+    scheduling: SchedulingClient | None = None,
+) -> tuple[str | None, str | None, str | None]:
+    specialty_code: str | None = None
+    specialty_display: str | None = None
+    raw_spec = appt.get("specialty")
+    if isinstance(raw_spec, str) and raw_spec.strip():
+        s = raw_spec.strip()
+        if s in SPECIALTY_LABELS_VI:
+            specialty_code = s
+            specialty_display = SPECIALTY_LABELS_VI[s]
+        else:
+            specialty_display = s
+    elif isinstance(raw_spec, list):
+        for sp in raw_spec:
+            if not isinstance(sp, dict):
+                continue
+            for coding in sp.get("coding") or []:
+                if not isinstance(coding, dict):
+                    continue
+                code = str(coding.get("code") or "").strip()
+                disp = str(coding.get("display") or "").strip()
+                if code and specialty_code is None:
+                    specialty_code = code
+                if disp and specialty_display is None:
+                    specialty_display = disp
+            txt = str(sp.get("text") or "").strip()
+            if txt and specialty_display is None:
+                specialty_display = txt
+        if specialty_code and specialty_code in SPECIALTY_LABELS_VI:
+            specialty_display = SPECIALTY_LABELS_VI[specialty_code]
+
+    doctor_display: str | None = None
+    practitioner_id: str | None = None
+    for part in appt.get("participant") or []:
+        if not isinstance(part, dict):
+            continue
+        actor = part.get("actor")
+        if not isinstance(actor, dict):
+            continue
+        ref = str(actor.get("reference") or "").strip()
+        disp = str(actor.get("display") or "").strip()
+        if ref.startswith("Practitioner/"):
+            practitioner_id = ref.split("/", 1)[1]
+            if disp:
+                doctor_display = disp
+            break
+    if not doctor_display and isinstance(appt.get("doctor"), str) and appt["doctor"].strip():
+        doctor_display = appt["doctor"].strip()
+    if not doctor_display and practitioner_id and specialty_code and scheduling is not None:
+        lookup = getattr(scheduling, "list_doctors", None)
+        if callable(lookup):
+            for doc in lookup(specialty_code):
+                if doc.get("practitionerId") == practitioner_id and doc.get("name"):
+                    doctor_display = str(doc["name"])
+                    break
+    return specialty_code, specialty_display, doctor_display
+
+
+def _format_cancel_summary(appt: dict[str, Any], scheduling: SchedulingClient | None = None) -> str:
+    dt_vn = _slot_vn_datetime(appt)
+    if dt_vn is None:
+        return "Hủy lịch hẹn đã chọn"
+    _, spec_disp, doc_disp = _extract_appointment_details(appt, scheduling)
+    spec_part = f" {spec_disp}" if spec_disp else ""
+    summary = f"Hủy lịch khám{spec_part} · {dt_vn.strftime('%H:%M')} ngày {dt_vn.strftime('%d/%m/%Y')}"
+    if doc_disp:
+        summary = f"{summary} · {doc_disp}"
+    return summary
+
+
 def format_slot(
     slot: dict[str, Any],
     doctor_names: dict[str, str] | None = None,
@@ -303,6 +375,7 @@ def run_turn(
     deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
     options: list[Option] = []
     attempts: list[RouterResult] = []
+    known_appointments: dict[str, dict[str, Any]] = {}
     for round_no in range(1, MAX_ROUNDS + 1):
         if time.monotonic() >= deadline:
             return TurnResult(DEFAULT_REPLY_NO_CONVERGENCE, options, rounds_used=round_no - 1, attempts=attempts)
@@ -377,13 +450,23 @@ def run_turn(
                     continue
                 formatted_appts = []
                 for a in appts:
+                    appt_id = str(a["id"])
+                    known_appointments[appt_id] = a
                     dt_vn = _slot_vn_datetime(a)
                     when_str = (
                         f"{_VN_WEEKDAYS[dt_vn.weekday()]}, {dt_vn.strftime('%d/%m/%Y lúc %H:%M')}"
                         if dt_vn
                         else a.get("start")
                     )
-                    formatted_appts.append({"appointmentId": a["id"], "start": a.get("start"), "when": when_str})
+                    spec_code, spec_disp, doc_disp = _extract_appointment_details(a, scheduling)
+                    item: dict[str, Any] = {"appointmentId": appt_id, "start": a.get("start"), "when": when_str}
+                    if spec_code:
+                        item["specialty"] = spec_code
+                    if spec_disp:
+                        item["specialtyDisplay"] = spec_disp
+                    if doc_disp:
+                        item["doctor"] = doc_disp
+                    formatted_appts.append(item)
                 messages.append(_tool_result_message(call.id, {"appointments": formatted_appts}))
             elif call.name == PROPOSE_BOOKING:
                 chosen_summary = option_summaries.get(args["slotId"])
@@ -406,7 +489,21 @@ def run_turn(
                     attempts,
                 )
             else:  # PROPOSE_CANCEL
-                proposal = PendingProposal("cancel_appointment", args, "Hủy lịch hẹn đã chọn")
+                target_id = args["appointmentId"]
+                target_appt = known_appointments.get(target_id)
+                if target_appt is None:
+                    getter = getattr(scheduling, "get_appointment", None)
+                    if callable(getter):
+                        try:
+                            target_appt, _ = getter(target_id)
+                        except Exception:  # noqa: BLE001 - fall back to generic summary if lookup fails
+                            target_appt = None
+                cancel_summary = (
+                    _format_cancel_summary(target_appt, scheduling)
+                    if isinstance(target_appt, dict)
+                    else "Hủy lịch hẹn đã chọn"
+                )
+                proposal = PendingProposal("cancel_appointment", args, cancel_summary)
                 return TurnResult(
                     "Mình đã chuẩn bị đề xuất hủy lịch bên dưới, bạn bấm Xác nhận trên giao diện để hoàn tất nhé.",
                     options,

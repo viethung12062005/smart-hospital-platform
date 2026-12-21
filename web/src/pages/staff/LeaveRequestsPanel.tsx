@@ -12,15 +12,15 @@ import {
   reviewLeaveRequest,
   type LeaveRequest,
   type LeaveRequestStatus,
-  type LeaveShift,
 } from '@/api/scheduling';
 import { specialtyName } from '@/api/terminology';
 import { Card, EmptyState, KpiTile, Loading, ProblemAlert } from '@/components/ui';
 
-const SHIFT_LABEL: Record<LeaveShift, string> = {
+const SHIFT_LABEL: Record<string, string> = {
   all: 'Cả ngày',
   morning: 'Ca sáng (< 12:00)',
-  afternoon: 'Ca chiều (≥ 12:00)',
+  afternoon: 'Ca chiều (12:00–17:00)',
+  evening: 'Ca tối (≥ 17:00)',
 };
 
 const STATUS_META: Record<LeaveRequestStatus, { label: string; chip: string }> = {
@@ -211,7 +211,7 @@ export function LeaveRequestsPanel(props: {
                       <td>
                         <div style={{ fontWeight: 600 }}>{dateLabel}</div>
                         <Text size="xs" c="dimmed">
-                          {SHIFT_LABEL[item.shift]}
+                          {SHIFT_LABEL[item.shift] ?? item.shift}
                         </Text>
                       </td>
                       <td style={{ maxWidth: 280 }}>
@@ -379,7 +379,8 @@ function ReviewLeaveModal(props: {
               {doctorLabel} · {specialtyName(item.specialty)}
             </Text>
             <Text size="sm">
-              Thời gian: <strong>{formatDateRange(item.fromDate, item.toDate)}</strong> ({SHIFT_LABEL[item.shift]})
+              Thời gian: <strong>{formatDateRange(item.fromDate, item.toDate)}</strong> (
+              {SHIFT_LABEL[item.shift] ?? item.shift})
             </Text>
             <Text size="sm">Lý do: {item.reason}</Text>
           </Stack>

@@ -59,7 +59,10 @@ export async function searchDoctors(specialty: string | undefined): Promise<Doct
   }
   const seen = new Set<string>();
   return roleResources
-    .filter((r): r is PractitionerRole => r.resourceType === 'PractitionerRole' && r.active !== false)
+    .filter(
+      (r): r is PractitionerRole =>
+        r.resourceType === 'PractitionerRole' && r.active !== false && r.code?.[0]?.coding?.[0]?.code !== 'nurse',
+    )
     .map((role) => ({
       practitioner: practitioners.get(role.practitioner?.reference ?? '') ?? { resourceType: 'Practitioner' },
       specialty: role.specialty?.[0]?.coding?.[0]?.code,
@@ -216,9 +219,10 @@ export async function rescheduleAppointment(input: {
   return data;
 }
 
-/** S16: Nurse check-in (booked → arrived). */
-export async function checkIn(appt: Appointment): Promise<Appointment> {
-  const { data } = await apiRequest<Appointment>(`/fhir/Appointment/${appt.id}/$check-in`, {
+/** S16: Nurse check-in (booked → arrived). With `options.force`, allows same-day check-in outside the -60/+30m window. */
+export async function checkIn(appt: Appointment, options?: { readonly force?: boolean }): Promise<Appointment> {
+  const suffix = options?.force ? '?force=true' : '';
+  const { data } = await apiRequest<Appointment>(`/fhir/Appointment/${appt.id}/$check-in${suffix}`, {
     method: 'POST',
     ifMatch: etagOf(appt),
   });
@@ -421,7 +425,7 @@ export async function unblockSlot(slot: Slot, idempotencyKey: string): Promise<S
   return data;
 }
 
-export type LeaveShift = 'all' | 'morning' | 'afternoon';
+export type LeaveShift = 'all' | 'morning' | 'afternoon' | 'evening';
 export type LeaveRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
 
 export interface LeaveRequest {

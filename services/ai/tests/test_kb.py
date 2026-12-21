@@ -122,6 +122,13 @@ def test_index_failure_retries_then_keeps_approved(make_deps: Any) -> None:
     out = kb.index_document(doc["_id"])
     assert Flaky.calls == 3 and out["status"] == "approved" and out["indexError"] == "ConnectionError"
 
+    # Clicking "Thử lại chỉ mục" calls approve() on an approved doc with indexError, clearing it and bumping version
+    deps.index = MemoryIndex()
+    retried = deps.kb.approve(doc["_id"], "a", (), True)
+    assert retried["status"] == "approved" and "indexError" not in retried and retried["version"] == 2
+    indexed = deps.kb.index_document(doc["_id"])
+    assert indexed["status"] == "indexed" and indexed["indexedVersion"] == 2 and "indexError" not in indexed
+
 
 def test_upload_rejects_bad_types_and_spoofed_content(make_deps: Any) -> None:
     kb = make_deps().kb

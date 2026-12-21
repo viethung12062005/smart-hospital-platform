@@ -256,6 +256,7 @@ class ProfileLinkApiTest extends ClinicalApiTestBase {
       var ok = confirm(account, id, CODE);
       assertThat(ok.statusCode()).as(ok.body()).isEqualTo(200);
       assertThat(ok.body()).contains("active").contains(relative);
+      assertThat(JSON.readTree(ok.body()).get("displayName").asString()).isEqualTo("Lê Văn Bình");
       Document link = linkDoc(id);
       assertThat(link.getString("status")).isEqualTo("active");
       assertThat(link.getString("establishedBy")).isEqualTo("otp");
@@ -534,6 +535,84 @@ class ProfileLinkApiTest extends ClinicalApiTestBase {
                   && sub.equals(a.get("actor", Document.class).getString("subject")));
     }
     assertThat(revoke(null, linkId).statusCode()).isEqualTo(401);
+  }
+
+  @Test
+  void syntheticPatientWithTestSuffixMatchesCleanlyAndEvictsCacheOnConfirm() throws Exception {
+    Patient synthetic = new Patient();
+    synthetic
+        .addName()
+        .setUse(NameUse.OFFICIAL)
+        .setText("Trần Thị Bình (test)")
+        .setFamily("Trần")
+        .addGiven("Thị")
+        .addGiven("Bình");
+    synthetic.addTelecom().setSystem(ContactPointSystem.PHONE).setValue("+84901000088");
+    synthetic.setGender(AdministrativeGender.FEMALE);
+    synthetic.setBirthDateElement(new DateType("1982-06-15"));
+    String syntheticId = patients.create(synthetic, "User/test", null).id();
+
+    String managerToken = token(account, "patient");
+    // Warm IdentityResolver cache before confirming OTP link
+    assertThat(
+            JSON.readTree(call("GET", "/api/v1/me", managerToken, null).body())
+                .get("linkedProfiles")
+                .size())
+        .isZero();
+
+    String reqBody =
+        """
+        { "name": { "family": "Tran", "given": ["Thi", "Binh"] }, "birthDate": "1982-06-15",
+          "phone": "0901000088", "scope": "records" }
+        """;
+    var reqRes = request(account, reqBody);
+    assertThat(reqRes.statusCode()).isEqualTo(200);
+    assertThat(otp.sentTo).containsExactly("+84901000088");
+
+    String reqId = requestId(reqRes);
+    var confirmed = confirm(account, reqId, CODE);
+    assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(200);
+    JsonNode confirmedJson = JSON.readTree(confirmed.body());
+    assertThat(confirmedJson.get("patientId").asString()).isEqualTo(syntheticId);
+    assertThat(confirmedJson.get("displayName").asString()).isEqualTo("Trần Thị Bình (test)");
+
+    // IdentityResolver cache was evicted immediately on confirm()
+    JsonNode me = JSON.readTree(call("GET", "/api/v1/me", managerToken, null).body());
+    assertThat(me.get("linkedProfiles")).hasSize(1);
+    assertThat(me.get("linkedProfiles").get(0).get("patientId").asString()).isEqualTo(syntheticId);
+    assertThat(call("GET", "/fhir/Patient/" + syntheticId, managerToken, null).statusCode())
+        .isEqualTo(200);
+  }
+
+  @Test
+  void managerCanRevokePendingOtpLinkAndRequestAgain() throws Exception {
+    var reqRes = request(account, body("records", "1975-05-05", PHONE));
+    assertThat(reqRes.statusCode()).isEqualTo(200);
+    String pendingId = requestId(reqRes);
+    assertThat(linkDoc(pendingId).getString("status")).isEqualTo("pending");
+
+    String managerToken = token(account, "patient");
+    JsonNode beforeList =
+        JSON.readTree(call("GET", "/api/v1/me/profiles", managerToken, null).body());
+    assertThat(beforeList).hasSize(2);
+    assertThat(beforeList.get(1).get("status").asString()).isEqualTo("pending");
+
+    var revRes = revoke(managerToken, pendingId);
+    assertThat(revRes.statusCode()).as(revRes.body()).isEqualTo(204);
+    assertThat(linkDoc(pendingId).getString("status")).isEqualTo("revoked");
+    assertThat(notifier.revoked).isEmpty();
+
+    JsonNode afterList =
+        JSON.readTree(call("GET", "/api/v1/me/profiles", managerToken, null).body());
+    assertThat(afterList).hasSize(1);
+
+    // Re-requesting an OTP link for the same relative succeeds without a DuplicateKeyException
+    otp.reset();
+    var secondReq = request(account, body("booking", "1975-05-05", PHONE));
+    assertThat(secondReq.statusCode()).as(secondReq.body()).isEqualTo(200);
+    assertThat(otp.sentTo).containsExactly(PHONE);
+    String secondId = requestId(secondReq);
+    assertThat(confirm(account, secondId, CODE).statusCode()).isEqualTo(200);
   }
 
   // ---------- CLN-38 / C29 front-desk counter grant (AC-LK.3, AC-RV.2) ----------

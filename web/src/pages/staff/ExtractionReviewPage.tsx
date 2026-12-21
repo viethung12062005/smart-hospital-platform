@@ -21,8 +21,11 @@ import {
   IconDownload,
   IconExternalLink,
   IconFileText,
+  IconInfoCircle,
+  IconLock,
   IconRefresh,
   IconSearch,
+  IconTrash,
   IconUser,
   IconX,
 } from '@tabler/icons-react';
@@ -42,8 +45,10 @@ import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
 import { searchEncounters } from '@/api/clinical';
 import { fetchDocumentBlob, getDownloadLink, isSameOriginPath, listDocuments } from '@/api/documents';
 import { vnDateTime } from '@/api/vnTime';
+import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert } from '@/components/ui';
 import { usePatientProfilesById, type PatientSummaryProfile } from '@/hooks/useDirectoryNames';
+import { useBreakGlass } from '@/pages/clinical/breakGlassSessions';
 
 const statuses: ExtractionStatus[] = ['needs-review', 'accepted', 'rejected', 'failed'];
 
@@ -428,6 +433,14 @@ function ReviewForm({
   onDone: () => void;
 }) {
   const { t } = useTranslation();
+  const { user } = useAuth();
+  const roles = user?.roles ?? [];
+  const isDoctor = roles.includes('doctor');
+  const isNurseOnly = roles.includes('nurse') && !isDoctor;
+  const isLabDoc = detail.docType === '11502-2' || detail.docType?.toLowerCase() === 'lab';
+  const nurseBlockedOnLab = isNurseOnly && isLabDoc;
+  const { remainingMs } = useBreakGlass(detail.patientId);
+  const inReadOnlyBreakGlass = remainingMs !== undefined;
   const [fields, setFields] = useState<ExtractionField[]>(detail.fields);
   const [encounter, setEncounter] = useState('');
   const [active, setActive] = useState<number>();
@@ -456,13 +469,18 @@ function ReviewForm({
   });
 
   const encounterOptions = useMemo(() => {
+    const statusLabelMap: Record<string, string> = {
+      arrived: 'Đã check-in',
+      'in-progress': 'Đang khám',
+    };
     const list = patientEncounters.data ?? [];
     return list
-      .filter((e) => Boolean(e.id))
+      .filter((e) => Boolean(e.id) && (e.status === 'arrived' || e.status === 'in-progress'))
       .map((e) => {
         const when = e.period?.start ? vnDateTime(e.period.start) : 'Không rõ ngày';
         const reason = e.reasonCode?.[0]?.text ?? e.type?.[0]?.text ?? 'Lần khám lâm sàng';
-        return { value: e.id!, label: `${when} · ${reason}` };
+        const st = statusLabelMap[e.status ?? ''] ?? e.status ?? '';
+        return { value: e.id!, label: `${when} · ${reason}${st ? ` (${st})` : ''}` };
       });
   }, [patientEncounters.data]);
 
@@ -864,6 +882,23 @@ function ReviewForm({
                               {t('extraction.page')} {field.page}
                             </Badge>
                           )}
+                          {result === 'needs-review' && !inReadOnlyBreakGlass && fields.length > 1 && (
+                            <Button
+                              type="button"
+                              size="compact-xs"
+                              color="red"
+                              variant="subtle"
+                              leftSection={<IconTrash size={12} />}
+                              aria-label={`Bỏ trường ${field.name}`}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                setFields((prev) => prev.filter((_, i) => i !== index));
+                                setActive(undefined);
+                              }}
+                            >
+                              Bỏ trường
+                            </Button>
+                          )}
                         </Group>
                       </Group>
 
@@ -917,26 +952,49 @@ function ReviewForm({
               />
             )}
 
-            <Group justify="flex-end" mt="xs">
-              <Button
-                color="red"
-                variant="outline"
-                leftSection={<IconX size={16} />}
-                disabled={pending || result !== 'needs-review'}
-                onClick={() => void submit('rejected')}
-              >
-                {t('extraction.reject')}
-              </Button>
-              <Button
-                color="teal"
-                leftSection={<IconCheck size={16} />}
-                loading={pending}
-                disabled={pending || result !== 'needs-review'}
-                onClick={() => void submit('accepted')}
-              >
-                {t('extraction.accept')}
-              </Button>
-            </Group>
+            {nurseBlockedOnLab && result === 'needs-review' && (
+              <Alert color="blue" variant="light" icon={<IconInfoCircle size={16} />}>
+                Kết quả xét nghiệm (Observation cận lâm sàng) cần được Bác sĩ điều trị trực tiếp phê duyệt để lưu vào hồ
+                sơ bệnh án. Điều dưỡng có thể đối chiếu trước hoặc bấm Từ chối nếu bản scan không hợp lệ.
+              </Alert>
+            )}
+
+            {inReadOnlyBreakGlass && (
+              <Alert color="orange" variant="light" icon={<IconLock size={16} />}>
+                Bạn đang xem hồ sơ qua phiên Truy cập khẩn cấp (Break-Glass) ở chế độ chỉ đọc nên không thể phê duyệt
+                hoặc từ chối trích xuất.
+              </Alert>
+            )}
+
+            {!inReadOnlyBreakGlass && (
+              <Group justify="flex-end" mt="xs">
+                <Button
+                  color="red"
+                  variant="outline"
+                  leftSection={<IconX size={16} />}
+                  disabled={pending || result !== 'needs-review'}
+                  onClick={() => void submit('rejected')}
+                >
+                  {t('extraction.reject')}
+                </Button>
+                <Tooltip
+                  label="Chỉ Bác sĩ điều trị mới có quyền phê duyệt lưu kết quả xét nghiệm vào bệnh án"
+                  disabled={!nurseBlockedOnLab}
+                >
+                  <span>
+                    <Button
+                      color="teal"
+                      leftSection={<IconCheck size={16} />}
+                      loading={pending}
+                      disabled={pending || result !== 'needs-review' || nurseBlockedOnLab}
+                      onClick={() => void submit('accepted')}
+                    >
+                      {t('extraction.accept')}
+                    </Button>
+                  </span>
+                </Tooltip>
+              </Group>
+            )}
           </Stack>
         </SimpleGrid>
       </Stack>

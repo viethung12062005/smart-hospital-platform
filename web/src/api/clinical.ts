@@ -6,6 +6,7 @@ import type {
   Observation,
   Patient,
   Practitioner,
+  PractitionerRole,
 } from '@medplum/fhirtypes';
 import { apiRequest, bundleEntries, etagOf } from './client';
 import { cccdValueOf, withCccdIdentifier } from './nationalId';
@@ -28,6 +29,7 @@ export interface ManagedProfile {
   readonly displayName: string | null;
   readonly relationship: ProfileRelationship;
   readonly scope: ProfileScope;
+  readonly status?: 'active' | 'pending' | 'revoked';
   readonly expiresAt: string | null;
 }
 
@@ -49,6 +51,7 @@ export interface RequestRelativeLinkInput {
 
 export interface Me {
   readonly sub: string;
+  readonly subject?: string;
   readonly roles: string[];
   /** For example Patient/p-001 or Practitioner/pr-001. */
   readonly fhirUser?: string;
@@ -277,6 +280,106 @@ export async function searchPractitioners(): Promise<Practitioner[]> {
     if (!token) break;
   }
   return out;
+}
+
+/** C9: directory of active practitioner roles (specialties), paginated at _count=100. */
+export async function searchPractitionerRoles(): Promise<PractitionerRole[]> {
+  const out: PractitionerRole[] = [];
+  let token: string | undefined;
+  for (let page = 0; page < 5; page++) {
+    const qs = new URLSearchParams({ _count: '100' });
+    if (token) qs.set('_page_token', token);
+    const { data } = await apiRequest<Bundle>(`/fhir/PractitionerRole?${qs}`);
+    out.push(...bundleEntries<PractitionerRole>(data).filter((r) => r.resourceType === 'PractitionerRole'));
+    token = nextPageTokenOf(data);
+    if (!token) break;
+  }
+  return out;
+}
+
+// ---------- C10, C21: Admin Staff & Account Management ----------
+
+export interface AdminUserAccount {
+  readonly subject: string;
+  readonly fhirUser: string;
+  readonly roles: readonly string[];
+  readonly disabled: boolean;
+  readonly version: number;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+  readonly username?: string | null;
+  readonly email?: string | null;
+  readonly displayName?: string | null;
+  readonly totpConfigured?: boolean;
+  readonly requireTotp?: boolean;
+  readonly totpRequired?: boolean | null;
+}
+
+export interface AdminUserPage {
+  readonly items: AdminUserAccount[];
+  readonly nextPageToken?: string | null;
+}
+
+export interface ProvisionStaffAccountInput {
+  readonly fhirUser: string;
+  readonly roles: ('doctor' | 'nurse')[];
+  readonly username: string;
+  readonly email: string;
+  readonly password: string;
+  readonly firstName: string;
+  readonly lastName: string;
+  readonly requireTotp?: boolean;
+}
+
+/** C21: list linked accounts (Admin only). */
+export async function listAdminUsers(count?: number, pageToken?: string): Promise<AdminUserPage> {
+  const qs = new URLSearchParams();
+  if (count !== undefined) qs.set('_count', String(count));
+  if (pageToken) qs.set('_page_token', pageToken);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  const { data } = await apiRequest<AdminUserPage>(`/api/v1/admin/users${suffix}`);
+  return data;
+}
+
+/** C10: create a FHIR Practitioner resource (Admin only). */
+export async function createPractitioner(practitioner: Practitioner): Promise<Practitioner> {
+  const { data } = await apiRequest<Practitioner>('/fhir/Practitioner', {
+    method: 'POST',
+    body: practitioner,
+  });
+  return data;
+}
+
+/** C10: create a FHIR PractitionerRole resource (Admin only). */
+export async function createPractitionerRole(role: PractitionerRole): Promise<PractitionerRole> {
+  const { data } = await apiRequest<PractitionerRole>('/fhir/PractitionerRole', {
+    method: 'POST',
+    body: role,
+  });
+  return data;
+}
+
+/** C21: provision a new Keycloak staff account + link it to a Practitioner (Admin only). */
+export async function provisionStaffAccount(input: ProvisionStaffAccountInput): Promise<AdminUserAccount> {
+  const { data } = await apiRequest<AdminUserAccount>('/api/v1/admin/users', {
+    method: 'POST',
+    body: input,
+  });
+  return data;
+}
+
+/** C21: lock/unlock an account or reset TOTP MFA so next login prompts QR setup (Admin only, If-Match = W/"version"). */
+export async function updateAdminUser(
+  subject: string,
+  body: { readonly disabled?: boolean; readonly resetTotp?: boolean },
+  etag: string,
+): Promise<AdminUserAccount> {
+  const { data } = await apiRequest<AdminUserAccount>(`/api/v1/admin/users/${encodeURIComponent(subject)}`, {
+    method: 'PUT',
+    body,
+    ifMatch: etag,
+  });
+  return data;
 }
 
 /**

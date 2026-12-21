@@ -16,7 +16,9 @@ import org.shp.clinical.domain.PatientNormalizer;
 import org.shp.clinical.infra.IdentityLinkRepository;
 import org.shp.clinical.infra.PatientRepository;
 import org.shp.data.mongo.MongoResourceStore.Entry;
+import org.shp.web.auth.IdentityResolver;
 import org.shp.web.errors.ShpException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
@@ -33,12 +35,23 @@ public class RegistrationService {
   private final PatientRepository patients;
   private final DuplicatePatientCheck duplicates;
   private final IdentityLinkRepository links;
+  private final IdentityResolver identityResolver;
 
   public RegistrationService(
       PatientRepository patients, DuplicatePatientCheck duplicates, IdentityLinkRepository links) {
+    this(patients, duplicates, links, null);
+  }
+
+  @Autowired
+  public RegistrationService(
+      PatientRepository patients,
+      DuplicatePatientCheck duplicates,
+      IdentityLinkRepository links,
+      IdentityResolver identityResolver) {
     this.patients = patients;
     this.duplicates = duplicates;
     this.links = links;
+    this.identityResolver = identityResolver;
   }
 
   /**
@@ -66,6 +79,9 @@ public class RegistrationService {
                 }
                 links.linkPatient(subject, issuer, entry.id(), subject);
               });
+      if (identityResolver != null) {
+        identityResolver.evict(subject);
+      }
       return new RegistrationResult(created.id(), created.search().getString("mrn"));
     } catch (DuplicateKeyException race) {
       throw alreadyRegistered(); // the same account registered twice at once

@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { Fragment, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
 import { getMe, searchPractitioners } from '@/api/clinical';
 import { formatName, formatTime, refId } from '@/api/fhir';
 import {
@@ -33,16 +34,20 @@ const COLOR: Record<string, string> = { free: 'teal', busy: 'info', 'busy-unavai
 export function SchedulePage() {
   const { t } = useTranslation();
   const { user } = useAuth();
+  const [searchParams] = useSearchParams();
   const canManage = !!user?.roles.some((r) => r === 'nurse' || r === 'admin');
   const isDoctor = Boolean(user?.roles.includes('doctor')) && !canManage;
   const canBlockSlots = canManage || isDoctor;
-  const [tab, setTab] = useState<string>('calendar');
+  const [tab, setTab] = useState<string>(() => {
+    const rawTab = searchParams.get('tab');
+    return rawTab === 'leaves' || rawTab === 'manage' ? rawTab : 'calendar';
+  });
   const [week, setWeek] = useState(() =>
     dayjs()
       .startOf('day')
       .subtract((dayjs().day() + 6) % 7, 'day'),
   );
-  const [chosen, setChosen] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<string | null>(() => searchParams.get('practitioner'));
   const [chosenSchedule, setChosenSchedule] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [selected, setSelected] = useState<Slot | null>(null);

@@ -189,7 +189,9 @@ export function SlotSearchPage() {
             const qs = new URLSearchParams({ specialty, date: dayIso });
             if (group.practitionerId) qs.set('practitioner', group.practitionerId);
             if (s.id) qs.set('slot', s.id);
-            const target = isPatient ? `/book?${qs.toString()}` : '/queue?book=1';
+            const staffQs = new URLSearchParams(qs);
+            staffQs.set('book', '1');
+            const target = isPatient ? `/book?${qs.toString()}` : `/queue?${staffQs.toString()}`;
             const startStr = vnTime(s.start);
             return (
               <Link

@@ -28,10 +28,29 @@ function oidc(): UserManager {
   return manager;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isUuid(value: string | undefined | null): boolean {
+  return Boolean(value && UUID_RE.test(value.trim()));
+}
+
 export function toSessionUser(user: User): SessionUser {
   const claims = decodeJwtPayload(user.access_token);
   const profile = user.profile;
-  const name = profile.name ?? ([profile.given_name, profile.family_name].filter(Boolean).join(' ') || profile.sub);
+  const rawName = profile.name?.trim();
+  const fullName = rawName && !isUuid(rawName) ? rawName : undefined;
+  const givenFamily = [profile.given_name, profile.family_name].filter(Boolean).join(' ').trim();
+  const safeGivenFamily = givenFamily && !isUuid(givenFamily) ? givenFamily : undefined;
+  const rawUsername =
+    (typeof profile.preferred_username === 'string' ? profile.preferred_username.trim() : '') ||
+    (typeof claims['preferred_username'] === 'string' ? String(claims['preferred_username']).trim() : '');
+  const safeUsername = rawUsername && !isUuid(rawUsername) ? rawUsername : undefined;
+  const rawEmail =
+    (typeof profile.email === 'string' ? profile.email.trim() : '') ||
+    (typeof claims['email'] === 'string' ? String(claims['email']).trim() : '');
+  const emailPrefix = rawEmail.includes('@') ? rawEmail.split('@')[0]?.trim() : undefined;
+  const safeEmailPrefix = emailPrefix && !isUuid(emailPrefix) ? emailPrefix : undefined;
+  const name = fullName ?? safeGivenFamily ?? safeUsername ?? safeEmailPrefix ?? 'Tài khoản mới';
   const fhirUser = (claims['fhir_user'] ?? claims['fhirUser'] ?? profile['fhir_user']) as string | undefined;
   return { sub: profile.sub, name, roles: rolesFromClaims(claims), fhirUser };
 }
