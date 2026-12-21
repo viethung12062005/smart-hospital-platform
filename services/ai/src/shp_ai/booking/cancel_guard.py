@@ -11,6 +11,9 @@ A cancel confirmation card may be created ONLY when the target upcoming appointm
 Accented input must match the allowlist with its diacritics ("Minh" is a name, "mình" is a pronoun). Unaccented input
 never matches a word that may be a person's name.
 
+A message may hold only one cancel verb. "Can you ...?" and "... được không?" are requests only when what they wrap is
+itself a plain cancel request.
+
 Questions, negations, and reschedules NEVER produce a cancel card. Any other cancel request fails closed so the
 caller replies with a deterministic numbered list and asks which appointment to cancel.
 """
@@ -319,6 +322,17 @@ _PUNCTUATION_RE = re.compile(r"[.,!~;:\"“”‘’()\[\]{}…]+")
 _ID_INTRO = r"(?:(?<!\w)(?:(?:có\s+|co\s+)?(?:mã|ma)(?:\s+(?:số|so))?|(?:with\s+)?(?:id|code))\s*:?\s*)?#?"
 
 
+_CANCEL_VERBS = frozenset({"huy", "cancel"})
+_APPOINTMENT_NOUNS = frozenset({"lich", "hen", "appointment", "booking"})
+# Polite request wrappers: "can you ...?" and "... (giúp mình) được không?".
+_EN_REQUEST_RE = re.compile(r"^\s*(?:please\s+)?(?:can|could|would|will)\s+you\s+(?:please\s+)?", re.IGNORECASE)
+_VN_REQUEST_SUFFIX_RE = re.compile(
+    r"\s+(?:được|duoc)\s+(?:không|khong|ko)(?:\s+(?:ạ|a))?(?=[\s.?!？]*$)", re.IGNORECASE
+)
+_VN_ADDRESSED_RE = re.compile(r"^\s*(?:bạn|ban)(?!\w)|(?<!\w)(?:giúp|giùm|dùm|hộ|giup|gium|dum)(?!\w)", re.IGNORECASE)
+_VN_CAN_YOU_RE = re.compile(r"^\s*(bạn|ban)\s+(?:có\s+thể|co\s+the)(?!\w)", re.IGNORECASE)
+
+
 def _lower(message: str) -> str:
     return unicodedata.normalize("NFKC", message).replace("\u2019", "'").replace("\u2018", "'").lower()
 
@@ -347,6 +361,11 @@ def _allowlist_keys(words: Sequence[str], *, accented: bool) -> list[str] | None
             keys.append(word)
         else:
             return None
+        # An unaccented "huy" after the appointment noun may be the name Huy.
+        if word == "huy" and not _APPOINTMENT_NOUNS.isdisjoint(keys[:-1]):
+            return None
+    if sum(key in _CANCEL_VERBS for key in keys) > 1:
+        return None
     return keys
 
 
@@ -360,19 +379,54 @@ def _without_id(message: str, appointment_id: str) -> str:
     return re.sub(pattern, " ", unicodedata.normalize("NFC", message), count=1, flags=re.IGNORECASE)
 
 
-def is_question(message: str) -> bool:
-    """True when the message asks a question (e.g. policy/fee inquiry)."""
+def _asks_question(message: str) -> bool:
     if "?" in message or "？" in message:
         return True
     return bool(_QUESTION_NORM_RE.search(normalize_text(message)))
 
 
-def is_negation(message: str) -> bool:
-    """True when the message refuses, cancels out, or negates a cancellation."""
+def _negates(message: str) -> bool:
     low = unicodedata.normalize("NFC", message).lower()
     if _VN_NEGATION_ACCENTED_RE.search(low):
         return True
     return bool(_NEGATION_NORM_RE.search(normalize_text(message)))
+
+
+def _unwrap_request(message: str) -> str:
+    """Drop a polite request wrapper, only when what remains is itself a plain cancel request."""
+    text = unicodedata.normalize("NFC", message)
+    english = _EN_REQUEST_RE.match(text)
+    vietnamese = _VN_REQUEST_SUFFIX_RE.search(text)
+    if english:
+        rest = text[english.end() :]
+    elif vietnamese and _VN_ADDRESSED_RE.search(text):
+        rest = _VN_CAN_YOU_RE.sub(r"\1", text[: vietnamese.start()] + text[vietnamese.end() :])
+    else:
+        return message
+    rest = rest.rstrip(" .?!？")
+    probe = rest
+    for appointment_id in _UUID_RE.findall(rest):
+        probe = _without_id(probe, appointment_id)
+    if _asks_question(probe) or _negates(probe) or is_reschedule(probe):
+        return message
+    low = _lower(probe)
+    if _FORBIDDEN_ACCENTED_RE.search(low) or any(ch.isdigit() for ch in low):
+        return message
+    keys = _allowlist_keys(_split_words(low), accented=_is_accented(low))
+    segments = _matches_phrase_allowlist(keys, _JUST_BOOKED_PHRASES) if keys else None
+    if segments is None or not any(phrase in _CANCEL_CORE_PHRASES for phrase in segments):
+        return message
+    return rest
+
+
+def is_question(message: str) -> bool:
+    """True when the message asks a question (e.g. policy/fee inquiry) rather than for a cancellation."""
+    return _asks_question(_unwrap_request(message))
+
+
+def is_negation(message: str) -> bool:
+    """True when the message refuses, cancels out, or negates a cancellation."""
+    return _negates(_unwrap_request(message))
 
 
 def is_reschedule(message: str) -> bool:
@@ -443,7 +497,7 @@ def _matches_phrase_allowlist(
 
 def _plain_tokens(message: str) -> list[str] | None:
     """Tokenize a plain-word message (no digits, names, or accented date/time/doctor words) into allowlist keys."""
-    low = _lower(message)
+    low = _lower(_unwrap_request(message))
     if _FORBIDDEN_ACCENTED_RE.search(low) or any(ch.isdigit() for ch in low):
         return None
     words = _split_words(low)

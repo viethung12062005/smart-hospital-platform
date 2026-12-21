@@ -25,8 +25,10 @@ from shp_ai.booking.cancel_guard import (
     is_question,
     parse_list_pick,
 )
+from shp_ai.booking.scheduling import SchedulingClient
 from shp_ai.booking.service import NO_CARD_REPLY, NO_UPCOMING_APPOINTMENTS_REPLY
 from shp_ai.booking.tools import PROPOSE_BOOKING, PROPOSE_CANCEL
+from shp_platform.errors import ShpError
 from shp_platform.llm import ChatMessage, FakeProvider, ToolCall
 from shp_platform.llm.router import RouterResult
 
@@ -647,8 +649,6 @@ def test_identify_cancel_target_rejects_missing_id_and_empty_upcoming() -> None:
 
 
 def test_scheduling_error_during_cancel_fails_closed() -> None:
-    from shp_platform.errors import ShpError
-
     class StubRouter:
         def complete(self, *a: Any, **kw: Any) -> RouterResult:
             return RouterResult(answered=True, text="I've created a cancellation card below.", tool_calls=())
@@ -775,3 +775,107 @@ def test_http_new_booking_proposal_clears_the_just_booked_context(just_booked: s
         reply = tc.post(CHAT, json={"conversationId": cid, "message": just_booked}, headers=h).json()
         assert reply["pendingAction"] is None
         assert "1." in reply["reply"] and "2." in reply["reply"]
+
+
+# ---------------------------------------------------------------------------
+# One cancel verb only: a doctor named Huy is never a second verb (VN + EN)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Huy lich kham Huy",
+        "Huy lich Huy",
+        "Huy lich kham Huy giup toi",
+        "Lich kham Huy",
+        "Cancel lich kham Huy",
+        "Cancel my appointment Huy",
+        "Hủy lịch khám Huy",
+        "Hủy lịch hủy",
+    ],
+)
+@pytest.mark.parametrize("proposed_id", [APPT_1_ID, None], ids=["model-propose", "text-only"])
+def test_a_second_huy_never_creates_a_card(message: str, proposed_id: str | None) -> None:
+    result = _run_cancel_turn(message, [APPT_1], proposed_id=proposed_id)
+    assert result.proposal is None
+
+
+# ---------------------------------------------------------------------------
+# Polite requests are requests; policy, fee and deadline questions are not (VN + EN)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Could you cancel my appointment?",
+        "Can you please cancel my appointment, thank you?",
+        "Would you cancel my booking",
+        f"Could you cancel appointment {APPT_1_ID}?",
+        "Bạn hủy lịch giúp mình được không?",
+        "Bạn có thể hủy lịch khám giúp tôi được không ạ?",
+        "Hủy lịch giúp tôi được không",
+    ],
+)
+@pytest.mark.parametrize("proposed_id", [APPT_1_ID, None], ids=["model-propose", "text-only"])
+def test_a_polite_cancel_request_creates_a_card(message: str, proposed_id: str | None) -> None:
+    result = _run_cancel_turn(message, [APPT_1], proposed_id=proposed_id)
+    assert result.proposal is not None
+    assert result.proposal.arguments["appointmentId"] == APPT_1_ID
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Can you cancel my appointment without a fee?",
+        "Could you tell me how late I can cancel?",
+        "Could you cancel my appointment until what time?",
+        "Can you not cancel my appointment?",
+        "Could you cancel my 2pm appointment?",
+        "Can I cancel my appointment?",
+        "Bạn hủy lịch giúp mình có mất phí không?",
+        "Bạn hủy lịch miễn phí được không?",
+        "Bạn hủy lịch trước 2 tiếng được không?",
+        "Bạn đừng hủy lịch giúp mình được không?",
+        "Tôi hủy lịch được không?",
+    ],
+)
+@pytest.mark.parametrize("proposed_id", [APPT_1_ID, None], ids=["model-propose", "text-only"])
+def test_a_wrapped_question_or_negation_creates_no_card(message: str, proposed_id: str | None) -> None:
+    result = _run_cancel_turn(message, [APPT_1], proposed_id=proposed_id)
+    assert result.proposal is None
+
+
+# ---------------------------------------------------------------------------
+# Every page of appointments is read before "there is only one"
+# ---------------------------------------------------------------------------
+
+
+def _paged_scheduling(pages: list[list[dict[str, Any]]]) -> SchedulingClient:
+    def handler(req: httpx.Request) -> httpx.Response:
+        index = int(req.url.params.get("_page_token", "0"))
+        bundle: dict[str, Any] = {"entry": [{"resource": a} for a in pages[index]]}
+        if index + 1 < len(pages):
+            bundle["link"] = [{"relation": "next", "url": f"/fhir/Appointment?_page_token={index + 1}"}]
+        return httpx.Response(200, json=bundle)
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    return SchedulingClient("http://scheduling", lambda: "token", http)
+
+
+@pytest.mark.parametrize("message", ["Cancel my appointment", "Hủy lịch giúp tôi"])
+def test_a_second_appointment_on_a_later_page_is_seen(message: str) -> None:
+    class StubRouter:
+        def complete(self, *a: Any, **kw: Any) -> RouterResult:
+            return RouterResult(answered=True, text="ok", tool_calls=())
+
+    scheduling = _paged_scheduling([[PAST_APPT, APPT_1], [APPT_2]])
+    result = service.run_turn(StubRouter(), scheduling, "patient-1", [], message)  # type: ignore[arg-type]
+    assert result.proposal is None
+    assert result.cancel_choices == [APPT_1_ID, APPT_2_ID]
+
+
+def test_too_many_pages_is_an_error_not_a_partial_list() -> None:
+    with pytest.raises(ShpError):
+        _paged_scheduling([[APPT_1], [APPT_2]]).my_appointments("patient-1", max_pages=1)

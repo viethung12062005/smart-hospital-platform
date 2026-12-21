@@ -25,6 +25,16 @@ class SlotConflictError(ShpError):
         super().__init__("slot-unavailable")
 
 
+def _next_page_token(bundle: dict[str, Any]) -> tuple[bool, str | None]:
+    """Whether the Bundle has a `next` link, and the `_page_token` it carries."""
+    for link in bundle.get("link") or []:
+        if isinstance(link, dict) and link.get("relation") == "next" and link.get("url"):
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(str(link["url"])).query)
+            tokens = query.get("_page_token", [])
+            return True, tokens[0] if tokens else None
+    return False, None
+
+
 def _format_practitioner_name(resource: dict[str, Any]) -> str:
     names = resource.get("name") or []
     if not names or not isinstance(names, list):
@@ -253,35 +263,35 @@ class SchedulingClient:
                 raise ShpError(self._problem_code(res))
             bundle = res.json()
             slots.extend(e["resource"] for e in bundle.get("entry", []) if isinstance(e, dict) and "resource" in e)
-            next_url = next(
-                (
-                    str(lnk.get("url") or "")
-                    for lnk in (bundle.get("link") or [])
-                    if isinstance(lnk, dict) and lnk.get("relation") == "next"
-                ),
-                "",
-            )
-            if not next_url:
-                break
-            qs = urllib.parse.parse_qs(urllib.parse.urlsplit(next_url).query)
-            tokens = qs.get("_page_token", [])
-            next_tok = tokens[0] if tokens else None
+            _, next_tok = _next_page_token(bundle)
             if not next_tok or next_tok == page_token:
                 break
             page_token = next_tok
         return slots
 
     # ---------------- S13: my own appointments ----------------
-    def my_appointments(self, patient_id: str, status: str = "booked") -> list[dict[str, Any]]:
-        res = self._call(
-            "GET",
-            "/fhir/Appointment",
-            params={"patient": f"Patient/{patient_id}", "status": status, "_sort": "date"},
-            headers=self._headers(),
-        )
-        if res.status_code != 200:
-            raise ShpError(self._problem_code(res))
-        return [e["resource"] for e in res.json().get("entry", [])]
+    def my_appointments(self, patient_id: str, status: str = "booked", max_pages: int = 20) -> list[dict[str, Any]]:
+        """All matching appointments. Raises rather than return a partial list: cancel resolution needs them all."""
+        params: dict[str, Any] = {
+            "patient": f"Patient/{patient_id}",
+            "status": status,
+            "_sort": "date",
+            "_count": 100,
+        }
+        appointments: list[dict[str, Any]] = []
+        for _ in range(max_pages):
+            res = self._call("GET", "/fhir/Appointment", params=params, headers=self._headers())
+            if res.status_code != 200:
+                raise ShpError(self._problem_code(res))
+            bundle = res.json()
+            appointments.extend(e["resource"] for e in bundle.get("entry", []))
+            has_next, token = _next_page_token(bundle)
+            if not has_next:
+                return appointments
+            if not token or token == params.get("_page_token"):
+                break
+            params = {**params, "_page_token": token}
+        raise ShpError("dependency-unavailable")
 
     # ---------------- S11: book (called only after the user confirms, AI8) ----------------
     def book(self, slot_id: str, patient_id: str, comment: str | None, idempotency_key: str) -> dict[str, Any]:
