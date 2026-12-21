@@ -779,6 +779,7 @@ automation:
       - services/ai/tests/test_booking.py::test_no_cancel_card_when_the_message_names_something_else
       - services/ai/tests/test_booking.py::test_cancel_card_names_date_time_and_doctor
       - services/ai/tests/test_booking.py::test_old_appointment_is_not_offered_as_the_just_booked_one
+      - services/ai/tests/test_booking.py::test_an_older_appointment_is_never_the_just_booked_one
   TC-AC-14.2:
     status: automated
     refs:

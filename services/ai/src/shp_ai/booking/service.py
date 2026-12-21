@@ -436,7 +436,10 @@ def _proposed_cancel(
     except ShpError:
         return None
     target = next((a for a in appts if str(a.get("id")) == args["appointmentId"]), None)
-    if target is None or not _matches_request(target, message, scheduling, hospital_now()):
+    now = hospital_now()
+    if target is None or not _matches_request(target, message, scheduling, now):
+        return None
+    if _JUST_BOOKED_RE.search(message) and _pick_cancel_target(appts, message, now) != target:
         return None
     return PendingProposal("cancel_appointment", args, _format_cancel_summary(target, scheduling))
 

@@ -376,6 +376,13 @@ def test_cancel_card_names_date_time_and_doctor(message: str, proposed_id: str |
     assert "08:30 ngày 23/12/2026" in result.proposal.summary and "BS. Lê Minh Quân" in result.proposal.summary
 
 
+@pytest.mark.parametrize("proposed_id", [OWN_ID, None], ids=["model", "rule"])
+def test_an_older_appointment_is_never_the_just_booked_one(proposed_id: str | None) -> None:
+    # OWN_APPOINTMENT has no recent booking time: the new booking was never confirmed.
+    result = _cancel_turn("Hủy lịch vừa đặt giúp tôi", proposed_id)
+    assert result.proposal is None and "bên dưới" not in result.reply
+
+
 def test_model_cannot_propose_an_appointment_that_is_not_the_callers() -> None:
     result = _cancel_turn("Hủy lịch giúp tôi", FOREIGN_ID)
     assert result.proposal is None and result.reply == CANCEL_MISMATCH_REPLY
