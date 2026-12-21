@@ -239,12 +239,12 @@ export function StaffAccountsPage() {
   const toggleLockMut = useMutation({
     mutationFn: (row: AdminUserAccount) =>
       updateAdminUser(row.subject, { disabled: !row.disabled }, `W/"${row.version}"`),
-    onSuccess: (updated) => {
+    onSuccess: (updated, row) => {
+      // The lock response may omit the username; the row the admin clicked always has it.
+      const name = updated.username ?? row.username ?? updated.subject;
       notifications.show({
         color: updated.disabled ? 'orange' : 'teal',
-        message: updated.disabled
-          ? `Đã khóa tài khoản ${updated.username ?? updated.subject}.`
-          : `Đã mở khóa tài khoản ${updated.username ?? updated.subject}.`,
+        message: updated.disabled ? `Đã khóa tài khoản ${name}.` : `Đã mở khóa tài khoản ${name}.`,
       });
       void queryClient.invalidateQueries({ queryKey: ['admin-users'] });
     },
@@ -252,10 +252,10 @@ export function StaffAccountsPage() {
 
   const resetTotpMut = useMutation({
     mutationFn: (row: AdminUserAccount) => updateAdminUser(row.subject, { resetTotp: true }, `W/"${row.version}"`),
-    onSuccess: (updated) => {
+    onSuccess: (updated, row) => {
       notifications.show({
         color: 'teal',
-        message: `Đã cấp lại yêu cầu quét QR TOTP cho ${updated.username ?? updated.subject}. Lần đăng nhập tiếp theo sẽ hiển thị mã QR Google Authenticator.`,
+        message: `Đã cấp lại yêu cầu quét QR TOTP cho ${updated.username ?? row.username ?? updated.subject}. Lần đăng nhập tiếp theo sẽ hiển thị mã QR Google Authenticator.`,
       });
       void queryClient.invalidateQueries({ queryKey: ['admin-users'] });
     },

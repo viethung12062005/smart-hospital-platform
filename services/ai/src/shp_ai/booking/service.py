@@ -18,6 +18,7 @@ from typing import Any
 
 from shp_ai import prompts
 from shp_ai.assistant.guardrails import check_input
+from shp_ai.booking.cancel_guard import contradicts, named_ids
 from shp_ai.booking.scheduling import SchedulingClient
 from shp_ai.booking.tools import (
     HOSPITAL_ZONE,
@@ -48,6 +49,26 @@ _DMY_RE = re.compile(r"^(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?$")
 _BOOKING_INTENT_RE = re.compile(
     r"(đặt\s+lịch|đặt\s+khám|đặt\s+hẹn|muốn\s+đặt|book\s+appointment)",
     re.IGNORECASE,
+)
+_CANCEL_INTENT_RE = re.compile(r"(hủy|huỷ|huy\s+lich|cancel)", re.IGNORECASE)
+_RESCHEDULE_INTENT_RE = re.compile(r"(đổi\s+lịch|dời\s+lịch|dời\s+sang|reschedule)", re.IGNORECASE)
+_JUST_BOOKED_RE = re.compile(r"(vừa\s+đặt|mới\s+đặt|vừa\s+rồi|vừa\s+xong|just\s+booked)", re.IGNORECASE)
+# Refusals and questions about the policy are not cancel requests.
+_NOT_A_CANCEL_RE = re.compile(
+    r"(không|đừng|chưa)\s+(muốn\s+|cần\s+)?(hủy|huỷ)|quy\s+định|chính\s+sách|phí\s+(hủy|huỷ)", re.IGNORECASE
+)
+# "The one I just booked" must really be recent, else an older appointment would be offered for cancellation
+# (for example when the new booking card was never confirmed).
+JUST_BOOKED_WINDOW = timedelta(minutes=30)
+# A reply that tells the patient a confirmation card is shown (only true when a pending action exists).
+_CARD_CLAIM_RE = re.compile(r"(thẻ|đề\s+xuất)[^.\n]{0,80}(bên\s+dưới|xác\s+nhận)|bấm\s+xác\s+nhận", re.IGNORECASE)
+NO_CARD_REPLY = (
+    "Mình chưa tạo được thẻ xác nhận cho yêu cầu này. Bạn cho mình biết rõ lịch hẹn nào "
+    "(ngày, giờ hoặc chuyên khoa) nhé."
+)
+CANCEL_MISMATCH_REPLY = (
+    "Mình không tìm thấy lịch hẹn nào của bạn khớp với mã, ngày, giờ hoặc bác sĩ bạn nêu nên chưa tạo thẻ hủy. "
+    "Bạn kiểm tra lại trong mục Lịch hẹn của tôi nhé."
 )
 
 
@@ -176,9 +197,7 @@ def _format_cancel_summary(appt: dict[str, Any], scheduling: SchedulingClient | 
     _, spec_disp, doc_disp = _extract_appointment_details(appt, scheduling)
     spec_part = f" {spec_disp}" if spec_disp else ""
     summary = f"Hủy lịch khám{spec_part} · {dt_vn.strftime('%H:%M')} ngày {dt_vn.strftime('%d/%m/%Y')}"
-    if doc_disp:
-        summary = f"{summary} · {doc_disp}"
-    return summary
+    return f"{summary} · {doc_disp or 'Bác sĩ: chưa xác định'}"
 
 
 def format_slot(
@@ -339,6 +358,89 @@ def _assistant_tool_call_message(text: str, tool_calls: Any) -> ChatMessage:
     return ChatMessage("assistant", text or "", tool_calls=tool_calls)
 
 
+def _appointment_stamp(appt: dict[str, Any]) -> datetime | None:
+    """When the appointment was booked or last changed (S13 fills `created` from the last update)."""
+    meta = appt.get("meta")
+    raw = appt.get("created") or (meta.get("lastUpdated") if isinstance(meta, dict) else None)
+    try:
+        stamp = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else None
+
+
+def _matches_request(appt: dict[str, Any], message: str, scheduling: SchedulingClient | None, now: datetime) -> bool:
+    """False when the message names something the appointment does not have (or it has no start to show)."""
+    start = _slot_vn_datetime(appt)
+    if start is None:
+        return False
+    specialty, _, doctor = _extract_appointment_details(appt, scheduling)
+    return not contradicts(message, str(appt.get("id")), start, specialty, doctor, now)
+
+
+def _pick_cancel_target(appts: list[dict[str, Any]], message: str, now: datetime) -> dict[str, Any] | None:
+    """The single upcoming appointment the message can only mean, or None when in doubt."""
+    upcoming = [a for a in appts if a.get("id") and (start := _slot_vn_datetime(a)) is not None and start > now]
+    if not _JUST_BOOKED_RE.search(message):
+        return upcoming[0] if len(upcoming) == 1 else None
+    stamped = [(stamp, a) for a in upcoming if (stamp := _appointment_stamp(a)) is not None]
+    if not upcoming or len(stamped) != len(upcoming):
+        return None
+    stamped.sort(key=lambda pair: pair[0], reverse=True)
+    newest, target = stamped[0]
+    if now - newest > JUST_BOOKED_WINDOW or (len(stamped) > 1 and stamped[1][0] == newest):
+        return None
+    return target
+
+
+def _deterministic_cancel(
+    scheduling: SchedulingClient, patient_id: str, message: str
+) -> tuple[PendingProposal | None, str | None]:
+    """Cancel card for one identifiable own appointment (AC-14.2), or the reply that refuses the request.
+
+    The cancel itself still needs confirmation.
+    """
+    if not _CANCEL_INTENT_RE.search(message):
+        return None, None
+    if _RESCHEDULE_INTENT_RE.search(message) or _NOT_A_CANCEL_RE.search(message):
+        return None, None
+    try:
+        appts = [a for a in scheduling.my_appointments(patient_id) if a.get("id")]
+    except ShpError:
+        return None, None
+    now = hospital_now()
+    if named_ids(message) - {str(a["id"]).lower() for a in appts}:
+        return None, CANCEL_MISMATCH_REPLY
+    matching = [a for a in appts if _matches_request(a, message, scheduling, now)]
+    if appts and not matching:
+        return None, CANCEL_MISMATCH_REPLY
+    target = _pick_cancel_target(appts, message, now)
+    if target is None:
+        return None, None
+    if target not in matching:
+        return None, CANCEL_MISMATCH_REPLY
+    proposal = PendingProposal(
+        "cancel_appointment",
+        {"appointmentId": str(target["id"])},
+        _format_cancel_summary(target, scheduling),
+    )
+    return proposal, None
+
+
+def _proposed_cancel(
+    scheduling: SchedulingClient, patient_id: str, message: str, args: dict[str, Any]
+) -> PendingProposal | None:
+    """The model's cancel proposal, only for one of the caller's booked appointments that fits the message."""
+    try:
+        appts = scheduling.my_appointments(patient_id)
+    except ShpError:
+        return None
+    target = next((a for a in appts if str(a.get("id")) == args["appointmentId"]), None)
+    if target is None or not _matches_request(target, message, scheduling, hospital_now()):
+        return None
+    return PendingProposal("cancel_appointment", args, _format_cancel_summary(target, scheduling))
+
+
 def run_turn(
     router: Router,
     scheduling: SchedulingClient,
@@ -375,7 +477,6 @@ def run_turn(
     deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
     options: list[Option] = []
     attempts: list[RouterResult] = []
-    known_appointments: dict[str, dict[str, Any]] = {}
     for round_no in range(1, MAX_ROUNDS + 1):
         if time.monotonic() >= deadline:
             return TurnResult(DEFAULT_REPLY_NO_CONVERGENCE, options, rounds_used=round_no - 1, attempts=attempts)
@@ -392,8 +493,19 @@ def run_turn(
                     {"slotId": top.slot_id, "patientId": patient_id},
                     top.summary or f"Đặt lịch khám · {top.label}",
                 )
+            reply_text = result.text or DEFAULT_REPLY_NO_CONVERGENCE
+            if auto_proposal is None:
+                auto_proposal, refusal = _deterministic_cancel(scheduling, patient_id, message)
+                reply_text = refusal or reply_text
+                if auto_proposal is not None:
+                    reply_text = (
+                        "Mình đã chuẩn bị thẻ xác nhận hủy lịch bên dưới, "
+                        "bạn kiểm tra và bấm Xác nhận để hoàn tất nhé (hiệu lực 5 phút)."
+                    )
+            if auto_proposal is None and _CARD_CLAIM_RE.search(reply_text):
+                reply_text = NO_CARD_REPLY  # never claim a card that is not shown
             return TurnResult(
-                result.text or DEFAULT_REPLY_NO_CONVERGENCE,
+                reply_text,
                 options,
                 proposal=auto_proposal,
                 rounds_used=round_no,
@@ -451,7 +563,6 @@ def run_turn(
                 formatted_appts = []
                 for a in appts:
                     appt_id = str(a["id"])
-                    known_appointments[appt_id] = a
                     dt_vn = _slot_vn_datetime(a)
                     when_str = (
                         f"{_VN_WEEKDAYS[dt_vn.weekday()]}, {dt_vn.strftime('%d/%m/%Y lúc %H:%M')}"
@@ -489,25 +600,13 @@ def run_turn(
                     attempts,
                 )
             else:  # PROPOSE_CANCEL
-                target_id = args["appointmentId"]
-                target_appt = known_appointments.get(target_id)
-                if target_appt is None:
-                    getter = getattr(scheduling, "get_appointment", None)
-                    if callable(getter):
-                        try:
-                            target_appt, _ = getter(target_id)
-                        except Exception:  # noqa: BLE001 - fall back to generic summary if lookup fails
-                            target_appt = None
-                cancel_summary = (
-                    _format_cancel_summary(target_appt, scheduling)
-                    if isinstance(target_appt, dict)
-                    else "Hủy lịch hẹn đã chọn"
-                )
-                proposal = PendingProposal("cancel_appointment", args, cancel_summary)
+                cancel = _proposed_cancel(scheduling, patient_id, message, args)
                 return TurnResult(
-                    "Mình đã chuẩn bị đề xuất hủy lịch bên dưới, bạn bấm Xác nhận trên giao diện để hoàn tất nhé.",
+                    "Mình đã chuẩn bị đề xuất hủy lịch bên dưới, bạn bấm Xác nhận trên giao diện để hoàn tất nhé."
+                    if cancel
+                    else CANCEL_MISMATCH_REPLY,
                     options,
-                    proposal,
+                    cancel,
                     round_no,
                     attempts,
                 )

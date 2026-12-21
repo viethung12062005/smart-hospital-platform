@@ -1,8 +1,10 @@
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Role } from '@/auth/roles';
 import { mockDb, resetMockDb } from '@/mocks/handlers';
+import { server } from '@/mocks/server';
 import { renderApp } from '@/test/render';
 
 beforeEach(() => {
@@ -91,6 +93,22 @@ describe('StaffAccountsPage (/staff-accounts)', () => {
           ),
       ),
     ).toBe(true);
+  });
+
+  it('names the locked account by username when the lock response omits it (F3)', async () => {
+    server.use(
+      http.put('/api/v1/admin/users/:subject', ({ params }) =>
+        HttpResponse.json(
+          { subject: String(params['subject']), roles: ['nurse'], disabled: true, version: 2 },
+          { headers: { ETag: 'W/"2"' } },
+        ),
+      ),
+    );
+    const user = userEvent.setup();
+    renderApp('/staff-accounts', 'admin');
+    const row = (await screen.findByText('ĐD. Trần Thu Hà')).closest('tr')!;
+    await user.click(within(row).getByRole('button', { name: 'Khóa' }));
+    expect(await screen.findByText('Đã khóa tài khoản dd.thuha.')).toBeInTheDocument();
   });
 
   it.each<Role>(['patient', 'doctor', 'nurse', 'dpo'])('forbids %s role from /staff-accounts', async (role) => {

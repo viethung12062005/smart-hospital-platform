@@ -85,14 +85,20 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
   const day = date ? dayjs(date).startOf('day') : undefined;
   const slots = useQuery({
     queryKey: ['slots', 'front-desk', specialty, practitioner, day?.format('YYYY-MM-DD')],
-    queryFn: () =>
-      searchSlots({
+    queryFn: async () => {
+      const dayText = day!.format('YYYY-MM-DD');
+      // Today: search from now, so slots that already started (the server refuses them with 409) are not offered.
+      const isToday = dayText === today.format('YYYY-MM-DD');
+      const now = dayjs();
+      const found = await searchSlots({
         specialty: specialty ?? undefined,
         practitioner: practitioner ?? undefined,
-        from: day!.format('YYYY-MM-DD'),
+        from: isToday ? now.toISOString() : dayText,
         to: day!.add(1, 'day').format('YYYY-MM-DD'),
         status: 'free',
-      }),
+      });
+      return isToday ? found.filter((s) => !s.start || dayjs(s.start).isAfter(now)) : found;
+    },
     enabled: !!specialty && !!practitioner && !!day,
   });
 

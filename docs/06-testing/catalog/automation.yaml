@@ -775,12 +775,17 @@ automation:
     refs:
       - services/ai/tests/test_booking.py::test_propose_booking_creates_pending_action_without_booking
       - services/ai/tests/test_booking.py::test_confirm_books_with_patients_own_token_and_is_idempotent
+      - services/ai/tests/test_booking.py::test_book_then_cancel_just_booked_creates_card_with_text_only_model
+      - services/ai/tests/test_booking.py::test_no_cancel_card_when_the_message_names_something_else
+      - services/ai/tests/test_booking.py::test_cancel_card_names_date_time_and_doctor
+      - services/ai/tests/test_booking.py::test_old_appointment_is_not_offered_as_the_just_booked_one
   TC-AC-14.2:
     status: automated
     refs:
       - services/ai/tests/test_booking.py::test_confirm_rejects_non_owner_and_expired
       - services/ai/tests/test_booking.py::test_bot_has_no_clinical_tool_and_rejects_unknown_tool
       - services/ai/tests/test_booking.py::test_only_patients_can_use_booking_chat
+      - services/ai/tests/test_booking.py::test_model_cannot_propose_an_appointment_that_is_not_the_callers
   TC-AC-14.3:
     status: automated
     refs:

@@ -355,6 +355,25 @@ describe('Front desk operations (WEB-08)', () => {
     );
   });
 
+  it("searches today's free slots from now so started slots are not offered (F2)", async () => {
+    const user = userEvent.setup();
+    const original = scheduling.searchSlots;
+    const seen: string[] = [];
+    vi.spyOn(scheduling, 'searchSlots').mockImplementation(async (q) => {
+      seen.push(q.from);
+      return original(q);
+    });
+    renderApp('/queue?book=1&date=2026-11-04', 'nurse');
+    const dialog = await screen.findByRole('dialog', { name: 'Đặt lịch khám hộ bệnh nhân' });
+    await user.click(within(dialog).getByRole('textbox', { name: 'Chuyên khoa' }));
+    await user.click(await screen.findByRole('option', { name: 'Tim mạch' }));
+    await user.click(within(dialog).getByRole('textbox', { name: 'Bác sĩ' }));
+    await user.click(await screen.findByRole('option', { name: 'BS. Lê Minh Quân' }));
+    await waitFor(() => expect(seen.length).toBeGreaterThan(0));
+    // A bare date would also offer the slots earlier today; an instant excludes them.
+    expect(seen[0]).toMatch(/^2026-11-04T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  });
+
   it('cancels an upcoming appointment on behalf of a patient even within 2 hours of start', async () => {
     const user = userEvent.setup();
     let seenIfMatch: string | null = null;
