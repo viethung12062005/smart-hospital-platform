@@ -21,6 +21,7 @@ export interface DoctorEntry {
 }
 
 const MAX_PAGES = 5;
+const APPOINTMENT_MAX_PAGES = 20;
 
 async function collectBundlePages<T extends Resource>(
   basePath: string,
@@ -174,8 +175,8 @@ export async function searchAppointments(q: AppointmentQuery): Promise<Appointme
   if (q.status) qs.set('status', q.status);
   if (q.from) qs.append('date', `ge${q.from}`);
   if (q.to) qs.append('date', `lt${q.to}`);
-  const { data } = await apiRequest<Bundle>(`/fhir/Appointment?${qs}`);
-  return bundleEntries<Appointment>(data);
+  // Follow the Bundle next link so a busy day is not cut at the first 100 entries (07 section 4).
+  return collectBundlePages<Appointment>('/fhir/Appointment', qs, APPOINTMENT_MAX_PAGES);
 }
 
 /** S12: read a single Appointment by ID. */

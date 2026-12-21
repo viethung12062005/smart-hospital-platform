@@ -8,7 +8,15 @@ from typing import Any
 import httpx
 import pytest
 
-from shp_ai.booking.tools import LIST_MY_APPOINTMENTS, PROPOSE_BOOKING, PROPOSE_CANCEL, SEARCH_SLOTS
+from shp_ai.booking.cancel_guard import claims_card, identify_cancel_target
+from shp_ai.booking.service import NO_CARD_REPLY, _upcoming_appointments
+from shp_ai.booking.tools import (
+    LIST_MY_APPOINTMENTS,
+    PROPOSE_BOOKING,
+    PROPOSE_CANCEL,
+    SEARCH_SLOTS,
+    hospital_now,
+)
 from shp_platform.llm import ChatMessage, FakeProvider, ToolCall
 
 from .conftest import PATIENT, bearer, fake_providers
@@ -48,7 +56,12 @@ def _call(name: str, args: dict[str, Any], call_id: str = "call_1") -> tuple[Too
     return (ToolCall(call_id, name, json.dumps(args)),)
 
 
-def scheduling_mock(book_status: int = 201, cancel_status: int = 200) -> httpx.Client:
+def scheduling_mock(
+    book_status: int = 201,
+    cancel_status: int = 200,
+    cancel_code: str | None = None,
+    booked_ago: timedelta = timedelta(minutes=1),
+) -> httpx.Client:
     def handler(req: httpx.Request) -> httpx.Response:
         assert req.headers["authorization"].startswith("Bearer ")
         if req.url.path == "/fhir/Slot":
@@ -56,7 +69,9 @@ def scheduling_mock(book_status: int = 201, cancel_status: int = 200) -> httpx.C
             return httpx.Response(200, json={"entry": [{"resource": {"id": SLOT_ID, "start": start}}]})
         if req.url.path == "/fhir/Appointment" and req.method == "GET":
             start = (datetime.now(UTC) + timedelta(days=1)).isoformat().replace("+00:00", "Z")
-            return httpx.Response(200, json={"entry": [{"resource": {"id": APPOINTMENT_ID, "start": start}}]})
+            created = (hospital_now() - booked_ago).isoformat()
+            resource = {"id": APPOINTMENT_ID, "start": start, "created": created}
+            return httpx.Response(200, json={"entry": [{"resource": resource}]})
         if req.url.path == f"/fhir/Appointment/{APPOINTMENT_ID}" and req.method == "GET":
             start = (datetime.now(UTC) + timedelta(days=1)).isoformat().replace("+00:00", "Z")
             return httpx.Response(
@@ -91,10 +106,12 @@ def scheduling_mock(book_status: int = 201, cancel_status: int = 200) -> httpx.C
                     },
                 )
             return httpx.Response(
-                book_status, json={"resourceType": "Appointment", "id": "new-appt", "status": "booked"}
+                book_status, json={"resourceType": "Appointment", "id": APPOINTMENT_ID, "status": "booked"}
             )
         if req.url.path == f"/fhir/Appointment/{APPOINTMENT_ID}/$cancel":
             assert req.headers.get("if-match") == 'W/"1"'
+            if cancel_code:
+                return httpx.Response(cancel_status, json={"code": cancel_code})
             return httpx.Response(cancel_status, json={"resourceType": "Appointment", "status": "cancelled"})
         raise AssertionError(f"unexpected call {req.method} {req.url.path}")
 
@@ -218,6 +235,208 @@ def test_list_then_propose_cancel(api: Any) -> None:
         confirm = f"/api/v1/ai/booking/actions/{body['pendingAction']['actionId']}/confirm"
         r2 = tc.post(confirm, headers={**bearer(**PATIENT), "Idempotency-Key": "k", "If-Match": "*"})
         assert r2.status_code == 200 and r2.json()["status"] == "done"
+
+
+def _text_only_cancel_claim_model() -> Any:
+    """Searches once, then only ever answers in text; for a cancel message it falsely claims a card was prepared."""
+
+    def reply(msgs: Sequence[ChatMessage]) -> tuple[ToolCall, ...] | None:
+        last_user = [m for m in msgs if m.role == "user"][-1].content
+        if "tìm" in last_user and not [m for m in msgs if m.role == "tool"]:
+            end = TODAY + timedelta(days=7)
+            return _call(SEARCH_SLOTS, {"specialty": "cardiology", "from": TODAY.isoformat(), "to": end.isoformat()})
+        return None
+
+    def text(msgs: Sequence[ChatMessage]) -> str:
+        last_user = [m for m in msgs if m.role == "user"][-1].content
+        if "Hủy" in last_user:
+            return "Mình đã tạo thẻ xác nhận hủy lịch bên dưới, bạn bấm Xác nhận nhé."
+        return "Bạn chọn giờ nào nhé."
+
+    return FakeProvider("deepseek", tool_reply=reply, reply=text)
+
+
+def test_book_then_cancel_just_booked_creates_card_with_text_only_model(api: Any) -> None:
+    tc, deps = api(
+        providers=fake_providers(deepseek=_text_only_cancel_claim_model()), scheduling_http=scheduling_mock()
+    )
+    with tc:
+        h = bearer(**PATIENT)
+        r1 = tc.post(CHAT, json={"message": "tìm lịch tim mạch tuần sau"}, headers=h).json()
+        cid = r1["conversationId"]
+        label = r1["options"][0]["label"]
+        r2 = tc.post(CHAT, json={"message": label, "conversationId": cid}, headers=h).json()  # slot click
+        assert r2["pendingAction"] is not None
+        confirm_url = f"/api/v1/ai/booking/actions/{r2['pendingAction']['actionId']}/confirm"
+        r_confirm = tc.post(confirm_url, headers={**h, "Idempotency-Key": "confirm-book-1"})
+        assert r_confirm.status_code == 200 and r_confirm.json()["status"] == "done"
+        r3 = tc.post(CHAT, json={"message": "Hủy lịch khám vừa đặt giúp tôi", "conversationId": cid}, headers=h)
+        body = r3.json()
+        assert r3.status_code == 200 and body["pendingAction"] is not None
+        doc = deps.db.pending_actions.find_one({"_id": body["pendingAction"]["actionId"]})
+        assert doc["tool"] == "cancel_appointment" and doc["arguments"]["appointmentId"] == APPOINTMENT_ID
+        assert doc["confirmedAt"] is None  # AC-14.1: nothing cancelled before confirmation
+
+
+def test_old_appointment_is_not_offered_as_the_just_booked_one(api: Any) -> None:
+    http = scheduling_mock(booked_ago=timedelta(days=2))
+    tc, _ = api(providers=fake_providers(deepseek=_text_only_cancel_claim_model()), scheduling_http=http)
+    with tc:
+        r = tc.post(CHAT, json={"message": "Hủy lịch khám vừa đặt giúp tôi"}, headers=bearer(**PATIENT))
+        body = r.json()
+        assert body["pendingAction"] is None
+        assert not claims_card(body["reply"])
+        assert "1." in body["reply"]
+
+
+def test_reply_never_claims_a_card_without_pending_action(api: Any) -> None:
+    tc, _ = api(providers=fake_providers(deepseek=_text_only_cancel_claim_model()), scheduling_http=scheduling_mock())
+    with tc:
+        # a reschedule request has no deterministic card, so the false claim must be replaced
+        r = tc.post(CHAT, json={"message": "Hủy hoặc đổi lịch giúp tôi"}, headers=bearer(**PATIENT))
+        body = r.json()
+        assert body["pendingAction"] is None and body["reply"] == NO_CARD_REPLY and not claims_card(body["reply"])
+
+
+def _appt(appt_id: str, start_in: timedelta, booked_ago: timedelta) -> dict[str, Any]:
+    now = hospital_now()
+    return {"id": appt_id, "start": (now + start_in).isoformat(), "created": (now - booked_ago).isoformat()}
+
+
+def test_cancel_target_is_only_picked_when_unambiguous() -> None:
+    now = hospital_now()
+    day, old, fresh = timedelta(days=1), timedelta(days=2), timedelta(minutes=1)
+    older = _appt("older", day, old)
+    newer = _appt("newer", 2 * day, fresh)
+    upcoming_two = _upcoming_appointments([older, newer], now)
+    upcoming_one = _upcoming_appointments([older], now)
+    just_booked = "Hủy lịch khám vừa đặt giúp tôi"
+    # (b) Only when the booking was confirmed in THIS conversation (stored id).
+    assert identify_cancel_target(just_booked, upcoming_two, last_booked_appointment_id="newer") == newer
+    assert identify_cancel_target(just_booked, upcoming_two, last_booked_appointment_id=None) is None
+    assert identify_cancel_target(just_booked, upcoming_one, last_booked_appointment_id=None) is None
+    # (a) Plain cancel only when there is exactly one upcoming booking.
+    assert identify_cancel_target("hủy lịch giúp tôi", upcoming_two) is None
+    assert identify_cancel_target("hủy lịch giúp tôi", upcoming_one) == older
+    # Past appointments are excluded before identification.
+    assert identify_cancel_target("hủy lịch giúp tôi", _upcoming_appointments([_appt("past", -day, old)], now)) is None
+
+
+OWN_ID = "55555555-5555-4555-8555-555555555555"
+FOREIGN_ID = "66666666-6666-4666-8666-666666666666"
+# 08:30 on Wednesday 23 December in the hospital's zone.
+OWN_APPOINTMENT = {
+    "id": OWN_ID,
+    "start": "2026-12-23T01:30:00Z",
+    "specialty": [{"coding": [{"code": "cardiology"}]}],
+    "participant": [{"actor": {"reference": "Practitioner/doc-1", "display": "BS. Lê Minh Quân"}}],
+}
+
+
+def _cancel_turn(
+    message: str,
+    proposed_id: str | None,
+    *,
+    last_booked_appointment_id: str | None = None,
+    prior_cancel_choices: Sequence[str] | None = None,
+) -> Any:
+    """One turn for a patient with exactly one booking; `proposed_id`: the model calls propose_cancel with it."""
+    from shp_ai.booking import service
+    from shp_platform.llm.router import RouterResult
+
+    calls = _call(PROPOSE_CANCEL, {"appointmentId": proposed_id}) if proposed_id else ()
+
+    class StubRouter:
+        def complete(self, *a: Any, **kw: Any) -> RouterResult:
+            return RouterResult(answered=True, text="Đã tạo thẻ hủy bên dưới.", tool_calls=calls)
+
+    class StubScheduling:
+        def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
+            return [OWN_APPOINTMENT]
+
+    return service.run_turn(
+        StubRouter(),  # type: ignore[arg-type]
+        StubScheduling(),  # type: ignore[arg-type]
+        "patient-1",
+        [],
+        message,
+        last_booked_appointment_id=last_booked_appointment_id,
+        prior_cancel_choices=prior_cancel_choices,
+    )
+
+
+@pytest.mark.parametrize("proposed_id", [OWN_ID, FOREIGN_ID, None], ids=["model-own", "model-foreign", "rule"])
+@pytest.mark.parametrize(
+    "message",
+    [
+        f"Hủy giúp tôi lịch hẹn có mã {FOREIGN_ID}",
+        "Hủy lịch hẹn mã AP-999 giúp tôi",
+        "Hủy lịch ngày 24/12 giúp tôi",
+        "Hủy lịch ngay 24",
+        "Hủy lịch ngày mai",
+        "Cancel tomorrow's appointment",
+        "Hủy lịch thứ năm",
+        "Cancel Thursday appointment",
+        "Hủy lịch lúc 14h",
+        "Hủy lịch 14h00p",
+        "Cancel my 2pm appointment",
+        "Hủy lịch 8h chiều",
+        "Hủy lịch 1h trưa",
+        "Hủy lịch với bác sĩ Trần Văn Nam",
+        "Hủy lịch với bác sĩ trần văn nam",
+        "Hủy lịch khám da liễu",
+        "Cancel dermatology appointment",
+    ],
+)
+def test_no_cancel_card_when_the_message_names_something_else(message: str, proposed_id: str | None) -> None:
+    result = _cancel_turn(message, proposed_id)
+    assert result.proposal is None
+    assert not claims_card(result.reply)
+    assert "1." in result.reply
+    assert "08:30" in result.reply and "23/12/2026" in result.reply and "BS. Lê Minh Quân" in result.reply
+    assert result.cancel_choices == [OWN_ID]
+
+
+@pytest.mark.parametrize("proposed_id", [OWN_ID, None], ids=["model", "rule"])
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Hủy lịch giúp tôi",
+        "Huy lich giup toi",
+        "Cancel my appointment",
+        f"Hủy lịch hẹn có mã {OWN_ID}",
+        f"Cancel appointment {OWN_ID}",
+    ],
+)
+def test_cancel_card_names_date_time_and_doctor(message: str, proposed_id: str | None) -> None:
+    result = _cancel_turn(message, proposed_id)
+    assert result.proposal is not None and result.proposal.arguments["appointmentId"] == OWN_ID
+    assert "08:30 ngày 23/12/2026" in result.proposal.summary and "BS. Lê Minh Quân" in result.proposal.summary
+
+
+@pytest.mark.parametrize("proposed_id", [OWN_ID, None], ids=["model", "rule"])
+def test_an_older_appointment_is_never_the_just_booked_one(proposed_id: str | None) -> None:
+    # No booking was confirmed in this conversation: must reply with numbered list, no card.
+    result = _cancel_turn("Hủy lịch vừa đặt giúp tôi", proposed_id)
+    assert result.proposal is None and not claims_card(result.reply)
+    assert "1." in result.reply and "BS. Lê Minh Quân" in result.reply
+
+
+def test_model_cannot_propose_an_appointment_that_is_not_the_callers() -> None:
+    result = _cancel_turn("Hủy lịch giúp tôi", FOREIGN_ID)
+    assert result.proposal is None and not claims_card(result.reply)
+    assert "1." in result.reply and "08:30" in result.reply and "BS. Lê Minh Quân" in result.reply
+
+
+def test_cancel_too_late_is_a_422_business_error_not_a_500(api: Any) -> None:
+    # S14 answers 422 `cancellation-too-late` (BR-02) inside 2 hours; the AI error catalog must know the code.
+    http = scheduling_mock(cancel_status=422, cancel_code="cancellation-too-late")
+    tc, deps = api(providers=fake_providers(deepseek=book_model("list_then_cancel")), scheduling_http=http)
+    with tc:
+        r = tc.post(CHAT, json={"message": "hủy lịch sắp tới của mình"}, headers=bearer(**PATIENT))
+        confirm = f"/api/v1/ai/booking/actions/{r.json()['pendingAction']['actionId']}/confirm"
+        r2 = tc.post(confirm, headers={**bearer(**PATIENT), "Idempotency-Key": "k"})
+        assert r2.status_code == 422 and r2.json()["code"] == "cancellation-too-late"
 
 
 def test_bot_has_no_clinical_tool_and_rejects_unknown_tool(api: Any) -> None:
