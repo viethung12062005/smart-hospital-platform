@@ -113,13 +113,13 @@ Rule must declare these columns, otherwise the Logs Ingestion API drops them.
 
 Retention: 90 days interactive + 2 years archive; the long-term original is in Blob WORM.
 
-#### Patient access log (`view-my-access-log`, A7 — needs SA agreement)
+#### Patient access log (`view-my-access-log`, A7 / A8)
 
 Patients view who accessed their record over the last **12 months** (AC-AL.1, Personal Data Protection Law No. 91/2025/QH15).
-- Filter is always forced to `PatientId == <caller's fhirUser id>` and `TimeGenerated >= ago(365d)`; query parameters cannot override `PatientId`.
-- Returned fields: `occurredAt`, `actorRole`, `actorName` (resolved clinical staff display name, never raw subject), `department`, `action`, `purposeOfUse` (`TREAT` / `ETREAT`), `emergencyAccess` (boolean), `dpoReviewStatus` (for break-glass rows).
+- Store: MongoDB collection `patient_access_log` in the `audit` service, populated inside the AUD-01 consumer transaction (`_id = eventId` for idempotency on redelivery), 365-day TTL index on `occurredAt`, compound index `{patientId: 1, occurredAt: -1, _id: -1}`. A restartable backfill populates historical entries from `audit_spool` and WORM blobs (when readable) with checkpoint state in `patient_access_log_backfill_state`.
+- Filter is always forced to `patientId == <caller's fhirUser id>` (own patient only, no guardian) and `occurredAt >= now - 365d`; query parameters cannot override `patientId`.
+- Returned fields: `occurredAt`, `actorRole`, `actorName` (resolved clinical staff display name, never raw subject), `department`, `action`, `purposeOfUse` (`TREAT` / `ETREAT`), `emergencyAccess` (boolean), `dpoReviewStatus` (`"pending"` | `"reviewed"` for emergency rows, `null` otherwise).
 - **Never returned**: `client.ip`, `client.userAgent`, clinical content, break-glass `reason`, or other patients' records.
-- **SA decision needed**: `SHPAudit_CL` interactive retention is currently 90 days, whereas `view-my-access-log` requires 12 months interactively with ≤ 1 minute latency (AC-AL.1). Recommended option: maintain a patient-indexed projection collection `patient_access_log` in `audit` MongoDB (populated inside AUD-01 consumer transaction, 365-day TTL on `occurredAt`, index `{patientId:1, occurredAt:-1}`); alternative: extend Log Analytics interactive retention to 365 days (higher cloud cost).
 
 Sample queries for the DPO (UC-09):
 

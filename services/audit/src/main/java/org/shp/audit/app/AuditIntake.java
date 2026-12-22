@@ -6,8 +6,8 @@ import org.shp.events.CloudEvent;
 import org.shp.messaging.PoisonEventException;
 
 /**
- * Takes a validated audit event and puts its record in the spool. The spool and break-glass review
- * join the inbox transaction.
+ * Takes a validated audit event and puts its record in the spool. The spool, break-glass review,
+ * and patient access log projection join the inbox transaction.
  */
 public class AuditIntake {
 
@@ -17,12 +17,22 @@ public class AuditIntake {
   private final AuditSpool spool;
   private final String instance;
   private final BreakGlassReviewService reviews;
+  private final PatientAccessLogService accessLog;
 
   public AuditIntake(AuditSpool spool, String instance, BreakGlassReviewService reviews) {
+    this(spool, instance, reviews, null);
+  }
+
+  public AuditIntake(
+      AuditSpool spool,
+      String instance,
+      BreakGlassReviewService reviews,
+      PatientAccessLogService accessLog) {
 
     this.spool = spool;
     this.instance = instance;
     this.reviews = reviews;
+    this.accessLog = accessLog;
   }
 
   public void onRecorded(CloudEvent event) {
@@ -34,5 +44,9 @@ public class AuditIntake {
     spool.add(event.id(), instance, event.data().toString());
 
     reviews.onRecorded(event);
+
+    if (accessLog != null) {
+      accessLog.onRecorded(event);
+    }
   }
 }

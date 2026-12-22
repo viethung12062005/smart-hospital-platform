@@ -1,5 +1,6 @@
 package org.shp.audit.messaging;
 
+import com.azure.storage.blob.BlobContainerClient;
 import java.time.Clock;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -7,18 +8,23 @@ import org.shp.audit.app.AuditBatchFlusher;
 import org.shp.audit.app.AuditIntake;
 import org.shp.audit.app.AuditSinkShipper;
 import org.shp.audit.app.BreakGlassReviewService;
+import org.shp.audit.app.PatientAccessLogBackfill;
+import org.shp.audit.app.PatientAccessLogService;
 import org.shp.audit.config.AuditBatchProperties;
 import org.shp.audit.config.AuditBlobProperties;
 import org.shp.audit.config.AuditSinkProperties;
 import org.shp.audit.infra.AuditSink;
 import org.shp.audit.infra.AuditSpool;
 import org.shp.audit.infra.MongoBreakGlassReviewStore;
+import org.shp.audit.infra.MongoPatientAccessLogStore;
 import org.shp.audit.infra.WormAuditLog;
 import org.shp.data.mongo.MongoInbox;
 import org.shp.messaging.EventConsumers;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -48,8 +54,11 @@ class AuditConsumerConfig {
 
   @Bean
   AuditIntake auditIntake(
-      AuditSpool spool, AuditBlobProperties blob, BreakGlassReviewService reviews) {
-    return new AuditIntake(spool, blob.instance(), reviews);
+      AuditSpool spool,
+      AuditBlobProperties blob,
+      BreakGlassReviewService reviews,
+      PatientAccessLogService accessLog) {
+    return new AuditIntake(spool, blob.instance(), reviews, accessLog);
   }
 
   @Bean
@@ -59,15 +68,49 @@ class AuditConsumerConfig {
   }
 
   @Bean
+  PatientAccessLogBackfill patientAccessLogBackfill(
+      MongoTemplate mongo,
+      PatientAccessLogService accessLog,
+      AuditBlobProperties blob,
+      @Qualifier("auditContainerClient") ObjectProvider<BlobContainerClient> container,
+      Clock clock) {
+    return new PatientAccessLogBackfill(
+        mongo, accessLog, blob.configured() ? container.getObject() : null, clock);
+  }
+
+  @Bean
   ApplicationRunner auditCollections(
-      AuditSpool spool, AuditBlobProperties blob, MongoBreakGlassReviewStore reviews) {
+      AuditSpool spool,
+      AuditBlobProperties blob,
+      MongoBreakGlassReviewStore reviews,
+      MongoPatientAccessLogStore accessLogStore,
+      PatientAccessLogBackfill backfill,
+      @Value("${shp.patient-access-log.backfill-enabled:true}") boolean backfillEnabled) {
     return args -> {
       spool.ensureCollections();
       reviews.ensureCollections();
+      accessLogStore.ensureCollections();
+      backfill.ensureCollections();
       if (!blob.configured()) {
         log.warn(
             "Audit blob storage is not configured: records are kept in the spool but no batch is"
                 + " written to the WORM log");
+      }
+      if (backfillEnabled) {
+        Thread.ofVirtual()
+            .name("patient-access-log-backfill")
+            .start(() -> {
+              try {
+                var r = backfill.run();
+                log.info(
+                    "Patient access log backfill completed (blobs={}, inserted={}, wormRead={})",
+                    r.processedBlobs(),
+                    r.inserted(),
+                    r.wormRead());
+              } catch (RuntimeException e) {
+                log.warn("Patient access log backfill failed: {}", e.toString());
+              }
+            });
       }
     };
   }

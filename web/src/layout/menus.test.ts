@@ -11,6 +11,7 @@ describe('menu by role', () => {
       '/profile',
       '/documents',
       '/privacy',
+      '/my-access-log',
       '/doctors',
       '/slots',
       '/book',

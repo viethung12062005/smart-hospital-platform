@@ -205,3 +205,39 @@ export async function reviewBreakGlass(
 
   return data;
 }
+
+export type DpoReviewStatus = 'pending' | 'reviewed';
+
+export interface PatientAccessLogItem {
+  readonly occurredAt: string;
+  readonly actorRole: 'doctor' | 'nurse' | string;
+  readonly actorName: string | null;
+  readonly department: string | null;
+  readonly action: string;
+  readonly purposeOfUse: 'TREAT' | 'ETREAT' | string;
+  readonly emergencyAccess: boolean;
+  readonly dpoReviewStatus: DpoReviewStatus | null;
+}
+
+export interface PatientAccessLogPage {
+  readonly items: readonly PatientAccessLogItem[];
+  readonly nextCursor: string | null;
+}
+
+export interface PatientAccessLogQuery {
+  readonly limit?: number;
+  readonly cursor?: string;
+}
+
+/** A7: patient views who accessed their own record in the last 12 months. */
+export async function listMyAccessLog(
+  query: PatientAccessLogQuery = {},
+  signal?: AbortSignal,
+): Promise<PatientAccessLogPage> {
+  const params = new URLSearchParams();
+  if (query.limit !== undefined) params.set('limit', String(query.limit));
+  if (query.cursor) params.set('cursor', query.cursor);
+  const qs = params.toString();
+  const { data } = await apiRequest<PatientAccessLogPage>(`${BASE}/my-access-log${qs ? `?${qs}` : ''}`, { signal });
+  return data;
+}

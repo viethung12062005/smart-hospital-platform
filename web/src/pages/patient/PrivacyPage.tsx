@@ -177,11 +177,7 @@ export function PrivacyPage() {
             <Button variant="default" onClick={() => setConfirmWithdrawOpen(false)}>
               {t('common.cancel')}
             </Button>
-            <Button
-              color="red"
-              loading={updateMutation.isPending}
-              onClick={() => updateMutation.mutate('withdrawn')}
-            >
+            <Button color="red" loading={updateMutation.isPending} onClick={() => updateMutation.mutate('withdrawn')}>
               {t('privacy.confirmWithdrawAction')}
             </Button>
           </Group>

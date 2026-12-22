@@ -40,6 +40,15 @@ public class MongoBreakGlassReviewStore {
                 .on("occurredAt", Sort.Direction.DESC)
                 .on("_id", Sort.Direction.ASC)
                 .named("ix_break_glass_review_status_time"));
+
+    mongo
+        .indexOps(COLLECTION)
+        .createIndex(
+            new Index()
+                .on("patientId", Sort.Direction.ASC)
+                .on("practitionerRef", Sort.Direction.ASC)
+                .on("occurredAt", Sort.Direction.DESC)
+                .named("ix_break_glass_review_patient_practitioner_time"));
   }
 
   /** Joins the inbox transaction; repeated events cannot reset a review. */
@@ -60,6 +69,40 @@ public class MongoBreakGlassReviewStore {
 
   public Optional<BreakGlassReview> find(String id) {
     return Optional.ofNullable(mongo.findById(id, Document.class, COLLECTION))
+        .map(MongoBreakGlassReviewStore::toReview);
+  }
+
+  /**
+   * Finds the break-glass review for an emergency access entry: exact match on {@code eventId}
+   * first, then the most recent break-glass review for the same {@code (patientId,
+   * practitionerRef)} started at or before {@code occurredAt} (within {@code window}).
+   */
+  public Optional<BreakGlassReview> findForAccess(
+      String eventId,
+      String patientId,
+      String practitionerRef,
+      Instant occurredAt,
+      java.time.Duration window) {
+    Optional<BreakGlassReview> exact = find(eventId);
+    if (exact.isPresent()) {
+      return exact;
+    }
+    if (patientId == null || practitionerRef == null || occurredAt == null) {
+      return Optional.empty();
+    }
+    Instant earliest = occurredAt.minus(window);
+    Query query =
+        Query.query(
+                Criteria.where("patientId")
+                    .is(patientId)
+                    .and("practitionerRef")
+                    .is(practitionerRef)
+                    .and("occurredAt")
+                    .lte(Date.from(occurredAt))
+                    .gte(Date.from(earliest)))
+            .with(Sort.by(Sort.Order.desc("occurredAt")))
+            .limit(1);
+    return Optional.ofNullable(mongo.findOne(query, Document.class, COLLECTION))
         .map(MongoBreakGlassReviewStore::toReview);
   }
 
