@@ -1,6 +1,7 @@
 package org.shp.gateway;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
@@ -15,6 +16,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
@@ -251,8 +253,10 @@ class GatewayRateLimitTest {
     assertThat(regCodes.subList(5, 7)).containsOnly(429);
 
     // Allow any asynchronous leaked upstream forwarding to land if the bug were present.
-    Thread.sleep(300);
-    assertThat(UPSTREAM_HITS.get()).isEqualTo(15);
+    await()
+        .during(Duration.ofMillis(300))
+        .atMost(Duration.ofSeconds(5))
+        .untilAsserted(() -> assertThat(UPSTREAM_HITS.get()).isEqualTo(15));
   }
 
   @Test
