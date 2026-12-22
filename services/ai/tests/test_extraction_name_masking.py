@@ -6,7 +6,7 @@ import re
 import time
 import unicodedata
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import pytest
@@ -619,3 +619,39 @@ def test_repeated_labels_take_linear_time(text: str) -> None:
     start = time.monotonic()
     extract_labelled_names(text)
     assert time.monotonic() - start < 5  # 0.3 s on a developer machine; the CI runner also measures coverage
+
+
+_LAYOUTS = (
+    "Họ tên: {n}\nTuổi: 45",
+    "Họ và tên: {n} Tuổi: 45 Giới tính: Nam",
+    "Họ tên: {n} Giới tính Nam",
+    "Họ tên: {n} Khoa Nội",
+    "Bệnh nhân: {n}, 45 tuổi",
+    "Bác sĩ kê đơn: {n}",
+    "BS. {n}",
+    "Họ tên:\n{n}\nTuổi: 45",
+    "| Họ tên | {n} |\n| Tuổi | 45 |\n| Chẩn đoán | Viêm phổi |",
+    "| Họ tên | {n} | Tuổi | 45 |\n| Địa chỉ | Hà Nội | Khoa | Nội |",
+    "| STT | Họ tên | Mã BN | Khoa |\n|---|---|---|---|\n| 1 | {n} | BN001 | Nội |",
+    "Mã BN\tHọ tên\tGiới tính\nBN001\t{n}\tNam",
+)
+
+
+@pytest.mark.parametrize("layout", _LAYOUTS)
+@pytest.mark.parametrize("write", [str, str.upper, str.lower, str.capitalize])
+def test_common_names_are_found_in_common_layouts(layout: str, write: Callable[[str], str]) -> None:
+    surnames = ("Nguyễn", "Trần", "Lê", "Phạm", "Hồ", "Dương", "Lâm", "Cao", "Hà", "Mai", "Đinh", "Tạ")
+    rests = ("Văn An", "Thị Bình", "Minh Hiếu", "Ngọc Khoa", "Hữu Tính", "Xuân Sinh")
+    names = [write(f"{surname} {rest}") for surname in surnames for rest in rests]
+    assert [n for n in names if extract_labelled_names(layout.format(n=n)) != (n,)] == []
+
+
+@pytest.mark.parametrize(
+    "state",
+    ["Rối loạn tiền đình", "Thiếu máu cơ tim", "Gãy xương đùi", "Sốt cao liên tục", "Nữ mang thai", "Suy tim độ III"],
+)
+def test_conditions_after_a_role_label_stay_readable(state: str) -> None:
+    decomposed = unicodedata.normalize("NFD", state.replace("đ", "d").replace("Đ", "D"))
+    plain = "".join(c for c in decomposed if not unicodedata.combining(c))
+    for text in (state, state.upper(), plain, plain.upper()):
+        assert extract_labelled_names(f"Bệnh nhân: {text}") == ()

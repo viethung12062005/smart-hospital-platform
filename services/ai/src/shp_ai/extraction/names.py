@@ -68,7 +68,7 @@ _BARE_FIELD_RE = re.compile(
 )
 
 # "Nguyễn Văn An Khoa Tim mạch": a department after a whole name; "Nguyễn Đăng Khoa" and "Trần Khoa Nam" are names.
-_DEPARTMENT_RE = re.compile(r"^\w+(?:\s+\w+){1,4}?(\s+khoa)\s+\w", re.IGNORECASE)
+_DEPARTMENT_RE = re.compile(r"^\w+(?:\s+\w+){1,4}?(\s+khoa)\s+(?!khoa\b)\w", re.IGNORECASE)
 
 # The usual field headings of a form, compared without accents with the whole cell.
 _FORM_HEADING_RE = re.compile(
@@ -290,6 +290,21 @@ _LEADING_CLINICAL_TERMS: tuple[str, ...] = (
     # States of a patient, often in capitals: "Bệnh nhân: HÔN MÊ".
     "hôn mê",
     "sốc",
+    "rối loạn",
+    "thoái hóa",
+    "thoái hoá",
+    "thiếu máu",
+    "loét",
+    "trào ngược",
+    "sỏi",
+    "phù",
+    "vàng da",
+    "liệt",
+    "sút cân",
+    "nhiễm",
+    "nữ",
+    "cao tuổi",
+    "ăn uống",
     "chảy máu",
     "ngất",
     "mất",
@@ -390,6 +405,10 @@ _RARER_SURNAMES: frozenset[str] = frozenset(
     "ho đồng dong tôn ton hứa hua".split()
 )
 _MIDDLE_NAMES: frozenset[str] = frozenset(("văn", "thị", "van", "thi"))
+_COMMON_MIDDLE_NAMES: frozenset[str] = _MIDDLE_NAMES | frozenset(
+    "hữu đức minh ngọc thanh quốc xuân kim hoàng bảo gia khánh anh thu hồng tuấn đình công quang thành phương như "
+    "huu duc quoc xuan hoang bao khanh hong tuan dinh cong nhu".split()
+)
 # Surnames that are ordinary words in lower case: "mai ra viện", "đinh nội tủy", "dương vật".
 _WORDLIKE_SURNAMES: frozenset[str] = frozenset("mai đinh dinh dương duong".split())
 
@@ -405,7 +424,10 @@ _UNACCENTED_OPENER_RE = re.compile(
 _UNACCENTED_STATE_RE = re.compile(
     r"(?:hon me|mat y thuc|lo mo|co giat|nguy kich|tu vong|dot quy|kho tho|met moi|chong mat|viem (?:phoi|gan|da|ruot"
     r"|phe quan|tuy|hong)|(?:tang|ha|cao) huyet ap|tinh tao|nhoi mau|ngung (?:tim|tho)|soc (?:phan ve|nhiem)|chay mau"
-    r"|suy (?:tim|than|ho hap|gan)|dau (?:nguc|bung|dau)|dai thao duong)\b"
+    r"|suy (?:tim|than|ho hap|gan)|dau (?:nguc|bung|dau)|dai thao duong|sot|khong|chua ghi nhan"
+    r"|gay (?:xuong|co)|chan thuong|tieu chay|xuat huyet|di ung|buon non|ngo doc|roi loan|thoai hoa|thieu mau|loet"
+    r"|trao nguoc|soi (?:than|mat)|phu (?:chan|hai|phoi|toan)|vang da|liet|sut can|mat ngu|nhiem|nu (?:mang|\d)|cao tuoi"
+    r"|vao vien|an uong|tai kham|benh|can theo doi|dang (?:dieu tri|theo doi))\b"
 )
 # A value, not a heading: "45", "BN123", "Nam", "ICU". "HbA1c", "CA125", "CD117" and "Nội dung" are headings.
 _ROW_VALUE_RE = re.compile(
@@ -511,9 +533,9 @@ def _is_lower_case_name(words: list[str]) -> bool:
     if not 2 <= len(words) <= 5 or not all(word.islower() for word in words):
         return False
     if words[0] in _RARER_SURNAMES:
-        return words[1] in _MIDDLE_NAMES
+        return len(words) >= 3 and words[1] in _COMMON_MIDDLE_NAMES
     if words[0] in _WORDLIKE_SURNAMES:
-        return words[1] in _MIDDLE_NAMES | _ACCENTED_SURNAMES | _PLAIN_SURNAMES
+        return words[1] in _COMMON_MIDDLE_NAMES | _ACCENTED_SURNAMES | _PLAIN_SURNAMES
     return _starts_with_surname(words)
 
 
