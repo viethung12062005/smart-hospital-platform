@@ -1,6 +1,8 @@
 package org.shp.web.auth;
 
+import java.net.http.HttpClient;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.List;
@@ -8,6 +10,8 @@ import java.util.Optional;
 import java.util.Set;
 import org.shp.authz.LinkedProfile;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.client.ClientHttpRequestInterceptor;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.web.client.RestClient;
 
 /**
@@ -28,6 +32,31 @@ public final class HttpIdentityLinkClient implements IdentityLinkClient {
   public HttpIdentityLinkClient(RestClient http, Clock clock) {
     this.http = http;
     this.clock = clock;
+  }
+
+  private static final Duration TIMEOUT = Duration.ofSeconds(2);
+
+  /**
+   * Client for a remote clinical service. The request factory is set explicitly: the auto-detected
+   * Apache client allows only 5 connections per route and waits minutes for a free one, which
+   * queues every request that misses the identity cache.
+   */
+  public static HttpIdentityLinkClient create(
+      String clinicalUrl, ClientHttpRequestInterceptor interceptor) {
+    var factory =
+        new JdkClientHttpRequestFactory(
+            HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .connectTimeout(TIMEOUT)
+                .build());
+    factory.setReadTimeout(TIMEOUT);
+    return new HttpIdentityLinkClient(
+        RestClient.builder()
+            .baseUrl(clinicalUrl)
+            .requestFactory(factory)
+            .requestInterceptor(interceptor)
+            .build());
   }
 
   private record ProfileDto(
