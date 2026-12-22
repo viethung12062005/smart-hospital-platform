@@ -25,7 +25,14 @@ import org.springframework.stereotype.Repository;
 public class MongoPatientAccessLogStore {
 
   public static final String COLLECTION = "patient_access_log";
+
+  /** Entries whose projection is not confirmed yet; empty in normal operation. */
+  public static final String PENDING_COLLECTION = "patient_access_log_pending";
+
   public static final Duration RETENTION = Duration.ofDays(365);
+
+  /** An entry waiting for projection and the number of failed repair attempts. */
+  public record Pending(PatientAccessLogEntry entry, int attempts) {}
 
   private final MongoTemplate mongo;
 
@@ -52,6 +59,13 @@ public class MongoPatientAccessLogStore {
                 .on("occurredAt", Sort.Direction.ASC)
                 .expire(RETENTION)
                 .named("ix_patient_access_log_ttl"));
+    if (!mongo.collectionExists(PENDING_COLLECTION)) {
+      mongo.createCollection(PENDING_COLLECTION);
+    }
+    mongo
+        .indexOps(PENDING_COLLECTION)
+        .createIndex(
+            new Index().on("dueAt", Sort.Direction.ASC).named("ix_patient_access_log_pending_due"));
   }
 
   /**
@@ -61,17 +75,53 @@ public class MongoPatientAccessLogStore {
   public boolean add(PatientAccessLogEntry entry) {
     var result =
         mongo.upsert(
-            Query.query(Criteria.where("_id").is(entry.eventId())),
-            new Update()
-                .setOnInsert("patientId", entry.patientId())
-                .setOnInsert("occurredAt", Date.from(entry.occurredAt()))
-                .setOnInsert("actorRole", entry.actorRole())
-                .setOnInsert("actorFhirUser", entry.actorFhirUser())
-                .setOnInsert("action", entry.action())
-                .setOnInsert("purposeOfUse", entry.purposeOfUse())
-                .setOnInsert("emergencyAccess", entry.emergencyAccess()),
-            COLLECTION);
+            Query.query(Criteria.where("_id").is(entry.eventId())), insertOnly(entry), COLLECTION);
     return result.getUpsertedId() != null;
+  }
+
+  /** Remembers an entry until {@link #removePending}. Joins the caller's transaction. */
+  public void addPending(PatientAccessLogEntry entry, Instant dueAt) {
+    mongo.upsert(
+        Query.query(Criteria.where("_id").is(entry.eventId())),
+        insertOnly(entry).setOnInsert("dueAt", Date.from(dueAt)).setOnInsert("attempts", 0),
+        PENDING_COLLECTION);
+  }
+
+  /** At most {@code limit} entries that are due, longest waiting first (index on dueAt). */
+  public List<Pending> duePending(Instant now, int limit) {
+    return mongo
+        .find(
+            Query.query(Criteria.where("dueAt").lte(Date.from(now)))
+                .with(Sort.by("dueAt"))
+                .limit(limit),
+            Document.class,
+            PENDING_COLLECTION)
+        .stream()
+        .map(d -> new Pending(toEntry(d), d.getInteger("attempts", 0)))
+        .toList();
+  }
+
+  /** Counts a failed attempt and moves the entry behind the others. */
+  public void postponePending(String eventId, Instant dueAt) {
+    mongo.updateFirst(
+        Query.query(Criteria.where("_id").is(eventId)),
+        new Update().set("dueAt", Date.from(dueAt)).inc("attempts", 1),
+        PENDING_COLLECTION);
+  }
+
+  public void removePending(String eventId) {
+    mongo.remove(Query.query(Criteria.where("_id").is(eventId)), PENDING_COLLECTION);
+  }
+
+  private static Update insertOnly(PatientAccessLogEntry entry) {
+    return new Update()
+        .setOnInsert("patientId", entry.patientId())
+        .setOnInsert("occurredAt", Date.from(entry.occurredAt()))
+        .setOnInsert("actorRole", entry.actorRole())
+        .setOnInsert("actorFhirUser", entry.actorFhirUser())
+        .setOnInsert("action", entry.action())
+        .setOnInsert("purposeOfUse", entry.purposeOfUse())
+        .setOnInsert("emergencyAccess", entry.emergencyAccess());
   }
 
   /**

@@ -3,6 +3,7 @@ package org.shp.audit.app;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -70,6 +71,23 @@ class AuditIntakeProjectionTest {
 
     event("not-a-time");
     assertThat(intake.handleOnce((c, e, h) -> true, "audit", event, () -> {})).isTrue();
+  }
+
+  @Test
+  void aRedeliveredEventIsProjectedAgainAndItsPendingMarkerRemoved() {
+    event("2026-12-22T08:00:00Z");
+    // The process died between the commit and the projection: the inbox reports a duplicate.
+    assertThat(intake.handleOnce((c, e, h) -> false, "audit", event, () -> {})).isFalse();
+    var order = inOrder(store);
+    order.verify(store).add(any());
+    order.verify(store).removePending("ev-1");
+  }
+
+  @Test
+  void aTimestampMongoCannotStoreNeverAbortsTheIntake() {
+    event("+300000000-01-01T00:00:00Z");
+    intake.onRecorded(event);
+    verify(store, never()).addPending(any(), any());
   }
 
   @Test

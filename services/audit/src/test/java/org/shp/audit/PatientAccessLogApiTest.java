@@ -392,6 +392,13 @@ class PatientAccessLogApiTest {
     assertThat(body.path("items").get(0).path("actorName").asString())
         .isEqualTo("BS. Nguyen Minh Anh");
     assertThat(body.path("items").get(0).path("department").asString()).isEqualTo("Cardiology");
+    assertThat(Instant.parse(body.path("items").get(0).path("occurredAt").asString()))
+        .isEqualTo(now.truncatedTo(java.time.temporal.ChronoUnit.MILLIS));
+    // The contract requires every key, also when the value is null.
+    assertThat(body.has("nextCursor")).isTrue();
+    assertThat(body.path("nextCursor").isNull()).isTrue();
+    assertThat(body.path("items").get(0).has("dpoReviewStatus")).isTrue();
+    assertThat(body.path("items").get(0).path("dpoReviewStatus").isNull()).isTrue();
 
     var wrongCaller = get(path, serviceToken("svc-ai", "svc-audit", List.of("internal.audit")));
     assertThat(wrongCaller.statusCode()).isEqualTo(403);
@@ -405,6 +412,14 @@ class PatientAccessLogApiTest {
         get(path, serviceToken("svc-clinical", "shp-api", List.of("internal.audit")));
     assertThat(wrongAudience.statusCode()).isEqualTo(403);
 
+    // A token shared with another service is refused too.
+    var severalAudiences =
+        get(
+            path,
+            serviceToken(
+                "svc-clinical", List.of("svc-audit", "svc-clinical"), List.of("internal.audit")));
+    assertThat(severalAudiences.statusCode()).isEqualTo(403);
+
     // Every authenticated call above left an audit record of the service account.
     var records =
         mongo
@@ -416,9 +431,9 @@ class PatientAccessLogApiTest {
             .map(d -> d.get("payload", Document.class).toJson())
             .filter(json -> json.contains("PatientAccessLog/" + PATIENT_A_ID))
             .toList();
-    assertThat(records).hasSize(4).allMatch(json -> json.contains("HOPERAT"));
+    assertThat(records).hasSize(5).allMatch(json -> json.contains("HOPERAT"));
     assertThat(records).filteredOn(json -> json.contains("\"success\"")).hasSize(1);
-    assertThat(records).filteredOn(json -> json.contains("\"denied\"")).hasSize(3);
+    assertThat(records).filteredOn(json -> json.contains("\"denied\"")).hasSize(4);
 
     var userTok = get(path, userToken(PATIENT_A_SUB, "patient"));
     assertThat(userTok.statusCode()).isEqualTo(403);
@@ -530,6 +545,10 @@ class PatientAccessLogApiTest {
   }
 
   private String serviceToken(String azp, String aud, List<String> roles) throws Exception {
+    return serviceToken(azp, List.of(aud), roles);
+  }
+
+  private String serviceToken(String azp, List<String> aud, List<String> roles) throws Exception {
     Instant now = clock.instant();
     var claims =
         new JWTClaimsSet.Builder()

@@ -10,6 +10,7 @@ import org.shp.audit.app.AuditIntake;
 import org.shp.audit.app.AuditSinkShipper;
 import org.shp.audit.app.BreakGlassReviewService;
 import org.shp.audit.app.PatientAccessLogBackfill;
+import org.shp.audit.app.PatientAccessLogRepairJob;
 import org.shp.audit.app.PatientAccessLogService;
 import org.shp.audit.config.AuditBatchProperties;
 import org.shp.audit.config.AuditBlobProperties;
@@ -47,6 +48,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 class AuditConsumerConfig {
 
   private static final Duration BACKFILL_RETRY = Duration.ofMinutes(5);
+  private static final Duration REPAIR_INTERVAL = Duration.ofSeconds(5);
   private static final Logger log = LoggerFactory.getLogger(AuditConsumerConfig.class);
 
   @Bean
@@ -87,17 +89,24 @@ class AuditConsumerConfig {
   }
 
   @Bean
+  PatientAccessLogRepairJob patientAccessLogRepairJob(PatientAccessLogService accessLog) {
+    return new PatientAccessLogRepairJob(accessLog, REPAIR_INTERVAL);
+  }
+
+  @Bean
   ApplicationRunner auditCollections(
       AuditSpool spool,
       AuditBlobProperties blob,
       MongoBreakGlassReviewStore reviews,
       MongoPatientAccessLogStore accessLogStore,
       PatientAccessLogBackfill backfill,
+      PatientAccessLogRepairJob repair,
       @Value("${shp.patient-access-log.backfill-enabled:false}") boolean backfillEnabled) {
     return args -> {
       spool.ensureCollections();
       reviews.ensureCollections();
       accessLogStore.ensureCollections();
+      repair.start();
       if (!blob.configured()) {
         log.warn(
             "Audit blob storage is not configured: records are kept in the spool but no batch is"

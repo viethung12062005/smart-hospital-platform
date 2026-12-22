@@ -13,7 +13,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.shp.audit.app.PatientAccessLogService;
 import org.shp.audit.domain.PatientAccessLogPage;
-import org.shp.events.CloudEvents;
 import org.shp.events.audit.AuditActions;
 import org.shp.events.audit.AuditRecord;
 import org.shp.events.audit.AuditRecordBuilder;
@@ -27,6 +26,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.filter.OncePerRequestFilter;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * A8: {@code GET /internal/v1/patients/{id}/access-log?limit=&cursor=} for {@code svc-clinical}
@@ -41,6 +41,9 @@ public final class InternalPatientAccessLogFilter extends OncePerRequestFilter {
   private static final String SERVICE = "audit";
   private static final String AUDIENCE = "svc-audit";
   private static final Set<String> ALLOWED_PARAMS = Set.of("limit", "cursor");
+
+  /** Writes null fields: the contract requires every key, as in A7. */
+  private static final JsonMapper JSON = JsonMapper.builder().build();
 
   private final PatientAccessLogService service;
   private final String[] allowedClients;
@@ -89,13 +92,10 @@ public final class InternalPatientAccessLogFilter extends OncePerRequestFilter {
     }
   }
 
-  /** The token must be issued for this service; a user token ({@code shp-api}) never passes. */
+  /** The token must be issued for this service and no other audience. */
   private boolean isAllowed(Jwt token) {
     List<String> aud = token.getAudience();
-    return aud != null
-        && aud.contains(AUDIENCE)
-        && !aud.contains(ShpJwt.SHARED_AUDIENCE)
-        && ShpJwt.isServiceToken(token, SERVICE, allowedClients);
+    return List.of(AUDIENCE).equals(aud) && ShpJwt.isServiceToken(token, SERVICE, allowedClients);
   }
 
   private void audit(Jwt token, String id, String outcome, HttpServletRequest req) {
@@ -157,7 +157,7 @@ public final class InternalPatientAccessLogFilter extends OncePerRequestFilter {
       res.setContentType("application/json");
       res.setCharacterEncoding("UTF-8");
       res.setHeader("Cache-Control", "no-store");
-      res.getWriter().write(CloudEvents.JSON.writeValueAsString(page));
+      res.getWriter().write(JSON.writeValueAsString(page));
       return true;
     } catch (ShpException e) {
       ErrorWriter.write(req, res, e.info(), e.detail(), null);

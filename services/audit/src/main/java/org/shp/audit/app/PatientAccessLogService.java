@@ -21,6 +21,8 @@ import org.shp.audit.infra.MongoPatientAccessLogStore;
 import org.shp.audit.infra.PractitionerDirectoryClient;
 import org.shp.events.CloudEvent;
 import org.shp.web.errors.ShpException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 
@@ -41,6 +43,15 @@ public class PatientAccessLogService {
 
   /** Break-glass session TTL (15 §5: 60 minutes) plus one minute of clock skew. */
   private static final Duration BREAK_GLASS_WINDOW = Duration.ofMinutes(61);
+
+  /** Entries handled by one {@link #repairDue} pass. */
+  static final int REPAIR_LIMIT = 200;
+
+  /** Head start of the direct projection, and the first retry delay (doubled per attempt). */
+  static final Duration REPAIR_DELAY = Duration.ofSeconds(10);
+
+  private static final Duration MAX_REPAIR_DELAY = Duration.ofMinutes(5);
+  private static final Logger log = LoggerFactory.getLogger(PatientAccessLogService.class);
 
   private static final String PRACTITIONER_PREFIX = "Practitioner/";
   private static final Set<String> CLINICAL_ROLES = Set.of("doctor", "nurse");
@@ -73,47 +84,102 @@ public class PatientAccessLogService {
     this.clock = clock;
   }
 
+  /**
+   * Called inside the audit inbox transaction: remembers an event that must be projected, so a
+   * projection that fails after the commit is repaired by {@link #repairDue}.
+   */
+  public void enqueue(CloudEvent event) {
+    toEntry(event.id(), event.data())
+        .ifPresent(entry -> store.addPending(entry, clock.instant().plus(REPAIR_DELAY)));
+  }
+
   /** Called after the audit inbox transaction committed. */
   public boolean onRecorded(CloudEvent event) {
-    return onRecorded(event.id(), event.data());
+    Optional<PatientAccessLogEntry> entry = toEntry(event.id(), event.data());
+    if (entry.isEmpty()) {
+      return false;
+    }
+    boolean added = store.add(entry.get());
+    store.removePending(event.id());
+    return added;
+  }
+
+  /**
+   * Projects entries whose direct projection failed; safe from several replicas because an entry is
+   * idempotent. Stops at the first failure and postpones that entry, so an outage costs one attempt
+   * per pass and a single bad entry never holds up the others.
+   *
+   * @return the number of entries repaired
+   */
+  public int repairDue() {
+    int repaired = 0;
+    for (MongoPatientAccessLogStore.Pending pending :
+        store.duePending(clock.instant(), REPAIR_LIMIT)) {
+      String eventId = pending.entry().eventId();
+      try {
+        store.add(pending.entry());
+        store.removePending(eventId);
+        repaired++;
+      } catch (RuntimeException e) {
+        log.warn("Patient access log repair failed for event {}: {}", eventId, e.toString());
+        store.postponePending(eventId, clock.instant().plus(retryDelay(pending.attempts())));
+        break;
+      }
+    }
+    return repaired;
+  }
+
+  private static Duration retryDelay(int attempts) {
+    Duration delay = REPAIR_DELAY.multipliedBy(1L << Math.min(attempts, 5));
+    return delay.compareTo(MAX_REPAIR_DELAY) < 0 ? delay : MAX_REPAIR_DELAY;
   }
 
   /**
    * Projects a single audit record into {@code patient_access_log}; idempotent on {@code eventId}.
    */
   public boolean onRecorded(String eventId, JsonNode data) {
+    return toEntry(eventId, data).map(store::add).orElse(false);
+  }
+
+  /**
+   * The entry of an audit record, empty when the record is not shown to patients. Never throws for
+   * bad data, because {@link #enqueue} calls it inside the intake transaction.
+   */
+  private Optional<PatientAccessLogEntry> toEntry(String eventId, JsonNode data) {
     if (eventId == null || eventId.isBlank() || data == null || !data.isObject()) {
-      return false;
+      return Optional.empty();
     }
     if (!"success".equals(data.path("outcome").asString(""))) {
-      return false;
+      return Optional.empty();
     }
     String patientId = nullableText(data, "patientId");
     if (patientId == null || patientId.isBlank()) {
-      return false;
+      return Optional.empty();
     }
     JsonNode actor = data.path("actor");
     String actorRole = actor.path("role").asString("");
     if (!CLINICAL_ROLES.contains(actorRole)) {
-      return false;
+      return Optional.empty();
     }
     String action = data.path("action").asString("");
     if (!ACCESS_ACTIONS.contains(action)) {
-      return false;
+      return Optional.empty();
     }
     String occurredAtRaw = data.path("occurredAt").asString("");
     if (occurredAtRaw.isBlank()) {
-      return false;
+      return Optional.empty();
     }
     Instant occurredAt;
     try {
-      occurredAt = OffsetDateTime.parse(occurredAtRaw).toInstant();
-    } catch (DateTimeParseException e) {
-      return false;
+      // Millisecond precision and range, as MongoDB stores it.
+      occurredAt =
+          Instant.ofEpochMilli(OffsetDateTime.parse(occurredAtRaw).toInstant().toEpochMilli());
+    } catch (DateTimeParseException | ArithmeticException e) {
+      return Optional.empty();
     }
     Instant cutoff = clock.instant().minus(MongoPatientAccessLogStore.RETENTION);
     if (occurredAt.isBefore(cutoff)) {
-      return false;
+      return Optional.empty();
     }
     String rawPurpose = nullableText(data, "purposeOfUse");
     boolean emergencyAccess = "ETREAT".equals(rawPurpose) || "break-glass-start".equals(action);
@@ -123,7 +189,7 @@ public class PatientAccessLogService {
             : (rawPurpose != null && !rawPurpose.isBlank() ? rawPurpose : "TREAT");
 
     String actorFhirUser = nullableText(actor, "fhirUser");
-    PatientAccessLogEntry entry =
+    return Optional.of(
         new PatientAccessLogEntry(
             eventId,
             patientId,
@@ -132,8 +198,7 @@ public class PatientAccessLogService {
             actorFhirUser,
             action,
             purposeOfUse,
-            emergencyAccess);
-    return store.add(entry);
+            emergencyAccess));
   }
 
   public PatientAccessLogPage listForPatient(String patientId, int limit, String rawCursor) {

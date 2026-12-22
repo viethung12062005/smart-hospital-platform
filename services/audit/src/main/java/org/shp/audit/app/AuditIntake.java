@@ -10,8 +10,9 @@ import org.slf4j.LoggerFactory;
 
 /**
  * Takes a validated audit event and puts its record in the spool. The spool and break-glass review
- * join the inbox transaction; the patient access log projection runs after the commit ({@link
- * #handleOnce}), so it can never abort or roll back audit intake.
+ * join the inbox transaction, together with a pending marker for the patient access log. The
+ * projection itself runs after the commit ({@link #handleOnce}), so its failure can never abort or
+ * roll back audit intake; the marker lets {@link PatientAccessLogRepairJob} repeat it.
  */
 public class AuditIntake {
 
@@ -52,9 +53,9 @@ public class AuditIntake {
       try {
         accessLog.onRecorded(event);
       } catch (RuntimeException e) {
-        // Best effort: the audit record is safe; a backfill run adds the missing entry.
-        log.error(
-            "Patient access log projection failed for event {}; run the backfill to repair: {}",
+        // The audit record is safe and the pending marker is kept: the repair job retries.
+        log.warn(
+            "Patient access log projection failed for event {}, will retry: {}",
             event.id(),
             e.toString());
       }
@@ -71,5 +72,9 @@ public class AuditIntake {
     spool.add(event.id(), instance, event.data().toString());
 
     reviews.onRecorded(event);
+
+    if (accessLog != null) {
+      accessLog.enqueue(event);
+    }
   }
 }
