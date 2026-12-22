@@ -58,7 +58,7 @@ _VN_WEEKDAYS = ("Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu"
 _DMY_RE = re.compile(r"^(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?$")
 _OPTION_SUMMARY_DATE_RE = re.compile(r"ngày (\d{2})/(\d{2})/(\d{4})")
 _OPTION_LABEL_DATE_RE = re.compile(r"(?<!\d)(\d{2})/(\d{2})(?!/\d)")
-# Explicit calendar dates in a patient message: 25/12[/2026], 25-12-2026, 2026-12-25, "25 tháng 12 [năm 2026]".
+# How each searched shift is named in a reply ("... buổi sáng và buổi chiều").
 _SHIFT_LABELS_VI = {"morning": " buổi sáng", "afternoon": " buổi chiều", "evening": " buổi tối"}
 _SHIFT_ORDER = ("morning", "afternoon", "evening")
 _ALL_SHIFTS = frozenset(_SHIFT_ORDER)
@@ -601,6 +601,7 @@ def run_turn(
     deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
     options: list[Option] = []
     attempts: list[RouterResult] = []
+    options_scope: tuple[str, str | None] | None = None  # specialty and doctor of the slots in `options`
     empty_searches: list[_EmptySearch] = []
     search_failed = False
 
@@ -710,10 +711,14 @@ def run_turn(
                     slots = [s for s in slots if (dt := _slot_vn_datetime(s)) is not None and dt.date() == requested]
                 picked = _filter_and_pick_slots(slots, args.get("shift", "all"), max_options=6)
                 found = [format_slot(s, doctor_names, args["specialty"]) for s in picked]
+                pid = args.get("practitionerId")
+                scope = (args["specialty"], pid)
                 if found:
-                    options = found  # an empty search does not drop the slots an earlier one found
+                    options, options_scope = found, scope
                 else:
-                    pid = args.get("practitionerId")
+                    # An empty shift keeps the slots of another shift, but not those of another doctor or specialty.
+                    if scope != options_scope:
+                        options = []
                     empty_searches.append(
                         _EmptySearch(args["specialty"], args["shift"], pid, doctor_names.get(pid) if pid else None)
                     )

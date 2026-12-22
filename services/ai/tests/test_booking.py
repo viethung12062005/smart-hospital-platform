@@ -1603,3 +1603,85 @@ def test_conflicting_days_ask_the_patient_before_any_search(monkeypatch: pytest.
     result, calls = _run_scripted_turn(monkeypatch, "Đặt lịch khám ngày mai 25/12", ["morning"], "Có giờ trống.")
     assert calls == [] and result.options == [] and result.proposal is None
     assert "23/12/2026" in result.reply and "25/12/2026" in result.reply and "ngày nào" in result.reply
+
+
+def _run_searches(message: str, free: list[tuple[str, str | None]], *searches: tuple[str, str | None, str]) -> Any:
+    """Run one turn over (specialty, doctor, shift) searches; only a (specialty, doctor) pair in `free` has a slot."""
+    from shp_ai.booking import service
+    from shp_platform.llm.router import RouterResult
+
+    replies = [
+        RouterResult(
+            answered=True,
+            text="",
+            tool_calls=_call(
+                SEARCH_SLOTS,
+                {"specialty": spec, "from": "2026-12-25", "to": "2026-12-25", "shift": shift}
+                | ({"practitionerId": doctor} if doctor else {}),
+            ),
+        )
+        for spec, doctor, shift in searches
+    ]
+    replies.append(RouterResult(True, "Bạn chọn giờ rồi bấm Xác nhận trên thẻ bên dưới nhé."))
+
+    class StubRouter:
+        def complete(self, *a: Any, **kw: Any) -> RouterResult:
+            return replies.pop(0)
+
+    class StubScheduling:
+        def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
+            return [{"practitionerId": DOCTOR_TU, "name": "BS. Tú"}]
+
+        def search_slots(self, specialty: str, start: date, end: date, doctor: str | None = None) -> list[Any]:
+            return [{"id": SLOT_ID, "start": "2026-12-25T01:30:00Z"}] if (specialty, doctor) in free else []
+
+    return service.run_turn(StubRouter(), StubScheduling(), "patient-1", [], message)  # type: ignore[arg-type]
+
+
+DOCTOR_TU = "11111111-1111-4111-8111-111111111111"
+
+
+@pytest.mark.parametrize(
+    ("message", "second", "named"),
+    [
+        ("Đặt lịch với bác sĩ Tú khoa tim mạch ngày 25/12", ("cardiology", DOCTOR_TU, "all"), "Tim mạch với BS. Tú"),
+        ("Đặt lịch khám da liễu ngày 25/12", ("dermatology", None, "all"), "Da liễu"),
+    ],
+)
+def test_an_empty_search_drops_slots_of_another_doctor_or_specialty(
+    message: str, second: tuple[str, str | None, str], named: str
+) -> None:
+    result = _run_searches(message, [("cardiology", None)], ("cardiology", None, "all"), second)
+    assert result.options == [] and result.proposal is None
+    assert result.reply.startswith(f"Ngày 25/12/2026 không còn khung giờ khám {named} nào còn trống.")
+
+
+def test_an_empty_shift_keeps_slots_of_the_same_doctor() -> None:
+    scope = ("cardiology", DOCTOR_TU)
+    result = _run_searches(
+        "Đặt lịch với bác sĩ Tú khoa tim mạch ngày 25/12", [scope], (*scope, "morning"), (*scope, "afternoon")
+    )
+    assert [o.slot_id for o in result.options] == [SLOT_ID] and result.proposal is not None
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Đặt lịch khám cho bé 3 tháng 1 tuần tuổi", None),
+        ("Đặt lịch khám cho bé 3 tháng 2 ngày tuổi", None),
+        ("Đặt lịch khám cho bé 3 tháng 1 tuổi", None),
+        ("Đặt lịch khám cho bé 3 tháng 1 tuần vào ngày mai", date(2026, 12, 23)),
+        ("Đặt lịch khám ngày 25 tháng 12 (tuần này)", date(2026, 12, 25)),
+        ("Đặt lịch khám ngày 25 tháng 12 tuần này", date(2026, 12, 25)),
+    ],
+)
+def test_a_babys_age_is_not_a_date(message: str, expected: date | None) -> None:
+    assert requested_date(message, date(2026, 12, 22)) == expected
+
+
+def test_a_day_list_sharing_one_month_is_not_locked_to_its_last_day() -> None:
+    today = date(2026, 12, 22)
+    assert requested_date("Đặt lịch khám 25, 26/12", today) is None
+    assert requested_date("Đặt lịch khám ngày 25, ngày 26/12", today) is None
+    for lead in ("thứ 6", "lúc 8 giờ 30", "lúc 8h30", "8:30", "25 tháng 12"):
+        assert requested_date(f"Đặt lịch khám {lead}, 25/12", today) == date(2026, 12, 25), lead
