@@ -344,11 +344,10 @@ class ConsentApiTest extends ClinicalApiTestBase {
         .isEqualTo(400);
 
     await()
-        .untilAsserted(
-            () ->
-                assertThat(auditRecords())
-                    .hasSize(3)
-                    .allSatisfy(a -> assertThat(a.getString("outcome")).isEqualTo("error")));
+        .untilAsserted(() ->
+            assertThat(auditRecords())
+                .hasSize(3)
+                .allSatisfy(a -> assertThat(a.getString("outcome")).isEqualTo("error")));
   }
 
   private static String serviceToken(String client, String role) {
