@@ -471,12 +471,28 @@ def test_lower_case_prose_after_a_role_label_is_not_a_name() -> None:
             ("Lâm Văn Minh",),
         ),
         ("Ho ten: Pham Vi", ("Pham Vi",)),
+        (
+            "| Họ tên | Lâm Văn Minh | Hình thức | Nội trú |\n| Amlodipine Besylate | 5 mg | Đường dùng | Uống |",
+            ("Lâm Văn Minh",),
+        ),
         # A name may contain the first words of a heading.
         ("Họ tên: Phạm Vi Anh", ("Phạm Vi Anh",)),
     ],
 )
 def test_names_and_clinical_text_on_the_same_line(text: str, expected: tuple[str, ...]) -> None:
     assert extract_labelled_names(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "| Họ tên | Khoa yêu cầu | CD34 | CD117 |\n| Lâm Văn Minh | Nội | Dương tính | Âm tính |",
+        "| Ho ten | Pham vi |\n|---|---|\n| Lâm Văn Minh | 5-10 |",
+        "| Ho ten | Pham vi | Ket qua |\n|---|---|---|\n| Lâm Văn Minh | 5-10 | 7 |",
+    ],
+)
+def test_the_name_beneath_a_header_is_masked_whatever_the_next_heading_is(text: str) -> None:
+    assert "Lâm Văn Minh" in extract_labelled_names(text)
 
 
 @pytest.mark.parametrize(

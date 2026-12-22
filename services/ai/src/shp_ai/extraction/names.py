@@ -333,9 +333,10 @@ _UNACCENTED_OPENER_RE = re.compile(
     r"|duong (?:tinh|huyet|tho|tieu|dung|mau|uong|tiem)|phan (?:ung|ve|biet|loai)|ngo doc|ly do"
     r"|truong luc|vo mach|dinh duong|mai tang)\b"
 )
-# A value, not a heading: "45", "BN123", "Nam", "ICU". "HbA1c", "ICD10", "CA125" and "Nội dung" are headings.
+# A value, not a heading: "45", "BN123", "Nam", "ICU". "HbA1c", "CA125", "CD117" and "Nội dung" are headings.
 _ROW_VALUE_RE = re.compile(
-    r"\d|(?!ca)[a-z]{1,4}-?\d{3}|(?:male|female|nam|nữ|nu|icu|nội|ngoại|nhi|sản)\s*$", re.IGNORECASE
+    r"\d|(?:bn|mrn|pid|hs|ba|hsba)-?\d|(?:male|female|nam|nữ|nu|icu|(?:nội|ngoại)(?: trú)?|nhi|sản)\s*$",
+    re.IGNORECASE,
 )
 _DIGIT_NEXT_RE = re.compile(r"-?\d")
 _CLINICAL_TERM_RE = re.compile(
@@ -517,7 +518,9 @@ def _table_values(
     first, second = _clean_candidate(beside, name_label), _clean_candidate(beneath, name_label)
     if first is None or second is None:
         return (beside, beneath)
-    first_is_name = _starts_with_surname(_WORD_RE.findall(first))
+    # "Pham vi" is a rare name, and a common heading.
+    heading = is_header and _fold(first) == "pham vi"
+    first_is_name = not heading and _starts_with_surname(_WORD_RE.findall(first))
     second_is_name = _starts_with_surname(_WORD_RE.findall(second))
     if first_is_name != second_is_name:
         return (beside,) if first_is_name else (beneath,)
