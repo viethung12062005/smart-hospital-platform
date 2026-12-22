@@ -426,7 +426,8 @@ _UNACCENTED_STATE_RE = re.compile(
     r"|phe quan|tuy|hong)|(?:tang|ha|cao) huyet ap|tinh tao|nhoi mau|ngung (?:tim|tho)|soc (?:phan ve|nhiem)|chay mau"
     r"|suy (?:tim|than|ho hap|gan)|dau (?:nguc|bung|dau)|dai thao duong|sot|khong|chua ghi nhan"
     r"|gay (?:xuong|co)|chan thuong|tieu chay|xuat huyet|di ung|buon non|ngo doc|roi loan|thoai hoa|thieu mau|loet"
-    r"|trao nguoc|soi (?:than|mat)|phu (?:chan|hai|phoi|toan)|vang da|liet|sut can|mat ngu|nhiem|nu (?:mang|\d)|cao tuoi"
+    r"|trao nguoc|soi (?:than|mat)|phu (?:chan|hai|phoi|toan)|vang da|liet|sut can|mat ngu"
+    r"|nhiem|nu (?:mang|\d)|cao tuoi"
     r"|vao vien|an uong|tai kham|benh|can theo doi|dang (?:dieu tri|theo doi))\b"
 )
 # A value, not a heading: "45", "BN123", "Nam", "ICU". "HbA1c", "CA125", "CD117" and "Nội dung" are headings.
