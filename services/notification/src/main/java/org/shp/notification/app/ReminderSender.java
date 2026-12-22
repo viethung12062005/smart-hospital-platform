@@ -55,8 +55,9 @@ public class ReminderSender {
   public ReminderSender(
       MongoReminderWorkQueue queue,
       ObjectProvider<NotificationChannel> providers,
-      MeterRegistry metrics) {
-    this(queue, providers.orderedStream().toList(), metrics, Clock.systemUTC());
+      MeterRegistry metrics,
+      Clock clock) {
+    this(queue, providers.orderedStream().toList(), metrics, clock);
   }
 
   public ReminderSender(

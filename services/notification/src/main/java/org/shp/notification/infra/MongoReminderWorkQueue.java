@@ -1,5 +1,6 @@
 package org.shp.notification.infra;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
@@ -7,6 +8,7 @@ import java.util.Optional;
 import org.bson.Document;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -39,9 +41,16 @@ public class MongoReminderWorkQueue {
   private static final Logger LOG = LoggerFactory.getLogger(MongoReminderWorkQueue.class);
 
   private final MongoTemplate mongoTemplate;
+  private final Clock clock;
 
   public MongoReminderWorkQueue(MongoTemplate mongoTemplate) {
+    this(mongoTemplate, Clock.systemUTC());
+  }
+
+  @Autowired
+  public MongoReminderWorkQueue(MongoTemplate mongoTemplate, Clock clock) {
     this.mongoTemplate = mongoTemplate;
+    this.clock = clock;
   }
 
   /**
@@ -49,7 +58,7 @@ public class MongoReminderWorkQueue {
    * single-document update.
    */
   public Optional<Document> claimNext() {
-    Instant now = Instant.now();
+    Instant now = clock.instant();
     Query query =
         Query.query(
             Criteria.where("status")
@@ -85,7 +94,7 @@ public class MongoReminderWorkQueue {
    * @return true when the claim is still owned by the caller
    */
   public boolean beginSend(Document claimed, String channel) {
-    Instant now = Instant.now();
+    Instant now = clock.instant();
     Update update =
         new Update()
             .set("sendStartedAt", Date.from(now))
@@ -98,7 +107,7 @@ public class MongoReminderWorkQueue {
 
   /** Clears the marker after a definite failure. */
   public boolean endSend(Document claimed) {
-    Instant now = Instant.now();
+    Instant now = clock.instant();
     Update update = new Update().set("sendStartedAt", null).set("updatedAt", Date.from(now));
 
     return mongoTemplate.updateFirst(ownedClaim(claimed, now), update, COLLECTION).getMatchedCount()
@@ -113,7 +122,7 @@ public class MongoReminderWorkQueue {
    * @return true when the claim is still owned by the caller
    */
   public boolean recordUnknownPush(Document claimed) {
-    Instant now = Instant.now();
+    Instant now = clock.instant();
     Update update =
         new Update()
             .set("sendStartedAt", null)
@@ -146,7 +155,7 @@ public class MongoReminderWorkQueue {
    * next unknown outcome dead-letters the reminder.
    */
   public long recoverExpiredClaims() {
-    Instant now = Instant.now();
+    Instant now = clock.instant();
 
     // Dead-letter branches run first, so that a reminder requeued below is not counted twice.
     long unknownDeadLettered =
@@ -295,7 +304,7 @@ public class MongoReminderWorkQueue {
       throw new IllegalArgumentException("Attempt must be between 1 and 5");
     }
 
-    Query query = ownedClaim(claimed, Instant.now());
+    Query query = ownedClaim(claimed, clock.instant());
 
     Update update =
         new Update()
@@ -332,6 +341,44 @@ public class MongoReminderWorkQueue {
           "dueAt", Date.from(finishedAt.plus(Duration.ofMinutes(backoffMinutes[attempt - 1]))));
     }
 
+    return mongoTemplate.updateFirst(query, update, COLLECTION).getModifiedCount() == 1;
+  }
+
+  /**
+   * Closes a claimed reminder whose appointment has already started or whose scheduled moment has
+   * passed beyond the allowed lateness. Uses {@code status = "cancelled"} (already allowed by the
+   * collection validator) with {@code cancelReason = "expired"} and sets {@code completedAt} so the
+   * 90-day TTL cleans it up without triggering dead-letter alerts.
+   */
+  public boolean expireClaim(Document claimed, Instant expiredAt) {
+    Query query = ownedClaim(claimed, clock.instant());
+    Update update =
+        new Update()
+            .set("status", "cancelled")
+            .set("cancelReason", "expired")
+            .set("lockedUntil", null)
+            .set("sendStartedAt", null)
+            .set("updatedAt", Date.from(expiredAt))
+            .set("completedAt", Date.from(expiredAt));
+    return mongoTemplate.updateFirst(query, update, COLLECTION).getModifiedCount() == 1;
+  }
+
+  /**
+   * Defers a claimed reminder to a later send time (e.g. end of quiet hours) without consuming an
+   * attempt. Updates {@code scheduledAt} alongside {@code dueAt} so NFR-P8 measures delivery
+   * latency from the quiet-hours-adjusted send time.
+   */
+  public boolean deferClaim(Document claimed, Instant newDueAt, Instant now) {
+    Query query = ownedClaim(claimed, clock.instant());
+    Update update =
+        new Update()
+            .set("status", "scheduled")
+            .set("dueAt", Date.from(newDueAt))
+            .set("scheduledAt", Date.from(newDueAt))
+            .set("lockedUntil", null)
+            .set("sendStartedAt", null)
+            .set("updatedAt", Date.from(now))
+            .inc("attempts", -1);
     return mongoTemplate.updateFirst(query, update, COLLECTION).getModifiedCount() == 1;
   }
 }

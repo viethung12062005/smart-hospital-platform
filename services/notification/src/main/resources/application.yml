@@ -3,6 +3,11 @@
 spring:
   application:
     name: notification
+  task:
+    scheduling:
+      pool:
+        # Four independent @Scheduled jobs: reminder dispatch, reminder recovery, DPO alert dispatch, DPO alert recovery.
+        size: ${SHP_SCHEDULING_POOL_SIZE:4}
   mongodb:
     uri: ${SPRING_MONGODB_URI:mongodb://localhost:27117/?directConnection=true}
     database: notification
@@ -29,6 +34,13 @@ shp:
   clinical:
     url: ${SHP_CLINICAL_URL:http://clinical}
   notification:
+    reminders:
+      dispatch:
+        enabled: ${SHP_REMINDER_DISPATCH_ENABLED:true}
+      poll-interval-ms: ${SHP_REMINDER_POLL_INTERVAL_MS:15000}
+      recovery-interval-ms: ${SHP_REMINDER_RECOVERY_INTERVAL_MS:60000}
+      max-lateness: ${SHP_REMINDER_MAX_LATENESS:PT2H}
+      manage-base-url: ${SHP_REMINDER_MANAGE_BASE_URL:https://shp.local/appointments}
     dpo-alerts:
       poll-interval-ms: ${SHP_DPO_ALERT_POLL_INTERVAL_MS:15000}
       recovery-interval-ms: ${SHP_DPO_ALERT_RECOVERY_INTERVAL_MS:60000}
