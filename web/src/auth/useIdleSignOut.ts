@@ -7,13 +7,17 @@ export const PATIENT_IDLE_MS = 30 * 60 * 1000;
 
 const ACTIVITY_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart'] as const;
 
-/** Idle limit for a user: staff (any non-patient role) get the stricter limit. */
+/** Idle limit for a user: only a user whose roles are exactly `patient` gets 30 minutes; anything else fails closed to staff. */
 export function idleLimitMs(user: SessionUser): number {
-  const staff = user.roles.some((r: Role) => r !== 'patient');
-  return staff ? STAFF_IDLE_MS : PATIENT_IDLE_MS;
+  const patientOnly = user.roles.length > 0 && user.roles.every((r: Role) => r === 'patient');
+  return patientOnly ? PATIENT_IDLE_MS : STAFF_IDLE_MS;
 }
 
-/** Calls onIdle once after the role's idle limit without user activity; any activity restarts the timer. */
+/**
+ * Calls onIdle once after the role's idle limit without user activity. Elapsed time is measured on the wall clock, so a
+ * suspended timer (laptop sleep, throttled tab) is caught on visibilitychange/focus, and activity after the limit signs
+ * out instead of extending the session.
+ */
 export function useIdleSignOut(user: SessionUser | undefined, onIdle: () => void): void {
   const onIdleRef = useRef(onIdle);
   useEffect(() => {
@@ -23,16 +27,36 @@ export function useIdleSignOut(user: SessionUser | undefined, onIdle: () => void
   useEffect(() => {
     if (!user) return;
     const limit = idleLimitMs(user);
-    let timer: ReturnType<typeof setTimeout>;
-    const arm = () => {
+    let last = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const elapsed = () => Date.now() - last;
+    const detach = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => onIdleRef.current(), limit);
+      for (const e of ACTIVITY_EVENTS) window.removeEventListener(e, onActivity);
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', check);
     };
-    arm();
-    for (const e of ACTIVITY_EVENTS) window.addEventListener(e, arm, { passive: true });
-    return () => {
+    function fire() {
+      detach(); // once only: nothing can re-arm while sign-out is pending
+      onIdleRef.current();
+    }
+    function schedule() {
       clearTimeout(timer);
-      for (const e of ACTIVITY_EVENTS) window.removeEventListener(e, arm);
-    };
+      timer = setTimeout(check, limit - elapsed());
+    }
+    function check() {
+      if (elapsed() >= limit) fire();
+      else schedule();
+    }
+    function onActivity() {
+      if (elapsed() >= limit) return fire();
+      last = Date.now();
+      schedule();
+    }
+    schedule();
+    for (const e of ACTIVITY_EVENTS) window.addEventListener(e, onActivity, { passive: true });
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
+    return detach;
   }, [user]);
 }

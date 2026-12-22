@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { getConfig } from '@/config';
 import { AuthContext, type AuthState } from './context';
@@ -27,9 +28,15 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     };
   }, []);
 
-  useIdleSignOut(user, () => {
-    void session.signOut().finally(() => setUser(undefined));
-  });
+  const queryClient = useQueryClient();
+  /** Ends the session locally whatever the identity provider answers, and drops cached patient data. */
+  const endSession = useCallback(async () => {
+    await session.signOut().catch(() => undefined);
+    queryClient.clear();
+    setUser(undefined);
+  }, [queryClient]);
+
+  useIdleSignOut(user, () => void endSession());
 
   const value = useMemo<AuthState>(
     () => ({
@@ -41,12 +48,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       signUp: (returnTo) => session.signUp(returnTo),
       signInAs: (role) => setUser(session.signInMock(role)),
       signInNewPatientMock: () => setUser(session.signInMockNewPatient()),
-      signOut: async () => {
-        await session.signOut();
-        setUser(undefined);
-      },
+      signOut: endSession,
     }),
-    [user, loading, mode, refresh],
+    [user, loading, mode, refresh, endSession],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

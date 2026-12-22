@@ -13,6 +13,67 @@ describe('useIdleSignOut (NFR-SEC14)', () => {
     expect(idleLimitMs(MOCK_USERS.patient)).toBe(PATIENT_IDLE_MS);
   });
 
+  it('gives the staff limit to mixed and empty roles', () => {
+    expect(idleLimitMs({ ...MOCK_USERS.patient, roles: ['patient', 'doctor'] })).toBe(STAFF_IDLE_MS);
+    expect(idleLimitMs({ ...MOCK_USERS.patient, roles: [] })).toBe(STAFF_IDLE_MS);
+  });
+
+  it.each([
+    ['staff', MOCK_USERS.doctor, STAFF_IDLE_MS],
+    ['patient', MOCK_USERS.patient, PATIENT_IDLE_MS],
+  ] as const)('%s: not signed out at limit - 1 ms, signed out at the limit', (_n, user, limit) => {
+    const onIdle = vi.fn();
+    renderHook(() => useIdleSignOut(user, onIdle));
+    act(() => void vi.advanceTimersByTime(limit - 1));
+    expect(onIdle).not.toHaveBeenCalled();
+    act(() => void vi.advanceTimersByTime(1));
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it('signs out on wake when the wall-clock limit passed while timers were suspended', () => {
+    const onIdle = vi.fn();
+    renderHook(() => useIdleSignOut(MOCK_USERS.doctor, onIdle));
+    vi.setSystemTime(Date.now() + STAFF_IDLE_MS + 1000); // laptop sleep: clock jumps, no timer ran
+    act(() => void document.dispatchEvent(new Event('visibilitychange')));
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it('signs out on focus when the limit passed', () => {
+    const onIdle = vi.fn();
+    renderHook(() => useIdleSignOut(MOCK_USERS.doctor, onIdle));
+    vi.setSystemTime(Date.now() + STAFF_IDLE_MS);
+    act(() => void window.dispatchEvent(new Event('focus')));
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it('activity after the limit signs out instead of extending the session', () => {
+    const onIdle = vi.fn();
+    renderHook(() => useIdleSignOut(MOCK_USERS.doctor, onIdle));
+    vi.setSystemTime(Date.now() + STAFF_IDLE_MS + 1);
+    act(() => void window.dispatchEvent(new Event('pointerdown')));
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it('signs out once only, and activity after firing does not re-arm', () => {
+    const onIdle = vi.fn();
+    renderHook(() => useIdleSignOut(MOCK_USERS.doctor, onIdle));
+    act(() => void vi.advanceTimersByTime(STAFF_IDLE_MS));
+    act(() => void window.dispatchEvent(new Event('keydown')));
+    act(() => void document.dispatchEvent(new Event('visibilitychange')));
+    act(() => void vi.advanceTimersByTime(STAFF_IDLE_MS * 3));
+    expect(onIdle).toHaveBeenCalledTimes(1);
+  });
+
+  it('cleans up on unmount', () => {
+    const onIdle = vi.fn();
+    const { unmount } = renderHook(() => useIdleSignOut(MOCK_USERS.doctor, onIdle));
+    unmount();
+    act(() => void vi.advanceTimersByTime(STAFF_IDLE_MS * 2));
+    act(() => void window.dispatchEvent(new Event('focus')));
+    expect(onIdle).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('signs staff out after 15 minutes idle', () => {
     const onIdle = vi.fn();
     renderHook(() => useIdleSignOut(MOCK_USERS.doctor, onIdle));
