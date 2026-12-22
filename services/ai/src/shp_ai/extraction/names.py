@@ -143,6 +143,11 @@ _CLINICAL_WORDS: frozenset[str] = frozenset(
         "pain",
         "chest",
         "cough",
+        "allergy",
+        "allergies",
+        "drug",
+        "room",
+        "department",
         "tablet",
         "capsule",
         "daily",
@@ -215,6 +220,12 @@ _CLINICAL_TERMS: tuple[str, ...] = (
     "nghề nghiệp",
     "mã số",
     "ghi chú",
+    "viêm",
+    "dị ứng",
+    "nhóm máu",
+    "chức vụ",
+    "phòng ban",
+    "hồ sơ",
     "quê quán",
     "nguyên quán",
     "dân tộc",
@@ -249,6 +260,12 @@ _LEADING_CLINICAL_TERMS: tuple[str, ...] = (
 _UNACCENTED_HEADINGS: frozenset[str] = frozenset(
     {
         "ngay sinh",
+        "di ung",
+        "nhom mau",
+        "chuc vu",
+        "phong ban",
+        "ho so",
+        "benh an",
         "que quan",
         "dan toc",
         "quoc tich",
@@ -282,6 +299,12 @@ _PLAIN_SURNAMES: frozenset[str] = frozenset(
     "vuong chau".split()
 )
 
+# Clinical text typed without accents that opens with the letters of a surname: "Dang tho oxy" is "Đang thở oxy".
+_UNACCENTED_OPENER_RE = re.compile(
+    r"(?:dang (?:tho|dieu tri|dung|uong|mang thai|sot|theo doi)|duong (?:tinh|huyet)|phan (?:ung|ve)|ngo doc|ly do"
+    r"|truong luc|vo mach|dinh duong|mai tang)\b"
+)
+_DIGIT_NEXT_RE = re.compile(r"-?\d")
 _CLINICAL_TERM_RE = re.compile(
     rf"(?<!\w)(?:{'|'.join(_CLINICAL_TERMS)})(?!\w)|^(?:{'|'.join(_LEADING_CLINICAL_TERMS)})(?!\w)"
 )
@@ -335,7 +358,12 @@ def _cut_fields(text: str) -> str:
 
 
 def _starts_with_surname(words: list[str]) -> bool:
-    return bool(words) and (words[0].casefold() in _ACCENTED_SURNAMES or words[0].casefold() in _PLAIN_SURNAMES)
+    """Whether text with only its first letter in upper case is a name."""
+    text = " ".join(words).casefold()
+    surname = text.partition(" ")[0]
+    if surname in _ACCENTED_SURNAMES and not text.isascii():
+        return True
+    return text.isascii() and surname in _PLAIN_SURNAMES and _UNACCENTED_OPENER_RE.match(text) is None
 
 
 def _cut_prose(value: str) -> str:
@@ -345,7 +373,7 @@ def _cut_prose(value: str) -> str:
     end = 0
     count = 0
     for word in words:
-        if not word.group()[0].isupper() or re.match(r"-?\d", sentence[word.end() :]):  # "B12", "COVID-19"
+        if not word.group()[0].isupper() or _DIGIT_NEXT_RE.match(sentence, word.end()):  # "B12", "COVID-19"
             break
         end, count = word.end(), count + 1
     if count >= 2:
@@ -361,7 +389,7 @@ def _clean_candidate(raw: str, name_label: bool) -> str | None:
     if not s:
         return None
 
-    s = _cut_fields(s)
+    s = _cut_fields(s[: 2 * _MAX_VALUE_CHARS])
 
     # Preserve a trailing synthetic marker like "(giả lập)" or "(test)"; drop any other parenthetical.
     suffix = ""
@@ -488,10 +516,14 @@ def extract_labelled_names(text: str) -> tuple[str, ...]:
                     continue
                 name_label = _is_name_label(cell)
                 beside = cells[col_idx + 1] if col_idx + 1 < len(cells) and not _is_label(cells[col_idx + 1]) else ""
-                found_beside = _add(beside, name_label)
-                # A separator row usually marks a header: read both cells unless the first is surely a name.
-                if not found_beside or (is_header and not _starts_with_surname(_WORD_RE.findall(beside))):
-                    _add(below[col_idx] if col_idx < len(below) else "", name_label)
+                beneath = below[col_idx] if col_idx < len(below) else ""
+                if is_header:
+                    # Keys and values can also have a separator row: a listed surname beside the label is masked too.
+                    found_beneath = _add(beneath, name_label)
+                    if not found_beneath or _starts_with_surname(_WORD_RE.findall(beside)):
+                        _add(beside, name_label)
+                elif not _add(beside, name_label):
+                    _add(beneath, name_label)
 
         # 2. Colon-delimited `Label: Value` (same line, or next non-empty line if value is blank).
         folded_line, idx_map = _fold_with_map(line)
