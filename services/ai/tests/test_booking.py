@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 from shp_ai.booking.cancel_guard import claims_card, identify_cancel_target
-from shp_ai.booking.requested_date import requested_date
+from shp_ai.booking.requested_date import conflicting_dates, mentions_cancel, requested_date
 from shp_ai.booking.service import (
     NO_CARD_REPLY,
     _normalize_llm_tool_args,
@@ -1448,3 +1448,158 @@ def test_retained_slot_reply_is_consistent_after_empty_search(monkeypatch: pytes
     assert "25/12/2026" in result.reply
     assert "không còn lịch" not in result.reply.lower()
     assert not claims_card(result.reply)
+
+
+_DEC_22 = date(2026, 12, 22)
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        # Specialty and person names that fold to a bound such as "tu" (from) or "ngoai" (outside).
+        ("Đặt lịch khám khoa Ngoại 25/12", date(2026, 12, 25)),
+        ("Dat lich kham khoa ngoai 25/12", date(2026, 12, 25)),
+        ("Ngày 25/12 có lịch khám khoa Ngoại không?", date(2026, 12, 25)),
+        ("Đặt lịch khám nội trú 25/12", date(2026, 12, 25)),
+        ("Đặt lịch khám bác sĩ Tú 25/12", date(2026, 12, 25)),
+        ("Đặt lịch với bác sĩ Nguyễn Văn Tư ngày 25/12", date(2026, 12, 25)),
+        ("Dat lich bac si Tu ngay 25/12", date(2026, 12, 25)),
+        ("Đặt lịch khám BS. Tú ngày 25/12", date(2026, 12, 25)),
+        ("Ngày 25/12 có lịch bác sĩ Tú không?", date(2026, 12, 25)),
+        ("Ngày 25/12 bác sĩ Dung có lịch không?", date(2026, 12, 25)),
+        ("Đặt lịch khám thứ tư 23/12", date(2026, 12, 23)),
+        ("Đặt lịch khám thứ sáu 25/12", date(2026, 12, 25)),
+        ("Đặt lịch khám cho Huy ngày 25/12", date(2026, 12, 25)),
+        # A character that grows when lower-cased must not shift positions.
+        ("İ" * 5 + " đặt lịch ngày mai", date(2026, 12, 23)),
+        # "Today" only frames the request, and the same day written twice is one day.
+        ("Hôm nay tôi muốn đặt lịch khám ngày 25/12", date(2026, 12, 25)),
+        ("Hom nay toi muon dat lich kham ngay 25/12", date(2026, 12, 25)),
+        ("Hôm nay, tôi muốn đặt lịch khám ngày 25/12", date(2026, 12, 25)),
+        ("Hôm nay 22/12 tôi muốn đặt lịch khám ngày 25/12", date(2026, 12, 25)),
+        ("Đặt lịch khám ngày mai 23/12", date(2026, 12, 23)),
+        ("Đặt lịch khám ngày mai, 23/12", date(2026, 12, 23)),
+        ("Ngày mai 23/12 có lịch khám không?", date(2026, 12, 23)),
+        ("Dời lịch khám sang ngày mai 23/12", date(2026, 12, 23)),
+        # Realistic wordings found while probing.
+        ("Đặt lịch khám với bác sĩ Lê Minh Quân ngày 29/12", date(2026, 12, 29)),
+        ("Dat lich voi bac si Le Minh Quan ngay 29/12", date(2026, 12, 29)),
+        ("Bác sĩ Huy ngày 25/12 còn lịch không?", date(2026, 12, 25)),
+        ("Dat lich kham cho bo toi ngay 28/12", date(2026, 12, 28)),
+        ("Đặt lịch khám lúc 8h ngày 25/12", date(2026, 12, 25)),
+        ("Đặt lịch khám Tim mạch, ngày 25/12", date(2026, 12, 25)),
+        ("Ngày 25/12, tôi muốn đặt lịch khám", date(2026, 12, 25)),
+        ("Hôm nay, tôi muốn đặt lịch khám thứ sáu", None),
+        ("Tôi đã đặt lịch khám, ngày 25/12", None),
+        # Bounds and ranges are still not a single day.
+        ("Dat lich kham tu 25/12", None),
+        ("Dat lich kham tu ngay 25/12", None),
+        ("Dat lich kham ngay 25/12 den cuoi thang", None),
+        ("Đặt lịch khám ngoài ngày 25/12", None),
+        ("Đặt lịch khám sau 25/12", None),
+    ],
+)
+def test_names_and_framing_words_do_not_hide_the_wanted_day(message: str, expected: date | None) -> None:
+    assert requested_date(message, _DEC_22) == expected
+    assert conflicting_dates(message, _DEC_22) == ()
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Đặt lịch khám ngày mai 25/12", (date(2026, 12, 23), date(2026, 12, 25))),
+        ("Hôm nay 25/12 tôi muốn đặt lịch khám", (date(2026, 12, 22), date(2026, 12, 25))),
+        ("Ngày mai tôi muốn đặt lịch khám ngày 25/12", (date(2026, 12, 23), date(2026, 12, 25))),
+        ("Đặt lịch khám ngày 25/12, ngày 26/12", (date(2026, 12, 25), date(2026, 12, 26))),
+        ("Dat lich kham ngay 25/12 hoac 26/12", (date(2026, 12, 25), date(2026, 12, 26))),
+        # Ranges, moves, held appointments and cancellations are not a choice between two visit days.
+        ("Tìm lịch tim mạch từ ngày 25/12 đến 27/12", ()),
+        ("Đổi lịch khám ngày 25/12 sang 26/12", ()),
+        ("Tôi đã đặt lịch ngày 25/12 và 26/12", ()),
+        ("Lịch của tôi là ngày 25/12 hay 26/12?", ()),
+        ("Hủy lịch ngày 25/12 và 26/12", ()),
+    ],
+)
+def test_conflicting_days_are_reported_not_guessed(message: str, expected: tuple[date, ...]) -> None:
+    assert requested_date(message, _DEC_22) is None
+    assert conflicting_dates(message, _DEC_22) == expected
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Đặt lịch 25/12, huy ngay!",
+        "Dat lich 25/12, huy ngay",
+        "Dat lich 25/12, huy luon!",
+        "Dat lich 25/12, huy thoi!",
+        "Dat lich 25/12, huy het",
+        "Dat lich 25/12, huy tat ca",
+        "Đặt lịch 25/12 (huy)",
+        "Đặt lịch 25/12 — huy",
+    ],
+)
+def test_unaccented_cancel_with_an_adverb_never_locks_a_date(message: str) -> None:
+    assert requested_date(message, _DEC_22) is None
+    assert mentions_cancel(message)
+
+
+@pytest.mark.parametrize(
+    "message",
+    ["Đặt lịch ngày 25/12 cho Huy luôn", "Dat lich kham cho Huy ngay 25/12", "Đặt lịch khám bác sĩ Huy ngày 25/12"],
+)
+def test_a_person_named_huy_is_not_a_cancellation(message: str) -> None:
+    assert not mentions_cancel(message)
+
+
+def _run_scripted_turn(
+    monkeypatch: pytest.MonkeyPatch, message: str, shifts: Sequence[str], text: str
+) -> tuple[Any, list[Any]]:
+    """Search each shift on 25/12 (only 08:00 is free), then answer with `text`; also returns the router calls."""
+    from shp_ai.booking import service
+    from shp_platform.llm.router import RouterResult
+
+    _pin_clock(monkeypatch, datetime(2026, 12, 22, 2, 0, tzinfo=UTC))
+    args = {"specialty": "cardiology", "from": "2026-12-25", "to": "2026-12-26"}
+    replies = [
+        RouterResult(answered=True, text="", tool_calls=_call(SEARCH_SLOTS, {**args, "shift": shift}, f"c{i}"))
+        for i, shift in enumerate(shifts)
+    ]
+    replies.append(RouterResult(answered=True, text=text))
+    calls: list[Any] = []
+
+    class StubRouter:
+        def complete(self, *a: Any, **kw: Any) -> RouterResult:
+            calls.append(a)
+            return replies.pop(0)
+
+    class StubScheduling:
+        def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
+            return []
+
+        def search_slots(self, *a: Any) -> list[dict[str, Any]]:
+            return [{"id": SLOT_ID, "start": "2026-12-25T01:00:00Z"}]
+
+        def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
+            return []
+
+    result = service.run_turn(StubRouter(), StubScheduling(), "patient-1", [], message)  # type: ignore[arg-type]
+    return result, calls
+
+
+def test_reschedule_keeps_the_no_card_reply_when_one_search_was_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    claim = "Bạn bấm Xác nhận trên thẻ bên dưới nhé."
+    result, _ = _run_scripted_turn(monkeypatch, "Đổi lịch sang ngày 25/12", ["morning", "afternoon"], claim)
+    assert result.options and result.proposal is None
+    assert result.reply == NO_CARD_REPLY
+
+
+@pytest.mark.parametrize("message", ["Đặt lịch khám 25/12, hủy", "Dat lich 25/12, huy ngay!", "Đặt lịch 25/12, huy"])
+def test_a_cancel_turn_never_auto_proposes_a_booking(monkeypatch: pytest.MonkeyPatch, message: str) -> None:
+    result, _ = _run_scripted_turn(monkeypatch, message, ["morning"], "Có giờ trống.")
+    assert result.proposal is None
+
+
+def test_conflicting_days_ask_the_patient_before_any_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    result, calls = _run_scripted_turn(monkeypatch, "Đặt lịch khám ngày mai 25/12", ["morning"], "Có giờ trống.")
+    assert calls == [] and result.options == [] and result.proposal is None
+    assert "23/12/2026" in result.reply and "25/12/2026" in result.reply and "ngày nào" in result.reply

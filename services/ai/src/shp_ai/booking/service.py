@@ -28,7 +28,7 @@ from shp_ai.booking.cancel_guard import (
     names_foreign_appointment,
     parse_list_pick,
 )
-from shp_ai.booking.requested_date import requested_date
+from shp_ai.booking.requested_date import conflicting_dates, mentions_cancel, requested_date
 from shp_ai.booking.scheduling import SchedulingClient
 from shp_ai.booking.tools import (
     HOSPITAL_ZONE,
@@ -355,6 +355,11 @@ def _slots_reply(day: date | None, options: Sequence[Option] = ()) -> str:
     return f"Đây là các khung giờ còn trống{when}. Bạn chọn một khung giờ bên dưới để đặt lịch nhé."
 
 
+def _which_day_reply(days: Sequence[date]) -> str:
+    named = ", ".join(day.strftime("%d/%m/%Y") for day in days)
+    return f"Bạn nhắc đến nhiều ngày khác nhau: {named}. Bạn muốn khám ngày nào để mình tìm đúng lịch nhé?"
+
+
 def _prior_option_date(summary: str, label: str, today: date) -> date | None:
     m = _OPTION_SUMMARY_DATE_RE.search(summary)
     if m:
@@ -585,6 +590,10 @@ def run_turn(
             cancel_choices=next_choices,
         )
 
+    conflict = conflicting_dates(message, today)
+    if conflict:
+        return TurnResult(_which_day_reply(conflict), cancel_choices=active_cancel_choices)
+
     _, base_system = prompts.load(TASK)
     system = base_system + _build_calendar_context(prior_options)
     messages = [ChatMessage("system", system), *history, ChatMessage("user", message)]
@@ -600,7 +609,8 @@ def run_turn(
         if has_cancel_intent(message):
             return fallback
         if options:
-            if empty_searches or search_failed:
+            # On a reschedule, inviting the patient to book a slot would undo NO_CARD_REPLY.
+            if (empty_searches or search_failed) and not is_reschedule(message):
                 return _slots_reply(requested, options)
             return fallback
         if requested is None or search_failed or not empty_searches:
@@ -625,6 +635,7 @@ def run_turn(
             next_cancel_choices: list[str] = []
             if (
                 options
+                and not mentions_cancel(message)
                 and _BOOKING_INTENT_RE.search(message)
                 and (requested is None or option_dates.get(options[0].slot_id) == requested)
             ):
