@@ -1,5 +1,6 @@
 package org.shp.clinical.app;
 
+import java.text.Normalizer;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Date;
@@ -46,6 +47,11 @@ public class PatientSearchService {
     this.clock = clock;
   }
 
+  /** Letters as the user sees them: "Án" counts as two in composed and in decomposed form. */
+  private static int nameLength(String name) {
+    return Normalizer.normalize(name, Normalizer.Form.NFC).strip().length();
+  }
+
   /**
    * @param doctorId the caller's Practitioner id when the caller is a doctor (birth year rule),
    *     else {@code null}
@@ -61,7 +67,7 @@ public class PatientSearchService {
     }
     Map<String, List<String>> params = new LinkedHashMap<>(raw);
     for (String name : params.getOrDefault("name", List.of())) {
-      if (name == null || name.strip().length() < MIN_NAME) {
+      if (name == null || nameLength(name) < MIN_NAME) {
         throw new ShpException("validation-failed", "name must be at least 3 characters.");
       }
     }

@@ -20,7 +20,7 @@ import dayjs from 'dayjs';
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
-import { searchPatients } from '@/api/clinical';
+import { canSearchPatients, searchPatients } from '@/api/clinical';
 import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
 import { formatBirthDate, formatName, refId } from '@/api/fhir';
 import {
@@ -83,7 +83,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
   const patients = useQuery({
     queryKey: ['front-desk-patients', submittedQuery],
     queryFn: () => searchPatients(submittedQuery),
-    enabled: submittedQuery.length >= 3,
+    enabled: canSearchPatients(submittedQuery),
   });
 
   const doctors = useQuery({
@@ -169,7 +169,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
 
   function runSearch(): void {
     const q = queryInput.trim();
-    if (q.length < 3) return;
+    if (!canSearchPatients(q)) return;
     setSubmittedQuery(q);
   }
 

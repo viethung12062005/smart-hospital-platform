@@ -171,6 +171,9 @@ class PatientSearchApiTest extends ClinicalApiTestBase {
     assertThat(two.statusCode()).isEqualTo(400);
     assertThat(two.body()).contains("validation-failed").doesNotContain("entry");
     assertThat(search(token(nurse, "nurse"), "name", "ngu").statusCode()).isEqualTo(200);
+    // the same two letters, composed and decomposed
+    assertThat(search(token(nurse, "nurse"), "name", "\u00c1n").statusCode()).isEqualTo(400);
+    assertThat(search(token(nurse, "nurse"), "name", "A\u0301n").statusCode()).isEqualTo(400);
     assertThat(search(token(nurse, "nurse"), "address", "Hanoi").statusCode()).isEqualTo(400);
     assertThat(search(token(nurse, "nurse"), "name", "nguyen", "_page_token", "x").statusCode())
         .isEqualTo(400);

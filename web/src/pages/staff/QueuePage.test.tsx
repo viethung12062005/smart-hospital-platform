@@ -713,7 +713,7 @@ describe('QueuePage search, names and paging', () => {
     const found = mockDb().patients.filter((p) => p.id === 'p-005' || p.id === 'p-006');
     server.use(matches(found));
     renderApp('/queue', 'nurse');
-    await search(user, 'an');
+    await search(user, 'Khách');
     expect(await screen.findByText(/Tìm thấy 2 bệnh nhân khớp/)).toBeInTheDocument();
     const mrn = found[0]!.identifier!.find((i) => i.system === 'urn:shp:mrn')!.value!;
     expect(screen.getByRole('button', { name: new RegExp(`${mrn} · \\d{2}/\\d{2}/\\d{4}`) })).toBeInTheDocument();
@@ -728,6 +728,24 @@ describe('QueuePage search, names and paging', () => {
       const after = screen.getByRole('link', { name: 'Hoàng Thị Mai' }).closest('tr') as HTMLElement;
       expect(within(after).getByText('Đã hủy')).toBeInTheDocument();
     });
+  });
+
+  it.each(['an', 'A\u0301n'])('does not search for a name of two letters (%j)', async (text) => {
+    const user = userEvent.setup();
+    let searches = 0;
+    server.use(
+      http.post('/fhir/Patient/_search', () => {
+        searches += 1;
+        return bundle([]);
+      }),
+    );
+    renderApp('/queue', 'nurse');
+    await search(user, text);
+    expect(await screen.findByText('Nhập ít nhất 3 ký tự để tìm bệnh nhân trên máy chủ.')).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 400)); // longer than the 200 ms debounce
+    expect(searches).toBe(0);
+    await search(user, 'h');
+    await waitFor(() => expect(searches).toBe(1));
   });
 
   it.each([
