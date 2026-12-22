@@ -19,6 +19,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
 import org.springframework.mail.javamail.JavaMailSender;
 
 @Configuration(proxyBeanMethods = false)
@@ -49,6 +50,7 @@ public class OtpChannelConfig {
   }
 
   @Bean
+  @Profile({"local", "test"})
   @ConditionalOnProperty(name = "shp.otp.zalo.mode", havingValue = "fake", matchIfMissing = true)
   OtpChannel fakeZaloOtpChannel() {
     return new FakeOtpChannel("zalo", Set.of("phone"));
@@ -66,6 +68,7 @@ public class OtpChannelConfig {
   }
 
   @Bean
+  @Profile({"local", "test"})
   @ConditionalOnProperty(name = "shp.otp.sms.mode", havingValue = "fake", matchIfMissing = true)
   OtpChannel fakeSmsOtpChannel() {
     return new FakeOtpChannel("sms", Set.of("phone"));
@@ -103,6 +106,7 @@ public class OtpChannelConfig {
   }
 
   @Bean
+  @Profile({"local", "test"})
   @ConditionalOnProperty(name = "shp.otp.email.mode", havingValue = "fake", matchIfMissing = true)
   OtpChannel fakeEmailOtpChannel() {
     return new FakeOtpChannel("email", Set.of("email"));

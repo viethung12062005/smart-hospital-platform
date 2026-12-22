@@ -46,18 +46,22 @@ public class MongoReminderManagementStore {
   }
 
   /**
-   * Atomically requeues a dead-lettered reminder if its appointment has not started. A reminder
-   * cancelled by the appointment.cancelled consumer is no longer dead-lettered, so it is refused.
+   * Atomically requeues a dead-lettered reminder. For appointment reminders ({@code
+   * requireFutureStart = true}), requires {@code appointmentStart > now}. For cancellation and
+   * result-available notices ({@code requireFutureStart = false}), allows retry regardless of
+   * {@code appointmentStart}. Preserves original {@code scheduledAt} for SLA reporting while
+   * recording {@code manualRetryAt} so backlog expiry does not immediately discard the retry.
    */
   public boolean retryDeadLetter(String reminderId, Instant now) {
-    Query query =
-        Query.query(
-            Criteria.where("_id")
-                .is(reminderId)
-                .and("status")
-                .is("dead-lettered")
-                .and("appointmentStart")
-                .gt(Date.from(now)));
+    return retryDeadLetter(reminderId, now, true);
+  }
+
+  public boolean retryDeadLetter(String reminderId, Instant now, boolean requireFutureStart) {
+    Criteria criteria = Criteria.where("_id").is(reminderId).and("status").is("dead-lettered");
+    if (requireFutureStart) {
+      criteria = criteria.and("appointmentStart").gt(Date.from(now));
+    }
+    Query query = Query.query(criteria);
 
     Update update =
         new Update()
@@ -65,6 +69,7 @@ public class MongoReminderManagementStore {
             .set("attempts", 0)
             .set("preSendInterruptions", 0)
             .set("dueAt", Date.from(now))
+            .set("manualRetryAt", Date.from(now))
             .set("lockedUntil", null)
             .set("completedAt", null)
             .set("updatedAt", Date.from(now));

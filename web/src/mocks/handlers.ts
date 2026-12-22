@@ -61,6 +61,11 @@ const nationalIds = new Map<string, string>();
 /** Record claim attempts and open challenges per account subject (C27/C28). */
 const claimAttempts = new Map<string, number>();
 const openClaims = new Map<string, { patientId?: string; failures: number; used: boolean }>();
+/** Notification preferences per account subject (N3/N4). */
+const notificationPrefs = new Map<
+  string,
+  { channels: string[]; locale: 'vi' | 'en'; quietHours?: { start: string; end: string }; version: number }
+>();
 
 function normalizePhone(phone: string): string {
   const digits = phone.replace(/\s+/g, '');
@@ -221,6 +226,7 @@ export function resetMockDb(): void {
   scheduleSeq = 0;
   documents = seedDocuments();
   uploads.clear();
+  notificationPrefs.clear();
   resetAiMock();
   resetAuditMock();
 }
@@ -719,7 +725,8 @@ export const handlers = [
       if (
         fullName.split(/\s+/).filter(Boolean).length < 2 ||
         !body.birthDate ||
-        (!phoneVal && !emailVal) ||
+        !emailVal ||
+        !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailVal) ||
         (body.scope !== 'booking' && body.scope !== 'records')
       ) {
         return problemJson(request, 400, 'validation-failed');
@@ -830,7 +837,7 @@ export const handlers = [
     }),
   ),
 
-  // C27: claim existing record (non-enumerating: always 200 claim-sent whether matched or not).
+  // C27: claim existing record (email-only OTP; phone-only is refused with 400 validation-failed).
   http.post(
     '/api/v1/me/claim-record',
     authed(async ({ request, me }) => {
@@ -839,23 +846,38 @@ export const handlers = [
       const body = (await request.json()) as {
         name?: { family?: string; given?: string[] };
         birthDate?: string;
+        email?: string;
         phone?: string;
       };
-      if (!body.name?.family?.trim() || !body.name?.given?.length || !body.birthDate || !body.phone?.trim()) {
+      const emailVal = body.email?.trim().toLowerCase() ?? '';
+      const phoneVal = body.phone?.trim() ?? '';
+      if (
+        !body.name?.family?.trim() ||
+        !body.name?.given?.length ||
+        !body.birthDate ||
+        !emailVal ||
+        !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailVal)
+      ) {
         return problemJson(request, 400, 'validation-failed');
       }
-      if (!/^(0|\+84)\d{9}$/.test(body.phone.trim())) return problemJson(request, 400, 'validation-failed');
+      if (phoneVal && !/^(0|\+84)\d{9}$/.test(phoneVal)) return problemJson(request, 400, 'validation-failed');
       const count = claimAttempts.get(me.sub) ?? 0;
       if (count >= 5) return problemJson(request, 429, 'otp-rate-limited');
       claimAttempts.set(me.sub, count + 1);
 
       const fullName = strip(`${body.name.family.trim()} ${body.name.given.join(' ').trim()}`);
-      const normPhone = normalizePhone(body.phone);
+      const normPhone = phoneVal ? normalizePhone(phoneVal) : '';
       const matches = db.patients.filter((p) => {
         if (p.active === false || p.birthDate !== body.birthDate) return false;
         const pName = strip([p.name?.[0]?.family, ...(p.name?.[0]?.given ?? [])].filter(Boolean).join(' '));
+        const pEmail = p.telecom?.find((t) => t.system === 'email')?.value?.toLowerCase();
         const pPhone = p.telecom?.find((t) => t.system === 'phone')?.value;
-        return pName === fullName && !!pPhone && normalizePhone(pPhone) === normPhone;
+        return (
+          pName === fullName &&
+          !!pEmail &&
+          pEmail === emailVal &&
+          (!normPhone || (!!pPhone && normalizePhone(pPhone) === normPhone))
+        );
       });
       openClaims.set(me.sub, {
         patientId: matches.length === 1 ? matches[0]!.id : undefined,
@@ -863,6 +885,59 @@ export const handlers = [
         used: false,
       });
       return HttpResponse.json({ status: 'claim-sent' });
+    }),
+  ),
+
+  // N10: enabled notification channels (default email only).
+  http.get(
+    '/api/v1/notifications/channels',
+    authed(({ request, me }) => {
+      if (!me.roles.includes('patient')) return problemJson(request, 403, 'forbidden');
+      return HttpResponse.json({ enabledChannels: ['email'] });
+    }),
+  ),
+
+  // N3: view patient notification preferences.
+  http.get(
+    '/api/v1/notifications/preferences',
+    authed(({ request, me }) => {
+      if (!me.roles.includes('patient')) return problemJson(request, 403, 'forbidden');
+      const stored = notificationPrefs.get(me.sub);
+      if (!stored) return problemJson(request, 404, 'not-found');
+      return HttpResponse.json(stored, { headers: { ETag: `W/"${stored.version}"` } });
+    }),
+  ),
+
+  // N4: save patient notification preferences (optimistic concurrency via If-Match).
+  http.put(
+    '/api/v1/notifications/preferences',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('patient')) return problemJson(request, 403, 'forbidden');
+      const ifMatch = request.headers.get('If-Match');
+      if (!ifMatch) return problemJson(request, 428, 'precondition-required');
+      const current = notificationPrefs.get(me.sub);
+      const expectedVersion = current?.version ?? 0;
+      if (ifMatch !== `W/"${expectedVersion}"`) return problemJson(request, 412, 'version-conflict');
+      const body = (await request.json()) as {
+        channels?: string[];
+        locale?: 'vi' | 'en';
+        quietHours?: { start: string; end: string };
+      };
+      if (
+        !body.channels?.length ||
+        body.channels.some((c) => c !== 'email') ||
+        (body.locale !== 'vi' && body.locale !== 'en')
+      ) {
+        return problemJson(request, 400, 'validation-failed');
+      }
+      const next = {
+        channels: body.channels,
+        locale: body.locale,
+        ...(body.quietHours ? { quietHours: body.quietHours } : {}),
+        version: expectedVersion + 1,
+      };
+      notificationPrefs.set(me.sub, next);
+      return HttpResponse.json(next, { headers: { ETag: `W/"${next.version}"` } });
     }),
   ),
 

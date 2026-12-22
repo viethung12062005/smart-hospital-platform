@@ -6,9 +6,11 @@
     <#if section = "header">
         ${msg("shpCodeTitle")}
     <#elseif section = "form">
+        <#if shpCodeSent!false>
         <p id="shp-code-sent">
             <#if shpChannel == "phone">${msg("shpCodeSentPhone", shpDestination)}<#else>${msg("shpCodeSentEmail", shpDestination)}</#if>
         </p>
+        </#if>
         <form id="shp-register-code-form" class="${properties.kcFormClass!}" action="${url.loginAction}" method="post" novalidate="novalidate">
             <@field.input name="code" label=msg("shpCode") autocomplete="one-time-code" autofocus=true />
             <@buttons.actionGroup>

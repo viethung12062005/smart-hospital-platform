@@ -4,8 +4,11 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
+import java.util.List;
 import java.util.Optional;
 import org.bson.Document;
+import org.shp.notification.app.ReminderService;
+import org.shp.notification.domain.ReminderKind;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -17,15 +20,27 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Repository;
 
+/**
+ * MongoDB work queue for appointment reminders.
+ *
+ * <p>Delivery semantics: SMTP does not provide server-side idempotency. If the mail server accepts
+ * a message and the worker process dies before persisting {@code status = "sent"}, claim recovery
+ * allows one automatic resend ({@code MAX_UNKNOWN_OUTCOMES = 2}). Delivery is therefore
+ * <strong>at-least-once</strong> (bounded to at most one automatic duplicate), never exactly-once.
+ */
 @Repository
 public class MongoReminderWorkQueue {
 
   private static final String COLLECTION = "reminders";
   private static final Duration LOCK_DURATION = Duration.ofMinutes(2);
 
+  /** NFR-P8 delivery SLA window measured from each eligible reminder's SLA baseline. */
+  public static final Duration SLA_WINDOW = Duration.ofMinutes(5);
+
   /**
    * Claims that may end with an unknown provider outcome before the reminder is dead-lettered. The
-   * provider can have accepted each of them, so AC-07.2 (at most one duplicate) allows two.
+   * provider can have accepted each of them, so at-least-once recovery bounds automatic resends to
+   * at most one duplicate (AC-07.2).
    */
   private static final int MAX_UNKNOWN_OUTCOMES = 2;
 
@@ -37,6 +52,15 @@ public class MongoReminderWorkQueue {
   private static final int MAX_PRE_SEND_INTERRUPTIONS = 20;
 
   private static final String PUSH = "push";
+  private static final List<String> TIMED_REMINDER_KINDS =
+      List.of(
+          ReminderKind.T_24H.value(), ReminderKind.T_6H_RISK.value(), ReminderKind.T_2H.value());
+  private static final List<String> ALL_APPOINTMENT_KINDS =
+      List.of(
+          ReminderKind.BOOKING_CONFIRMATION.value(),
+          ReminderKind.T_24H.value(),
+          ReminderKind.T_6H_RISK.value(),
+          ReminderKind.T_2H.value());
 
   private static final Logger LOG = LoggerFactory.getLogger(MongoReminderWorkQueue.class);
 
@@ -88,8 +112,24 @@ public class MongoReminderWorkQueue {
   }
 
   /**
+   * Returns true when {@code subjectRef} has been recorded as closed (cancelled or rescheduled) in
+   * the authoritative {@code reminder_appointment_states} collection.
+   */
+  public boolean isAppointmentClosed(String subjectRef) {
+    if (subjectRef == null || subjectRef.isBlank()) {
+      return false;
+    }
+    return mongoTemplate.exists(
+        Query.query(Criteria.where("_id").is(subjectRef)), ReminderService.APPOINTMENT_STATES);
+  }
+
+  /**
    * Marks, before a provider is called, that the outcome of this claim is unknown until it is
    * persisted. The caller must not send when this returns false.
+   *
+   * <p>Note: if the worker crashes after the provider accepts the message but before {@link
+   * #finishAttempt} succeeds, recovery treats the send as unknown and permits one automatic retry
+   * (at-least-once delivery).
    *
    * @return true when the claim is still owned by the caller
    */
@@ -147,26 +187,239 @@ public class MongoReminderWorkQueue {
   }
 
   /**
+   * Returns the immutable SLA baseline for a reminder (quiet-hours baseline, scheduledAt, or
+   * dueAt).
+   */
+  public static Instant slaBaseline(Document reminder) {
+    if (reminder == null) {
+      return null;
+    }
+    if (reminder.get("slaScheduledAt") instanceof Date sla) {
+      return sla.toInstant();
+    }
+    if (reminder.get("scheduledAt") instanceof Date scheduled) {
+      return scheduled.toInstant();
+    }
+    return reminder.get("dueAt") instanceof Date due ? due.toInstant() : null;
+  }
+
+  /**
+   * Atomically transitions {@code slaOutcome} from absent to {@code outcome} on one reminder.
+   *
+   * <p>Returns true only for the single worker/replica that performed the transition, guaranteeing
+   * that restarts and multiple replicas never double-count {@code
+   * shp.notification.reminder.sla.total}.
+   */
+  public boolean recordSlaOutcomeOnce(String reminderId, String outcome, Instant now) {
+    if (reminderId == null || reminderId.isBlank() || outcome == null || outcome.isBlank()) {
+      return false;
+    }
+    Query query = Query.query(Criteria.where("_id").is(reminderId).and("slaOutcome").exists(false));
+    Update update = new Update().set("slaOutcome", outcome).set("slaEvaluatedAt", Date.from(now));
+    return mongoTemplate.updateFirst(query, update, COLLECTION).getModifiedCount() == 1;
+  }
+
+  /**
+   * Sweeps eligible reminders whose 5-minute NFR-P8 deadline has passed without an {@code
+   * slaOutcome}, atomically classifying each as {@code missed} and recording the metric once.
+   */
+  public int evaluateOverdueSla(ReminderSlaMetrics slaMetrics) {
+    Instant now = clock.instant();
+    Date cutoff = Date.from(now.minus(SLA_WINDOW));
+
+    Criteria eligibleStatus =
+        new Criteria()
+            .orOperator(
+                Criteria.where("status")
+                    .in("scheduled", "sending", "dead-lettered", "not-deliverable"),
+                Criteria.where("status").is("cancelled").and("cancelReason").is("expired"));
+
+    Criteria deadlinePassed =
+        new Criteria()
+            .orOperator(
+                Criteria.where("slaScheduledAt").lte(cutoff),
+                Criteria.where("slaScheduledAt").exists(false).and("scheduledAt").lte(cutoff),
+                Criteria.where("slaScheduledAt")
+                    .exists(false)
+                    .and("scheduledAt")
+                    .exists(false)
+                    .and("dueAt")
+                    .lte(cutoff));
+
+    Query query =
+        Query.query(
+            new Criteria()
+                .andOperator(
+                    Criteria.where("slaOutcome").exists(false), eligibleStatus, deadlinePassed));
+
+    Update update = new Update().set("slaOutcome", "missed").set("slaEvaluatedAt", Date.from(now));
+
+    int classified = 0;
+    while (true) {
+      Document updated =
+          mongoTemplate.findAndModify(
+              query,
+              update,
+              FindAndModifyOptions.options().returnNew(true),
+              Document.class,
+              COLLECTION);
+      if (updated == null) {
+        break;
+      }
+      classified++;
+      if (slaMetrics != null) {
+        slaMetrics.recordSla(updated.getString("kind"), "missed");
+      }
+    }
+    return classified;
+  }
+
+  /**
+   * Reconciles stale scheduled appointment reminders in bulk so a large backlog does not starve
+   * newly due reminders. Cancellation and result-available notices are never expired here.
+   */
+  public long reconcileExpiredBacklog(Duration maxLateness, ReminderSlaMetrics slaMetrics) {
+    Instant now = clock.instant();
+    long expired = 0;
+
+    // 1. Appointment reminders whose appointment has already started.
+    Criteria pastStart =
+        Criteria.where("status")
+            .is("scheduled")
+            .and("kind")
+            .in(ALL_APPOINTMENT_KINDS)
+            .and("appointmentStart")
+            .lte(Date.from(now));
+    expired += expireMatchingScheduled(pastStart, now, slaMetrics);
+
+    // 2. Timed appointment reminders (t-24h, t-6h-risk, t-2h) older than maxLateness, unless
+    //    manually retried within maxLateness.
+    if (maxLateness != null && !maxLateness.isNegative()) {
+      Date latenessCutoff = Date.from(now.minus(maxLateness));
+      Criteria staleOrigin =
+          new Criteria()
+              .orOperator(
+                  Criteria.where("scheduledAt").lt(latenessCutoff),
+                  Criteria.where("scheduledAt").exists(false).and("dueAt").lt(latenessCutoff));
+      Criteria notRecentlyRetried =
+          new Criteria()
+              .orOperator(
+                  Criteria.where("manualRetryAt").exists(false),
+                  Criteria.where("manualRetryAt").is(null),
+                  Criteria.where("manualRetryAt").lt(latenessCutoff));
+      Criteria staleTimed =
+          new Criteria()
+              .andOperator(
+                  Criteria.where("status").is("scheduled"),
+                  Criteria.where("kind").in(TIMED_REMINDER_KINDS),
+                  staleOrigin,
+                  notRecentlyRetried);
+      expired += expireMatchingScheduled(staleTimed, now, slaMetrics);
+    }
+
+    return expired;
+  }
+
+  private long expireMatchingScheduled(
+      Criteria baseCriteria, Instant now, ReminderSlaMetrics slaMetrics) {
+    long count = 0;
+
+    // Branch 1: atomically expire AND record slaOutcome=missed in a single write when absent.
+    Query withoutSla =
+        Query.query(
+            new Criteria().andOperator(baseCriteria, Criteria.where("slaOutcome").exists(false)));
+    Update expireAndMiss =
+        new Update()
+            .set("status", "cancelled")
+            .set("cancelReason", "expired")
+            .set("lockedUntil", null)
+            .set("sendStartedAt", null)
+            .set("updatedAt", Date.from(now))
+            .set("completedAt", Date.from(now))
+            .set("slaOutcome", "missed")
+            .set("slaEvaluatedAt", Date.from(now));
+    while (true) {
+      Document doc =
+          mongoTemplate.findAndModify(
+              withoutSla,
+              expireAndMiss,
+              FindAndModifyOptions.options().returnNew(true),
+              Document.class,
+              COLLECTION);
+      if (doc == null) {
+        break;
+      }
+      count++;
+      if (slaMetrics != null) {
+        slaMetrics.recordSla(doc.getString("kind"), "missed");
+      }
+    }
+
+    // Branch 2: slaOutcome already classified earlier -> expire without double-counting SLA.
+    Update expireOnly =
+        new Update()
+            .set("status", "cancelled")
+            .set("cancelReason", "expired")
+            .set("lockedUntil", null)
+            .set("sendStartedAt", null)
+            .set("updatedAt", Date.from(now))
+            .set("completedAt", Date.from(now));
+    Query anyMatching = Query.query(baseCriteria);
+    while (true) {
+      Document doc =
+          mongoTemplate.findAndModify(
+              anyMatching,
+              expireOnly,
+              FindAndModifyOptions.options().returnNew(true),
+              Document.class,
+              COLLECTION);
+      if (doc == null) {
+        break;
+      }
+      count++;
+    }
+    return count;
+  }
+
+  /**
    * Releases reminders whose workers stopped before completing them.
    *
    * <p>A claim interrupted with no provider call in progress goes back to the queue and gets its
    * attempt back, bounded by {@link #MAX_PRE_SEND_INTERRUPTIONS}. A claim interrupted during or
-   * after a provider call has an unknown outcome: it keeps the attempt and is resent once, and the
-   * next unknown outcome dead-letters the reminder.
+   * after a provider call has an unknown outcome: it keeps the attempt and is resent once
+   * (at-least-once delivery), and the next unknown outcome dead-letters the reminder.
    */
   public long recoverExpiredClaims() {
+    return recoverExpiredClaims(null);
+  }
+
+  public long recoverExpiredClaims(ReminderSlaMetrics slaMetrics) {
     Instant now = clock.instant();
+
+    // Claims whose appointment was cancelled while a send was in flight: retire cleanly without
+    // resending an obsolete appointment reminder.
+    long cancelledInFlight =
+        update(
+            expiredClaims(now, Criteria.where("cancelRequestedAt").ne(null)),
+            new Update()
+                .set("status", "cancelled")
+                .set("lockedUntil", null)
+                .set("sendStartedAt", null)
+                .set("updatedAt", Date.from(now))
+                .set("completedAt", Date.from(now)));
 
     // Dead-letter branches run first, so that a reminder requeued below is not counted twice.
     long unknownDeadLettered =
-        update(
+        deadLetterMatching(
             expiredClaims(
                 now,
                 Criteria.where("sendStartedAt")
                     .ne(null)
                     .and("unknownOutcomes")
                     .gte(MAX_UNKNOWN_OUTCOMES - 1)),
-            deadLetter(now).set("sendStartedAt", null).inc("unknownOutcomes", 1));
+            deadLetter(now).set("sendStartedAt", null).inc("unknownOutcomes", 1),
+            now,
+            slaMetrics);
 
     if (unknownDeadLettered > 0) {
       LOG.warn(
@@ -174,19 +427,23 @@ public class MongoReminderWorkQueue {
     }
 
     long exhausted =
-        update(
+        deadLetterMatching(
             expiredClaims(now, Criteria.where("sendStartedAt").ne(null).and("attempts").gte(5)),
-            deadLetter(now).set("sendStartedAt", null).inc("unknownOutcomes", 1));
+            deadLetter(now).set("sendStartedAt", null).inc("unknownOutcomes", 1),
+            now,
+            slaMetrics);
 
     long looping =
-        update(
+        deadLetterMatching(
             expiredClaims(
                 now,
                 Criteria.where("sendStartedAt")
                     .is(null)
                     .and("preSendInterruptions")
                     .gte(MAX_PRE_SEND_INTERRUPTIONS - 1)),
-            deadLetter(now).inc("preSendInterruptions", 1));
+            deadLetter(now).inc("preSendInterruptions", 1),
+            now,
+            slaMetrics);
 
     if (looping > 0) {
       LOG.warn("Dead-lettered {} reminder(s) whose workers kept stopping before a send", looping);
@@ -224,7 +481,64 @@ public class MongoReminderWorkQueue {
             expiredClaims(now, Criteria.where("sendStartedAt").is(null)),
             requeue(now).inc("attempts", -1).inc("preSendInterruptions", 1));
 
-    return unknownDeadLettered + exhausted + looping + resentPush + resentOther + unsent;
+    return cancelledInFlight
+        + unknownDeadLettered
+        + exhausted
+        + looping
+        + resentPush
+        + resentOther
+        + unsent;
+  }
+
+  private long deadLetterMatching(
+      Query query, Update update, Instant now, ReminderSlaMetrics slaMetrics) {
+    long count = 0;
+    while (true) {
+      Document doc =
+          mongoTemplate.findAndModify(
+              query,
+              update,
+              FindAndModifyOptions.options().returnNew(true),
+              Document.class,
+              COLLECTION);
+      if (doc == null) {
+        break;
+      }
+      count++;
+      if (recordSlaOutcomeOnce(doc.getString("_id"), "missed", now) && slaMetrics != null) {
+        slaMetrics.recordSla(doc.getString("kind"), "missed");
+      }
+    }
+    return count;
+  }
+
+  /**
+   * Promptly releases a claim that failed unexpectedly during preparation (before any provider call
+   * started). Uses an ownership-checked update requiring {@code sendStartedAt == null}. Restores
+   * the attempt and bounds repeated interruptions at {@link #MAX_PRE_SEND_INTERRUPTIONS}.
+   *
+   * @return true if the reminder was dead-lettered by hitting the interruption limit
+   */
+  public boolean releaseClaimBeforeSend(Document claimed, Instant now) {
+    int preSend = claimed.get("preSendInterruptions") instanceof Number n ? n.intValue() : 0;
+    Query query = ownedClaim(claimed, now);
+    query.addCriteria(Criteria.where("sendStartedAt").is(null));
+
+    if (preSend >= MAX_PRE_SEND_INTERRUPTIONS - 1) {
+      Update dl = deadLetter(now).inc("preSendInterruptions", 1);
+      return mongoTemplate.updateFirst(query, dl, COLLECTION).getModifiedCount() == 1;
+    }
+
+    Update release =
+        requeue(now)
+            .set("dueAt", Date.from(now.plusSeconds(5)))
+            .inc("attempts", -1)
+            .inc("preSendInterruptions", 1);
+    if (claimed.get("scheduledAt") == null && claimed.get("dueAt") instanceof Date origDue) {
+      release.set("scheduledAt", origDue);
+    }
+    mongoTemplate.updateFirst(query, release, COLLECTION);
+    return false;
   }
 
   private long update(Query query, Update update) {
@@ -290,6 +604,40 @@ public class MongoReminderWorkQueue {
     return finishAttemptInternal(claimed, deliveries, finishedAt, false, false, true);
   }
 
+  /**
+   * Returns the SLA outcome ({@code "met"} or {@code "missed"}) if the most recent atomic queue
+   * transition on {@code claimed} was the one that transitioned {@code slaOutcome} from absent.
+   */
+  public static String recordedSlaOutcome(Document claimed) {
+    return claimed != null && claimed.get("_slaRecorded") instanceof String s ? s : null;
+  }
+
+  private boolean updateOwnedWithAtomicSla(
+      Document claimed,
+      Instant slaAt,
+      String targetSlaOutcome,
+      java.util.function.Supplier<Update> updateFactory) {
+    claimed.remove("_slaRecorded");
+    Instant now = clock.instant();
+    if (targetSlaOutcome != null) {
+      Query withNoSla = ownedClaim(claimed, now);
+      withNoSla.addCriteria(Criteria.where("slaOutcome").exists(false));
+      Update withSla =
+          updateFactory
+              .get()
+              .set("slaOutcome", targetSlaOutcome)
+              .set("slaEvaluatedAt", Date.from(slaAt));
+      if (mongoTemplate.updateFirst(withNoSla, withSla, COLLECTION).getModifiedCount() == 1) {
+        claimed.put("_slaRecorded", targetSlaOutcome);
+        return true;
+      }
+    }
+    return mongoTemplate
+            .updateFirst(ownedClaim(claimed, now), updateFactory.get(), COLLECTION)
+            .getModifiedCount()
+        == 1;
+  }
+
   private boolean finishAttemptInternal(
       Document claimed,
       java.util.List<Document> deliveries,
@@ -306,79 +654,193 @@ public class MongoReminderWorkQueue {
 
     Query query = ownedClaim(claimed, clock.instant());
 
-    Update update =
-        new Update()
-            .set("updatedAt", Date.from(finishedAt))
-            .set("lockedUntil", null)
-            .set("sendStartedAt", null);
-
-    if (unknownOutcome) {
-      update.inc("unknownOutcomes", 1);
-
-      // An unknown outcome ends the claim, so it belongs to the last delivery.
-      if (!deliveries.isEmpty()
-          && PUSH.equals(deliveries.get(deliveries.size() - 1).getString("channel"))) {
-        update.set("unknownChannel", PUSH);
-      }
+    // Check whether the appointment was cancelled while this provider transmission was in flight.
+    Document current = mongoTemplate.findOne(query, Document.class, COLLECTION);
+    if (current == null) {
+      return false;
     }
+    boolean cancelRequested = current.get("cancelRequestedAt") != null;
 
-    if (!deliveries.isEmpty()) {
-      update.push("deliveries").each(deliveries.toArray());
+    Date frozenScheduledAt = null;
+    if (current.get("scheduledAt") == null) {
+      frozenScheduledAt =
+          current.get("dueAt") instanceof Date due
+              ? due
+              : (current.get("createdAt") instanceof Date created
+                  ? created
+                  : Date.from(finishedAt));
+      claimed.put("scheduledAt", frozenScheduledAt);
     }
+    final Date scheduledToFreeze = frozenScheduledAt;
 
+    boolean deadLettered =
+        !sent
+            && !cancelRequested
+            && (permanentFailure
+                || attempt == 5
+                || (unknownOutcome && previousUnknown >= MAX_UNKNOWN_OUTCOMES - 1));
+
+    String targetSla = null;
     if (sent) {
-      update.set("status", "sent");
-      update.set("completedAt", Date.from(finishedAt));
-    } else if (permanentFailure
-        || attempt == 5
-        || (unknownOutcome && previousUnknown >= MAX_UNKNOWN_OUTCOMES - 1)) {
-      update.set("status", "dead-lettered");
-      update.set("completedAt", Date.from(finishedAt));
-    } else {
-      long[] backoffMinutes = {1, 5, 15, 60};
-      update.set("status", "scheduled");
-      update.set(
-          "dueAt", Date.from(finishedAt.plus(Duration.ofMinutes(backoffMinutes[attempt - 1]))));
+      Instant baseline = slaBaseline(claimed);
+      targetSla =
+          baseline == null || !finishedAt.isAfter(baseline.plus(SLA_WINDOW)) ? "met" : "missed";
+    } else if (deadLettered) {
+      targetSla = "missed";
     }
 
-    return mongoTemplate.updateFirst(query, update, COLLECTION).getModifiedCount() == 1;
+    return updateOwnedWithAtomicSla(
+        claimed,
+        finishedAt,
+        targetSla,
+        () -> {
+          Update update =
+              new Update()
+                  .set("updatedAt", Date.from(finishedAt))
+                  .set("lockedUntil", null)
+                  .set("sendStartedAt", null);
+
+          if (scheduledToFreeze != null) {
+            update.set("scheduledAt", scheduledToFreeze);
+          }
+
+          if (unknownOutcome) {
+            update.inc("unknownOutcomes", 1);
+
+            // An unknown outcome ends the claim, so it belongs to the last delivery.
+            if (!deliveries.isEmpty()
+                && PUSH.equals(deliveries.get(deliveries.size() - 1).getString("channel"))) {
+              update.set("unknownChannel", PUSH);
+            }
+          }
+
+          if (!deliveries.isEmpty()) {
+            update.push("deliveries").each(deliveries.toArray());
+          }
+
+          if (sent) {
+            // Even if cancellation arrived mid-flight, the provider accepted the message: record
+            // the truthful delivery outcome.
+            update.set("status", "sent");
+            update.set("completedAt", Date.from(finishedAt));
+          } else if (cancelRequested) {
+            // Provider did not accept and appointment is now closed: stop without retrying.
+            update.set("status", "cancelled");
+            update.set("completedAt", Date.from(finishedAt));
+          } else if (deadLettered) {
+            update.set("status", "dead-lettered");
+            update.set("completedAt", Date.from(finishedAt));
+          } else {
+            long[] backoffMinutes = {1, 5, 15, 60};
+            update.set("status", "scheduled");
+            update.set(
+                "dueAt",
+                Date.from(finishedAt.plus(Duration.ofMinutes(backoffMinutes[attempt - 1]))));
+          }
+          return update;
+        });
+  }
+
+  /**
+   * Marks a claimed reminder as permanently undeliverable (e.g. missing email, contact 404,
+   * disabled channel) without silent success or futile retries, atomically classifying SLA as
+   * {@code missed} when not already recorded.
+   */
+  public boolean markNotDeliverable(Document claimed, String reason, Instant now) {
+    return updateOwnedWithAtomicSla(
+        claimed,
+        now,
+        "missed",
+        () -> {
+          Update update =
+              new Update()
+                  .set("status", "not-deliverable")
+                  .set("undeliverableReason", reason)
+                  .set("lockedUntil", null)
+                  .set("sendStartedAt", null)
+                  .set("updatedAt", Date.from(now))
+                  .set("completedAt", Date.from(now));
+          if (claimed.get("scheduledAt") == null && claimed.get("dueAt") instanceof Date origDue) {
+            update.set("scheduledAt", origDue);
+          }
+          return update;
+        });
+  }
+
+  /**
+   * Cancels a claimed appointment reminder when revalidation finds the appointment is already
+   * closed (cancelled or rescheduled). Excludes it from NFR-P8 SLA when cancelled before deadline.
+   */
+  public boolean cancelClaimForClosedAppointment(Document claimed, String reason, Instant now) {
+    Instant baseline = slaBaseline(claimed);
+    String targetSla =
+        baseline != null && now.isBefore(baseline.plus(SLA_WINDOW)) ? "excluded" : null;
+    return updateOwnedWithAtomicSla(
+        claimed,
+        now,
+        targetSla,
+        () ->
+            new Update()
+                .set("status", "cancelled")
+                .set("cancelReason", reason)
+                .set("lockedUntil", null)
+                .set("sendStartedAt", null)
+                .set("updatedAt", Date.from(now))
+                .set("completedAt", Date.from(now)));
   }
 
   /**
    * Closes a claimed reminder whose appointment has already started or whose scheduled moment has
-   * passed beyond the allowed lateness. Uses {@code status = "cancelled"} (already allowed by the
-   * collection validator) with {@code cancelReason = "expired"} and sets {@code completedAt} so the
-   * 90-day TTL cleans it up without triggering dead-letter alerts.
+   * passed beyond the allowed lateness, atomically classifying SLA as {@code missed} when absent.
    */
   public boolean expireClaim(Document claimed, Instant expiredAt) {
-    Query query = ownedClaim(claimed, clock.instant());
-    Update update =
-        new Update()
-            .set("status", "cancelled")
-            .set("cancelReason", "expired")
-            .set("lockedUntil", null)
-            .set("sendStartedAt", null)
-            .set("updatedAt", Date.from(expiredAt))
-            .set("completedAt", Date.from(expiredAt));
-    return mongoTemplate.updateFirst(query, update, COLLECTION).getModifiedCount() == 1;
+    return updateOwnedWithAtomicSla(
+        claimed,
+        expiredAt,
+        "missed",
+        () ->
+            new Update()
+                .set("status", "cancelled")
+                .set("cancelReason", "expired")
+                .set("lockedUntil", null)
+                .set("sendStartedAt", null)
+                .set("updatedAt", Date.from(expiredAt))
+                .set("completedAt", Date.from(expiredAt)));
   }
 
   /**
    * Defers a claimed reminder to a later send time (e.g. end of quiet hours) without consuming an
-   * attempt. Updates {@code scheduledAt} alongside {@code dueAt} so NFR-P8 measures delivery
-   * latency from the quiet-hours-adjusted send time.
+   * attempt. Preserves {@code scheduledAt} and sets {@code slaScheduledAt} only once when the
+   * deferral comes from the original milestone falling in quiet hours; operational delays pushed
+   * into quiet hours do not reset the SLA clock.
    */
   public boolean deferClaim(Document claimed, Instant newDueAt, Instant now) {
+    return deferClaim(claimed, newDueAt, newDueAt, now);
+  }
+
+  public boolean deferClaim(
+      Document claimed, Instant newDueAt, Instant legitimateSlaBaseline, Instant now) {
     Query query = ownedClaim(claimed, clock.instant());
     Update update =
         new Update()
             .set("status", "scheduled")
             .set("dueAt", Date.from(newDueAt))
-            .set("scheduledAt", Date.from(newDueAt))
             .set("lockedUntil", null)
             .set("sendStartedAt", null)
             .set("updatedAt", Date.from(now))
-            .inc("attempts", -1);
+            .inc("attempts", -1)
+            .inc("quietHoursDeferrals", 1);
+
+    // Legacy documents without scheduledAt: preserve original dueAt before moving dueAt.
+    if (claimed.get("scheduledAt") == null && claimed.get("dueAt") instanceof Date origDue) {
+      update.set("scheduledAt", origDue);
+    }
+
+    // Only establish slaScheduledAt once, from the original quiet-hours-adjusted milestone.
+    if (claimed.get("slaScheduledAt") == null && legitimateSlaBaseline != null) {
+      update.set("slaScheduledAt", Date.from(legitimateSlaBaseline));
+    }
+
     return mongoTemplate.updateFirst(query, update, COLLECTION).getModifiedCount() == 1;
   }
 }

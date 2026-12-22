@@ -18,6 +18,8 @@ public class ReminderDispatchProperties {
   private long recoveryIntervalMs = 60_000;
   private Duration maxLateness = Duration.ofHours(2);
   private String manageBaseUrl = "https://shp.local/appointments";
+  private int concurrency = 16;
+  private double maxSendsPerSecond = 20.0;
 
   public Dispatch getDispatch() {
     return dispatch;
@@ -60,6 +62,30 @@ public class ReminderDispatchProperties {
         (manageBaseUrl != null && !manageBaseUrl.isBlank())
             ? manageBaseUrl
             : "https://shp.local/appointments";
+  }
+
+  public int getConcurrency() {
+    return concurrency;
+  }
+
+  public void setConcurrency(int concurrency) {
+    if (concurrency < 1 || concurrency > 64) {
+      throw new IllegalArgumentException(
+          "shp.notification.reminders.concurrency must be between 1 and 64");
+    }
+    this.concurrency = concurrency;
+  }
+
+  public double getMaxSendsPerSecond() {
+    return maxSendsPerSecond;
+  }
+
+  public void setMaxSendsPerSecond(double maxSendsPerSecond) {
+    if (Double.isNaN(maxSendsPerSecond) || maxSendsPerSecond < 0.0) {
+      throw new IllegalArgumentException(
+          "shp.notification.reminders.max-sends-per-second must be >= 0");
+    }
+    this.maxSendsPerSecond = maxSendsPerSecond;
   }
 
   public static class Dispatch {

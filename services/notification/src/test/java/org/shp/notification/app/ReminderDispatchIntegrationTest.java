@@ -221,27 +221,29 @@ class ReminderDispatchIntegrationTest {
             now.minusSeconds(300),
             now.minusSeconds(300),
             "scheduled");
-    String staleResultId =
+    String staleT24hId =
         insertReminder(
             patientId.toString(),
-            "result-available",
-            null,
+            "t-24h",
+            now.plusSeconds(86_400),
             now.minusSeconds(10_800),
             now.minusSeconds(10_800),
             "scheduled");
 
     Document expiredAppt = awaitStatus(pastApptId, "cancelled");
-    Document expiredResult = awaitStatus(staleResultId, "cancelled");
+    Document expiredStale = awaitStatus(staleT24hId, "cancelled");
 
     assertThat(expiredAppt).isNotNull();
     assertThat(expiredAppt.getString("status")).isEqualTo("cancelled");
     assertThat(expiredAppt.getString("cancelReason")).isEqualTo("expired");
+    assertThat(expiredAppt.getString("slaOutcome")).isEqualTo("missed");
     assertThat(expiredAppt.getDate("completedAt")).isNotNull();
 
-    assertThat(expiredResult).isNotNull();
-    assertThat(expiredResult.getString("status")).isEqualTo("cancelled");
-    assertThat(expiredResult.getString("cancelReason")).isEqualTo("expired");
-    assertThat(expiredResult.getDate("completedAt")).isNotNull();
+    assertThat(expiredStale).isNotNull();
+    assertThat(expiredStale.getString("status")).isEqualTo("cancelled");
+    assertThat(expiredStale.getString("cancelReason")).isEqualTo("expired");
+    assertThat(expiredStale.getString("slaOutcome")).isEqualTo("missed");
+    assertThat(expiredStale.getDate("completedAt")).isNotNull();
 
     assertThat(emailChannel.sentMessages()).isEmpty();
     assertThat(pushChannel.sentMessages()).isEmpty();
@@ -345,6 +347,8 @@ class ReminderDispatchIntegrationTest {
     String quietStart = HH_MM.format(localNow.minusHours(1));
     String quietEnd = HH_MM.format(localNow.plusHours(2));
 
+    contactClient.put(
+        patientId, new ContactClient.Contact("+84900000010", "quiet-vi@example.test", "vi"));
     preferenceStore.save(
         patientId.toString(),
         new NotificationPreferences(List.of("push", "email"), "vi", quietStart, quietEnd),
@@ -353,7 +357,7 @@ class ReminderDispatchIntegrationTest {
     deviceTokenStore.upsert(
         "synthetic-fcm-token-1", "android", "Patient/" + patientId, now.minusSeconds(30));
 
-    CountDownLatch pushSent = pushChannel.expectSends(1);
+    CountDownLatch emailSent = emailChannel.expectSends(1);
 
     // t-24h falls inside quiet hours -> must be deferred, not sent.
     String quietId =
@@ -365,7 +369,8 @@ class ReminderDispatchIntegrationTest {
             now.minusSeconds(10),
             "scheduled");
 
-    // t-2h bypasses quiet hours -> must be sent in Vietnamese over push.
+    // t-2h bypasses quiet hours -> under email-only default, disabled push falls back to email in
+    // Vietnamese.
     String urgentId =
         insertReminder(
             patientId.toString(),
@@ -375,7 +380,7 @@ class ReminderDispatchIntegrationTest {
             now.minusSeconds(5),
             "scheduled");
 
-    assertThat(pushSent.await(5, TimeUnit.SECONDS)).isTrue();
+    assertThat(emailSent.await(5, TimeUnit.SECONDS)).isTrue();
     awaitStatus(urgentId, "sent");
 
     Document deferredDoc =
@@ -390,10 +395,10 @@ class ReminderDispatchIntegrationTest {
 
     assertThat(deferredDoc).isNotNull();
     assertThat(deferredDoc.getInteger("attempts")).isZero();
-    assertThat(pushChannel.sentMessages()).hasSize(1);
-    assertThat(pushChannel.sentMessages().get(0).recipient()).isEqualTo("synthetic-fcm-token-1");
-    assertThat(pushChannel.sentMessages().get(0).content()).contains("Bác sĩ");
-    assertThat(emailChannel.sentMessages()).isEmpty();
+    assertThat(emailChannel.sentMessages()).hasSize(1);
+    assertThat(emailChannel.sentMessages().get(0).recipient()).isEqualTo("quiet-vi@example.test");
+    assertThat(emailChannel.sentMessages().get(0).content()).contains("Bác sĩ");
+    assertThat(pushChannel.sentMessages()).isEmpty();
   }
 
   @Test

@@ -49,7 +49,11 @@ import tools.jackson.databind.ObjectMapper;
 /** N1-N4 through the real controller, authorization matrix and MongoDB (synthetic identities). */
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = {"shp.auth.authority=https://idp.test/realms/shp", "shp.auth.audience=shp-api"})
+    properties = {
+      "shp.auth.authority=https://idp.test/realms/shp",
+      "shp.auth.audience=shp-api",
+      "shp.notification.enabled-channels=push,email,sms"
+    })
 @Import(NotificationApiTest.Auth.class)
 @Testcontainers
 class NotificationApiTest {
@@ -334,6 +338,11 @@ class NotificationApiTest {
     assertThat(got.get("quietHours").get("start").asString()).isEqualTo("22:00");
     assertThat(mongo.findById(PATIENT_A, Document.class, "preferences").getString("quietEnd"))
         .isEqualTo("07:00");
+
+    var channelsRes = call("GET", "/api/v1/notifications/channels", t, null);
+    assertThat(channelsRes.statusCode()).isEqualTo(200);
+    assertThat(json(channelsRes).get("enabledChannels").toString())
+        .isEqualTo("[\"push\",\"email\",\"sms\"]");
   }
 
   @Test

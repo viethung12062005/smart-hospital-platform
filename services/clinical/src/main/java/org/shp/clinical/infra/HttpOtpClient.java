@@ -42,6 +42,10 @@ public final class HttpOtpClient implements OtpClient {
               if (res.getStatusCode().isSameCodeAs(HttpStatus.TOO_MANY_REQUESTS)) {
                 throw new RateLimited();
               }
+              if (res.getStatusCode().isSameCodeAs(HttpStatus.BAD_REQUEST)) {
+                throw new ChannelUnsupported(
+                    "Phone verification codes are not enabled; please use an email address.");
+              }
               if (!res.getStatusCode().is2xxSuccessful()) {
                 throw new IllegalStateException(
                     "notification N8 returned " + res.getStatusCode().value());

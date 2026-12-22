@@ -30,4 +30,13 @@ public interface OtpClient {
       super("notification refused to send another code (429)");
     }
   }
+
+  /** N8 answered 400 {@code validation-failed} because the requested OTP channel is disabled. */
+  final class ChannelUnsupported extends RuntimeException {
+    private static final long serialVersionUID = 1L;
+
+    public ChannelUnsupported(String detail) {
+      super(detail);
+    }
+  }
 }

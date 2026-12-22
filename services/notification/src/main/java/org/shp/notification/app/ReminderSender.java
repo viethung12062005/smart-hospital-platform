@@ -4,21 +4,29 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import org.bson.Document;
+import org.shp.notification.config.NotificationChannelSettings;
+import org.shp.notification.config.NotificationProductionGuardConfig;
 import org.shp.notification.domain.ReminderKind;
 import org.shp.notification.infra.MongoReminderWorkQueue;
+import org.shp.notification.infra.ReminderSlaMetrics;
+import org.shp.notification.infra.SendRateLimiter;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 
 /**
@@ -26,6 +34,11 @@ import org.springframework.stereotype.Service;
  *
  * <p>Contact information and message content are transient and are never stored in the reminder
  * document.
+ *
+ * <p>Delivery semantics: SMTP has no server-side idempotency key. If the mail server accepts a
+ * message and this process dies before {@link MongoReminderWorkQueue#finishAttempt} completes,
+ * claim recovery permits one automatic resend ({@code MAX_UNKNOWN_OUTCOMES = 2}). Delivery is
+ * therefore <strong>at-least-once</strong>, never exactly-once.
  */
 @Service
 public class ReminderSender {
@@ -50,14 +63,28 @@ public class ReminderSender {
   private final Map<String, NotificationChannel> channels;
   private final MeterRegistry metrics;
   private final Clock clock;
+  private final ReminderSlaMetrics slaMetrics;
+  private final SendRateLimiter rateLimiter;
+  private final boolean allowSimulatedChannels;
 
   @Autowired
   public ReminderSender(
       MongoReminderWorkQueue queue,
       ObjectProvider<NotificationChannel> providers,
       MeterRegistry metrics,
-      Clock clock) {
-    this(queue, providers.orderedStream().toList(), metrics, clock);
+      Clock clock,
+      ReminderSlaMetrics slaMetrics,
+      NotificationChannelSettings channelSettings,
+      SendRateLimiter rateLimiter,
+      Environment environment) {
+    this(
+        queue,
+        filterEnabled(providers.orderedStream().toList(), channelSettings),
+        metrics,
+        clock,
+        slaMetrics,
+        rateLimiter,
+        NotificationProductionGuardConfig.isLocalOrTestProfile(environment));
   }
 
   public ReminderSender(
@@ -65,10 +92,31 @@ public class ReminderSender {
       List<NotificationChannel> channelAdapters,
       MeterRegistry metrics,
       Clock clock) {
+    this(
+        queue,
+        channelAdapters,
+        metrics,
+        clock,
+        new ReminderSlaMetrics(metrics),
+        SendRateLimiter.unlimited(),
+        true);
+  }
+
+  public ReminderSender(
+      MongoReminderWorkQueue queue,
+      List<NotificationChannel> channelAdapters,
+      MeterRegistry metrics,
+      Clock clock,
+      ReminderSlaMetrics slaMetrics,
+      SendRateLimiter rateLimiter,
+      boolean allowSimulatedChannels) {
 
     this.queue = queue;
     this.metrics = metrics;
     this.clock = clock;
+    this.slaMetrics = slaMetrics;
+    this.rateLimiter = rateLimiter == null ? SendRateLimiter.unlimited() : rateLimiter;
+    this.allowSimulatedChannels = allowSimulatedChannels;
 
     Map<String, NotificationChannel> registered = new HashMap<>();
 
@@ -81,6 +129,14 @@ public class ReminderSender {
 
     this.channels = Map.copyOf(registered);
     registerZeroSeries();
+  }
+
+  private static List<NotificationChannel> filterEnabled(
+      List<NotificationChannel> all, NotificationChannelSettings settings) {
+    if (settings == null) {
+      return all;
+    }
+    return all.stream().filter(ch -> settings.isEnabled(ch.channelName())).toList();
   }
 
   /**
@@ -110,17 +166,24 @@ public class ReminderSender {
    * when the patient has no address for it. Its recipient/content must not be written to MongoDB or
    * logs.
    *
-   * <p>{@code priority} holds the channels the patient's preferences allow. After an unknown push
-   * outcome the one remaining possibly-accepted send goes to email when email is usable: in the
-   * same claim, or in the next one after an interruption or an explicit email rejection. Without a
-   * usable email the push is retried. A second unknown outcome dead-letters the reminder.
-   *
    * @return true when the result was persisted by the current lock owner
    */
   public boolean sendClaimed(
       Document claimed,
       List<String> priority,
       Function<String, NotificationMessage> messageForChannel) {
+    return sendClaimed(claimed, priority, messageForChannel, () -> true);
+  }
+
+  /**
+   * Sends through priority-ordered channels, executing {@code preTransmitCheck} immediately before
+   * contacting a provider so a just-cancelled appointment is not transmitted.
+   */
+  public boolean sendClaimed(
+      Document claimed,
+      List<String> priority,
+      Function<String, NotificationMessage> messageForChannel,
+      BooleanSupplier preTransmitCheck) {
 
     if (claimed == null || !"sending".equals(claimed.getString("status"))) {
       throw new IllegalArgumentException("Reminder must already be claimed");
@@ -167,34 +230,47 @@ public class ReminderSender {
 
       long started = System.nanoTime();
 
-      // Message preparation errors are not provider failures.
-      NotificationMessage message = channel == null ? null : prepare.apply(channelName);
-
-      if (message == null) {
-        result = NotificationResult.definiteFailure("channel-unavailable");
+      if (channel != null && channel.simulated() && !allowSimulatedChannels) {
+        // Defense in depth: a fake adapter never counts as delivery outside local/test profiles.
+        result = NotificationResult.definiteFailure("channel-disabled");
       } else {
-        // Nothing here can reach the provider, so an interruption is not yet a resend risk.
-        NotificationChannel.Preparation preparation = prepareSend(channel, message);
+        // Message preparation errors are not provider failures.
+        NotificationMessage message = channel == null ? null : prepare.apply(channelName);
 
-        if (preparation.failure() != null) {
-          result = preparation.failure();
+        if (message == null) {
+          result = NotificationResult.definiteFailure("channel-unavailable");
         } else {
-          // Persisted first: if this worker stops from here on, recovery knows the provider may
-          // have accepted the message. A worker that lost its claim must not send.
-          if (!queue.beginSend(claimed, channelName)) {
-            return false;
-          }
+          // Nothing here can reach the provider, so an interruption is not yet a resend risk.
+          NotificationChannel.Preparation preparation = prepareSend(channel, message);
 
-          called = true;
+          if (preparation.failure() != null) {
+            result = preparation.failure();
+          } else {
+            // Revalidate appointment state immediately before provider transmission (Finding 5).
+            if (preTransmitCheck != null && !preTransmitCheck.getAsBoolean()) {
+              return false;
+            }
+            if (!rateLimiter.acquire()) {
+              return false;
+            }
+            // Persisted first: if this worker stops from here on, recovery knows the provider may
+            // have accepted the message (at-least-once). A worker that lost its claim must not
+            // send.
+            if (!queue.beginSend(claimed, channelName)) {
+              return false;
+            }
 
-          try {
-            result = preparation.transmission().get();
-            if (result == null) {
+            called = true;
+
+            try {
+              result = preparation.transmission().get();
+              if (result == null) {
+                result = NotificationResult.failure("provider-error");
+              }
+            } catch (RuntimeException exception) {
+              // Provider exception messages may contain PII: do not log or persist them.
               result = NotificationResult.failure("provider-error");
             }
-          } catch (RuntimeException exception) {
-            // Provider exception messages may contain PII: do not log or persist them.
-            result = NotificationResult.failure("provider-error");
           }
         }
       }
@@ -211,7 +287,7 @@ public class ReminderSender {
               .append("providerMessageId", result.providerMessageId())
               .append("errorCode", result.errorCode())
               .append("latencyMs", latencyMs)
-              .append("attemptedAt", java.util.Date.from(attemptedAt)));
+              .append("attemptedAt", Date.from(attemptedAt)));
 
       if (result.successful()) {
         sent = true;
@@ -253,11 +329,12 @@ public class ReminderSender {
     boolean permanentFailure = !sent && !unknownOutcome && !retryableFailure && !afterUnknownPush;
     int previousUnknown = MongoReminderWorkQueue.unknownOutcomes(claimed);
     boolean unknownExhausted = unknownOutcome && previousUnknown >= 1;
+    Instant finishedAt = clock.instant();
 
     boolean persisted =
         unknownOutcome
-            ? queue.finishUnknownAttempt(claimed, deliveries, clock.instant())
-            : queue.finishAttempt(claimed, deliveries, clock.instant(), sent, permanentFailure);
+            ? queue.finishUnknownAttempt(claimed, deliveries, finishedAt)
+            : queue.finishAttempt(claimed, deliveries, finishedAt, sent, permanentFailure);
 
     if (persisted) {
       for (Document delivery : deliveries) {
@@ -278,10 +355,50 @@ public class ReminderSender {
 
       if (sent) {
         metrics.counter("shp.notification.sent.total").increment();
-        recordSendLatency(claimed, deliveries.get(deliveries.size() - 1));
+        recordSendLatency(claimed, deliveries.get(deliveries.size() - 1), finishedAt);
+      }
+
+      String slaOutcome = MongoReminderWorkQueue.recordedSlaOutcome(claimed);
+      if (slaOutcome != null && slaMetrics != null) {
+        slaMetrics.recordSla(claimed.getString("kind"), slaOutcome);
       }
     }
 
+    return persisted;
+  }
+
+  /**
+   * Records a temporary contact lookup failure as a retryable attempt without contacting any
+   * delivery channel, scheduling a retry with normal backoff (Finding 7).
+   */
+  public boolean recordContactUnavailable(Document claimed, String channelName) {
+    int attempt = ((Number) claimed.get("attempts")).intValue();
+    Instant now = clock.instant();
+    Document delivery =
+        new Document("attemptNo", attempt)
+            .append("channel", channelName)
+            .append("provider", channelName)
+            .append("outcome", "failed")
+            .append("providerMessageId", null)
+            .append("errorCode", "contact-unavailable")
+            .append("latencyMs", 0L)
+            .append("attemptedAt", Date.from(now));
+
+    boolean persisted = queue.finishAttempt(claimed, List.of(delivery), now, false, false);
+    if (persisted) {
+      metrics
+          .counter(
+              "shp.notification.delivery.attempts", "channel", channelName, "outcome", "failed")
+          .increment();
+      if (attempt == 5) {
+        metrics.counter("shp.notification.deadletter.total").increment();
+        recordSendFailure(claimed, delivery);
+      }
+      String slaOutcome = MongoReminderWorkQueue.recordedSlaOutcome(claimed);
+      if (slaOutcome != null && slaMetrics != null) {
+        slaMetrics.recordSla(claimed.getString("kind"), slaOutcome);
+      }
+    }
     return persisted;
   }
 
@@ -324,23 +441,21 @@ public class ReminderSender {
   }
 
   /**
-   * Records the time from the original scheduled send time to the accepted send (NFR-P8). Tags are
-   * the channel and the reminder kind only; no patient or contact data. Retries move {@code dueAt}
-   * forward, so the latency is measured from {@code scheduledAt}, which is set once when the
-   * reminder is created; a document written before that field existed falls back to {@code dueAt}.
+   * Records the time from the SLA baseline (quiet-hours baseline or original {@code scheduledAt})
+   * to the accepted send (NFR-P8). Tags are the channel and the reminder kind only; no PII.
    */
-  private void recordSendLatency(Document claimed, Document delivery) {
-    java.util.Date scheduled = scheduledAt(claimed);
+  private void recordSendLatency(Document claimed, Document delivery, Instant finishedAt) {
+    Instant baseline = MongoReminderWorkQueue.slaBaseline(claimed);
     String kind = claimed.getString("kind");
 
-    if (scheduled == null || kind == null) {
+    if (baseline == null || kind == null) {
       return;
     }
 
-    java.time.Duration latency = java.time.Duration.between(scheduled.toInstant(), clock.instant());
+    Duration latency = Duration.between(baseline, finishedAt);
 
     latencyTimer(delivery.getString("channel"), kind)
-        .record(latency.isNegative() ? java.time.Duration.ZERO : latency);
+        .record(latency.isNegative() ? Duration.ZERO : latency);
   }
 
   private Timer latencyTimer(String channel, String kind) {
@@ -349,12 +464,12 @@ public class ReminderSender {
         .tags("channel", channel, "kind", kind)
         .publishPercentileHistogram()
         .serviceLevelObjectives(
-            java.time.Duration.ofSeconds(30),
-            java.time.Duration.ofMinutes(1),
-            java.time.Duration.ofMinutes(5),
-            java.time.Duration.ofMinutes(15))
-        .minimumExpectedValue(java.time.Duration.ofSeconds(1))
-        .maximumExpectedValue(java.time.Duration.ofHours(1))
+            Duration.ofSeconds(30),
+            Duration.ofMinutes(1),
+            Duration.ofMinutes(5),
+            Duration.ofMinutes(15))
+        .minimumExpectedValue(Duration.ofSeconds(1))
+        .maximumExpectedValue(Duration.ofHours(1))
         .register(metrics);
   }
 
@@ -366,12 +481,5 @@ public class ReminderSender {
 
   private Counter failedCounter(String channel, String kind) {
     return metrics.counter(SEND_FAILED_METRIC, "channel", channel, "kind", kind);
-  }
-
-  private static java.util.Date scheduledAt(Document claimed) {
-    if (claimed.get("scheduledAt") instanceof java.util.Date scheduled) {
-      return scheduled;
-    }
-    return claimed.get("dueAt") instanceof java.util.Date due ? due : null;
   }
 }

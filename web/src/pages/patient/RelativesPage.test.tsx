@@ -71,21 +71,24 @@ describe('RelativesPage (WEB-35)', () => {
     expect(within(newRow).getByText('đến sinh nhật 16 tuổi')).toBeInTheDocument();
   });
 
-  it('links an adult relative via OTP with selected scope and expiry date', async () => {
+  it('links an adult relative via email OTP with selected scope and expiry date', async () => {
     const user = userEvent.setup();
     renderApp('/relatives', 'patient');
 
-    const p004Phone = mockDb().patients.find((p) => p.id === 'p-004')!.telecom![0]!.value!;
+    const p004 = mockDb().patients.find((p) => p.id === 'p-004')!;
+    const p004Email = p004.telecom!.find((t) => t.system === 'email')!.value!;
+    const p004Phone = p004.telecom!.find((t) => t.system === 'phone')!.value!;
     await user.click(await screen.findByRole('button', { name: 'Thêm người thân' }));
     const dialog = await screen.findByRole('dialog', { name: 'Liên kết hồ sơ người thân' });
 
-    await user.type(within(dialog).getByLabelText('Họ và tên người thân'), 'Phạm Quang Dũng');
-    await user.type(within(dialog).getByLabelText('Ngày sinh'), '1972-11-30');
-    await user.type(within(dialog).getByLabelText('Số điện thoại'), p004Phone);
+    await user.type(within(dialog).getByLabelText(/^Họ và tên người thân/), 'Phạm Quang Dũng');
+    await user.type(within(dialog).getByLabelText(/^Ngày sinh/), '1972-11-30');
+    await user.type(within(dialog).getByLabelText(/^Email nhận mã OTP/), p004Email);
+    await user.type(within(dialog).getByLabelText(/^Số điện thoại/), p004Phone);
     await user.click(within(dialog).getByRole('radio', { name: /Đặt lịch và xem kết quả/ }));
     await user.click(within(dialog).getByRole('button', { name: 'Gửi mã OTP' }));
 
-    expect(await within(dialog).findByText(/mã OTP gồm 6 chữ số đã được gửi/i)).toBeInTheDocument();
+    expect(await within(dialog).findByText(/mã OTP gồm 6 chữ số đã được gửi tới email/i)).toBeInTheDocument();
 
     // Wrong OTP shows server error
     const otpBox = within(dialog).getByLabelText('Mã OTP (6 chữ số)');
@@ -103,6 +106,22 @@ describe('RelativesPage (WEB-35)', () => {
     expect(within(newRow).getByText('Người được ủy quyền')).toBeInTheDocument();
     expect(within(newRow).getByText('Đặt lịch và xem kết quả')).toBeInTheDocument();
     expect(within(newRow).getByText('04/11/2027')).toBeInTheDocument();
+  });
+
+  it('refuses phone-only relative link request and never shows code sent', async () => {
+    const user = userEvent.setup();
+    renderApp('/relatives', 'patient');
+
+    await user.click(await screen.findByRole('button', { name: 'Thêm người thân' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Liên kết hồ sơ người thân' });
+
+    await user.type(within(dialog).getByLabelText(/^Họ và tên người thân/), 'Phạm Quang Dũng');
+    await user.type(within(dialog).getByLabelText(/^Ngày sinh/), '1972-11-30');
+    await user.type(within(dialog).getByLabelText(/^Số điện thoại/), '0900010112');
+    await user.click(within(dialog).getByRole('button', { name: 'Gửi mã OTP' }));
+
+    expect(await within(dialog).findByText(/Mã xác thực hiện chỉ gửi qua email/i)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/mã OTP gồm 6 chữ số đã được gửi/i)).not.toBeInTheDocument();
   });
 
   it('revokes a linked relative after confirmation', async () => {

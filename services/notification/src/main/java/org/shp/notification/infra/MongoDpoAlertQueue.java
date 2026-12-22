@@ -10,6 +10,8 @@ import java.util.Set;
 import java.util.UUID;
 import org.bson.Document;
 import org.shp.notification.app.NotificationResult;
+import org.shp.notification.config.NotificationChannelSettings;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -35,15 +37,23 @@ public class MongoDpoAlertQueue {
   private static final Set<String> CHANNELS = Set.of("email", "push");
 
   private static final Set<String> PERMANENT_ERRORS =
-      Set.of("invalid-recipient", "unregistered-token");
+      Set.of("invalid-recipient", "unregistered-token", "channel-disabled");
 
   private final MongoTemplate mongo;
   private final Clock clock;
+  private final NotificationChannelSettings channelSettings;
 
   public MongoDpoAlertQueue(MongoTemplate mongo, Clock clock) {
+    this(mongo, clock, NotificationChannelSettings.emailOnly());
+  }
 
+  @Autowired
+  public MongoDpoAlertQueue(
+      MongoTemplate mongo, Clock clock, NotificationChannelSettings channelSettings) {
     this.mongo = mongo;
     this.clock = clock;
+    this.channelSettings =
+        channelSettings == null ? NotificationChannelSettings.emailOnly() : channelSettings;
   }
 
   public void ensureCollections() {
@@ -84,7 +94,12 @@ public class MongoDpoAlertQueue {
       throw new IllegalArgumentException("Invalid DPO alert");
     }
 
-    for (String channel : List.of("email", "push")) {
+    List<String> channels = channelSettings.enabledDpoChannels();
+    if (channels.isEmpty()) {
+      throw new IllegalStateException("No enabled DPO alert channel is configured");
+    }
+
+    for (String channel : channels) {
       enqueueChannel(reviewId, recipientRef, occurredAt, channel);
     }
   }
@@ -177,6 +192,22 @@ public class MongoDpoAlertQueue {
                 COLLECTION)
             .getMatchedCount()
         == 1;
+  }
+
+  /** Marks a claimed DPO alert delivery as permanently not deliverable (e.g. disabled channel). */
+  public boolean markNotDeliverable(Document claimed, String reason) {
+    Instant now = clock.instant();
+    Update update =
+        new Update()
+            .set("status", "not-deliverable")
+            .set("undeliverableReason", reason)
+            .set("completedAt", Date.from(now))
+            .set("withinSla", false)
+            .set("updatedAt", Date.from(now))
+            .unset("lockedUntil")
+            .unset("claimId")
+            .unset("sendStartedAt");
+    return mongo.updateFirst(ownedClaim(claimed, now), update, COLLECTION).getMatchedCount() == 1;
   }
 
   /** Persist the result only for the current claim. */

@@ -1,5 +1,8 @@
 package org.shp.notification.app;
 
+import jakarta.mail.internet.AddressException;
+import jakarta.mail.internet.InternetAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -8,13 +11,13 @@ import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import org.bson.Document;
+import org.shp.notification.config.NotificationChannelSettings;
 import org.shp.notification.config.ReminderDispatchProperties;
 import org.shp.notification.domain.NotificationPreferences;
 import org.shp.notification.domain.QuietHoursPolicy;
@@ -22,24 +25,26 @@ import org.shp.notification.domain.ReminderKind;
 import org.shp.notification.infra.MongoDeviceTokenStore;
 import org.shp.notification.infra.MongoPreferenceStore;
 import org.shp.notification.infra.MongoReminderWorkQueue;
+import org.shp.notification.infra.ReminderSlaMetrics;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
+import org.springframework.web.util.UriUtils;
 
 /**
  * Prepares and dispatches one already-claimed reminder through {@link ReminderSender}.
  *
- * <p>Applies backlog expiry rules, patient preferences (channel priority, language, quiet hours),
- * transient contact/device lookup, and template rendering. Contact details and rendered content
- * stay in memory only and are never written to MongoDB or logs.
+ * <p>Applies message-semantic expiry rules, appointment-state revalidation, shared enabled-channel
+ * routing (without mutating stored preferences), quiet-hours deferral without resetting the SLA
+ * baseline, distinct contact lookup outcomes, and single-line template rendering. Contact details
+ * and rendered content stay in memory only and are never written to MongoDB or logs.
  */
 @Service
 public class ReminderDispatcher {
 
   private static final Logger LOG = LoggerFactory.getLogger(ReminderDispatcher.class);
 
-  private static final List<String> DEFAULT_CHANNELS = List.of("push", "email", "sms");
   private static final String DEFAULT_LOCALE = "vi";
   private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
   private static final DateTimeFormatter DISPLAY_TIME =
@@ -54,6 +59,16 @@ public class ReminderDispatcher {
   private final QuietHoursPolicy quietHoursPolicy;
   private final Clock clock;
   private final ReminderDispatchProperties properties;
+  private final NotificationChannelSettings channelSettings;
+  private final ReminderSlaMetrics slaMetrics;
+
+  private enum ContactStatus {
+    FOUND,
+    NOT_FOUND,
+    UNAVAILABLE
+  }
+
+  private record ContactLookup(ContactStatus status, ContactClient.Contact contact) {}
 
   @Autowired
   public ReminderDispatcher(
@@ -63,7 +78,9 @@ public class ReminderDispatcher {
       MongoPreferenceStore preferenceStore,
       MongoDeviceTokenStore deviceTokenStore,
       Clock clock,
-      ReminderDispatchProperties properties) {
+      ReminderDispatchProperties properties,
+      NotificationChannelSettings channelSettings,
+      ReminderSlaMetrics slaMetrics) {
     this(
         workQueue,
         sender,
@@ -73,7 +90,9 @@ public class ReminderDispatcher {
         new NotificationTemplateRenderer(),
         new QuietHoursPolicy(),
         clock,
-        properties);
+        properties,
+        channelSettings,
+        slaMetrics);
   }
 
   public ReminderDispatcher(
@@ -86,6 +105,32 @@ public class ReminderDispatcher {
       QuietHoursPolicy quietHoursPolicy,
       Clock clock,
       ReminderDispatchProperties properties) {
+    this(
+        workQueue,
+        sender,
+        contactClient,
+        preferenceStore,
+        deviceTokenStore,
+        templateRenderer,
+        quietHoursPolicy,
+        clock,
+        properties,
+        NotificationChannelSettings.emailOnly(),
+        null);
+  }
+
+  public ReminderDispatcher(
+      MongoReminderWorkQueue workQueue,
+      ReminderSender sender,
+      ContactClient contactClient,
+      MongoPreferenceStore preferenceStore,
+      MongoDeviceTokenStore deviceTokenStore,
+      NotificationTemplateRenderer templateRenderer,
+      QuietHoursPolicy quietHoursPolicy,
+      Clock clock,
+      ReminderDispatchProperties properties,
+      NotificationChannelSettings channelSettings,
+      ReminderSlaMetrics slaMetrics) {
     this.workQueue = workQueue;
     this.sender = sender;
     this.contactClient = contactClient;
@@ -95,13 +140,18 @@ public class ReminderDispatcher {
     this.quietHoursPolicy = quietHoursPolicy;
     this.clock = clock;
     this.properties = properties;
+    this.channelSettings =
+        channelSettings == null ? NotificationChannelSettings.emailOnly() : channelSettings;
+    this.slaMetrics = slaMetrics;
   }
 
   /**
    * Processes one claimed reminder document.
    *
-   * <p>Expired reminders are closed as {@code cancelled} ({@code cancelReason = "expired"}) and not
-   * sent; quiet-hours reminders are deferred back to {@code scheduled}; eligible reminders are
+   * <p>Appointment reminders expire according to message semantics (cancellation and
+   * result-available notices never expire silently); closed appointments are retired before
+   * transmission; quiet-hours reminders are deferred without resetting the SLA clock; missing
+   * permitted destinations are recorded as terminal {@code not-deliverable}; eligible reminders are
    * rendered and handed to {@link ReminderSender#sendClaimed}.
    */
   public void dispatch(Document claimed) {
@@ -111,13 +161,21 @@ public class ReminderDispatcher {
 
     if (kind == null) {
       LOG.warn("Expiring reminder {} with unknown kind", reminderId);
-      workQueue.expireClaim(claimed, now);
+      expireAndCountMiss(claimed, now);
       return;
     }
 
+    String subjectRef = claimed.getString("subjectRef");
     Instant appointmentStart = instantOf(claimed, "appointmentStart");
+
+    // Revalidate appointment state for appointment reminders before doing any work (Finding 4 & 5).
+    if (isAppointmentReminder(kind) && workQueue.isAppointmentClosed(subjectRef)) {
+      workQueue.cancelClaimForClosedAppointment(claimed, "appointment-closed", now);
+      return;
+    }
+
     if (isExpired(claimed, kind, appointmentStart, now)) {
-      workQueue.expireClaim(claimed, now);
+      expireAndCountMiss(claimed, now);
       return;
     }
 
@@ -128,34 +186,87 @@ public class ReminderDispatcher {
             : preferenceStore.find(patientId).map(MongoPreferenceStore.Stored::preferences);
 
     if (savedPreferences.isPresent()) {
-      Instant adjustedDueAt =
-          quietHoursPolicy.adjustDueAt(now, kind.value(), savedPreferences.get());
+      NotificationPreferences prefs = savedPreferences.get();
+      Instant adjustedDueAt = quietHoursPolicy.adjustDueAt(now, kind.value(), prefs);
       if (adjustedDueAt.isAfter(now)) {
         if (appointmentStart != null && !adjustedDueAt.isBefore(appointmentStart)) {
-          workQueue.expireClaim(claimed, now);
+          expireAndCountMiss(claimed, now);
         } else {
-          workQueue.deferClaim(claimed, adjustedDueAt, now);
+          // Finding 8: compute legitimate quiet-hours SLA baseline from the original milestone,
+          // NOT from a late dispatch time. If operational delay pushed dispatch into quiet hours,
+          // still defer to respect quiet hours while preserving the original SLA baseline.
+          Instant original = originalScheduledAt(claimed);
+          Instant slaBaseline =
+              original == null
+                  ? adjustedDueAt
+                  : quietHoursPolicy.adjustDueAt(original, kind.value(), prefs);
+          workQueue.deferClaim(claimed, adjustedDueAt, slaBaseline, now);
         }
         return;
       }
     }
 
-    List<String> priority =
-        savedPreferences.map(NotificationPreferences::channels).orElse(DEFAULT_CHANNELS);
+    List<String> priority = channelSettings.resolveReminderPriority(savedPreferences);
+    if (priority.isEmpty()) {
+      markNotDeliverable(claimed, "channel-disabled", now);
+      return;
+    }
 
-    AtomicBoolean contactLoaded = new AtomicBoolean(false);
-    AtomicReference<Optional<ContactClient.Contact>> contactRef =
-        new AtomicReference<>(Optional.empty());
+    boolean needsContact = priority.contains("email") || priority.contains("sms");
+    ContactLookup contactLookup =
+        needsContact
+            ? lookupContact(reminderId, patientId)
+            : new ContactLookup(ContactStatus.FOUND, null);
 
-    java.util.function.Supplier<Optional<ContactClient.Contact>> resolveContact =
-        () -> {
-          if (contactLoaded.compareAndSet(false, true)) {
-            contactRef.set(lookupContact(reminderId, patientId));
+    Map<String, String> recipients = new LinkedHashMap<>();
+    String invalidEmailReason = null;
+    for (String ch : priority) {
+      if ("push".equals(ch)) {
+        if (patientId != null && !patientId.isBlank()) {
+          deviceTokenStore
+              .findLatestToken("Patient/" + patientId)
+              .filter(t -> !t.isBlank())
+              .ifPresent(token -> recipients.put("push", token));
+        }
+      } else if ("email".equals(ch) && contactLookup.status() == ContactStatus.FOUND) {
+        String rawEmail = contactLookup.contact() == null ? null : contactLookup.contact().email();
+        if (rawEmail != null && !rawEmail.isBlank()) {
+          String trimmed = rawEmail.strip();
+          if (isValidEmail(trimmed)) {
+            recipients.put("email", trimmed);
+          } else {
+            invalidEmailReason = "invalid-email";
           }
-          return contactRef.get();
-        };
+        }
+      } else if ("sms".equals(ch) && contactLookup.status() == ContactStatus.FOUND) {
+        String rawPhone = contactLookup.contact() == null ? null : contactLookup.contact().phone();
+        if (rawPhone != null && !rawPhone.isBlank()) {
+          recipients.put("sms", rawPhone.strip());
+        }
+      }
+    }
 
-    String locale = resolveLocale(savedPreferences, resolveContact);
+    if (recipients.isEmpty()) {
+      if (needsContact && contactLookup.status() == ContactStatus.UNAVAILABLE) {
+        // Finding 7: temporary clinical outage -> retryable backoff, not permanent failure.
+        sender.recordContactUnavailable(claimed, priority.get(0));
+        return;
+      }
+      if (needsContact && contactLookup.status() == ContactStatus.NOT_FOUND) {
+        markNotDeliverable(claimed, "contact-not-found", now);
+        return;
+      }
+      if (invalidEmailReason != null && priority.equals(List.of("email"))) {
+        markNotDeliverable(claimed, invalidEmailReason, now);
+        return;
+      }
+      String reason =
+          priority.equals(List.of("email")) ? "missing-email" : "no-permitted-destination";
+      markNotDeliverable(claimed, reason, now);
+      return;
+    }
+
+    String locale = resolveLocale(savedPreferences, contactLookup.contact());
     String subject = subjectFor(claimed, kind, locale);
     String content = renderContent(claimed, kind, locale);
 
@@ -163,26 +274,85 @@ public class ReminderDispatcher {
         claimed,
         priority,
         channel -> {
-          String recipient = resolveRecipient(channel, patientId, resolveContact);
+          String recipient = recipients.get(channel);
           if (recipient == null || recipient.isBlank()) {
             return null;
           }
           return new NotificationMessage(recipient, subject, content);
-        });
+        },
+        () -> revalidateBeforeTransmit(claimed, kind, subjectRef, appointmentStart));
   }
 
+  private boolean revalidateBeforeTransmit(
+      Document claimed, ReminderKind kind, String subjectRef, Instant appointmentStart) {
+    if (!isAppointmentReminder(kind)) {
+      return true;
+    }
+    Instant now = clock.instant();
+    if (workQueue.isAppointmentClosed(subjectRef)) {
+      workQueue.cancelClaimForClosedAppointment(claimed, "appointment-closed", now);
+      return false;
+    }
+    if (appointmentStart != null && !appointmentStart.isAfter(now)) {
+      expireAndCountMiss(claimed, now);
+      return false;
+    }
+    return true;
+  }
+
+  private void expireAndCountMiss(Document claimed, Instant now) {
+    if (workQueue.expireClaim(claimed, now)) {
+      String slaOutcome = MongoReminderWorkQueue.recordedSlaOutcome(claimed);
+      if (slaOutcome != null && slaMetrics != null) {
+        slaMetrics.recordSla(claimed.getString("kind"), slaOutcome);
+      }
+    }
+  }
+
+  private void markNotDeliverable(Document claimed, String reason, Instant now) {
+    if (workQueue.markNotDeliverable(claimed, reason, now)) {
+      if (slaMetrics != null) {
+        slaMetrics.recordUndeliverable(claimed.getString("kind"), reason);
+      }
+      String slaOutcome = MongoReminderWorkQueue.recordedSlaOutcome(claimed);
+      if (slaOutcome != null && slaMetrics != null) {
+        slaMetrics.recordSla(claimed.getString("kind"), slaOutcome);
+      }
+    }
+  }
+
+  /**
+   * Message-semantic expiry (Finding 4):
+   *
+   * <ul>
+   *   <li>{@code CANCELLATION} and {@code RESULT_AVAILABLE}: never expire silently (late delivery
+   *       counts as SLA missed).
+   *   <li>{@code BOOKING_CONFIRMATION}: expire only when appointment has started (or is closed).
+   *   <li>{@code T_24H}, {@code T_6H_RISK}, {@code T_2H}: expire when appointment has started or
+   *       when {@code maxLateness} has elapsed since the expiry anchor ({@code manualRetryAt} if
+   *       retried manually, else {@code scheduledAt}, else {@code dueAt}).
+   * </ul>
+   */
   private boolean isExpired(
       Document claimed, ReminderKind kind, Instant appointmentStart, Instant now) {
-    if (isAppointmentReminder(kind) && appointmentStart != null && !appointmentStart.isAfter(now)) {
+    if (kind == ReminderKind.CANCELLATION || kind == ReminderKind.RESULT_AVAILABLE) {
+      return false;
+    }
+
+    if (appointmentStart != null && !appointmentStart.isAfter(now)) {
       return true;
     }
 
-    Instant scheduledAt = scheduledAt(claimed);
+    if (kind == ReminderKind.BOOKING_CONFIRMATION) {
+      return false;
+    }
+
+    Instant anchor = expiryAnchor(claimed);
     Duration maxLateness = properties.getMaxLateness();
-    return scheduledAt != null
+    return anchor != null
         && maxLateness != null
         && !maxLateness.isNegative()
-        && scheduledAt.plus(maxLateness).isBefore(now);
+        && anchor.plus(maxLateness).isBefore(now);
   }
 
   private static boolean isAppointmentReminder(ReminderKind kind) {
@@ -192,77 +362,90 @@ public class ReminderDispatcher {
         || kind == ReminderKind.T_2H;
   }
 
-  private Optional<ContactClient.Contact> lookupContact(String reminderId, String patientId) {
+  private ContactLookup lookupContact(String reminderId, String patientId) {
     if (patientId == null || patientId.isBlank()) {
-      return Optional.empty();
+      return new ContactLookup(ContactStatus.NOT_FOUND, null);
     }
     UUID patientUuid;
     try {
       patientUuid = UUID.fromString(patientId);
     } catch (IllegalArgumentException e) {
       LOG.warn("Skipping contact lookup for reminder {}: invalid patient id format", reminderId);
-      return Optional.empty();
+      return new ContactLookup(ContactStatus.NOT_FOUND, null);
     }
     try {
-      return contactClient.findContact(patientUuid);
+      Optional<ContactClient.Contact> found = contactClient.findContact(patientUuid);
+      return found
+          .map(c -> new ContactLookup(ContactStatus.FOUND, c))
+          .orElseGet(() -> new ContactLookup(ContactStatus.NOT_FOUND, null));
     } catch (RuntimeException e) {
       // Never log exception messages: they could carry contact details or URLs.
       LOG.warn(
           "Contact lookup failed for reminder {}: {}", reminderId, e.getClass().getSimpleName());
-      return Optional.empty();
+      return new ContactLookup(ContactStatus.UNAVAILABLE, null);
     }
   }
 
-  private String resolveRecipient(
-      String channel,
-      String patientId,
-      java.util.function.Supplier<Optional<ContactClient.Contact>> resolveContact) {
-    return switch (channel) {
-      case "push" ->
-          (patientId == null || patientId.isBlank())
-              ? null
-              : deviceTokenStore.findLatestToken("Patient/" + patientId).orElse(null);
-      case "email" -> resolveContact.get().map(ContactClient.Contact::email).orElse(null);
-      case "sms" -> resolveContact.get().map(ContactClient.Contact::phone).orElse(null);
-      default -> null;
-    };
+  static boolean isValidEmail(String address) {
+    if (address == null || address.isBlank() || address.length() > 254) {
+      return false;
+    }
+    for (int i = 0; i < address.length(); i++) {
+      char c = address.charAt(i);
+      if (c <= 0x20 || c == 0x7F) {
+        return false;
+      }
+    }
+    int at = address.indexOf('@');
+    if (at <= 0 || at != address.lastIndexOf('@') || at == address.length() - 1) {
+      return false;
+    }
+    String domain = address.substring(at + 1);
+    if (!domain.contains(".") || domain.startsWith(".") || domain.endsWith(".")) {
+      return false;
+    }
+    try {
+      InternetAddress parsed = new InternetAddress(address, true);
+      parsed.validate();
+      return address.equals(parsed.getAddress());
+    } catch (AddressException e) {
+      return false;
+    }
   }
 
   private String resolveLocale(
-      Optional<NotificationPreferences> savedPreferences,
-      java.util.function.Supplier<Optional<ContactClient.Contact>> resolveContact) {
+      Optional<NotificationPreferences> savedPreferences, ContactClient.Contact contact) {
     if (savedPreferences.isPresent()) {
       return savedPreferences.get().locale();
     }
-    Optional<String> contactLocale =
-        resolveContact
-            .get()
-            .map(ContactClient.Contact::locale)
-            .filter(loc -> "vi".equals(loc) || "en".equals(loc));
-    return contactLocale.orElse(DEFAULT_LOCALE);
+    if (contact != null && ("vi".equals(contact.locale()) || "en".equals(contact.locale()))) {
+      return contact.locale();
+    }
+    return DEFAULT_LOCALE;
   }
 
   private String renderContent(Document claimed, ReminderKind kind, String locale) {
+    boolean en = "en".equals(locale);
     Map<String, String> variables = new HashMap<>();
     Instant appointmentStart = instantOf(claimed, "appointmentStart");
     Instant previousStart = instantOf(claimed, "previousStart");
 
-    variables.put("startTime", formatTime(appointmentStart));
-    variables.put("previousStart", formatTime(previousStart));
+    variables.put("startTime", formatTime(appointmentStart, en));
+    variables.put("previousStart", formatTime(previousStart, en));
     variables.put(
         "doctorName",
-        nonBlankOrDefault(
-            claimed.getString("doctorName"),
-            "en".equals(locale) ? "Your assigned doctor" : "Bác sĩ phụ trách"));
+        singleLineOrDefault(
+            claimed.getString("doctorName"), en ? "Assigned doctor" : "Bác sĩ phụ trách"));
     variables.put(
         "place",
-        nonBlankOrDefault(
+        singleLineOrDefault(
             claimed.getString("place"),
-            "en".equals(locale) ? "Smart Hospital" : "Bệnh viện Smart Hospital"));
+            en ? "Check appointment details" : "Xem chi tiết lịch hẹn"));
     variables.put(
         "specialty",
-        nonBlankOrDefault(
-            claimed.getString("specialty"), "en".equals(locale) ? "General" : "Đa khoa"));
+        singleLineOrDefault(
+            claimed.getString("specialty"),
+            en ? "Check appointment details" : "Xem chi tiết lịch hẹn"));
     variables.put("manageLink", buildManageLink(claimed.getString("subjectRef")));
 
     if (kind == ReminderKind.BOOKING_CONFIRMATION
@@ -273,14 +456,14 @@ public class ReminderDispatcher {
   }
 
   private String buildManageLink(String subjectRef) {
-    String base = properties.getManageBaseUrl();
-    if (base.endsWith("/")) {
+    String base = properties.getManageBaseUrl().strip();
+    while (base.endsWith("/")) {
       base = base.substring(0, base.length() - 1);
     }
     if (subjectRef != null && subjectRef.startsWith("Appointment/")) {
-      String appointmentId = subjectRef.substring("Appointment/".length());
+      String appointmentId = subjectRef.substring("Appointment/".length()).strip();
       if (!appointmentId.isBlank()) {
-        return base + "/" + appointmentId;
+        return base + "/" + UriUtils.encodePathSegment(appointmentId, StandardCharsets.UTF_8);
       }
     }
     return base;
@@ -314,16 +497,31 @@ public class ReminderDispatcher {
     return doc.get(field) instanceof Date date ? date.toInstant() : null;
   }
 
-  private static Instant scheduledAt(Document doc) {
+  private static Instant originalScheduledAt(Document doc) {
     Instant scheduled = instantOf(doc, "scheduledAt");
     return scheduled != null ? scheduled : instantOf(doc, "dueAt");
   }
 
-  private static String formatTime(Instant instant) {
-    return instant == null ? "N/A" : DISPLAY_TIME.format(instant);
+  private static Instant expiryAnchor(Document doc) {
+    Instant manualRetry = instantOf(doc, "manualRetryAt");
+    if (manualRetry != null) {
+      return manualRetry;
+    }
+    return originalScheduledAt(doc);
   }
 
-  private static String nonBlankOrDefault(String value, String fallback) {
-    return (value != null && !value.isBlank()) ? value : fallback;
+  private static String formatTime(Instant instant, boolean en) {
+    if (instant == null) {
+      return en ? "See appointment details" : "Xem chi tiết lịch hẹn";
+    }
+    return DISPLAY_TIME.format(instant);
+  }
+
+  private static String singleLineOrDefault(String value, String fallback) {
+    if (value == null || value.isBlank()) {
+      return fallback;
+    }
+    String sanitized = value.replaceAll("[\\x00-\\x1F\\x7F]+", " ").strip();
+    return sanitized.isEmpty() ? fallback : sanitized;
   }
 }

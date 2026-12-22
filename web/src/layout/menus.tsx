@@ -1,4 +1,5 @@
 import {
+  IconBell,
   IconCalendarPlus,
   IconCalendarSearch,
   IconCalendarTime,
@@ -45,6 +46,7 @@ export const MENU: readonly MenuGroup[] = [
     title: 'groupRecord',
     links: [
       { href: '/profile', label: 'profile', icon: <IconUserEdit />, roles: ['patient'] },
+      { href: '/notifications/preferences', label: 'notificationPreferences', icon: <IconBell />, roles: ['patient'] },
       { href: '/documents', label: 'myDocuments', icon: <IconFileText />, roles: ['patient'] },
       { href: '/registration', label: 'registerPatient', icon: <IconUserPlus />, roles: ['nurse'] },
     ],
