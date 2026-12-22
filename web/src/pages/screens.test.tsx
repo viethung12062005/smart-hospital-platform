@@ -217,6 +217,30 @@ describe('find a patient (US-031)', () => {
     expect(within(row as HTMLElement).getByText('03/09/1956')).toBeInTheDocument();
   });
 
+  // AC-06.1: the keyword is personal data, so it travels in the POST body and never in a URL.
+  it('searches with a POST that has no query string', async () => {
+    const seen: { method: string; url: URL; body: string }[] = [];
+    server.use(
+      http.all('/fhir/Patient/_search', async ({ request }) => {
+        seen.push({ method: request.method, url: new URL(request.url), body: await request.clone().text() });
+        return undefined; // the default mock answers
+      }),
+    );
+    const user = userEvent.setup();
+    renderApp('/patients', 'nurse');
+
+    await user.type(await screen.findByLabelText('Tìm kiếm'), 'nguyen thi');
+    await user.click(screen.getByRole('button', { name: 'Tìm kiếm' }));
+
+    expect(await screen.findByText('Nguyễn Thị Lan')).toBeInTheDocument();
+    expect(seen).not.toHaveLength(0);
+    for (const request of seen) {
+      expect(request.method).toBe('POST');
+      expect(request.url.search).toBe('');
+      expect(new URLSearchParams(request.body).get('name')).toBe('nguyen thi');
+    }
+  });
+
   it('finds a patient by phone and by MRN', async () => {
     const user = userEvent.setup();
     renderApp('/patients', 'nurse');

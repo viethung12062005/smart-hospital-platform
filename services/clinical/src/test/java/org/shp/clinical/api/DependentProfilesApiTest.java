@@ -127,6 +127,18 @@ class DependentProfilesApiTest extends ClinicalApiTestBase {
   }
 
   /** AC-DP.3: an 11th profile is rejected. */
+  /** TC-AC-DP.1: age 17 → 422 and nothing is created. */
+  @Test
+  void aSeventeenYearOldIsRefusedAndNothingIsCreated() throws Exception {
+    long patientsBefore = mongo.count(new Query(), "patients");
+    long linksBefore = mongo.count(new Query(), "profile_links");
+    var res = create(child("Van Muoi Bay", yearsAgo(17, 0), true));
+    assertThat(res.statusCode()).as(res.body()).isEqualTo(422);
+    assertThat(res.body()).contains("not-a-dependent");
+    assertThat(mongo.count(new Query(), "patients")).isEqualTo(patientsBefore);
+    assertThat(mongo.count(new Query(), "profile_links")).isEqualTo(linksBefore);
+  }
+
   @Test
   void anEleventhProfileIsRejected() throws Exception {
     for (int i = 0; i < 10; i++) {

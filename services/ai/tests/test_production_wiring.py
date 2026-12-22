@@ -256,6 +256,34 @@ def test_from_settings_passes_opensearch_credentials_and_ca(monkeypatch: pytest.
     }
 
 
+def test_the_daily_token_budget_defaults_to_two_million_and_reaches_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TC-AC-11.3: the configured daily limit is 2,000,000 tokens and it is the one the budget enforces."""
+    monkeypatch.delenv("SHP_DAILY_TOKEN_LIMIT", raising=False)
+    monkeypatch.delenv("DAILY_TOKEN_LIMIT", raising=False)
+    assert Settings().daily_token_limit == 2_000_000
+
+    limits: list[int] = []
+
+    class FakeMongoClient:
+        def __init__(self, uri: str, **kwargs: Any) -> None:
+            pass
+
+        def __getitem__(self, item: str) -> Any:
+            return object()
+
+    monkeypatch.setattr(wiring, "OpenSearchIndex", lambda *args, **kwargs: object())
+    monkeypatch.setattr(wiring, "build_blob_store", lambda s: object())
+    monkeypatch.setattr(wiring, "MongoTokenBudget", lambda db, limit: limits.append(limit))
+    import pymongo
+
+    monkeypatch.setattr(pymongo, "MongoClient", FakeMongoClient)
+
+    wiring.from_settings(_valid_prod_settings(opensearch_ca_cert="/etc/ssl/certs/internal-ca.crt"))
+    assert limits == [2_000_000]
+
+
 def test_from_settings_rejects_memory_blob_store_outside_dev(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(wiring, "build_blob_store", lambda s: MemoryBlobStore())
     with pytest.raises(RuntimeError, match="MemoryBlobStore is forbidden outside dev"):

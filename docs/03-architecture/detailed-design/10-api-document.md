@@ -107,11 +107,12 @@ Header: `Idempotency-Key` not needed (does not change state). Response:
 - Only issued when `processing.state = available`; otherwise 409 `document-not-available`.
 - **Every issuance** emits `audit-recorded` (`download-url`) — including denials.
 - Limit 30 times/minute/user.
-- When `SHP_BLOB_SAME_ORIGIN_PROXY=true`, `url` is `/api/v1/documents/{id}/content` (see D11).
+- When `SHP_BLOB_SAME_ORIGIN_PROXY=true`, `url` is `/api/v1/documents/{id}/content?exp=...&sig=...` (see D11); clients use it unchanged.
 
 ### D11 `GET /api/v1/documents/{id}/content`
 Same-origin streaming download proxy used when `SHP_BLOB_SAME_ORIGIN_PROXY=true`.
 - Enforces the exact same `Document/download` authorization matrix and audit trail as D5 (unreleased document → 404 for Patient, 403 `break-glass-required` for Doctor without Care, 409 `document-not-available` when `processing.state != available`).
+- The link is valid for **5 minutes**, enforced by the server: `exp` (epoch milliseconds) is signed with HMAC-SHA256 (`sig`) together with the document id and the caller's subject. A missing, altered or expired signature, or a link issued to another user, gives 403 `forbidden`; token and permission checks still run on every download. The key is `SHP_BLOB_CONTENT_LINK_KEY` (`shp.blob.content-link-key`), else `SHP_PAGE_TOKEN_KEY`, else random per process; more than one replica needs a shared key.
 - Streams blob bytes directly with `Content-Type`, `Content-Disposition: attachment; filename="..."`, and `Cache-Control: no-store`. Every access emits a single `audit-recorded` event.
 
 ### D6 `POST /api/v1/documents/{id}/release`

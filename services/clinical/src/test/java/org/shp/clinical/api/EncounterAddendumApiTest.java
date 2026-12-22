@@ -137,6 +137,36 @@ class EncounterAddendumApiTest extends ClinicalApiTestBase {
     assertThat(encounters.find(encounter).orElseThrow().version()).isEqualTo(1);
   }
 
+  /** AC-04.2: a finished visit cannot be edited; the stored data is preserved. */
+  @Test
+  void editingAFinishedEncounterIs409AndTheStoredDocumentIsUnchanged() throws Exception {
+    seed("finished");
+    var stored = encounters.find(encounter).orElseThrow();
+    String before = stored.resource().toJson();
+    var response =
+        call(
+            "PUT",
+            "/fhir/Encounter/" + encounter,
+            token(doctorSubject, "doctor"),
+            before.replace("Original test note", "Changed note"),
+            "If-Match",
+            "W/\"1\"");
+    assertThat(response.statusCode()).as(response.body()).isEqualTo(409);
+    assertThat(
+            JSON.readTree(response.body())
+                .path("issue")
+                .path(0)
+                .path("details")
+                .path("coding")
+                .path(0)
+                .path("code")
+                .asString())
+        .isEqualTo("invalid-state-transition");
+    var after = encounters.find(encounter).orElseThrow();
+    assertThat(after.resource().toJson()).isEqualTo(before);
+    assertThat(after.version()).isEqualTo(1);
+  }
+
   void assertAudit(String subject, String outcome) {
     assertThat(auditRecords())
         .anySatisfy(a -> {

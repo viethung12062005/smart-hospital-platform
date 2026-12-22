@@ -318,35 +318,46 @@ class DocumentProxyAndInternalVisibilityUnitTest {
     // Move document to available state to test D5 + GET /content streaming
     docs.get(docId).put("processing", new Document("state", "available"));
 
-    // 4. D5 returns same-origin /api/v1/documents/{id}/content
+    // 4. D5 returns signed same-origin /api/v1/documents/{id}/content?exp=...&sig=...
     String d5Resp =
         mvc.perform(post("/api/v1/documents/" + docId + "/download-url"))
             .andExpect(status().isOk())
             .andReturn()
             .getResponse()
             .getContentAsString();
-    String contentUrl = JSON.readTree(d5Resp).get("url").asString();
-    assertThat(contentUrl).isEqualTo("/api/v1/documents/" + docId + "/content");
+    String nurseContentUrl = JSON.readTree(d5Resp).get("url").asString();
+    assertThat(nurseContentUrl)
+        .startsWith("/api/v1/documents/" + docId + "/content?exp=")
+        .contains("&sig=");
 
     // 5. Patient on unreleased doc gets 404; doctor without care gets 403 break-glass-required
     authenticateAs("pat-a", "patient");
-    mvc.perform(get(contentUrl)).andExpect(status().isNotFound());
+    mvc.perform(get(nurseContentUrl)).andExpect(status().isNotFound());
 
     authenticateAs("doc", "doctor");
     String noCareBody =
-        mvc.perform(get(contentUrl))
+        mvc.perform(get(nurseContentUrl))
             .andExpect(status().isForbidden())
             .andReturn()
             .getResponse()
             .getContentAsString();
     assertThat(noCareBody).contains("break-glass-required");
 
-    // 6. Doctor with Care streams exact bytes synchronously with Cache-Control: no-store and emits
-    // exactly one audit event
+    // 6. Doctor with Care cannot reuse nurse's link (403); requesting their own link streams exact
+    // bytes synchronously with Cache-Control: no-store and emits exactly one audit event
     doctorHasCare = true;
+    mvc.perform(get(nurseContentUrl)).andExpect(status().isForbidden());
+
+    String docD5Resp =
+        mvc.perform(post("/api/v1/documents/" + docId + "/download-url"))
+            .andExpect(status().isOk())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String docContentUrl = JSON.readTree(docD5Resp).get("url").asString();
     audit.clear();
     byte[] downloaded =
-        mvc.perform(get(contentUrl))
+        mvc.perform(get(docContentUrl))
             .andExpect(status().isOk())
             .andExpect(header().string("Cache-Control", "no-store"))
             .andExpect(header().string("Content-Type", "application/pdf"))
@@ -359,7 +370,7 @@ class DocumentProxyAndInternalVisibilityUnitTest {
         .extracting(AuditRecord::action, AuditRecord::outcome, AuditRecord::resource)
         .containsExactly(
             org.assertj.core.groups.Tuple.tuple(
-                AuditActions.DOWNLOAD_URL, AuditActions.SUCCESS, "Document/" + docId));
+                AuditActions.DOWNLOAD_URL, AuditActions.SUCCESS, "Document/" + docId + "?exp&sig"));
   }
 
   @Test
