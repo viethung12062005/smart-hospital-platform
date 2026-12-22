@@ -106,7 +106,9 @@ def parse_manifest(raw: Any) -> Manifest:
         try:
             uuid.UUID(pid)
         except ValueError as exc:
-            raise SeedConsentError(f"patients[{idx}].patientId must be a valid UUID (got {pid!r}).") from exc
+            raise SeedConsentError(
+                f"patients[{idx}].patientId must be a valid UUID (got {pid!r})."
+            ) from exc
         if pid in seen:
             raise SeedConsentError(f"Duplicate patientId in manifest: {pid}")
         seen.add(pid)
@@ -114,14 +116,28 @@ def parse_manifest(raw: Any) -> Manifest:
         if not isinstance(grant, bool):
             raise SeedConsentError(f"patients[{idx}].grant must be a boolean.")
         token_env = entry.get("tokenEnv")
-        if token_env is not None and (not isinstance(token_env, str) or not token_env.strip()):
-            raise SeedConsentError(f"patients[{idx}].tokenEnv must be a non-empty env var name.")
+        if token_env is not None and (
+            not isinstance(token_env, str) or not token_env.strip()
+        ):
+            raise SeedConsentError(
+                f"patients[{idx}].tokenEnv must be a non-empty env var name."
+            )
         if grant and not token_env:
-            raise SeedConsentError(f"patients[{idx}] has grant=true and must specify tokenEnv.")
-        specs.append(PatientSpec(patient_id=pid, grant=grant, token_env=token_env.strip() if token_env else None))
+            raise SeedConsentError(
+                f"patients[{idx}] has grant=true and must specify tokenEnv."
+            )
+        specs.append(
+            PatientSpec(
+                patient_id=pid,
+                grant=grant,
+                token_env=token_env.strip() if token_env else None,
+            )
+        )
 
     if not any(s.grant for s in specs):
-        raise SeedConsentError("Manifest must include at least one synthetic patient with grant=true.")
+        raise SeedConsentError(
+            "Manifest must include at least one synthetic patient with grant=true."
+        )
     if not any(not s.grant for s in specs):
         raise SeedConsentError(
             "Manifest must keep at least one synthetic patient with grant=false (without consent)."
@@ -184,7 +200,11 @@ def seed_consents(
                         f"GET {url} for excluded patient {spec.patient_id} returned HTTP {res.status}"
                     )
                 cur = (res.body.get("current") or {}).get(PURPOSE_AI)
-                outcomes[spec.patient_id] = "kept-without-consent" if cur is None else "excluded-already-has-record"
+                outcomes[spec.patient_id] = (
+                    "kept-without-consent"
+                    if cur is None
+                    else "excluded-already-has-record"
+                )
             else:
                 outcomes[spec.patient_id] = "excluded-no-grant"
             continue
@@ -232,10 +252,27 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Idempotently seed AI-processing consent v1 for synthetic demo patients only."
     )
-    parser.add_argument("--base-url", required=True, help="Gateway or clinical API base URL (HTTPS in clusters).")
-    parser.add_argument("--manifest", required=True, type=Path, help="Path to synthetic demo consent manifest JSON.")
-    parser.add_argument("--dry-run", action="store_true", help="Inspect current state without posting consents.")
-    parser.add_argument("--allow-http", action="store_true", help="Allow plain HTTP for non-localhost URLs.")
+    parser.add_argument(
+        "--base-url",
+        required=True,
+        help="Gateway or clinical API base URL (HTTPS in clusters).",
+    )
+    parser.add_argument(
+        "--manifest",
+        required=True,
+        type=Path,
+        help="Path to synthetic demo consent manifest JSON.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Inspect current state without posting consents.",
+    )
+    parser.add_argument(
+        "--allow-http",
+        action="store_true",
+        help="Allow plain HTTP for non-localhost URLs.",
+    )
     args = parser.parse_args(argv)
 
     try:

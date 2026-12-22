@@ -937,7 +937,7 @@ automation:
       - services/ai/tests/test_consent.py::test_summary_consent_lifecycle_cache_idempotency_and_fail_closed
       - services/ai/tests/test_consent.py::test_extraction_withdrawal_between_queueing_and_processing_retry_and_fail_closed
       - services/ml/tests/test_consent.py::test_no_show_scoring_requires_consent_and_fails_closed
-      - services/ml/tests/test_consent.py::test_consent_changed_event_excludes_withdrawn_patient_from_training
+      - services/ml/tests/test_consent.py::test_training_export_contains_only_patients_with_active_consent
       - web/src/pages/patient/PrivacyPage.test.tsx
   TC-AC-SM.1:
     status: automated

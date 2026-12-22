@@ -37,7 +37,14 @@ class FakeConsentApi:
         pid = url.split("/patients/")[1].split("/")[0]
         if method == "GET":
             cur = self.records.get(pid)
-            return HttpResult(200, {"patientId": pid, "current": {"ai-processing": cur}, "history": [cur] if cur else []})
+            return HttpResult(
+                200,
+                {
+                    "patientId": pid,
+                    "current": {"ai-processing": cur},
+                    "history": [cur] if cur else [],
+                },
+            )
         if method == "POST":
             if (headers or {}).get("If-Match") != 'W/"0"':
                 return HttpResult(428, {"code": "precondition-required"})
@@ -79,7 +86,10 @@ class SeedConsentTest(unittest.TestCase):
             parse_manifest(bad2)
 
         # No synthetic patient left without consent
-        bad3 = {**base, "patients": [{"patientId": P1, "tokenEnv": "T1", "grant": True}]}
+        bad3 = {
+            **base,
+            "patients": [{"patientId": P1, "tokenEnv": "T1", "grant": True}],
+        }
         with self.assertRaises(SeedConsentError):
             parse_manifest(bad3)
 
@@ -121,13 +131,19 @@ class SeedConsentTest(unittest.TestCase):
             }
         )
         api = FakeConsentApi()
-        out = seed_consents(manifest, "http://localhost:8080", {"T1": "tok-1"}, dry_run=True, http=api)
+        out = seed_consents(
+            manifest, "http://localhost:8080", {"T1": "tok-1"}, dry_run=True, http=api
+        )
         self.assertEqual(out, {P1: "would-grant", P2: "excluded-no-grant"})
         self.assertEqual(api.records, {})
 
     def test_rejects_plain_http_for_remote_hosts(self) -> None:
-        self.assertEqual(validate_base_url("http://localhost:8080"), "http://localhost:8080")
-        self.assertEqual(validate_base_url("https://demo.example.org/"), "https://demo.example.org")
+        self.assertEqual(
+            validate_base_url("http://localhost:8080"), "http://localhost:8080"
+        )
+        self.assertEqual(
+            validate_base_url("https://demo.example.org/"), "https://demo.example.org"
+        )
         with self.assertRaises(SeedConsentError):
             validate_base_url("http://demo.example.org")
 

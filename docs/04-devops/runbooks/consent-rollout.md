@@ -26,6 +26,32 @@ demo consent seeding for AI-processing consent (`C32`–`C34`, `E13`).
     KEYCLOAK_ADMIN_PASSWORD="$KEYCLOAK_ADMIN_PASSWORD" \
     bash tools/identity/grant-ml-clinical.sh
     ```
+    The admin token is kept in a temporary file next to `kcadm.sh` and removed on exit, also with
+    `--dry-run`. Set `KCADM_CONFIG_DIR` if `/tmp` is not writable there.
+  - **Undo on a live realm**: undo only the changes that the script reported as `[applied]`. Keep this
+    order: the policy guards the scope, so it goes last. If the script corrected a policy that already
+    existed, leave the policy in place. Without the scope or the role, `ml` fails closed (no no-show
+    scoring).
+    ```bash
+    CFG="$(mktemp)"
+    KC_CLI_PASSWORD="$KEYCLOAK_ADMIN_PASSWORD" kcadm.sh config credentials --config "$CFG" \
+      --server http://localhost:8080/idp --realm master --user admin
+    ML_ID="$(kcadm.sh get clients -r shp -q clientId=svc-ml --fields id --config "$CFG" \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"])')"
+    SCOPE_ID="$(kcadm.sh get client-scopes -r shp --fields id,name --config "$CFG" \
+      | python3 -c 'import json,sys; print(next(s["id"] for s in json.load(sys.stdin) if s["name"] == "call-clinical"))')"
+
+    # 1. Detach the optional scope call-clinical from svc-ml.
+    kcadm.sh delete "clients/$ML_ID/optional-client-scopes/$SCOPE_ID" -r shp --config "$CFG"
+    # 2. Remove the realm role internal.clinical from the svc-ml service account.
+    kcadm.sh remove-roles -r shp --uusername service-account-svc-ml --rolename internal.clinical --config "$CFG"
+    # 3. Drop the client policy and keep all others.
+    POLICIES="$(kcadm.sh get client-policies/policies -r shp --config "$CFG" \
+      | python3 -c 'import json,sys; d=json.load(sys.stdin); d["policies"]=[p for p in d["policies"] if p["name"] != "shp-reject-call-clinical-plus-call-scheduling"]; print(json.dumps(d))')" \
+      && printf '%s' "$POLICIES" | kcadm.sh update client-policies/policies -r shp -f - --config "$CFG"
+
+    rm -f "$CFG"
+    ```
 - **NetworkPolicy**: No new NetworkPolicy rule is needed. Both `shp-gitops/envs/services-common.yaml`
   and `shp-gitops/envs/oci/ml/values.yaml` already allow same-namespace `podSelector: {}` ingress and
   egress (`ml` -> `clinical` in `shp-apps`) and egress to `shp-iam` port `8080` (Keycloak token
@@ -56,6 +82,25 @@ The training export is an allowlist (`aiProcessing: true` in `ml.patient_consent
 rollout few or no patients have consented, so a retrain request ends without a new candidate and
 `production` stays unchanged. Compare the number of patients whose latest `clinical.consents` version
 is `granted` with `ml.patient_consents.countDocuments({aiProcessing: true})`; they must be equal.
+
+### Backfill When the Two Counts Differ
+
+E13 events published before the `ml` queue was bound are lost, and running `seed_consent.py` again
+does not publish them again. With the new `ml` running, project the latest consent version of each
+patient from `clinical.consents` into `ml.patient_consents`. The tool needs `pymongo`, reads the
+connection strings from the environment and prints counts only:
+
+```bash
+export CLINICAL_MONGODB_URI=...   # read access to the clinical database
+export ML_MONGODB_URI=...         # write access to the ml database
+
+python3 -m tools.synthetic.backfill_consent_projection           # dry run, writes nothing
+python3 -m tools.synthetic.backfill_consent_projection --apply
+```
+
+It never overwrites the same or a newer version, so it is safe to run again and while `ml` consumes
+events. After `--apply`, `latest version granted in clinical` and `aiProcessing true in ml now` must
+be equal. If they still differ, wait until the `ml` queue is empty and run the dry run again.
 
 ### Out-of-Order Compatibility (if `ai` or `ml` deploys before `clinical` or Keycloak)
 

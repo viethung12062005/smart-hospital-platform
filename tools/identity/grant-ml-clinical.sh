@@ -16,6 +16,9 @@
 #   KEYCLOAK_SERVER=http://localhost:8080/idp \
 #   KEYCLOAK_ADMIN_PASSWORD=... \
 #   bash tools/identity/grant-ml-clinical.sh [--dry-run]
+#
+# The admin token goes to a temporary kcadm config file next to kcadm, removed on exit. Its directory must be
+# writable there: set KCADM_CONFIG_DIR if /tmp is not. Undo: docs/04-devops/runbooks/consent-rollout.md section 1.
 set -euo pipefail
 
 DRY_RUN=false
@@ -37,21 +40,32 @@ if [[ -z "${KEYCLOAK_ADMIN_PASSWORD:-}" ]]; then
   exit 2
 fi
 
-# shellcheck disable=SC2086
-kcadm() { ${KCADM_CMD} "$@"; }
+KCADM_CONFIG="${KCADM_CONFIG_DIR:-/tmp}/kcadm-grant-ml-$$-${RANDOM}.config"
 
 # kcadm reads the password from a console, --password or KC_CLI_PASSWORD, never from a pipe. A small shell next to
 # kcadm (in the pod with kubectl exec) turns stdin into KC_CLI_PASSWORD, so the password is in no process argument.
 read -r -a kcadm_words <<<"${KCADM_CMD}"
 kcadm_bin="${kcadm_words[-1]}"
 unset 'kcadm_words[-1]'
+
+# Runs a command where kcadm runs. A one-word KCADM_CMD leaves no prefix, and bash < 4.4 treats a plain
+# "${kcadm_words[@]}" of an empty array as an unbound variable.
+beside_kcadm() { ${kcadm_words[@]+"${kcadm_words[@]}"} "$@"; }
+kcadm() { beside_kcadm "${kcadm_bin}" "$@" --config "${KCADM_CONFIG}"; }
+remove_config() {
+  beside_kcadm rm -f "${KCADM_CONFIG}" </dev/null \
+    || echo "WARNING: could not remove ${KCADM_CONFIG} next to kcadm; it can hold an admin token, remove it." >&2
+}
+trap remove_config EXIT
+
 # shellcheck disable=SC2016
 printf '%s\n' "${KEYCLOAK_ADMIN_PASSWORD}" | \
-  "${kcadm_words[@]}" sh -c 'IFS= read -r KC_CLI_PASSWORD; export KC_CLI_PASSWORD; exec "$0" "$@"' "${kcadm_bin}" \
+  beside_kcadm sh -c 'IFS= read -r KC_CLI_PASSWORD; export KC_CLI_PASSWORD; exec "$0" "$@"' "${kcadm_bin}" \
     config credentials \
     --server "${KEYCLOAK_SERVER}" \
     --realm "${KEYCLOAK_ADMIN_REALM}" \
-    --user "${KEYCLOAK_ADMIN_USER}" >/dev/null
+    --user "${KEYCLOAK_ADMIN_USER}" \
+    --config "${KCADM_CONFIG}" >/dev/null
 
 # 1. Resolve svc-ml client UUID and call-clinical scope UUID.
 ml_cid="$(kcadm get clients -r "${KEYCLOAK_REALM}" -q clientId=svc-ml --fields id \

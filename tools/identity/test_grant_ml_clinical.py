@@ -22,9 +22,16 @@ PASSWORD = "fake admin 'password' $1"
 
 FAKE_KCADM = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >> "$FAKE_DIR/argv"
+config=""
+args=("$@")
+for i in "${!args[@]}"; do
+  if [[ "${args[$i]}" == "--config" ]]; then config="${args[$((i + 1))]}"; fi
+done
+[[ -n "$config" ]] || { echo "no --config: the token would stay in the home directory" >&2; exit 1; }
+if [[ "$1 $2" != "config credentials" && ! -f "$config" ]]; then echo "not logged in" >&2; exit 1; fi
 case "$1 $2" in
-  "config credentials") printf '%s' "${KC_CLI_PASSWORD:-}" > "$FAKE_DIR/password" ;;
-  "get clients") echo '[{"id": "ml-id"}]' ;;
+  "config credentials") printf '%s' "${KC_CLI_PASSWORD:-}" > "$FAKE_DIR/password"; echo token > "$config" ;;
+  "get clients") echo "$FAKE_CLIENTS" ;;
   "get client-scopes") echo '[{"id": "scope-id", "name": "call-clinical"}]' ;;
   "get client-policies/policies") cat "$FAKE_DIR/policies.json" ;;
   "update client-policies/policies") cat > "$FAKE_DIR/updated.json" ;;
@@ -38,18 +45,36 @@ def generated_policy() -> dict[str, Any]:
     return next(p for p in policies if p["name"] == POLICY)
 
 
-def run(tmp_path: Path, policies: list[dict[str, Any]]) -> dict[str, Any] | None:
+def start(
+    tmp_path: Path,
+    policies: list[dict[str, Any]],
+    *args: str,
+    prefix: str = "env ",  # a prefix command, as with `kubectl exec ... -- kcadm.sh`
+    clients: str = '[{"id": "ml-id"}]',
+) -> subprocess.CompletedProcess[str]:
     fake = tmp_path / "kcadm.sh"
     fake.write_text(FAKE_KCADM, encoding="utf-8")
     fake.chmod(0o755)
     (tmp_path / "policies.json").write_text(json.dumps({"policies": policies}))
+    (tmp_path / "config").mkdir()
     env = {
         **os.environ,
         "FAKE_DIR": str(tmp_path),
-        "KCADM_CMD": f"env {fake}",  # a prefix command, as with `kubectl exec ... -- kcadm.sh`
+        "FAKE_CLIENTS": clients,
+        "KCADM_CMD": f"{prefix}{fake}",
+        "KCADM_CONFIG_DIR": str(tmp_path / "config"),
         "KEYCLOAK_ADMIN_PASSWORD": PASSWORD,
     }
-    subprocess.run(["bash", str(SCRIPT)], env=env, check=True, capture_output=True)
+    return subprocess.run(
+        ["bash", str(SCRIPT), *args], env=env, capture_output=True, text=True
+    )
+
+
+def run(
+    tmp_path: Path, policies: list[dict[str, Any]], *args: str, prefix: str = "env "
+) -> dict[str, Any] | None:
+    result = start(tmp_path, policies, *args, prefix=prefix)
+    assert result.returncode == 0, result.stderr
     updated = tmp_path / "updated.json"
     return json.loads(updated.read_text()) if updated.exists() else None
 
@@ -77,3 +102,28 @@ def test_the_live_policy_becomes_the_generated_one(
 def test_a_correct_policy_is_left_alone(tmp_path: Path) -> None:
     live = {**generated_policy(), "description": "set by Keycloak"}
     assert run(tmp_path, [live]) is None
+
+
+def test_a_one_word_kcadm_command_works(tmp_path: Path) -> None:
+    assert run(tmp_path, [], prefix="") == {"policies": [generated_policy()]}
+    assert (tmp_path / "password").read_text() == PASSWORD
+
+
+@pytest.mark.parametrize("prefix", ["", "env "])
+def test_a_dry_run_changes_nothing_and_leaves_no_token(
+    tmp_path: Path, prefix: str
+) -> None:
+    assert run(tmp_path, [], "--dry-run", prefix=prefix) is None
+    calls = (tmp_path / "argv").read_text().splitlines()
+    assert calls[0].startswith("config credentials ")
+    assert all(c.startswith(("get ", "get-roles ")) for c in calls[1:])
+    assert list((tmp_path / "config").iterdir()) == []
+
+
+@pytest.mark.parametrize("clients, code", [('[{"id": "ml-id"}]', 0), ("[]", 1)])
+def test_the_token_file_is_removed_after_success_and_after_failure(
+    tmp_path: Path, clients: str, code: int
+) -> None:
+    assert start(tmp_path, [], clients=clients).returncode == code
+    assert (tmp_path / "password").exists()  # it did log in
+    assert list((tmp_path / "config").iterdir()) == []
