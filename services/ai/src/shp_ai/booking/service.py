@@ -607,7 +607,7 @@ def run_turn(
     scope_slot_ids: set[str] = set()
     discarded_slot_ids: set[str] = set()
     turn_slot_practitioners: dict[str, str] = {}
-    missed_doctors: set[str] = set()
+    turn_doctor: str | None = None  # first doctor searched in the turn; a card may only be for this doctor
     empty_searches: list[_EmptySearch] = []
     search_failed = False
 
@@ -618,12 +618,11 @@ def run_turn(
                 discarded_slot_ids.add(sid)
                 option_summaries.pop(sid, None)
                 option_dates.pop(sid, None)
-                turn_slot_practitioners.pop(sid, None)
         scope_slot_ids.clear()
         options, options_scope = [], None
 
     def is_other_doctor_slot(slot_id: str) -> bool:
-        return bool(missed_doctors) and missed_doctors != {turn_slot_practitioners.get(slot_id)}
+        return turn_doctor is not None and turn_slot_practitioners.get(slot_id) != turn_doctor
 
     def closing_reply(fallback: str) -> str:
         """Keep the reply consistent with what the searches of the turn actually found."""
@@ -719,6 +718,7 @@ def run_turn(
                 doctor_names = {d["practitionerId"]: d["name"] for d in doctors}
                 pid = args.get("practitionerId")
                 scope = (args["specialty"], pid)
+                turn_doctor = turn_doctor or pid
                 try:
                     slots = scheduling.search_slots(
                         args["specialty"],
@@ -730,10 +730,11 @@ def run_turn(
                     search_failed = True
                     if scope != options_scope:
                         discard_options()
-                    if pid is not None:
-                        missed_doctors.add(pid)
                     messages.append(_tool_result_message(call.id, {"error": exc.info.code}))
                     continue
+                for s in slots:
+                    if slot_pid := _extract_slot_practitioner_id(s) or pid:
+                        turn_slot_practitioners[str(s.get("id") or "")] = slot_pid
                 if requested is not None:
                     slots = [s for s in slots if (dt := _slot_vn_datetime(s)) is not None and dt.date() == requested]
                 picked = _filter_and_pick_slots(slots, args.get("shift", "all"), max_options=6)
@@ -748,17 +749,10 @@ def run_turn(
                         option_summaries[o.slot_id] = o.summary
                         if (dt := _slot_vn_datetime(s)) is not None:
                             option_dates[o.slot_id] = dt.date()
-                        slot_pid = _extract_slot_practitioner_id(s) or pid
-                        if slot_pid:
-                            turn_slot_practitioners[o.slot_id] = slot_pid
-                        else:
-                            turn_slot_practitioners.pop(o.slot_id, None)
                 else:
                     # An empty shift keeps the slots of another shift, but not those of another doctor or specialty.
                     if scope != options_scope:
                         discard_options()
-                    if pid is not None:
-                        missed_doctors.add(pid)
                     empty_searches.append(
                         _EmptySearch(args["specialty"], args["shift"], pid, doctor_names.get(pid) if pid else None)
                     )
@@ -815,7 +809,7 @@ def run_turn(
                         )
                     )
                     continue
-                if slot_id not in prior_slot_ids and is_other_doctor_slot(slot_id):
+                if is_other_doctor_slot(slot_id):
                     messages.append(
                         _tool_result_message(
                             call.id,

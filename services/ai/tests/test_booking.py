@@ -1844,10 +1844,8 @@ def test_discarded_turn_slot_is_rejected_by_propose_booking(
     [
         (("dermatology", None, "all"), None),
         (("dermatology", None, "all"), {1}),
-        (("cardiology", DOCTOR_TU, "all"), None),
-        (("cardiology", DOCTOR_TU, "all"), {1}),
     ],
-    ids=["specialty-empty", "specialty-failed", "doctor-empty", "doctor-failed"],
+    ids=["specialty-empty", "specialty-failed"],
 )
 def test_prior_turn_slot_stays_valid_after_scope_change_discards_turn_slots(
     second: tuple[str, str | None, str], fail_calls: set[int] | None
@@ -1922,6 +1920,40 @@ def test_other_doctor_slot_after_missed_doctor_refuses_propose_booking_same_turn
     assert "BS. An" in result.options[0].label
     assert result.proposal is None
     assert not claims_card(result.reply)
+    assert "error" in _propose_tool_payload(seen)
+
+
+@pytest.mark.parametrize("propose", [None, SLOT_ID], ids=["auto", "propose"])
+def test_general_search_after_a_found_doctor_gives_no_card_for_another_doctor(propose: str | None) -> None:
+    result, _ = _run_searches_with_trace(
+        "Đặt lịch với bác sĩ Tú khoa tim mạch ngày 25/12",
+        [("cardiology", DOCTOR_TU), ("cardiology", None)],
+        ("cardiology", DOCTOR_TU, "all"),
+        ("cardiology", None, "all"),
+        propose_slot_id=propose,
+    )
+    assert result.proposal is None or "BS. An" not in result.proposal.summary
+
+
+@pytest.mark.parametrize("fail_calls", [None, {0}], ids=["empty", "failed"])
+@pytest.mark.parametrize("found", [False, True], ids=["missed", "found"])
+def test_earlier_slot_of_another_or_unknown_doctor_is_refused(found: bool, fail_calls: set[int] | None) -> None:
+    prior = [
+        {
+            "slotId": SLOT_ID_PRIOR,
+            "label": "Thứ Sáu, 25/12, 08:00 — BS. An",
+            "summary": "Đặt lịch khám Tim mạch · 08:00 ngày 25/12/2026 · BS. An",
+        }
+    ]
+    result, seen = _run_searches_with_trace(
+        "Đặt lịch với bác sĩ Tú khoa tim mạch ngày 25/12",
+        [("cardiology", DOCTOR_TU)] if found else [],
+        ("cardiology", DOCTOR_TU, "all"),
+        fail_calls=fail_calls,
+        propose_slot_id=SLOT_ID_PRIOR,
+        prior_options=prior,
+    )
+    assert result.proposal is None or result.proposal.arguments["slotId"] != SLOT_ID_PRIOR
     assert "error" in _propose_tool_payload(seen)
 
 
