@@ -63,10 +63,6 @@
         "description": "Marker included in every staff role: the browser flow demands a TOTP code from its holders (IAM-10)"
       },
       {
-        "name": "internal.audit",
-        "description": "May call /internal of audit"
-      },
-      {
         "name": "internal.clinical",
         "description": "May call /internal of clinical"
       },
@@ -212,8 +208,7 @@
       "optionalClientScopes": [
         "call-document",
         "call-scheduling",
-        "call-notification",
-        "call-audit"
+        "call-notification"
       ],
       "protocolMappers": [
         {
@@ -695,25 +690,6 @@
   },
   "clientScopes": [
     {
-      "name": "call-audit",
-      "protocol": "openid-connect",
-      "attributes": {
-        "include.in.token.scope": "true"
-      },
-      "protocolMappers": [
-        {
-          "name": "audience-svc-audit",
-          "protocol": "openid-connect",
-          "protocolMapper": "oidc-audience-mapper",
-          "config": {
-            "included.custom.audience": "svc-audit",
-            "access.token.claim": "true",
-            "id.token.claim": "false"
-          }
-        }
-      ]
-    },
-    {
       "name": "call-clinical",
       "protocol": "openid-connect",
       "attributes": {
@@ -855,8 +831,7 @@
       "realmRoles": [
         "internal.document",
         "internal.scheduling",
-        "internal.notification",
-        "internal.audit"
+        "internal.notification"
       ]
     },
     {
@@ -952,7 +927,6 @@
             "configuration": {
               "type": "Optional",
               "scopes": [
-                "call-audit",
                 "call-clinical",
                 "call-document",
                 "call-ml",
@@ -960,120 +934,6 @@
                 "call-scheduling"
               ],
               "is-negative-logic": true
-            }
-          }
-        ],
-        "profiles": [
-          "shp-reject-target-request"
-        ]
-      },
-      {
-        "name": "shp-reject-call-audit-plus-call-document",
-        "enabled": true,
-        "mode": "STRICT",
-        "conditions": [
-          {
-            "condition": "grant-type",
-            "configuration": {
-              "grant_types": [
-                "client_credentials"
-              ]
-            }
-          },
-          {
-            "condition": "client-scopes",
-            "configuration": {
-              "type": "Optional",
-              "scopes": [
-                "call-audit"
-              ],
-              "is-negative-logic": false
-            }
-          },
-          {
-            "condition": "client-scopes",
-            "configuration": {
-              "type": "Optional",
-              "scopes": [
-                "call-document"
-              ],
-              "is-negative-logic": false
-            }
-          }
-        ],
-        "profiles": [
-          "shp-reject-target-request"
-        ]
-      },
-      {
-        "name": "shp-reject-call-audit-plus-call-notification",
-        "enabled": true,
-        "mode": "STRICT",
-        "conditions": [
-          {
-            "condition": "grant-type",
-            "configuration": {
-              "grant_types": [
-                "client_credentials"
-              ]
-            }
-          },
-          {
-            "condition": "client-scopes",
-            "configuration": {
-              "type": "Optional",
-              "scopes": [
-                "call-audit"
-              ],
-              "is-negative-logic": false
-            }
-          },
-          {
-            "condition": "client-scopes",
-            "configuration": {
-              "type": "Optional",
-              "scopes": [
-                "call-notification"
-              ],
-              "is-negative-logic": false
-            }
-          }
-        ],
-        "profiles": [
-          "shp-reject-target-request"
-        ]
-      },
-      {
-        "name": "shp-reject-call-audit-plus-call-scheduling",
-        "enabled": true,
-        "mode": "STRICT",
-        "conditions": [
-          {
-            "condition": "grant-type",
-            "configuration": {
-              "grant_types": [
-                "client_credentials"
-              ]
-            }
-          },
-          {
-            "condition": "client-scopes",
-            "configuration": {
-              "type": "Optional",
-              "scopes": [
-                "call-audit"
-              ],
-              "is-negative-logic": false
-            }
-          },
-          {
-            "condition": "client-scopes",
-            "configuration": {
-              "type": "Optional",
-              "scopes": [
-                "call-scheduling"
-              ],
-              "is-negative-logic": false
             }
           }
         ],

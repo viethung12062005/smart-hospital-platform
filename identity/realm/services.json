@@ -6,8 +6,7 @@
       "calls": [
         "document",
         "scheduling",
-        "notification",
-        "audit"
+        "notification"
       ]
     },
     "scheduling": {
