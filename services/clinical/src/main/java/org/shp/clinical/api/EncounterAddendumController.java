@@ -27,7 +27,9 @@ public class EncounterAddendumController {
     this.addenda = addenda;
   }
 
-  @PostMapping(path = "/fhir/Encounter/{id}/$addendum", consumes = "application/json")
+  @PostMapping(
+      path = "/fhir/Encounter/{id}/$addendum",
+      consumes = {FhirJson.MEDIA_TYPE, "application/json"})
   @RequireIfMatch
   @RequireShpAuthz(resource = "Encounter", action = "update", context = "addendumFacts")
   public ResponseEntity<String> add(

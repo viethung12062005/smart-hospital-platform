@@ -13,6 +13,7 @@ import {
   decodeCccd,
   maskCccd,
 } from '@/api/nationalId';
+import { resetDirectoryLookupLimiter } from '@/hooks/useDirectoryNames';
 import { mockDb, resetMockDb } from '@/mocks/handlers';
 import { server } from '@/mocks/server';
 import { renderApp } from '@/test/render';
@@ -22,8 +23,10 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date(2026, 10, 4, 9, 0, 0));
   resetMockDb();
+  resetDirectoryLookupLimiter();
 });
 afterEach(() => {
+  resetDirectoryLookupLimiter();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -524,26 +527,354 @@ describe('Front desk operations (WEB-08)', () => {
     renderApp('/queue', 'nurse');
     expect(await screen.findByText(/^thứ tư, 04\/11\/2026/i)).toBeInTheDocument();
   });
-});
 
-describe('Queue larger than the fetch cap', () => {
-  it('marks the counters as lower bounds instead of showing them as totals', async () => {
-    resetMockDb();
-    let requests = 0;
+  it('loads only one page initially, indicates more rows, and finds a late appointment beyond 2,000 rows by patient name or practitioner', async () => {
+    const user = userEvent.setup();
+    const appointmentRequests: URL[] = [];
+    const latePatient: Patient = {
+      resourceType: 'Patient',
+      id: 'p-late-2001',
+      active: true,
+      meta: { versionId: '1' },
+      identifier: [{ system: 'urn:shp:mrn', value: 'BN-2026-002001' }],
+      name: [{ family: 'Phạm', given: ['Thanh Tùng'] }],
+      gender: 'male',
+      birthDate: '1991-05-10',
+    };
+    const lateAppt = {
+      resourceType: 'Appointment' as const,
+      id: 'a-late-2001',
+      meta: { versionId: '1' },
+      status: 'booked' as const,
+      start: '2026-11-04T19:30:00+07:00',
+      end: '2026-11-04T20:00:00+07:00',
+      specialty: [{ coding: [{ code: 'cardiology' }] }],
+      participant: [
+        { actor: { reference: 'Patient/p-late-2001', display: 'Phạm Thanh Tùng' }, status: 'accepted' as const },
+        { actor: { reference: 'Practitioner/pr-002', display: 'BS. Phạm Thu Trang' }, status: 'accepted' as const },
+      ],
+    };
+    const page1Appt = {
+      resourceType: 'Appointment' as const,
+      id: 'a-page-1',
+      meta: { versionId: '1' },
+      status: 'booked' as const,
+      start: '2026-11-04T08:00:00+07:00',
+      end: '2026-11-04T08:30:00+07:00',
+      specialty: [{ coding: [{ code: 'cardiology' }] }],
+      participant: [
+        { actor: { reference: 'Patient/p-005', display: 'Hoàng Thị Mai' }, status: 'accepted' as const },
+        { actor: { reference: 'Practitioner/pr-001', display: 'BS. Lê Minh Quân' }, status: 'accepted' as const },
+      ],
+    };
+    const page2Appt = {
+      resourceType: 'Appointment' as const,
+      id: 'a-page-2',
+      meta: { versionId: '1' },
+      status: 'booked' as const,
+      start: '2026-11-04T08:30:00+07:00',
+      end: '2026-11-04T09:00:00+07:00',
+      specialty: [{ coding: [{ code: 'cardiology' }] }],
+      participant: [
+        { actor: { reference: 'Patient/p-006', display: 'Vũ Minh Khang' }, status: 'accepted' as const },
+        { actor: { reference: 'Practitioner/pr-001', display: 'BS. Lê Minh Quân' }, status: 'accepted' as const },
+      ],
+    };
+
     server.use(
-      http.get('/fhir/Appointment', () => {
-        requests++;
+      http.post('/fhir/Patient/_search', async ({ request }) => {
+        const form = new URLSearchParams(await request.text());
+        const name = (form.get('name') ?? '').toLowerCase();
+        const matches = name.includes('tùng') || name.includes('tung') ? [latePatient] : [];
         return HttpResponse.json({
           resourceType: 'Bundle',
           type: 'searchset',
-          link: [{ relation: 'next', url: `/fhir/Appointment?_page_token=${requests}` }],
-          entry: [{ resource: { resourceType: 'Appointment', id: `a-${requests}`, status: 'booked' } }],
+          entry: matches.map((resource) => ({ resource })),
         });
       }),
+      http.get('/fhir/Appointment', ({ request }) => {
+        const url = new URL(request.url);
+        appointmentRequests.push(url);
+        const patient = url.searchParams.get('patient');
+        const practitioner = url.searchParams.get('practitioner');
+        const pageToken = url.searchParams.get('_page_token');
+        if (patient === 'Patient/p-late-2001' || practitioner === 'Practitioner/pr-002') {
+          return HttpResponse.json({
+            resourceType: 'Bundle',
+            type: 'searchset',
+            entry: [{ resource: lateAppt }],
+          });
+        }
+        if (!pageToken) {
+          return HttpResponse.json({
+            resourceType: 'Bundle',
+            type: 'searchset',
+            link: [{ relation: 'next', url: '/fhir/Appointment?_page_token=tok-2' }],
+            entry: [{ resource: page1Appt }],
+          });
+        }
+        if (pageToken === 'tok-2') {
+          return HttpResponse.json({
+            resourceType: 'Bundle',
+            type: 'searchset',
+            link: [{ relation: 'next', url: '/fhir/Appointment?_page_token=tok-3' }],
+            entry: [{ resource: page2Appt }],
+          });
+        }
+        return HttpResponse.json({ resourceType: 'Bundle', type: 'searchset', entry: [] });
+      }),
+    );
+
+    renderApp('/queue', 'nurse');
+    expect(await screen.findByText('Hoàng Thị Mai')).toBeInTheDocument();
+
+    // First screen must load with exactly ONE page, never walking all pages up front.
+    expect(appointmentRequests).toHaveLength(1);
+    expect(screen.getByText(/còn thêm kết quả/i)).toBeInTheDocument();
+    const loadMoreBtn = screen.getByRole('button', { name: 'Xem thêm' });
+    await user.click(loadMoreBtn);
+    expect(await screen.findByText('Vũ Minh Khang')).toBeInTheDocument();
+    expect(appointmentRequests[1]?.searchParams.get('_page_token')).toBe('tok-2');
+
+    // Search by patient name finds the appointment beyond row 2,000 via server-side patient filter.
+    const searchInput = screen.getByRole('textbox', { name: /Tìm bệnh nhân/i });
+    await user.type(searchInput, 'Thanh Tùng');
+    expect(await screen.findByText('Phạm Thanh Tùng')).toBeInTheDocument();
+    expect(appointmentRequests.some((u) => u.searchParams.get('patient') === 'Patient/p-late-2001')).toBe(true);
+
+    // Clear patient search and filter by practitioner via server-side practitioner filter.
+    await user.clear(searchInput);
+    expect(await screen.findByText('Hoàng Thị Mai')).toBeInTheDocument();
+    const doctorFilter = screen.getByRole('textbox', { name: /Lọc theo bác sĩ/i });
+    await user.click(doctorFilter);
+    await user.click(await screen.findByRole('option', { name: /BS\. Phạm Thu Trang/ }));
+    expect(await screen.findByText('Phạm Thanh Tùng')).toBeInTheDocument();
+    expect(appointmentRequests.some((u) => u.searchParams.get('practitioner') === 'Practitioner/pr-002')).toBe(true);
+  });
+});
+
+describe('QueuePage search, names and paging', () => {
+  const patient = (n: number): Patient => ({
+    resourceType: 'Patient',
+    id: `p-x${n}`,
+    identifier: [{ system: 'urn:shp:mrn', value: `BN-2026-9${String(n).padStart(5, '0')}` }],
+    name: [{ family: 'Đỗ', given: [`Khách ${n}`] }],
+    birthDate: '1990-03-07',
+  });
+  const appointment = (n: number, display = true) => ({
+    resourceType: 'Appointment' as const,
+    id: `a-x${n}`,
+    meta: { versionId: '1' },
+    status: 'booked' as const,
+    start: `2026-11-04T10:${String(n % 60).padStart(2, '0')}:00+07:00`,
+    end: '2026-11-04T11:30:00+07:00',
+    participant: [
+      {
+        actor: { reference: `Patient/p-x${n}`, ...(display ? { display: `Đỗ Khách ${n}` } : {}) },
+        status: 'accepted' as const,
+      },
+      { actor: { reference: 'Practitioner/pr-001' }, status: 'accepted' as const },
+    ],
+  });
+  const bundle = (resources: readonly object[], next?: string) =>
+    HttpResponse.json({
+      resourceType: 'Bundle',
+      type: 'searchset',
+      ...(next ? { link: [{ relation: 'next', url: `/fhir/Appointment?_page_token=${next}` }] } : {}),
+      entry: resources.map((resource) => ({ resource })),
+    });
+  const matches = (patients: readonly Patient[]) => http.post('/fhir/Patient/_search', () => bundle(patients));
+  const search = async (user: ReturnType<typeof userEvent.setup>, text: string) =>
+    user.type(await screen.findByRole('textbox', { name: /Tìm bệnh nhân/i }), text);
+  const tiles = () => [...document.querySelectorAll('.shp-kpi .n')].map((n) => n.textContent);
+  const dashes = ['—', '—', '—', '—', '—', '—'];
+
+  it('shows both of two matched patients and refreshes their rows after a cancel', async () => {
+    const user = userEvent.setup();
+    const found = mockDb().patients.filter((p) => p.id === 'p-005' || p.id === 'p-006');
+    server.use(matches(found));
+    renderApp('/queue', 'nurse');
+    await search(user, 'an');
+    expect(await screen.findByText(/Tìm thấy 2 bệnh nhân khớp/)).toBeInTheDocument();
+    const mrn = found[0]!.identifier!.find((i) => i.system === 'urn:shp:mrn')!.value!;
+    expect(screen.getByRole('button', { name: new RegExp(`${mrn} · \\d{2}/\\d{2}/\\d{4}`) })).toBeInTheDocument();
+    const row = (await screen.findByRole('link', { name: 'Hoàng Thị Mai' })).closest('tr') as HTMLElement;
+    expect(await screen.findByRole('link', { name: 'Vũ Minh Khang' })).toBeInTheDocument();
+
+    await user.click(within(row).getByRole('button', { name: 'Hủy lịch' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Hủy lịch hẹn' });
+    await user.click(within(dialog).getByRole('button', { name: 'Hủy lịch' }));
+    await screen.findByText('Đã hủy lịch hẹn của Hoàng Thị Mai');
+    await waitFor(() => {
+      const after = screen.getByRole('link', { name: 'Hoàng Thị Mai' }).closest('tr') as HTMLElement;
+      expect(within(after).getByText('Đã hủy')).toBeInTheDocument();
+    });
+  });
+
+  it.each([
+    { total: 6, label: /Có 6 bệnh nhân khớp/ },
+    { total: 50, label: /Có 50\+ bệnh nhân khớp/ },
+  ])('lists all $total matches without presenting an empty queue', async ({ total, label }) => {
+    const user = userEvent.setup();
+    server.use(matches(Array.from({ length: total }, (_, i) => patient(i + 1))));
+    renderApp('/queue', 'nurse');
+    await search(user, 'Khách');
+    expect(await screen.findByText(label)).toHaveTextContent('SĐT hay mã BN');
+    expect(screen.getAllByRole('button', { name: /Đỗ Khách \d+ · BN-2026-9\d+ · 07\/03\/1990/ })).toHaveLength(total);
+    expect(screen.queryByText('Chưa có dữ liệu')).not.toBeInTheDocument();
+    expect(tiles()).toEqual(dashes);
+  });
+
+  it('does not present a failed patient search as an empty queue', async () => {
+    const user = userEvent.setup();
+    server.use(http.post('/fhir/Patient/_search', () => new HttpResponse(null, { status: 500 })));
+    renderApp('/queue', 'nurse');
+    expect(await screen.findByText('Hoàng Thị Mai')).toBeInTheDocument();
+    await search(user, 'Khách');
+    await waitFor(() => expect(tiles()).toEqual(dashes));
+    expect(screen.queryByText('Hoàng Thị Mai')).not.toBeInTheDocument();
+    expect(screen.queryByText('Chưa có dữ liệu')).not.toBeInTheDocument();
+  });
+
+  it('sends status, patient and practitioner together for every matched patient', async () => {
+    const user = userEvent.setup();
+    const requests: URLSearchParams[] = [];
+    server.use(
+      matches([patient(1), patient(2)]),
+      http.get('/fhir/Appointment', ({ request }) => {
+        requests.push(new URL(request.url).searchParams);
+        return bundle([]);
+      }),
+    );
+    renderApp('/queue?status=booked', 'nurse');
+    await user.click(await screen.findByRole('textbox', { name: /Lọc theo bác sĩ/i }));
+    await user.click(await screen.findByRole('option', { name: /BS\. Lê Minh Quân/ }));
+    await search(user, 'Khách');
+    await waitFor(() => {
+      const combined = requests.filter(
+        (q) => q.get('status') === 'booked' && q.get('practitioner') === 'Practitioner/pr-001' && q.get('patient'),
+      );
+      expect(new Set(combined.map((q) => q.get('patient')))).toEqual(new Set(['Patient/p-x1', 'Patient/p-x2']));
+    });
+  });
+
+  it('keeps "load more" reachable when the doctor mode filter leaves no rows', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get('/fhir/Appointment', ({ request }) => {
+        const second = new URL(request.url).searchParams.has('_page_token');
+        const mine = appointment(second ? 2 : 1);
+        mine.participant[1]!.actor.reference = 'Practitioner/pr-001';
+        return bundle([mine], second ? undefined : 'tok-2');
+      }),
+    );
+    renderApp('/queue', 'doctor');
+    expect(await screen.findByText('Đỗ Khách 1')).toBeInTheDocument();
+    await search(user, 'Khách 2');
+    expect(screen.getByText('Chưa có dữ liệu')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Xem thêm' }));
+    expect(await screen.findByText('Đỗ Khách 2')).toBeInTheDocument();
+  });
+
+  it('names every loaded row without display, past 20 rows and across "load more"', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get('/fhir/Appointment', ({ request }) => {
+        const from = new URL(request.url).searchParams.has('_page_token') ? 26 : 1;
+        const page = Array.from({ length: 25 }, (_, i) => appointment(from + i, false));
+        return bundle(page, from === 1 ? 'tok-2' : undefined);
+      }),
+      http.get('/fhir/Patient/:id', ({ params }) => HttpResponse.json(patient(Number(String(params.id).slice(3))))),
     );
     renderApp('/queue', 'nurse');
+    expect(await screen.findByRole('link', { name: 'Đỗ Khách 25' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Xem thêm' }));
+    await waitFor(() => expect(screen.getAllByRole('link', { name: /^Đỗ Khách \d+$/ })).toHaveLength(50), {
+      timeout: 10_000,
+    });
+  }, 30_000);
 
-    expect(await screen.findByText('Danh sách quá lớn, chỉ tải được 20 lịch hẹn đầu tiên')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /^20\+\s*Tất cả/ })).toBeInTheDocument();
+  it('shows neutral doctor text, not an id, in the reschedule dialog', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get('/fhir/Appointment', () => bundle([appointment(1)])),
+      http.get('/fhir/Practitioner', () => bundle([])),
+    );
+    renderApp('/queue', 'nurse');
+    const row = (await screen.findByText('Đỗ Khách 1')).closest('tr') as HTMLElement;
+    await user.click(within(row).getByRole('button', { name: 'Đổi lịch' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText(/Chưa cập nhật bác sĩ/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/BS #/)).not.toBeInTheDocument();
+  });
+
+  it('uses a name-only search placeholder for doctors and full search hint for nurses', async () => {
+    const doctorView = renderApp('/queue', 'doctor');
+    const doctorBox = await screen.findByRole('textbox', { name: /Tìm bệnh nhân/i });
+    expect(doctorBox).toHaveAttribute('placeholder', 'Tìm theo tên bệnh nhân…');
+    expect(doctorBox.getAttribute('placeholder')).not.toMatch(/SĐT|mã BN/i);
+    doctorView.unmount();
+
+    renderApp('/queue', 'nurse');
+    const nurseBox = await screen.findByRole('textbox', { name: /Tìm bệnh nhân/i });
+    expect(nurseBox).toHaveAttribute('placeholder', 'Tìm tên, SĐT hoặc mã BN…');
+  });
+
+  it('hides stale unfiltered queue errors once multi-patient search succeeds', async () => {
+    const user = userEvent.setup();
+    server.use(
+      matches([patient(1), patient(2)]),
+      http.get('/fhir/Appointment', ({ request }) => {
+        const patientParam = new URL(request.url).searchParams.get('patient');
+        if (!patientParam) {
+          return HttpResponse.json({ code: 'server-error', detail: 'Lỗi tải hàng đợi mặc định' }, { status: 500 });
+        }
+        if (patientParam === 'Patient/p-x1') return bundle([appointment(1)]);
+        if (patientParam === 'Patient/p-x2') return bundle([appointment(2)]);
+        return bundle([]);
+      }),
+    );
+
+    renderApp('/queue', 'nurse');
+    expect(await screen.findByText('Lỗi tải hàng đợi mặc định')).toBeInTheDocument();
+
+    await search(user, 'Khách');
+    expect(await screen.findByRole('link', { name: 'Đỗ Khách 1' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Đỗ Khách 2' })).toBeInTheDocument();
+    expect(screen.queryByText('Lỗi tải hàng đợi mặc định')).not.toBeInTheDocument();
+  });
+
+  it('shows unknown doctor without a stray leading separator in reschedule dialog when practitioner is absent', async () => {
+    const user = userEvent.setup();
+    const apptNoDoctor = {
+      ...appointment(1),
+      serviceType: [{ coding: [{ system: 'urn:shp:specialty', code: 'cardiology' }] }],
+      participant: [{ actor: { reference: 'Patient/p-x1', display: 'Đỗ Khách 1' }, status: 'accepted' as const }],
+    };
+    server.use(
+      http.get('/fhir/Appointment', () => bundle([apptNoDoctor])),
+      http.get('/fhir/Practitioner', () => bundle([])),
+    );
+    renderApp('/queue', 'nurse');
+    const row = (await screen.findByText('Đỗ Khách 1')).closest('tr') as HTMLElement;
+    await user.click(within(row).getByRole('button', { name: 'Đổi lịch' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Chưa cập nhật bác sĩ · Tim mạch')).toBeInTheDocument();
+    expect(within(dialog).queryByText(/^\s*·/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/BS #/)).not.toBeInTheDocument();
+  });
+
+  it('shows neutral doctor text, not BS #id, in the cancel-on-behalf dialog', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get('/fhir/Appointment', () => bundle([appointment(1)])),
+      http.get('/fhir/Practitioner', () => bundle([])),
+    );
+    renderApp('/queue', 'nurse');
+    const row = (await screen.findByText('Đỗ Khách 1')).closest('tr') as HTMLElement;
+    await user.click(within(row).getByRole('button', { name: 'Hủy lịch' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Hủy lịch hẹn' });
+    expect(await within(dialog).findByText(/Chưa cập nhật bác sĩ/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/BS #/)).not.toBeInTheDocument();
   });
 });

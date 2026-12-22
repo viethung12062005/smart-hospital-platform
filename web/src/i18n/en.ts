@@ -396,6 +396,8 @@ export const en: Messages = {
     refreshing: 'Loading the latest version of this appointment…',
     rescheduleHint:
       'Rescheduling cancels your old appointment and books the new slot atomically; if the new slot is unavailable, your old appointment stays unchanged.',
+    loadingDoctor: 'Loading doctor…',
+    unknownDoctor: 'Doctor unavailable',
   },
   relatives: {
     title: "Relatives' records",
@@ -473,6 +475,20 @@ export const en: Messages = {
     checkInWindowTitle: 'Cannot check in outside the check-in window',
     checkInWindowBody:
       'The appointment for {{name}} at {{time}} is outside the check-in window (60 minutes before to 30 minutes after the scheduled time).',
+    filterDoctor: 'Filter by doctor',
+    allDoctors: 'All doctors',
+    searchPatientPlaceholder: 'Search name, phone or MRN…',
+    searchPatientNamePlaceholder: 'Search by patient name…',
+    searchMinChars: 'Enter at least 2 characters to search patients on the server.',
+    moreResults: 'Showing {{count}} appointments — more results available.',
+    loadMore: 'Load more',
+    pickPatientHint: 'Found {{count}} matching patients. Select a patient to narrow the queue:',
+    tooManyPatientsHint: 'Found {{count}} matching patients. Pick a patient below, or search by phone or MRN.',
+    clearPatientFilter: 'Clear patient filter',
+  },
+  staffAccounts: {
+    searchLabel: 'Search staff accounts',
+    searchPlaceholder: 'Search by name, staff code, specialty, or subject ID…',
   },
   schedule: {
     title: 'Doctor schedule',

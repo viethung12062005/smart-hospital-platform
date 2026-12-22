@@ -182,6 +182,24 @@ describe('apiRequest', () => {
     expect(res.data.name).toBe('Nguyễn Thị Lan');
   });
 
+  it('does not retry 429 when retry429 is false and exposes Retry-After on ApiError', async () => {
+    let attempts = 0;
+    server.use(
+      http.get(url('/fhir/Patient/p-429'), () => {
+        attempts += 1;
+        return HttpResponse.json(
+          { code: 'rate-limit-exceeded', detail: 'Too many requests' },
+          { status: 429, headers: { 'Retry-After': '2' } },
+        );
+      }),
+    );
+    const err = await apiRequest('/fhir/Patient/p-429', { retry429: false }).catch((e: unknown) => e);
+    expect(attempts).toBe(1);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).status).toBe(429);
+    expect((err as ApiError).retryAfterMs).toBe(2000);
+  });
+
   it('never falls back to a UUID sub as the user display name in toSessionUser', () => {
     const tokenPayload = btoa(JSON.stringify({ sub: '3323aa85-4b77-4dd1-851e-32c13b2e5f25', roles: ['patient'] }));
     const fakeToken = `h.${tokenPayload}.s`;

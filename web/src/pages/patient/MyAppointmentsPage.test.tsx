@@ -690,4 +690,44 @@ describe('MyAppointmentsPage (WEB-05)', () => {
     expect(screen.getAllByText('Lê Hoàng Yến').length).toBeGreaterThan(0);
     expect(screen.queryByText(/Mã truy vết:/)).not.toBeInTheDocument();
   });
+
+  it('shows a loading state while practitioner names load and neutral text when unknown, never BS #id', async () => {
+    const user = userEvent.setup();
+    const appt = mockDb().appointments.find((a) => a.id === 'a-001')!;
+    appt.participant = [
+      { actor: { reference: 'Patient/p-001' }, status: 'accepted' },
+      { actor: { reference: 'Practitioner/00000000-0000-0000-0000-000000000001' }, status: 'accepted' },
+    ];
+    let releasePractitioners!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releasePractitioners = resolve;
+    });
+    server.use(
+      http.get('/fhir/Practitioner', async () => {
+        await gate;
+        return HttpResponse.json({
+          resourceType: 'Bundle',
+          type: 'searchset',
+          entry: [],
+        });
+      }),
+    );
+
+    renderApp('/appointments', 'patient');
+
+    // While practitioner directory is still loading, show loading state and never "BS #000001".
+    expect(await screen.findByText('Đang tải tên bác sĩ…')).toBeInTheDocument();
+    expect(screen.queryByText(/BS #/)).not.toBeInTheDocument();
+
+    // After practitioner directory resolves without that practitioner, show neutral unknown text.
+    releasePractitioners();
+    expect(await screen.findByText('Chưa cập nhật bác sĩ')).toBeInTheDocument();
+    expect(screen.queryByText(/BS #/)).not.toBeInTheDocument();
+
+    // Detail dialog also shows neutral text rather than "BS #000001".
+    await user.click(screen.getByRole('button', { name: 'Xem' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Chi tiết lịch hẹn' });
+    expect(await within(dialog).findByText('Chưa cập nhật bác sĩ')).toBeInTheDocument();
+    expect(within(dialog).queryByText(/BS #/)).not.toBeInTheDocument();
+  });
 });

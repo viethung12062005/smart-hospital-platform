@@ -170,6 +170,39 @@ export interface AppointmentQuery {
   readonly to?: string;
 }
 
+export interface AppointmentPageQuery extends AppointmentQuery {
+  readonly pageToken?: string;
+  readonly count?: number;
+  readonly sort?: 'date' | '-date';
+}
+
+export interface AppointmentPage {
+  readonly appointments: Appointment[];
+  /** Opaque `_page_token` from `Bundle.link[next]`; absent on the last page. */
+  readonly nextPageToken?: string;
+}
+
+function buildAppointmentParams(q: AppointmentPageQuery, defaultCount: number): URLSearchParams {
+  const qs = new URLSearchParams({
+    _sort: q.sort ?? 'date',
+    _count: String(q.count ?? defaultCount),
+  });
+  if (q.patient) qs.set('patient', q.patient);
+  if (q.practitioner) qs.set('practitioner', q.practitioner);
+  if (q.status) qs.set('status', q.status);
+  if (q.from) qs.append('date', `ge${q.from}`);
+  if (q.to) qs.append('date', `lt${q.to}`);
+  if (q.pageToken) qs.set('_page_token', q.pageToken);
+  return qs;
+}
+
+/** S13 with keyset pagination (07 section 4): loads one page of appointments and returns the next page token if more exist. */
+export async function searchAppointmentPage(q: AppointmentPageQuery): Promise<AppointmentPage> {
+  const qs = buildAppointmentParams(q, 50);
+  const { data } = await apiRequest<Bundle>(`/fhir/Appointment?${qs}`);
+  return { appointments: bundleEntries<Appointment>(data), nextPageToken: nextPageToken(data) };
+}
+
 /** S13: at least one of patient, practitioner, date is required. */
 export async function searchAppointments(q: AppointmentQuery): Promise<Appointment[]> {
   return (await searchAppointmentsCapped(q)).appointments;
@@ -179,13 +212,8 @@ export async function searchAppointments(q: AppointmentQuery): Promise<Appointme
 export async function searchAppointmentsCapped(
   q: AppointmentQuery,
 ): Promise<{ appointments: Appointment[]; truncated: boolean }> {
-  const qs = new URLSearchParams({ _sort: 'date', _count: '100' });
-  if (q.patient) qs.set('patient', q.patient);
-  if (q.practitioner) qs.set('practitioner', q.practitioner);
-  if (q.status) qs.set('status', q.status);
-  if (q.from) qs.append('date', `ge${q.from}`);
-  if (q.to) qs.append('date', `lt${q.to}`);
-  // Follow the Bundle next link so a busy day is not cut at the first 100 entries (07 section 4).
+  const qs = buildAppointmentParams(q, 100);
+  // Follow the Bundle next link so callers that need a full bounded list (e.g., patient's own appointments) get all pages.
   const { items, truncated } = await collectBundlePages<Appointment>('/fhir/Appointment', qs, APPOINTMENT_MAX_PAGES);
   const seen = new Set<string>();
   const appointments = items.filter((appointment) => {
