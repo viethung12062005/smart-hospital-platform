@@ -3,7 +3,7 @@
 # on an EXISTING live Keycloak realm, matching the generated realm from identity/realm/services.json:
 #   1. Attach optional client scope `call-clinical` to client `svc-ml`.
 #   2. Assign realm role `internal.clinical` to `service-account-svc-ml`.
-#   3. Add single-target client policy `shp-reject-call-clinical-plus-call-scheduling` if missing.
+#   3. Add single-target client policy `shp-reject-call-clinical-plus-call-scheduling` if missing or different.
 #
 # Usage (through kubectl port-forward to Keycloak, never exposing /admin publicly):
 #   KEYCLOAK_SERVER=http://localhost:8080/idp \
@@ -11,7 +11,7 @@
 #   KEYCLOAK_ADMIN_PASSWORD=... \
 #   bash tools/identity/grant-ml-clinical.sh [--dry-run]
 #
-# Or executing kcadm.sh inside a Keycloak pod (local kind or cluster):
+# KCADM_CMD must end with the kcadm.sh path. Or executing kcadm.sh inside a Keycloak pod (local kind or cluster):
 #   KCADM_CMD="kubectl -n shp-iam exec -i deploy/keycloak -- /opt/keycloak/bin/kcadm.sh" \
 #   KEYCLOAK_SERVER=http://localhost:8080/idp \
 #   KEYCLOAK_ADMIN_PASSWORD=... \
@@ -40,9 +40,15 @@ fi
 # shellcheck disable=SC2086
 kcadm() { ${KCADM_CMD} "$@"; }
 
-# Authenticate using stdin so the password is not exposed in process arguments.
+# kcadm reads the password from a console, --password or KC_CLI_PASSWORD, never from a pipe. A small shell next to
+# kcadm (in the pod with kubectl exec) turns stdin into KC_CLI_PASSWORD, so the password is in no process argument.
+read -r -a kcadm_words <<<"${KCADM_CMD}"
+kcadm_bin="${kcadm_words[-1]}"
+unset 'kcadm_words[-1]'
+# shellcheck disable=SC2016
 printf '%s\n' "${KEYCLOAK_ADMIN_PASSWORD}" | \
-  kcadm config credentials \
+  "${kcadm_words[@]}" sh -c 'IFS= read -r KC_CLI_PASSWORD; export KC_CLI_PASSWORD; exec "$0" "$@"' "${kcadm_bin}" \
+    config credentials \
     --server "${KEYCLOAK_SERVER}" \
     --realm "${KEYCLOAK_ADMIN_REALM}" \
     --user "${KEYCLOAK_ADMIN_USER}" >/dev/null
@@ -92,30 +98,31 @@ import json, sys
 doc = json.load(sys.stdin)
 policies = doc.get("policies", [])
 name = "shp-reject-call-clinical-plus-call-scheduling"
-if any(p.get("name") == name for p in policies):
-    print("UNCHANGED")
-    sys.exit(0)
-policies.append({
+wanted = {
     "name": name,
-    "description": "Reject client_credentials tokens requesting both call-clinical and call-scheduling",
     "enabled": True,
     "mode": "STRICT",
     "conditions": [
-        {"condition": "grant-type", "configuration": {"grant-types": ["client_credentials"]}},
+        {"condition": "grant-type", "configuration": {"grant_types": ["client_credentials"]}},
         {"condition": "client-scopes", "configuration": {"type": "Optional", "scopes": ["call-clinical"], "is-negative-logic": False}},
         {"condition": "client-scopes", "configuration": {"type": "Optional", "scopes": ["call-scheduling"], "is-negative-logic": False}},
     ],
     "profiles": ["shp-reject-target-request"],
-})
-doc["policies"] = policies
+}
+# A policy whose grant-type condition has the wrong key never applies, so the name alone does not prove it is right.
+present = next((p for p in policies if p.get("name") == name), None)
+if present is not None and all(present.get(k) == v for k, v in wanted.items()):
+    print("UNCHANGED")
+    sys.exit(0)
+doc["policies"] = [p for p in policies if p.get("name") != name] + [wanted]
 print(json.dumps(doc))
 ')"
 
 if [[ "${updated_policies}" == "UNCHANGED" ]]; then
   echo "[ok] client policy shp-reject-call-clinical-plus-call-scheduling already present"
 elif [[ "${DRY_RUN}" == "true" ]]; then
-  echo "[dry-run] would add client policy shp-reject-call-clinical-plus-call-scheduling"
+  echo "[dry-run] would add or correct client policy shp-reject-call-clinical-plus-call-scheduling"
 else
   printf '%s' "${updated_policies}" | kcadm update client-policies/policies -r "${KEYCLOAK_REALM}" -f -
-  echo "[applied] added client policy shp-reject-call-clinical-plus-call-scheduling"
+  echo "[applied] added or corrected client policy shp-reject-call-clinical-plus-call-scheduling"
 fi

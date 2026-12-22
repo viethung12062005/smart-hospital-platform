@@ -130,7 +130,7 @@ def test_default_consumer_fails_closed_without_checker(mongo_uri: str, registry:
     assert db.outbox.count_documents({"eventType": SCORED}) == 0
 
 
-def test_consent_changed_event_excludes_withdrawn_patient_from_training(mongo_uri: str, registry: FileRegistry) -> None:
+def test_training_export_contains_only_patients_with_active_consent(mongo_uri: str, registry: FileRegistry) -> None:
     client, db = fresh_db(mongo_uri, f"ml_train_consent_{uuid.uuid4().hex[:8]}")
     ensure_schema(db)
     holder = ModelHolder(registry, shadow_enabled=False)
@@ -138,8 +138,9 @@ def test_consent_changed_event_excludes_withdrawn_patient_from_training(mongo_ur
 
     p_keep = str(uuid.uuid4())
     p_withdrawn = str(uuid.uuid4())
+    p_never_asked = str(uuid.uuid4())  # default state: no document in patient_consents
     now = datetime.now(UTC)
-    for pid in (p_keep, p_withdrawn):
+    for pid in (p_keep, p_withdrawn, p_never_asked):
         db.appointment_facts.insert_one(
             {
                 "_id": str(uuid.uuid4()),
@@ -159,6 +160,7 @@ def test_consent_changed_event_excludes_withdrawn_patient_from_training(mongo_ur
     consumer.handle(_consent_changed_event(p_withdrawn, "granted", 1))
     consumer.handle(_consent_changed_event(p_withdrawn, "withdrawn", 2))
 
+    assert db.patient_consents.count_documents({"_id": p_never_asked}) == 0
     df = export_facts(db, now)
     assert set(df["patient_id"].tolist()) == {p_keep}
 

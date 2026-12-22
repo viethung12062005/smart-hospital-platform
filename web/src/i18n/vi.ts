@@ -735,7 +735,7 @@ export const vi = {
     fallbackHint: 'Hiển thị dữ liệu trực tiếp từ hồ sơ thay cho bản tóm tắt AI.',
     consentRequiredTitle: 'Bệnh nhân chưa đồng ý xử lý dữ liệu bằng AI',
     consentRequiredBody:
-      'Bệnh nhân chưa cấp hoặc đã rút lại sự đồng ý cho phép xử lý dữ liệu sức khỏe bằng AI (mã lỗi: consent-required). Không có dữ liệu nào được gửi tới mô hình AI. Bạn vẫn có thể xem đầy đủ dòng thời gian có cấu trúc và hồ sơ bệnh án bên dưới.',
+      'Bệnh nhân chưa cấp hoặc đã rút lại sự đồng ý cho phép xử lý dữ liệu sức khỏe bằng AI. Không có dữ liệu nào được gửi tới mô hình AI. Bạn vẫn có thể xem đầy đủ dòng thời gian có cấu trúc và hồ sơ bệnh án bên dưới.',
     generatedAt: 'Thời điểm tạo',
     sources: 'Nguồn',
     sourceTitle: 'Bản ghi nguồn',
@@ -919,6 +919,7 @@ export const vi = {
   },
   privacy: {
     title: 'Quyền riêng tư',
+    profileLabel: 'Quản lý sự đồng ý của',
     sub: 'Quản lý sự đồng ý xử lý dữ liệu sức khỏe bằng AI theo Luật Bảo vệ dữ liệu cá nhân số 91/2025/QH15.',
     aiCardTitle: 'Cho phép xử lý dữ liệu bằng AI',
     aiToggleLabel: 'Cho phép xử lý dữ liệu sức khỏe bằng AI',

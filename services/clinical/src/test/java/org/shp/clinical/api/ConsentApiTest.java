@@ -1,6 +1,7 @@
 package org.shp.clinical.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
@@ -327,6 +328,27 @@ class ConsentApiTest extends ClinicalApiTestBase {
             Document.class,
             "outbox");
     assertThat(audits.size()).isGreaterThanOrEqualTo(14);
+  }
+
+  @Test
+  void refusedIfMatch_isAuditedAsError_notSuccess() throws Exception {
+    mongo.remove(new Query(), "outbox");
+    String path = "/api/v1/clinical/patients/" + patientId + "/consents";
+    String token = token(patSub, "patient");
+    String body =
+        "{\"purpose\":\"ai-processing\",\"status\":\"granted\",\"termsVersion\":\"2026-12-v1\"}";
+
+    assertThat(call("POST", path, token, body).statusCode()).isEqualTo(428);
+    assertThat(call("POST", path, token, body, "If-Match", "1").statusCode()).isEqualTo(400);
+    assertThat(call("POST", path, token, body, "If-Match", "W/\"99999999999\"").statusCode())
+        .isEqualTo(400);
+
+    await()
+        .untilAsserted(
+            () ->
+                assertThat(auditRecords())
+                    .hasSize(3)
+                    .allSatisfy(a -> assertThat(a.getString("outcome")).isEqualTo("error")));
   }
 
   private static String serviceToken(String client, String role) {

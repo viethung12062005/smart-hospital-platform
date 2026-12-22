@@ -45,10 +45,17 @@ Deploy in this exact order:
 2. **`clinical`**: roll out `services/clinical` so `C32`, `C33`, `C34`
    (`/internal/v1/patients/{id}/consents/check`), `clinical.consents` indexes, and `E13` outbox
    events are live.
-3. **`web` + synthetic demo consent seeding** (non-prod / demo environments only): roll out `web`
-   (Privacy page) and run `tools/synthetic/seed_consent.py` BEFORE `ai` and `ml` enforce consent.
-4. **`ai` and `ml`**: roll out `services/ai` and `services/ml` to enforce fail-closed C34 consent
-   checks.
+3. **`ml`**: roll out `services/ml` BEFORE anyone can grant consent. The new version binds the `ml`
+   queue to `shp.clinical.consent-changed.v1` (E13) at startup; an E13 event published before that
+   never reaches `ml.patient_consents`, and the training export leaves that patient out.
+4. **`web` + synthetic demo consent seeding** (seeding in non-prod / demo environments only): roll
+   out `web` (Privacy page) and run `tools/synthetic/seed_consent.py` BEFORE `ai` enforces consent.
+5. **`ai`**: roll out `services/ai` to enforce fail-closed C34 consent checks.
+
+The training export is an allowlist (`aiProcessing: true` in `ml.patient_consents`). Right after the
+rollout few or no patients have consented, so a retrain request ends without a new candidate and
+`production` stays unchanged. Compare the number of patients whose latest `clinical.consents` version
+is `granted` with `ml.patient_consents.countDocuments({aiProcessing: true})`; they must be equal.
 
 ### Out-of-Order Compatibility (if `ai` or `ml` deploys before `clinical` or Keycloak)
 
@@ -74,8 +81,8 @@ out-of-order rollout never fails silently:
 
 ## 3. Demo Data: Synthetic Consent Seeding
 
-Run `tools/synthetic/seed_consent.py` **after `clinical` is live and before `ai` and `ml` switch to
-enforcement**, on demo/local environments only:
+Run `tools/synthetic/seed_consent.py` **after `clinical` and the new `ml` are live and before `ai`
+switches to enforcement**, on demo/local environments only:
 
 ```bash
 python3 -m tools.synthetic.seed_consent \

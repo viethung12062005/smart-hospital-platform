@@ -67,7 +67,6 @@ public class ConsentController {
       @PathVariable String id,
       @RequestHeader(name = HttpHeaders.IF_MATCH, required = false) String ifMatch,
       HttpServletRequest req) {
-    int expectedVersion = parseIfMatch(ifMatch);
     Principal principal = IdentityInterceptor.principal(req);
     var delegation = AuthzInterceptor.delegation(req);
     String actorRole =
@@ -79,6 +78,7 @@ public class ConsentController {
     String onBehalfOf = delegation != null ? "Patient/" + delegation.patientId() : null;
     String relationship = delegation != null ? delegation.relationship() : null;
     try {
+      int expectedVersion = parseIfMatch(ifMatch);
       JsonNode body;
       try {
         body = CloudEvents.JSON.readTree(RequestBodies.read(req));

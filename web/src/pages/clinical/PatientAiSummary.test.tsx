@@ -282,7 +282,8 @@ describe('WEB-32 patient AI summary', () => {
 
     const alert = await card.findByRole('alert');
     expect(within(alert).getByText('Bệnh nhân chưa đồng ý xử lý dữ liệu bằng AI')).toBeInTheDocument();
-    expect(within(alert).getByText(/consent-required/i)).toBeInTheDocument();
+    expect(within(alert).getByText(/Bệnh nhân chưa cấp hoặc đã rút lại sự đồng ý/)).toBeInTheDocument();
+    expect(alert).not.toHaveTextContent('consent-required');
     expect(card.queryByText(AI_LABEL)).not.toBeInTheDocument();
     // The structured timeline on the patient detail page remains visible
     expect(screen.getByRole('heading', { name: 'Dòng thời gian' })).toBeInTheDocument();

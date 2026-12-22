@@ -11,27 +11,87 @@ import {
   recordPatientConsent,
   type ConsentStatus,
 } from '@/api/consents';
-import { formatDateTime } from '@/api/fhir';
-import { useAuth } from '@/auth/useAuth';
+import { getMe, listMyProfiles } from '@/api/clinical';
+import { formatDateTime, refId } from '@/api/fhir';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert } from '@/components/ui';
 
-function patientIdFromFhirUser(fhirUser?: string): string | undefined {
-  if (!fhirUser) return undefined;
-  return fhirUser.startsWith('Patient/') ? fhirUser.slice('Patient/'.length) : fhirUser;
+/** A failed load says nothing about the consent state: show only the error and a way to try again. */
+function LoadError({ error, onRetry }: { readonly error: unknown; readonly onRetry: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <ProblemAlert error={error} />
+      <Button variant="default" onClick={onRetry}>
+        {t('common.retry')}
+      </Button>
+    </>
+  );
 }
 
+/**
+ * Consent for AI processing (UC-39, AC-CS.1): the patient's own, and that of children the account is guardian of.
+ * The patient id comes from GET /me, as on the other patient pages: the Keycloak token carries no fhirUser claim.
+ */
 export function PrivacyPage() {
   const { t } = useTranslation();
-  const { user } = useAuth();
+  const [selectedId, setSelectedId] = useState<string | undefined>();
+  const me = useQuery({ queryKey: ['me'], queryFn: getMe });
+  const ownPatientId = me.data?.fhirUser?.startsWith('Patient/') ? refId(me.data.fhirUser) : undefined;
+  // Only a guardian may manage another patient's consent; the API refuses an adult's proxy (15 §8).
+  const childIds = (me.data?.linkedProfiles ?? [])
+    .filter((l) => l.relationship === 'guardian')
+    .map((l) => l.patientId.replace(/^Patient\//, ''));
+  const profiles = useQuery({
+    queryKey: ['my-profiles'],
+    queryFn: listMyProfiles,
+    enabled: childIds.length > 0,
+  });
+  const patientId = selectedId && childIds.includes(selectedId) ? selectedId : ownPatientId;
+
+  return (
+    <div className="shp-page">
+      <PageHeader title={t('privacy.title')} sub={t('privacy.sub')} />
+      {me.isPending ? (
+        <Loading />
+      ) : !me.data ? (
+        <LoadError error={me.error} onRetry={() => void me.refetch()} />
+      ) : !patientId ? (
+        <EmptyState title={t('common.noData')} />
+      ) : (
+        <>
+          {childIds.length > 0 && (
+            <Group gap={6} mb="md" role="group" aria-label={t('privacy.profileLabel')}>
+              {[ownPatientId, ...childIds].map((id) => (
+                <Button
+                  key={id}
+                  size="xs"
+                  variant={id === patientId ? 'filled' : 'default'}
+                  aria-pressed={id === patientId}
+                  onClick={() => setSelectedId(id)}
+                >
+                  {id === ownPatientId
+                    ? t('relatives.rel.self')
+                    : (profiles.data?.find((p) => p.patientId.replace(/^Patient\//, '') === id)?.displayName ?? id)}
+                </Button>
+              ))}
+            </Group>
+          )}
+          <ConsentPanel key={patientId} patientId={patientId} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function ConsentPanel({ patientId }: { readonly patientId: string }) {
+  const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const patientId = patientIdFromFhirUser(user?.fhirUser);
 
   const [confirmWithdrawOpen, setConfirmWithdrawOpen] = useState(false);
 
   const consentsQuery = useQuery({
     queryKey: ['patient-consents', patientId],
-    queryFn: () => getPatientConsents(patientId!),
-    enabled: Boolean(patientId),
+    queryFn: () => getPatientConsents(patientId),
   });
 
   const currentRecord = consentsQuery.data?.data.current['ai-processing'] ?? null;
@@ -42,7 +102,7 @@ export function PrivacyPage() {
   const updateMutation = useMutation({
     mutationFn: (status: ConsentStatus) =>
       recordPatientConsent(
-        patientId!,
+        patientId,
         {
           purpose: AI_PROCESSING_PURPOSE,
           status,
@@ -83,13 +143,11 @@ export function PrivacyPage() {
       : { color: 'gray', label: t('privacy.aiStatusNotGranted') };
 
   return (
-    <div className="shp-page">
-      <PageHeader title={t('privacy.title')} sub={t('privacy.sub')} />
-
-      {!patientId ? (
-        <EmptyState title={t('common.noData')} />
-      ) : consentsQuery.isLoading ? (
+    <>
+      {consentsQuery.isPending ? (
         <Loading />
+      ) : !consentsQuery.data ? (
+        <LoadError error={consentsQuery.error} onRetry={() => void consentsQuery.refetch()} />
       ) : (
         <Stack gap="lg">
           <ProblemAlert error={consentsQuery.error ?? updateMutation.error} />
@@ -187,6 +245,6 @@ export function PrivacyPage() {
           </Group>
         </Stack>
       </Modal>
-    </div>
+    </>
   );
 }

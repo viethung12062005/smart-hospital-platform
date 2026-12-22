@@ -737,7 +737,7 @@ export const en: Messages = {
     fallbackHint: 'Showing structured record data instead of an AI summary.',
     consentRequiredTitle: 'AI processing consent not granted',
     consentRequiredBody:
-      'The patient has not granted or has withdrawn consent for AI data processing (error code: consent-required). No patient data was sent to an AI model. You can continue using the structured timeline and clinical record below.',
+      'The patient has not granted or has withdrawn consent for AI data processing. No patient data was sent to an AI model. You can continue using the structured timeline and clinical record below.',
     generatedAt: 'Generated at',
     sources: 'Sources',
     sourceTitle: 'Source record',
@@ -922,6 +922,7 @@ export const en: Messages = {
   },
   privacy: {
     title: 'Privacy',
+    profileLabel: 'Whose consent',
     sub: 'Manage your consent for AI processing of health data under Personal Data Protection Law No. 91/2025/QH15.',
     aiCardTitle: 'Allow processing data with AI',
     aiToggleLabel: 'Allow processing health data with AI',

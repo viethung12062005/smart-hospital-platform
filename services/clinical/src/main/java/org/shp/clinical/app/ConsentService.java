@@ -1,5 +1,6 @@
 package org.shp.clinical.app;
 
+import com.mongodb.MongoException;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Date;
@@ -17,11 +18,11 @@ import org.shp.web.errors.ShpException;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Sort;
-import org.springframework.data.mongodb.MongoTransactionException;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -166,23 +167,23 @@ public class ConsentService {
                 consentId, patientId, purpose, status, nextVersion, trimmedTerms, now));
         return fromDoc(doc);
       });
-    } catch (DuplicateKeyException | MongoTransactionException e) {
-      throw new ShpException("version-conflict");
-    } catch (DataAccessException e) {
-      if (isWriteOrDuplicateConflict(e)) {
+    } catch (DataAccessException | TransactionSystemException e) {
+      if (isConcurrentChange(e)) {
         throw new ShpException("version-conflict");
       }
       throw e;
     }
   }
 
-  private static boolean isWriteOrDuplicateConflict(Throwable e) {
-    for (Throwable cur = e; cur != null; cur = cur.getCause()) {
-      String msg = cur.getMessage();
-      if (msg != null
-          && (msg.contains("WriteConflict")
-              || msg.contains("E11000")
-              || msg.contains("TransientTransactionError"))) {
+  /**
+   * Another request wrote the same version: duplicate key or MongoDB WriteConflict (112). Any other
+   * failure, for example a primary step-down, is not a conflict and stays a server error, although
+   * MongoDB labels it transient too.
+   */
+  static boolean isConcurrentChange(Throwable e) {
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      if (t instanceof DuplicateKeyException
+          || (t instanceof MongoException m && (m.getCode() == 112 || m.getCode() == 11000))) {
         return true;
       }
     }
