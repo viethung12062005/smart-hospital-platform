@@ -879,3 +879,38 @@ def test_a_second_appointment_on_a_later_page_is_seen(message: str) -> None:
 def test_too_many_pages_is_an_error_not_a_partial_list() -> None:
     with pytest.raises(ShpError):
         _paged_scheduling([[APPT_1], [APPT_2]]).my_appointments("patient-1", max_pages=1)
+
+
+@pytest.mark.parametrize(
+    "model_text",
+    [
+        "Mình đã hủy lịch khám của bạn thành công.",
+        "Mình đã chuẩn bị hủy lịch khám cho bạn.",
+        "Your appointment has been cancelled successfully.",
+        "I've prepared your cancellation.",
+        "I cancelled your appointment.",
+    ],
+)
+def test_text_only_cancel_claim_without_target_is_replaced(model_text: str) -> None:
+    result = _run_cancel_turn("Lịch hẹn của tôi thế nào?", [APPT_1], model_text=model_text)
+    assert result.proposal is None
+    assert result.reply == NO_CARD_REPLY
+
+
+@pytest.mark.parametrize("proposed_id", [APPT_1_ID, FOREIGN_ID, None])
+def test_foreign_id_is_explicitly_refused_with_one_own_booking(proposed_id: str | None) -> None:
+    result = _run_cancel_turn(f"Hủy lịch {FOREIGN_ID}", [APPT_1], proposed_id=proposed_id)
+    assert result.proposal is None
+    assert "không tìm thấy lịch hẹn được yêu cầu" in result.reply.lower()
+
+
+@pytest.mark.parametrize("message", ["Hủy 2 lịch", "Huy 2 lich", "Cancel 2 appointments"])
+def test_quantity_is_not_an_appointment_list_index(message: str) -> None:
+    result = _run_cancel_turn(message, [APPT_1, APPT_2], prior_cancel_choices=[APPT_1_ID, APPT_2_ID])
+    assert result.proposal is None
+
+
+@pytest.mark.parametrize("message", ["Hủy bớt lịch", "Huy bot lich", "Hủy lịch My", "Huy lich my"])
+def test_non_identifying_wording_does_not_select_single_booking(message: str) -> None:
+    result = _run_cancel_turn(message, [APPT_1])
+    assert result.proposal is None
