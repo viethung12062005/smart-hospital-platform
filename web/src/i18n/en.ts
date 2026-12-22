@@ -986,6 +986,8 @@ export const en: Messages = {
       create: 'Created record',
       update: 'Updated record',
       delete: 'Deleted record',
+      search: 'Searched records',
+      reschedule: 'Rescheduled appointment',
       'download-url': 'Downloaded document',
       'ai-query': 'AI query',
       'ai-summary': 'AI summary',

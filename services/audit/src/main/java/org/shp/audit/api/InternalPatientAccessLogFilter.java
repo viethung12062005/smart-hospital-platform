@@ -4,39 +4,54 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.time.Clock;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.shp.audit.app.PatientAccessLogService;
 import org.shp.audit.domain.PatientAccessLogPage;
 import org.shp.events.CloudEvents;
+import org.shp.events.audit.AuditActions;
+import org.shp.events.audit.AuditRecord;
+import org.shp.events.audit.AuditRecordBuilder;
+import org.shp.events.audit.AuditSink;
 import org.shp.security.ShpJwt;
 import org.shp.web.errors.ErrorCatalog;
 import org.shp.web.errors.ErrorWriter;
 import org.shp.web.errors.ShpException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
  * A8: {@code GET /internal/v1/patients/{id}/access-log?limit=&cursor=} for {@code svc-clinical}
  * personal data export (11 A8). Requires a service token with {@code internal.audit} and an allowed
- * {@code azp}; never routed through the gateway.
+ * {@code azp}, issued for {@code svc-audit} only; never routed through the gateway. Every call of
+ * an authenticated caller is audited (actor role {@code system}, {@code HOPERAT}).
  */
 public final class InternalPatientAccessLogFilter extends OncePerRequestFilter {
 
   private static final Pattern PATH = Pattern.compile("^/internal/v1/patients/([^/]+)/access-log$");
   private static final Pattern ID = Pattern.compile("^[A-Za-z0-9-]{1,64}$");
+  private static final String SERVICE = "audit";
+  private static final String AUDIENCE = "svc-audit";
   private static final Set<String> ALLOWED_PARAMS = Set.of("limit", "cursor");
 
   private final PatientAccessLogService service;
   private final String[] allowedClients;
+  private final AuditSink audit;
+  private final Clock clock;
 
   public InternalPatientAccessLogFilter(
-      PatientAccessLogService service, Set<String> allowedClients) {
+      PatientAccessLogService service, Set<String> allowedClients, AuditSink audit, Clock clock) {
     this.service = service;
+    this.audit = audit;
+    this.clock = clock;
     this.allowedClients = allowedClients.toArray(String[]::new);
   }
 
@@ -59,18 +74,66 @@ public final class InternalPatientAccessLogFilter extends OncePerRequestFilter {
       ErrorWriter.write(req, res, ErrorCatalog.get("unauthenticated"), null, null);
       return;
     }
-    if (!ShpJwt.isServiceToken(jwt.getToken(), "audit", allowedClients)) {
+    if (!isAllowed(jwt.getToken())) {
+      audit(jwt.getToken(), patientId, AuditActions.DENIED, req);
       ErrorWriter.write(req, res, ErrorCatalog.get("forbidden"), null, null);
       return;
     }
+    String outcome = AuditActions.ERROR;
+    try {
+      if (read(patientId, req, res)) {
+        outcome = AuditActions.SUCCESS;
+      }
+    } finally {
+      audit(jwt.getToken(), patientId, outcome, req);
+    }
+  }
+
+  /** The token must be issued for this service; a user token ({@code shp-api}) never passes. */
+  private boolean isAllowed(Jwt token) {
+    List<String> aud = token.getAudience();
+    return aud != null
+        && aud.contains(AUDIENCE)
+        && !aud.contains(ShpJwt.SHARED_AUDIENCE)
+        && ShpJwt.isServiceToken(token, SERVICE, allowedClients);
+  }
+
+  private void audit(Jwt token, String id, String outcome, HttpServletRequest req) {
+    boolean validId = ID.matcher(id).matches();
+    UUID patientId = null;
+    try {
+      patientId = validId ? UUID.fromString(id) : null;
+    } catch (IllegalArgumentException e) {
+      patientId = null; // not a UUID: the patient cannot exist, the record still names the call
+    }
+    audit.emit(
+        AuditRecordBuilder.build(
+            clock,
+            SERVICE,
+            AuditActions.READ,
+            outcome,
+            new AuditRecord.Actor(
+                token.getSubject() != null ? token.getSubject() : "unknown", "system", null),
+            validId ? "PatientAccessLog/" + id : "PatientAccessLog",
+            patientId,
+            "HOPERAT",
+            null,
+            null,
+            req.getRemoteAddr(),
+            req.getHeader("User-Agent")));
+  }
+
+  /** Writes the response; true when the log was returned. */
+  private boolean read(String patientId, HttpServletRequest req, HttpServletResponse res)
+      throws IOException {
     if (!"GET".equals(req.getMethod())) {
       ErrorWriter.write(req, res, ErrorCatalog.get("validation-failed"), null, null);
-      return;
+      return false;
     }
     if (!ID.matcher(patientId).matches()) {
       ErrorWriter.write(
           req, res, ErrorCatalog.get("validation-failed"), "patient id is invalid.", null);
-      return;
+      return false;
     }
 
     Map<String, String[]> params = req.getParameterMap();
@@ -82,7 +145,7 @@ public final class InternalPatientAccessLogFilter extends OncePerRequestFilter {
             ErrorCatalog.get("unsupported-parameter"),
             "Unsupported access log query parameter",
             null);
-        return;
+        return false;
       }
     }
 
@@ -95,8 +158,10 @@ public final class InternalPatientAccessLogFilter extends OncePerRequestFilter {
       res.setCharacterEncoding("UTF-8");
       res.setHeader("Cache-Control", "no-store");
       res.getWriter().write(CloudEvents.JSON.writeValueAsString(page));
+      return true;
     } catch (ShpException e) {
       ErrorWriter.write(req, res, e.info(), e.detail(), null);
+      return false;
     }
   }
 

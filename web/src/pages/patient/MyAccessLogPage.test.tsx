@@ -1,7 +1,8 @@
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { MOCK_USERS } from '@/auth/session';
 import i18n from '@/i18n';
 import { resetMockDb } from '@/mocks/handlers';
 import { server } from '@/mocks/server';
@@ -106,6 +107,70 @@ describe('MyAccessLogPage (view-my-access-log, AC-AL.1)', () => {
 
     expect(await screen.findByRole('heading', { level: 1, name: 'Record access history' })).toBeInTheDocument();
     expect(await screen.findByText('No record accesses in the last 12 months.')).toBeInTheDocument();
+  });
+
+  it('works for a patient whose token has no fhirUser claim, as real Keycloak issues it', async () => {
+    const original = MOCK_USERS.patient;
+    MOCK_USERS.patient = { ...original, fhirUser: undefined };
+    try {
+      const urls: string[] = [];
+      server.use(
+        http.get('*/api/v1/audit/my-access-log', ({ request }) => {
+          urls.push(new URL(request.url).search);
+          return HttpResponse.json({
+            items: [
+              {
+                occurredAt: '2026-12-22T02:02:00Z',
+                actorRole: 'nurse',
+                actorName: null,
+                department: null,
+                action: 'search',
+                purposeOfUse: 'TREAT',
+                emergencyAccess: false,
+                dpoReviewStatus: null,
+              },
+            ],
+            nextCursor: null,
+          });
+        }),
+      );
+
+      renderApp('/my-access-log', 'patient');
+
+      expect(await screen.findByText('Tìm trong hồ sơ')).toBeInTheDocument();
+      // The server takes the patient from the identity link; the page never sends an id.
+      expect(urls).toEqual(['?limit=20']);
+    } finally {
+      MOCK_USERS.patient = original;
+    }
+  });
+
+  it('shows a loading state, then only the error when the first page fails', async () => {
+    let requested = false;
+    let fail: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      fail = resolve;
+    });
+    server.use(
+      http.get('*/api/v1/audit/my-access-log', async () => {
+        requested = true;
+        await gate;
+        return HttpResponse.json(
+          { title: 'Internal error', status: 500, code: 'internal-error', detail: 'Synthetic failure' },
+          { status: 500, headers: { 'Content-Type': 'application/problem+json' } },
+        );
+      }),
+    );
+
+    renderApp('/my-access-log', 'patient');
+
+    // The route itself loads lazily with the same text, so wait for the page's request.
+    await waitFor(() => expect(requested).toBe(true));
+    expect(screen.getByText(i18n.t('common.loading'))).toBeInTheDocument();
+    fail();
+    expect(await screen.findByText(/Synthetic failure/)).toBeInTheDocument();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.queryByText('Chưa có lượt truy cập hồ sơ nào trong 12 tháng qua.')).not.toBeInTheDocument();
   });
 
   it('rejects non-patient roles from /my-access-log', async () => {

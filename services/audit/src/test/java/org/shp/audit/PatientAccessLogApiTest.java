@@ -72,8 +72,7 @@ import tools.jackson.databind.json.JsonMapper;
     properties = {
       "shp.auth.authority=https://idp.test/realms/shp",
       "shp.auth.audience=svc-audit",
-      "shp.audit-blob.instance=pal-it",
-      "shp.patient-access-log.backfill-enabled=false"
+      "shp.audit-blob.instance=pal-it"
     })
 @Import(PatientAccessLogApiTest.Fakes.class)
 @Testcontainers
@@ -241,6 +240,7 @@ class PatientAccessLogApiTest {
                 String json = doc.get("payload", Document.class).toJson();
                 assertThat(json).contains("PatientAccessLog");
                 assertThat(json).contains("PATRQT");
+                assertThat(json).contains("\"patientId\": \"" + PATIENT_A_ID + "\"");
               });
         });
   }
@@ -349,6 +349,20 @@ class PatientAccessLogApiTest {
             userToken(PATIENT_A_SUB, "patient"));
     assertThat(badCursor.statusCode()).isEqualTo(400);
 
+    for (String time : List.of("+300000000-01-01T00:00:00Z", "-300000000-01-01T00:00:00Z")) {
+      String extreme = cursor("{\"occurredAt\":\"" + time + "\",\"eventId\":\"1\"}");
+      var overflow =
+          get("/api/v1/audit/my-access-log?cursor=" + extreme, userToken(PATIENT_A_SUB, "patient"));
+      assertThat(overflow.statusCode()).isEqualTo(400);
+      assertThat(JSON.readTree(overflow.body()).path("code").asString())
+          .isEqualTo("validation-failed");
+      var internal =
+          get(
+              "/internal/v1/patients/" + PATIENT_A_ID + "/access-log?cursor=" + extreme,
+              serviceToken("svc-clinical", "svc-audit", List.of("internal.audit")));
+      assertThat(internal.statusCode()).isEqualTo(400);
+    }
+
     // Verify TTL index is created on patient_access_log.
     var indexes = mongo.indexOps(MongoPatientAccessLogStore.COLLECTION).getIndexInfo();
     assertThat(indexes).anyMatch(ix -> "ix_patient_access_log_ttl".equals(ix.getName()));
@@ -386,11 +400,71 @@ class PatientAccessLogApiTest {
         get(path, serviceToken("svc-clinical", "svc-audit", List.of("internal.clinical")));
     assertThat(wrongRole.statusCode()).isEqualTo(403);
 
+    // Right caller and role, but a token that is not issued for svc-audit.
+    var wrongAudience =
+        get(path, serviceToken("svc-clinical", "shp-api", List.of("internal.audit")));
+    assertThat(wrongAudience.statusCode()).isEqualTo(403);
+
+    // Every authenticated call above left an audit record of the service account.
+    var records =
+        mongo
+            .find(
+                Query.query(Criteria.where("eventType").is("shp.audit.recorded.v1")),
+                Document.class,
+                MongoMessaging.OUTBOX)
+            .stream()
+            .map(d -> d.get("payload", Document.class).toJson())
+            .filter(json -> json.contains("PatientAccessLog/" + PATIENT_A_ID))
+            .toList();
+    assertThat(records).hasSize(4).allMatch(json -> json.contains("HOPERAT"));
+    assertThat(records).filteredOn(json -> json.contains("\"success\"")).hasSize(1);
+    assertThat(records).filteredOn(json -> json.contains("\"denied\"")).hasSize(3);
+
     var userTok = get(path, userToken(PATIENT_A_SUB, "patient"));
     assertThat(userTok.statusCode()).isEqualTo(403);
 
     var noTok = get(path, null);
     assertThat(noTok.statusCode()).isEqualTo(401);
+  }
+
+  @Test
+  void searchIsShownAndAReviewOfAnOlderSessionDoesNotCoverALaterEmergencyRead() throws Exception {
+    Instant now = clock.instant();
+    UUID session = UUID.randomUUID();
+    deliver(access(session, now.minus(Duration.ofHours(3)), "break-glass-start", "ETREAT"));
+    reviewService.acknowledge(session.toString(), "justified", "ok", "dpo-sub");
+    deliver(access(UUID.randomUUID(), now.minus(Duration.ofMinutes(150)), "read", "ETREAT"));
+    deliver(access(UUID.randomUUID(), now.minus(Duration.ofMinutes(60)), "read", "ETREAT"));
+    deliver(access(UUID.randomUUID(), now.minusSeconds(10), "search", "TREAT"));
+
+    var response = get("/api/v1/audit/my-access-log", userToken(PATIENT_A_SUB, "patient"));
+    JsonNode items = JSON.readTree(response.body()).path("items");
+    assertThat(items.size()).isEqualTo(4);
+    assertThat(items.get(0).path("action").asString()).isEqualTo("search");
+    assertThat(items.get(1).path("dpoReviewStatus").asString()).isEqualTo("pending");
+    assertThat(items.get(2).path("dpoReviewStatus").asString()).isEqualTo("reviewed");
+    assertThat(items.get(3).path("dpoReviewStatus").asString()).isEqualTo("reviewed");
+  }
+
+  private CloudEvent access(UUID eventId, Instant at, String action, String purpose) {
+    return auditEvent(
+        eventId,
+        at,
+        "clinical",
+        action,
+        "success",
+        "doctor",
+        "Practitioner/" + DOCTOR_ID,
+        PATIENT_A_ID,
+        "Patient/" + PATIENT_A_ID,
+        purpose,
+        "ETREAT".equals(purpose) ? "Synthetic emergency reason for the test" : null);
+  }
+
+  private static String cursor(String json) {
+    return java.util.Base64.getUrlEncoder()
+        .withoutPadding()
+        .encodeToString(json.getBytes(StandardCharsets.UTF_8));
   }
 
   private void deliver(CloudEvent event) {

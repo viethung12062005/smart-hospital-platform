@@ -125,14 +125,14 @@ irreversible; the review is stored in `break_glass_reviews`, separately from the
 ### A7 `GET /api/v1/audit/my-access-log` (`view-my-access-log`, AC-AL.1)
 Permission: `PatientAccessLog:read` (`P`, `PATRQT`). Parameters: `limit` (1–100, default 20), `cursor` (keyset by `occurredAt desc, eventId`).
 - The patient filter is **always forced** to the caller's own `fhirUser` patient id (own patient only, no guardian; any `patientId` query param is rejected as `400 unsupported-parameter`).
-- Reads from the `patient_access_log` MongoDB projection (populated in the AUD-01 consumer transaction, 365-day TTL on `occurredAt`, index `{patientId:1, occurredAt:-1, _id:-1}`).
+- Reads from the `patient_access_log` MongoDB projection (populated right after the AUD-01 consumer transaction, 365-day TTL on `occurredAt`, index `{patientId:1, occurredAt:-1, _id:-1}`).
 - Returns entries from the last 12 months, newest first: `{ "items": [{ "occurredAt", "actorRole", "actorName", "department", "action", "purposeOfUse", "emergencyAccess", "dpoReviewStatus" }], "nextCursor" }`.
 - `actorName` and `department` are resolved from `clinical` (`GET /internal/v1/practitioners/{id}/summary`); never returns raw `actor.subject`, `client.ip`, `client.userAgent`, clinical content, or break-glass `reason`.
 - For emergency access (`emergencyAccess: true`), `dpoReviewStatus` is `"reviewed"` once the DPO acknowledges the break-glass review in `break_glass_reviews`, or `"pending"` otherwise (`null` for non-emergency rows).
-- Writes a `read` audit record (`resource = PatientAccessLog/<patientId>`, `purposeOfUse = PATRQT`). Target latency ≤ 1 minute from access event (AC-AL.1).
+- Writes a `read` audit record (`resource = PatientAccessLog` plus query parameter names, `patientId` = the caller's own patient id, `purposeOfUse = PATRQT`). Target latency ≤ 1 minute from access event (AC-AL.1).
 
 ### A8 `GET /internal/v1/patients/{id}/access-log` (internal, called by `svc-clinical` for data export)
-Parameters: `limit` (1–100, default 20), `cursor`. Requires a service token with role `internal.audit` and an allowed caller `azp` (`svc-clinical`; `identity/realm/services.json`). Never routed through the gateway. Returns the same `{ "items", "nextCursor" }` shape and redaction rules as A7 for the requested patient id.
+Parameters: `limit` (1–100, default 20), `cursor`. Requires a service token with role `internal.audit` and an allowed caller `azp` (`svc-clinical`; `identity/realm/services.json`), issued for `svc-audit` only (a token that carries `shp-api` is refused). Every call, allowed or denied, writes a `read` audit record (actor role `system`, `HOPERAT`, `resource = PatientAccessLog/<id>`). Never routed through the gateway. Returns the same `{ "items", "nextCursor" }` shape and redaction rules as A7 for the requested patient id.
 
 ## 3. ML (`/api/v1/ml` + internal)
 

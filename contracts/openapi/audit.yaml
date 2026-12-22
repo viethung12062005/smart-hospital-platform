@@ -717,7 +717,11 @@ paths:
       x-doc: detailed-design/11-api-notification-audit-ml.md
       responses:
         '200':
-          description: Success
+          description: Accesses of the last 12 months, newest first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PatientAccessLogPage'
         '400':
           description: Bad request
           content:
@@ -760,6 +764,24 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        description: Page size
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: cursor
+        in: query
+        required: false
+        description: nextCursor of the previous page
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 2048
   /internal/v1/patients/{id}/access-log:
     get:
       operationId: A8
@@ -771,7 +793,11 @@ paths:
       x-doc: detailed-design/11-api-notification-audit-ml.md
       responses:
         '200':
-          description: Success
+          description: Accesses of the last 12 months, newest first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PatientAccessLogPage'
         '400':
           description: Bad request
           content:
@@ -820,6 +846,23 @@ paths:
         required: true
         schema:
           type: string
+      - name: limit
+        in: query
+        required: false
+        description: Page size
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: cursor
+        in: query
+        required: false
+        description: nextCursor of the previous page
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 2048
       x-internal: true
       security:
       - workloadIdentity: []
@@ -1007,6 +1050,85 @@ components:
           maxItems: 200
           items:
             $ref: '#/components/schemas/AuditRecord'
+        nextCursor:
+          type:
+          - string
+          - 'null'
+          description: Opaque; null on the last page
+    PatientAccessLogItem:
+      type: object
+      required:
+      - occurredAt
+      - actorRole
+      - actorName
+      - department
+      - action
+      - purposeOfUse
+      - emergencyAccess
+      - dpoReviewStatus
+      properties:
+        occurredAt:
+          type: string
+          format: date-time
+        actorRole:
+          type: string
+          enum:
+          - doctor
+          - nurse
+        actorName:
+          type:
+          - string
+          - 'null'
+          description: Display name; null when it cannot be resolved
+        department:
+          type:
+          - string
+          - 'null'
+        action:
+          type: string
+          enum:
+          - read
+          - search
+          - create
+          - update
+          - delete
+          - reschedule
+          - download-url
+          - ai-query
+          - ai-summary
+          - audit-query
+          - break-glass-start
+          - export
+          - login
+        purposeOfUse:
+          type: string
+          enum:
+          - TREAT
+          - ETREAT
+          - HOPERAT
+          - PATRQT
+        emergencyAccess:
+          type: boolean
+        dpoReviewStatus:
+          type:
+          - string
+          - 'null'
+          enum:
+          - pending
+          - reviewed
+          - null
+          description: Null for a row that is not an emergency access
+    PatientAccessLogPage:
+      type: object
+      required:
+      - items
+      - nextCursor
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/PatientAccessLogItem'
         nextCursor:
           type:
           - string

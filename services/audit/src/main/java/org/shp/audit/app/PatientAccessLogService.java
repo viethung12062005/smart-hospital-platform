@@ -3,7 +3,12 @@ package org.shp.audit.app;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeParseException;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.shp.audit.domain.BreakGlassReview;
@@ -34,14 +39,18 @@ public class PatientAccessLogService {
   public static final String DPO_PENDING = "pending";
   public static final String DPO_REVIEWED = "reviewed";
 
-  private static final Duration BREAK_GLASS_WINDOW = Duration.ofHours(4);
+  /** Break-glass session TTL (15 §5: 60 minutes) plus one minute of clock skew. */
+  private static final Duration BREAK_GLASS_WINDOW = Duration.ofMinutes(61);
+
   private static final String PRACTITIONER_PREFIX = "Practitioner/";
   private static final Set<String> CLINICAL_ROLES = Set.of("doctor", "nurse");
   private static final Set<String> ACCESS_ACTIONS =
       Set.of(
           "read",
+          "search",
           "create",
           "update",
+          "reschedule",
           "delete",
           "download-url",
           "ai-query",
@@ -64,7 +73,7 @@ public class PatientAccessLogService {
     this.clock = clock;
   }
 
-  /** Called within the audit inbox transaction. */
+  /** Called after the audit inbox transaction committed. */
   public boolean onRecorded(CloudEvent event) {
     return onRecorded(event.id(), event.data());
   }
@@ -96,7 +105,12 @@ public class PatientAccessLogService {
     if (occurredAtRaw.isBlank()) {
       return false;
     }
-    Instant occurredAt = Instant.parse(occurredAtRaw);
+    Instant occurredAt;
+    try {
+      occurredAt = OffsetDateTime.parse(occurredAtRaw).toInstant();
+    } catch (DateTimeParseException e) {
+      return false;
+    }
     Instant cutoff = clock.instant().minus(MongoPatientAccessLogStore.RETENTION);
     if (occurredAt.isBefore(cutoff)) {
       return false;
@@ -149,16 +163,39 @@ public class PatientAccessLogService {
       nextCursor = new PatientAccessLogCursor(last.occurredAt(), last.eventId()).encode();
     }
 
-    List<PatientAccessLogItem> items = pageRows.stream().map(this::toItem).toList();
+    // One review query and one lookup per distinct practitioner for the whole page.
+    List<BreakGlassReview> pageReviews = reviewsFor(patientId, pageRows);
+    Map<String, Optional<PractitionerDirectoryClient.Summary>> staff = new HashMap<>();
+    for (PatientAccessLogEntry row : pageRows) {
+      extractPractitionerId(row.actorFhirUser())
+          .ifPresent(id -> staff.computeIfAbsent(id, practitioners::summary));
+    }
+    List<PatientAccessLogItem> items =
+        pageRows.stream().map(row -> toItem(row, staff, pageReviews)).toList();
     return new PatientAccessLogPage(items, nextCursor);
   }
 
-  private PatientAccessLogItem toItem(PatientAccessLogEntry entry) {
+  private List<BreakGlassReview> reviewsFor(String patientId, List<PatientAccessLogEntry> rows) {
+    List<PatientAccessLogEntry> emergency =
+        rows.stream().filter(PatientAccessLogEntry::emergencyAccess).toList();
+    if (emergency.isEmpty()) {
+      return List.of();
+    }
+    // Rows are newest first.
+    Instant newest = emergency.get(0).occurredAt();
+    Instant oldest = emergency.get(emergency.size() - 1).occurredAt();
+    return reviews.findForPatient(patientId, oldest.minus(BREAK_GLASS_WINDOW), newest);
+  }
+
+  private PatientAccessLogItem toItem(
+      PatientAccessLogEntry entry,
+      Map<String, Optional<PractitionerDirectoryClient.Summary>> staff,
+      List<BreakGlassReview> pageReviews) {
     Optional<PractitionerDirectoryClient.Summary> summary =
-        extractPractitionerId(entry.actorFhirUser()).flatMap(practitioners::summary);
+        extractPractitionerId(entry.actorFhirUser()).flatMap(staff::get);
     String actorName = summary.map(PractitionerDirectoryClient.Summary::displayName).orElse(null);
     String department = summary.map(PractitionerDirectoryClient.Summary::department).orElse(null);
-    String dpoReviewStatus = resolveDpoReviewStatus(entry);
+    String dpoReviewStatus = resolveDpoReviewStatus(entry, pageReviews);
 
     return new PatientAccessLogItem(
         entry.occurredAt(),
@@ -171,17 +208,26 @@ public class PatientAccessLogService {
         dpoReviewStatus);
   }
 
-  private String resolveDpoReviewStatus(PatientAccessLogEntry entry) {
+  /**
+   * The review of the session itself (same event id), otherwise of the latest session the same
+   * practitioner started for this patient within {@link #BREAK_GLASS_WINDOW} before the access.
+   */
+  private static String resolveDpoReviewStatus(
+      PatientAccessLogEntry entry, List<BreakGlassReview> pageReviews) {
     if (!entry.emergencyAccess()) {
       return null;
     }
-    return reviews
-        .findForAccess(
-            entry.eventId(),
-            entry.patientId(),
-            entry.actorFhirUser(),
-            entry.occurredAt(),
-            BREAK_GLASS_WINDOW)
+    Instant earliest = entry.occurredAt().minus(BREAK_GLASS_WINDOW);
+    return pageReviews.stream()
+        .filter(r -> r.id().equals(entry.eventId()))
+        .findFirst()
+        .or(() ->
+            pageReviews.stream()
+                .filter(r -> r.practitionerRef() != null)
+                .filter(r -> r.practitionerRef().equals(entry.actorFhirUser()))
+                .filter(r -> !r.occurredAt().isAfter(entry.occurredAt()))
+                .filter(r -> !r.occurredAt().isBefore(earliest))
+                .max(Comparator.comparing(BreakGlassReview::occurredAt)))
         .filter(r -> BreakGlassReview.ACKNOWLEDGED.equals(r.status()))
         .map(r -> DPO_REVIEWED)
         .orElse(DPO_PENDING);

@@ -55,7 +55,7 @@ public class MongoPatientAccessLogStore {
   }
 
   /**
-   * Joins the audit inbox transaction; redelivered events with the same {@code eventId} are
+   * Runs after the audit inbox transaction; redelivered events with the same {@code eventId} are
    * idempotent no-ops.
    */
   public boolean add(PatientAccessLogEntry entry) {

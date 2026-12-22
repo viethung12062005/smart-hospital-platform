@@ -3,16 +3,22 @@ package org.shp.audit.app;
 import java.util.List;
 import org.shp.audit.infra.AuditSpool;
 import org.shp.events.CloudEvent;
+import org.shp.messaging.Inbox;
 import org.shp.messaging.PoisonEventException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
- * Takes a validated audit event and puts its record in the spool. The spool, break-glass review,
- * and patient access log projection join the inbox transaction.
+ * Takes a validated audit event and puts its record in the spool. The spool and break-glass review
+ * join the inbox transaction; the patient access log projection runs after the commit ({@link
+ * #handleOnce}), so it can never abort or roll back audit intake.
  */
 public class AuditIntake {
 
   public static final String TYPE = "shp.audit.recorded.v1";
   public static final String CONSUMER = "audit";
+
+  private static final Logger log = LoggerFactory.getLogger(AuditIntake.class);
 
   private final AuditSpool spool;
   private final String instance;
@@ -35,6 +41,27 @@ public class AuditIntake {
     this.accessLog = accessLog;
   }
 
+  /**
+   * Wraps the inbox: runs the transactional intake, then projects the event into the patient access
+   * log. The projection also runs for a redelivered event (it is idempotent), which repairs a crash
+   * between the commit and the projection. When the intake itself fails nothing is projected.
+   */
+  public boolean handleOnce(Inbox inbox, String consumer, CloudEvent event, Runnable handler) {
+    boolean first = inbox.handleOnce(consumer, event, handler);
+    if (accessLog != null) {
+      try {
+        accessLog.onRecorded(event);
+      } catch (RuntimeException e) {
+        // Best effort: the audit record is safe; a backfill run adds the missing entry.
+        log.error(
+            "Patient access log projection failed for event {}; run the backfill to repair: {}",
+            event.id(),
+            e.toString());
+      }
+    }
+    return first;
+  }
+
   public void onRecorded(CloudEvent event) {
     if (event.data() == null || !event.id().equals(event.data().path("eventId").asString(""))) {
 
@@ -44,9 +71,5 @@ public class AuditIntake {
     spool.add(event.id(), instance, event.data().toString());
 
     reviews.onRecorded(event);
-
-    if (accessLog != null) {
-      accessLog.onRecorded(event);
-    }
   }
 }

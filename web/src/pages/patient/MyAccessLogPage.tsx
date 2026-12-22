@@ -44,78 +44,80 @@ export function MyAccessLogPage() {
 
         {logQuery.isError && <ProblemAlert error={logQuery.error} />}
 
-        <Card>
-          {items.length === 0 && !logQuery.isError ? (
-            <EmptyState title={t('myAccessLog.empty')} />
-          ) : (
-            <Stack gap="md">
-              <Table.ScrollContainer minWidth={680}>
-                <Table striped highlightOnHover withTableBorder aria-label={t('myAccessLog.tableLabel')}>
-                  <Table.Thead>
-                    <Table.Tr>
-                      <Table.Th>{t('myAccessLog.colTime')}</Table.Th>
-                      <Table.Th>{t('myAccessLog.colStaff')}</Table.Th>
-                      <Table.Th>{t('myAccessLog.colRole')}</Table.Th>
-                      <Table.Th>{t('myAccessLog.colDepartment')}</Table.Th>
-                      <Table.Th>{t('myAccessLog.colAction')}</Table.Th>
-                      <Table.Th>{t('myAccessLog.colPurpose')}</Table.Th>
-                      <Table.Th>{t('myAccessLog.colStatus')}</Table.Th>
-                    </Table.Tr>
-                  </Table.Thead>
-                  <Table.Tbody>
-                    {items.map((item, idx) => (
-                      <Table.Tr
-                        key={`${item.occurredAt}-${item.action}-${idx}`}
-                        data-emergency={item.emergencyAccess ? 'true' : 'false'}
-                      >
-                        <Table.Td>{formatDateTime(item.occurredAt)}</Table.Td>
-                        <Table.Td>{item.actorName ?? t('myAccessLog.unknownStaff')}</Table.Td>
-                        <Table.Td>{roleLabel(item.actorRole)}</Table.Td>
-                        <Table.Td>{item.department ?? t('myAccessLog.unknownDepartment')}</Table.Td>
-                        <Table.Td>{actionLabel(item.action)}</Table.Td>
-                        <Table.Td>
-                          <Badge color={item.emergencyAccess ? 'red' : 'blue'} variant="light">
-                            {purposeLabel(item.purposeOfUse)}
-                          </Badge>
-                        </Table.Td>
-                        <Table.Td>
-                          {item.emergencyAccess ? (
-                            <Group gap="xs">
-                              <Badge color="red" variant="filled">
-                                {t('myAccessLog.emergencyBadge')}
-                              </Badge>
-                              <Badge color={item.dpoReviewStatus === 'reviewed' ? 'teal' : 'orange'} variant="light">
-                                {item.dpoReviewStatus === 'reviewed'
-                                  ? t('myAccessLog.dpoReviewed')
-                                  : t('myAccessLog.dpoPending')}
-                              </Badge>
-                            </Group>
-                          ) : (
-                            <Text size="sm" c="dimmed">
-                              —
-                            </Text>
-                          )}
-                        </Table.Td>
+        {(items.length > 0 || !logQuery.isError) && (
+          <Card>
+            {items.length === 0 ? (
+              <EmptyState title={t('myAccessLog.empty')} />
+            ) : (
+              <Stack gap="md">
+                <Table.ScrollContainer minWidth={680}>
+                  <Table striped highlightOnHover withTableBorder aria-label={t('myAccessLog.tableLabel')}>
+                    <Table.Thead>
+                      <Table.Tr>
+                        <Table.Th>{t('myAccessLog.colTime')}</Table.Th>
+                        <Table.Th>{t('myAccessLog.colStaff')}</Table.Th>
+                        <Table.Th>{t('myAccessLog.colRole')}</Table.Th>
+                        <Table.Th>{t('myAccessLog.colDepartment')}</Table.Th>
+                        <Table.Th>{t('myAccessLog.colAction')}</Table.Th>
+                        <Table.Th>{t('myAccessLog.colPurpose')}</Table.Th>
+                        <Table.Th>{t('myAccessLog.colStatus')}</Table.Th>
                       </Table.Tr>
-                    ))}
-                  </Table.Tbody>
-                </Table>
-              </Table.ScrollContainer>
+                    </Table.Thead>
+                    <Table.Tbody>
+                      {items.map((item, idx) => (
+                        <Table.Tr
+                          key={`${item.occurredAt}-${item.action}-${idx}`}
+                          data-emergency={item.emergencyAccess ? 'true' : 'false'}
+                        >
+                          <Table.Td>{formatDateTime(item.occurredAt)}</Table.Td>
+                          <Table.Td>{item.actorName ?? t('myAccessLog.unknownStaff')}</Table.Td>
+                          <Table.Td>{roleLabel(item.actorRole)}</Table.Td>
+                          <Table.Td>{item.department ?? t('myAccessLog.unknownDepartment')}</Table.Td>
+                          <Table.Td>{actionLabel(item.action)}</Table.Td>
+                          <Table.Td>
+                            <Badge color={item.emergencyAccess ? 'red' : 'blue'} variant="light">
+                              {purposeLabel(item.purposeOfUse)}
+                            </Badge>
+                          </Table.Td>
+                          <Table.Td>
+                            {item.emergencyAccess ? (
+                              <Group gap="xs">
+                                <Badge color="red" variant="filled">
+                                  {t('myAccessLog.emergencyBadge')}
+                                </Badge>
+                                <Badge color={item.dpoReviewStatus === 'reviewed' ? 'teal' : 'orange'} variant="light">
+                                  {item.dpoReviewStatus === 'reviewed'
+                                    ? t('myAccessLog.dpoReviewed')
+                                    : t('myAccessLog.dpoPending')}
+                                </Badge>
+                              </Group>
+                            ) : (
+                              <Text size="sm" c="dimmed">
+                                —
+                              </Text>
+                            )}
+                          </Table.Td>
+                        </Table.Tr>
+                      ))}
+                    </Table.Tbody>
+                  </Table>
+                </Table.ScrollContainer>
 
-              {logQuery.hasNextPage && (
-                <Group justify="center">
-                  <Button
-                    variant="light"
-                    loading={logQuery.isFetchingNextPage}
-                    onClick={() => logQuery.fetchNextPage()}
-                  >
-                    {logQuery.isFetchingNextPage ? t('myAccessLog.loadingMore') : t('myAccessLog.loadMore')}
-                  </Button>
-                </Group>
-              )}
-            </Stack>
-          )}
-        </Card>
+                {logQuery.hasNextPage && (
+                  <Group justify="center">
+                    <Button
+                      variant="light"
+                      loading={logQuery.isFetchingNextPage}
+                      onClick={() => logQuery.fetchNextPage()}
+                    >
+                      {logQuery.isFetchingNextPage ? t('myAccessLog.loadingMore') : t('myAccessLog.loadMore')}
+                    </Button>
+                  </Group>
+                )}
+              </Stack>
+            )}
+          </Card>
+        )}
       </Stack>
     </div>
   );

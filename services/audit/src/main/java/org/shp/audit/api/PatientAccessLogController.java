@@ -29,7 +29,10 @@ public class PatientAccessLogController {
   }
 
   @GetMapping(value = "/api/v1/audit/my-access-log", produces = MediaType.APPLICATION_JSON_VALUE)
-  @RequireShpAuthz(resource = "PatientAccessLog", action = "read")
+  @RequireShpAuthz(
+      resource = "PatientAccessLog",
+      action = "read",
+      context = "patientAccessLogFacts")
   public ResponseEntity<PatientAccessLogPage> myAccessLog(HttpServletRequest request) {
     Map<String, String[]> params = request.getParameterMap();
     for (String key : params.keySet()) {
