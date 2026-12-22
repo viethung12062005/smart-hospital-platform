@@ -696,29 +696,31 @@ def run_turn(
             if call.name == SEARCH_SLOTS:
                 doctors = scheduling.list_doctors(args["specialty"])
                 doctor_names = {d["practitionerId"]: d["name"] for d in doctors}
+                pid = args.get("practitionerId")
+                scope = (args["specialty"], pid)
                 try:
                     slots = scheduling.search_slots(
                         args["specialty"],
                         date.fromisoformat(args["from"]),
                         date.fromisoformat(args["to"]),
-                        args.get("practitionerId"),
+                        pid,
                     )
                 except ShpError as exc:
                     search_failed = True
+                    if scope != options_scope:
+                        options, options_scope = [], None
                     messages.append(_tool_result_message(call.id, {"error": exc.info.code}))
                     continue
                 if requested is not None:
                     slots = [s for s in slots if (dt := _slot_vn_datetime(s)) is not None and dt.date() == requested]
                 picked = _filter_and_pick_slots(slots, args.get("shift", "all"), max_options=6)
                 found = [format_slot(s, doctor_names, args["specialty"]) for s in picked]
-                pid = args.get("practitionerId")
-                scope = (args["specialty"], pid)
                 if found:
                     options, options_scope = found, scope
                 else:
                     # An empty shift keeps the slots of another shift, but not those of another doctor or specialty.
                     if scope != options_scope:
-                        options = []
+                        options, options_scope = [], None
                     empty_searches.append(
                         _EmptySearch(args["specialty"], args["shift"], pid, doctor_names.get(pid) if pid else None)
                     )

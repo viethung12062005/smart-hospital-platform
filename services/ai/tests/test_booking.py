@@ -23,6 +23,7 @@ from shp_ai.booking.tools import (
     SEARCH_SLOTS,
     hospital_now,
 )
+from shp_platform.errors import ShpError
 from shp_platform.llm import ChatMessage, FakeProvider, ToolCall
 
 from .conftest import PATIENT, bearer, fake_providers
@@ -1605,7 +1606,12 @@ def test_conflicting_days_ask_the_patient_before_any_search(monkeypatch: pytest.
     assert "23/12/2026" in result.reply and "25/12/2026" in result.reply and "ngày nào" in result.reply
 
 
-def _run_searches(message: str, free: list[tuple[str, str | None]], *searches: tuple[str, str | None, str]) -> Any:
+def _run_searches(
+    message: str,
+    free: list[tuple[str, str | None]],
+    *searches: tuple[str, str | None, str],
+    fail_calls: set[int] | None = None,
+) -> Any:
     """Run one turn over (specialty, doctor, shift) searches; only a (specialty, doctor) pair in `free` has a slot."""
     from shp_ai.booking import service
     from shp_platform.llm.router import RouterResult
@@ -1629,10 +1635,17 @@ def _run_searches(message: str, free: list[tuple[str, str | None]], *searches: t
             return replies.pop(0)
 
     class StubScheduling:
+        def __init__(self) -> None:
+            self.calls = 0
+
         def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
             return [{"practitionerId": DOCTOR_TU, "name": "BS. Tú"}]
 
         def search_slots(self, specialty: str, start: date, end: date, doctor: str | None = None) -> list[Any]:
+            idx = self.calls
+            self.calls += 1
+            if fail_calls and idx in fail_calls:
+                raise ShpError("dependency-unavailable")
             return [{"id": SLOT_ID, "start": "2026-12-25T01:30:00Z"}] if (specialty, doctor) in free else []
 
     return service.run_turn(StubRouter(), StubScheduling(), "patient-1", [], message)  # type: ignore[arg-type]
@@ -1685,3 +1698,66 @@ def test_a_day_list_sharing_one_month_is_not_locked_to_its_last_day() -> None:
     assert requested_date("Đặt lịch khám ngày 25, ngày 26/12", today) is None
     for lead in ("thứ 6", "lúc 8 giờ 30", "lúc 8h30", "8:30", "25 tháng 12"):
         assert requested_date(f"Đặt lịch khám {lead}, 25/12", today) == date(2026, 12, 25), lead
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("25, 26/12 có lịch không?", None),
+        ("Đặt lịch khám ngày 25, 26/12 có lịch không?", None),
+        ("25, 26/12 tôi muốn khám", None),
+        ("Thứ 6, 26/12 có lịch không?", date(2026, 12, 26)),
+        ("Lúc 8 giờ 30, 26/12 tôi muốn khám", date(2026, 12, 26)),
+        ("8:30, 26/12 có lịch không?", date(2026, 12, 26)),
+        ("Đổi lịch ngày 25, sang 26/12", date(2026, 12, 26)),
+        ("Số 25, tôi muốn đặt lịch ngày 26/12", date(2026, 12, 26)),
+    ],
+)
+def test_day_list_with_after_date_intent_or_question_is_not_locked(message: str, expected: date | None) -> None:
+    assert requested_date(message, date(2026, 12, 22)) == expected
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Đặt lịch khám cho bé 3 tháng 1 tuần nay", None),
+        ("Dat lich kham cho be 3 thang 1 tuan nay", None),
+        ("Dat lich kham ngay 3 thang 1 tuan nay", None),
+        ("Đặt lịch khám ngày 25 tháng 12 tuần nay", None),
+        ("Đặt lịch khám ngày 3 tháng 1 tuần này", date(2027, 1, 3)),
+        ("Đặt lịch khám cho bé 3 tháng 1 tuần này", date(2027, 1, 3)),
+        ("Đặt lịch khám ngày 25 tháng 12 tuần này", date(2026, 12, 25)),
+        ("Dat lich kham ngay 3 thang 1 tuan này", date(2027, 1, 3)),
+    ],
+)
+def test_tuan_nay_duration_is_not_a_date_while_accented_this_week_stays_a_date(
+    message: str, expected: date | None
+) -> None:
+    assert requested_date(message, date(2026, 12, 22)) == expected
+
+
+@pytest.mark.parametrize(
+    ("message", "second"),
+    [
+        ("Đặt lịch với bác sĩ Tú khoa tim mạch ngày 25/12", ("cardiology", DOCTOR_TU, "all")),
+        ("Đặt lịch khám da liễu ngày 25/12", ("dermatology", None, "all")),
+    ],
+)
+def test_a_failed_search_drops_slots_of_another_doctor_or_specialty(
+    message: str, second: tuple[str, str | None, str]
+) -> None:
+    result = _run_searches(message, [("cardiology", None)], ("cardiology", None, "all"), second, fail_calls={1})
+    assert result.options == [] and result.proposal is None
+    assert not claims_card(result.reply)
+
+
+def test_a_failed_search_keeps_slots_of_the_same_scope() -> None:
+    scope = ("cardiology", DOCTOR_TU)
+    result = _run_searches(
+        "Đặt lịch với bác sĩ Tú khoa tim mạch ngày 25/12",
+        [scope],
+        (*scope, "morning"),
+        (*scope, "afternoon"),
+        fail_calls={1},
+    )
+    assert [o.slot_id for o in result.options] == [SLOT_ID] and result.proposal is not None

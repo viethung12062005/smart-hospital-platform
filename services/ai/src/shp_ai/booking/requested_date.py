@@ -33,7 +33,7 @@ _DATE_RE = re.compile(
     r"(?<![\d/-])(?:(?P<iso>\d{4}-\d{2}-\d{2})"
     r"|(?!24/7(?![/\d]))(?P<dmy>\d{1,2}/\d{1,2}(?:/\d{4})?|\d{1,2}-\d{1,2}-\d{4})"
     r"|(?P<d>\d{1,2}) thang (?P<m>\d{1,2})(?: nam (?P<y>\d{4}))?"
-    r"(?! (?:tuan(?! nay)|ngay|tuoi)(?!\w)))(?![\d/-])"
+    r"(?! (?:tuan(?! nay(?!\w))|ngay|tuoi)(?!\w)))(?![\d/-])"
     r"|(?<!\w)(?P<rel>(?:hom|sang|chieu|toi|trua) nay|day after tomorrow|tomorrow|today"
     r"|(?<=ngay )(?:kia|mot)|mai)(?!\w)"
 )
@@ -42,6 +42,10 @@ _PERSON_BEFORE_MAI_RE = re.compile(
     r"|be|em|chau|con|me|bo|vo|chong|cho|voi|cua|giup|gium|dum|ho) $"
 )
 _ALLOWED_NAY_HEADS = frozenset({"hôm", "hom", "sáng", "sang", "chiều", "chieu", "tối", "toi", "trưa", "trua"})
+# "3 tháng 1 tuần nay" is a duration ("for a week now"), whereas "tuần này" means "this week".
+# Unaccented "tuan nay" is ambiguous, so require the grave accent on "này" to avoid locking a wrong date.
+_TUAN_NAY_AFTER_RE = re.compile(r" tuan nay(?!\w)")
+_TUAN_THIS_WEEK_AFTER_RE = re.compile(r" (?:tuần|tuan) này(?!\w)")
 # A title or "cho" and the capitalised name after it are masked: "bác sĩ Tú" is not "từ", "chị Mai" is not tomorrow.
 _MASK = "¤"
 _NAME_TITLE_RE = re.compile(r"(?<!\w)(?:bác s[ĩỹ]|bac si|bs\.?|dr\.?|anh|chị|chi|chú|cô|ông|bà|bé|cho)(?= )")
@@ -180,9 +184,11 @@ def _has_cancel(collapsed: str, text: str, folded: str) -> bool:
 
 
 def _is_valid_date_match(found: re.Match[str], collapsed: str, text: str, folded: str) -> bool:
-    """Exclude false-positive relative date hits (e.g. a person named Mai, 'mãi', 'này', 'một')."""
+    """Exclude false-positive date hits (e.g. 'tuần nay' duration, a person named Mai, 'mãi', 'này', 'một')."""
     rel = found["rel"]
     if rel is None:
+        if found["d"] is not None and _TUAN_NAY_AFTER_RE.match(folded[found.end() : found.end() + 12]):
+            return bool(_TUAN_THIS_WEEK_AFTER_RE.match(text[found.end() : found.end() + 12]))
         return True
     raw_low = text[found.start() : found.end()]
     if rel == "mai":
@@ -359,6 +365,7 @@ def _resolve(message: str, today: date) -> tuple[date | None, tuple[date, ...]]:
                 unclear.append(parsed)
             continue
 
+        lead_in = bool(_LEAD_IN_RE.search(head))
         if is_change:
             marker = _NEW_DATE_RE.search(head)
             tied = bool(
@@ -366,21 +373,26 @@ def _resolve(message: str, today: date) -> tuple[date | None, tuple[date, ...]]:
             )
         else:
             tied = _follows_request(head, tail, is_question) or bool(
-                _LEAD_IN_RE.search(head)
+                lead_in
                 and (
                     _AFTER_DATE_INTENT_RE.search(tail)
                     or (is_question and _AFTER_DATE_QUESTION_RE.search(tail) and not _POSSESSIVE_RE.search(tail))
                 )
             )
-        is_bare = bool(_LEAD_IN_RE.search(head)) and not tail.strip()
+        is_bare = lead_in and not tail.strip()
         if not tied and not is_bare and not _ALT_OR_CORRECTION_RE.search(folded[start:end]) and prev_delim != "nhung":
             continue
         if parsed is None:
             return nothing
+        if (
+            not (is_change and tied)
+            and lead_in
+            and prev_delim == ","
+            and _BARE_DAY_BEFORE_RE.search(folded[max(0, start - 16) : start - 1])
+        ):
+            return nothing
         if tied:
             wanted.append(parsed)
-        elif is_bare and prev_delim == "," and _BARE_DAY_BEFORE_RE.search(folded[: start - 1]):
-            return nothing
         elif is_bare and prev_delim != "nhung":
             bare.append((len(wanted), parsed))
         else:
