@@ -310,7 +310,7 @@ def extract_document(
     level = 0
 
     for _ in range(2):
-        res = router.complete(TASK, messages, known_pii=known_pii, start_level=level)
+        res = router.complete(TASK, messages, known_pii=known_pii, start_level=level, json_reply=True)
         attempts.append(res)
         if not res.answered:
             break

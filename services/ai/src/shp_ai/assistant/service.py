@@ -5,7 +5,7 @@ tokens in a <documents> block → router (DeepSeek → Gemini → Ollama, PII re
 verbatim quote, no directives) → on failure retry once with the next model → still failing: answered=false.
 All models fail: retrieval-only mode (return the list of relevant items). Budget exhausted: budget_exceeded.
 `names` returns the names of the people involved, masked by the router. When it fails, no model is called:
-retrieval-only.
+retrieval-only. It is not called when no model will be (rejected input, no passage, budget exhausted).
 """
 
 import html
@@ -102,6 +102,16 @@ def _known_pii(names: Callable[[], Sequence[str]] | None) -> dict[str, Sequence[
         return None
 
 
+def _over_budget(router: Router, result: AskResult) -> bool:
+    """Budget exhausted: record the refused attempt as the router would, without waiting for the names."""
+    if not router.budget_exhausted():
+        return False
+    result.budget_exceeded = True
+    result.router = RouterResult(answered=False, budget_exceeded=True)
+    result.attempts.append(result.router)
+    return True
+
+
 def ask(
     router: Router,
     index: SearchIndex,
@@ -121,9 +131,9 @@ def ask(
     result = AskResult(False, NO_ANSWER, [], prompt_version=version, retrieval_mode=found.mode)
     level = 0
     rejected: str | None = None
-    known = _known_pii(names)
+    known = None if _over_budget(router, result) else _known_pii(names)
     for _ in range(2 if known is not None else 0):  # first attempt + one retry with the next model on a bad output
-        r = router.complete(TASK, messages, known, start_level=level)
+        r = router.complete(TASK, messages, known, start_level=level, json_reply=True)
         result.attempts.append(r)
         result.router = r
         if r.budget_exceeded:
@@ -219,9 +229,9 @@ def ask_stream(
     rejected: str | None = None
     visible = False  # tokens are on the client's screen and not retracted yet
     first_token_seen = False
-    known = _known_pii(names)
+    known = None if _over_budget(router, result) else _known_pii(names)
     for _ in range(2 if known is not None else 0):  # first attempt + one retry with the next model on a bad output
-        stream = router.stream(TASK, messages, known, start_level=level)
+        stream = router.stream(TASK, messages, known, start_level=level, json_reply=True)
         r = stream.result
         result.attempts.append(r)
         result.router = r

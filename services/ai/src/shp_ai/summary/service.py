@@ -101,7 +101,7 @@ def summarize(router: Router, ev: list[Evidence], names: Sequence[str]) -> Summa
     attempts: list[RouterResult] = []
     level = 0
     for _ in range(2):
-        r = router.complete(TASK, messages, known_pii={"PERSON": names}, start_level=level)
+        r = router.complete(TASK, messages, known_pii={"PERSON": names}, start_level=level, json_reply=True)
         attempts.append(r)
         if not r.answered:
             break

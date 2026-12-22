@@ -41,9 +41,15 @@ class Directory(Protocol):
 def names_of(record: dict[str, Any]) -> tuple[str, ...]:
     """Every full name in a FHIR record, in both word orders. Raises on an unexpected shape."""
     found: dict[str, None] = {}
-    for n in record.get("name") or []:
-        given, family = " ".join(n.get("given") or []), n.get("family") or ""
-        for value in (n.get("text") or "", f"{family} {given}", f"{given} {family}"):
+    names = record.get("name", [])
+    if not isinstance(names, list):
+        raise TypeError("name is not a list")
+    for n in names:
+        parts, family, text = n.get("given", []), n.get("family", ""), n.get("text", "")
+        if not isinstance(parts, list) or not all(isinstance(v, str) for v in (*parts, family, text)):
+            raise TypeError("unexpected name shape")
+        given = " ".join(parts)
+        for value in (text, f"{family} {given}", f"{given} {family}"):
             if value.strip():
                 found[value.strip()] = None
     return tuple(found)
@@ -104,7 +110,7 @@ class ClinicalDirectory:
             if res.status_code != 200:
                 raise ShpError("dependency-unavailable")
             found = names_of(res.json())
-        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        except (httpx.HTTPError, OSError, ValueError, TypeError, AttributeError):
             # `from None`: a parse error can quote the record
             raise ShpError("dependency-unavailable") from None
         self._cache[key] = (self._clock() + CACHE_SECONDS, found)

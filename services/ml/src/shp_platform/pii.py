@@ -8,10 +8,12 @@ Names nobody passed (a relative mentioned in free text) are therefore not found.
 The reverse map lives only in request memory; it is not logged or stored in a DB.
 """
 
+import json
 import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 # Order matters: longer/specific patterns first so shorter ones do not cut them off.
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
@@ -39,10 +41,14 @@ class Redaction:
     text: str
     reverse: dict[str, str] = field(repr=False)  # token -> original value; repr=False so it never leaks into logs
 
-    def restore(self, output: str) -> str:
-        """Restore tokens in the LLM's answer (unknown tokens invented by the model are left as is)."""
+    def restore(self, output: str, json_text: bool = False) -> str:
+        """Restore tokens in the LLM's answer (unknown tokens invented by the model are left as is).
+
+        `json_text`: `output` is JSON source and the tokens stand inside its strings, so the values are escaped (a name
+        wrapped over two lines contains a line break, which JSON does not allow unescaped)."""
         for token in sorted(self.reverse, key=len, reverse=True):
-            output = output.replace(token, self.reverse[token])
+            value = self.reverse[token]
+            output = output.replace(token, json.dumps(value, ensure_ascii=False)[1:-1] if json_text else value)
         return output
 
 
@@ -53,17 +59,19 @@ class StreamRestorer:
     that could still grow into a known token is held back until the next chunk decides it. `feed` returns only
     text that is safe to show; `flush` returns whatever is still held when the stream ends.
     The redactions are applied in the same order as the non-streaming path, so both paths restore identically.
+    `json_text`: see `Redaction.restore`.
     """
 
-    def __init__(self, redactions: Sequence[Redaction]) -> None:
+    def __init__(self, redactions: Sequence[Redaction], json_text: bool = False) -> None:
         self._redactions = list(redactions)
+        self._json_text = json_text
         self._tokens = sorted({t for r in self._redactions for t in r.reverse})
         self._max = max((len(t) for t in self._tokens), default=0)
         self._held = ""
 
     def _restore(self, text: str) -> str:
         for r in self._redactions:
-            text = r.restore(text)
+            text = r.restore(text, self._json_text)
         return text
 
     def feed(self, chunk: str) -> str:
@@ -111,7 +119,11 @@ _LETTERS = _letter_classes()
 
 def _spelling(text: str) -> list[str]:
     """Letters and marks without their order, so both tone positions of one syllable compare equal."""
-    return sorted(unicodedata.normalize("NFD", text.casefold()))
+    return sorted(unicodedata.normalize("NFD", text))
+
+
+def _plain_d(text: str) -> str:
+    return text.casefold().replace("đ", "d")
 
 
 @dataclass(frozen=True)
@@ -121,15 +133,21 @@ class _Name:
 
     def matches(self, written: str) -> bool:
         """A name of three or more syllables is distinctive enough whatever its accents. With two, each syllable must
-        carry the right accents or none ("độ bình" in "nồng độ bình thường" is not Đỗ Bình). A single syllable is
-        usually also a common word, so it must be written exactly like the name."""
+        carry the right accents or none ("độ bình" in "nồng độ bình thường" is not Đỗ Bình); đ and the other accents
+        may be typed independently ("Đo Binh", "Dỗ Bình"), but then only capitalised, because "đo bình thường" is
+        ordinary text. A single syllable is usually also a common word, so it must be written like the name, in either
+        tone position."""
         if len(self.syllables) >= 3:
             return True
-        parts = _SYLLABLE.findall(written)[: len(self.syllables)]
+        parts = _SYLLABLE.findall(written.replace("&#x27;", "'"))[: len(self.syllables)]
         if len(self.syllables) == 1:
-            return unicodedata.normalize("NFC", parts[0]) == self.syllables[0]
+            return _spelling(parts[0]) == _spelling(self.syllables[0])
+        pairs = list(zip(parts, self.syllables, strict=True))
+        if all(_spelling(p.casefold()) == _spelling(s.casefold()) or p.casefold() == _fold(s) for p, s in pairs):
+            return True
         return all(
-            _spelling(p) == _spelling(s) or p.casefold() == _fold(s) for p, s in zip(parts, self.syllables, strict=True)
+            p[0].isupper() and (_spelling(_plain_d(p)) == _spelling(_plain_d(s)) or _plain_d(p) == _fold(s))
+            for p, s in pairs
         )
 
 
@@ -154,6 +172,10 @@ def _name(value: str) -> _Name | None:
     return _Name(re.compile(pattern, re.IGNORECASE), syllables)
 
 
+_ID = dict(_PATTERNS)["ID"]
+_PLACEHOLDER = re.compile(r"\[\w+_\d+\]")
+
+
 class Redactor:
     """Redacts the texts of one LLM call with one numbering: a token means the same value in every message, so the
     answer restores to the right one.
@@ -161,6 +183,9 @@ class Redactor:
     `known`: {"PERSON": ["Nguyễn Văn A"], "ADDRESS": ["12 Lê Lợi, Q1"]}. PERSON values match as whole names in any
     Vietnamese spelling, without the title ("BS."). Each spelling gets its own token and is restored as it was written,
     so a verbatim quote stays verbatim.
+
+    A text may already contain what looks like a token ("[PERSON_1]" typed by a user or written in a document). It is no
+    token of this call: `reserve` every text before the first `redact`, so that its number is not given out.
     """
 
     def __init__(self, known: Mapping[str, Iterable[str]] | None = None) -> None:
@@ -174,12 +199,20 @@ class Redactor:
                     self._names.append(name)
         self._forward: dict[tuple[str, str], str] = {}
         self._counters: dict[str, int] = {}
+        self._reserved: set[str] = set()
+
+    def reserve(self, text: str) -> None:
+        """Never use the placeholders written in `text` as tokens."""
+        self._reserved.update(_PLACEHOLDER.findall(text))
 
     def _token(self, kind: str, value: str) -> str:
         key = (kind, value)
         if key not in self._forward:
-            self._counters[kind] = self._counters.get(kind, 0) + 1
-            self._forward[key] = f"[{kind}_{self._counters[kind]}]"
+            number = self._counters.get(kind, 0) + 1
+            while f"[{kind}_{number}]" in self._reserved:
+                number += 1
+            self._counters[kind] = number
+            self._forward[key] = f"[{kind}_{number}]"
         return self._forward[key]
 
     def _replacer(self, kind: str, fixed: str | None = None) -> Callable[[re.Match[str]], str]:
@@ -189,6 +222,44 @@ class Redactor:
         return lambda m: self._token("PERSON", m.group(0)) if name.matches(m.group(0)) else m.group(0)
 
     def redact(self, text: str) -> Redaction:
+        self.reserve(text)
+        return self._redaction(self._mask(text))
+
+    def redact_json(self, text: str) -> Redaction:
+        """Redact the strings of a JSON text (tool call arguments). Record ids (UUIDs) stay: the backend made them and
+        the model must read them back intact. A text that is not JSON is redacted as plain text."""
+        self.reserve(text)
+        try:
+            data = json.loads(text)
+        except ValueError:
+            return self._redaction(self._mask_keeping_ids(text))
+        masked = self._mask_json(data)
+        # unchanged content is sent exactly as the model wrote it
+        return self._redaction(text if masked == data else json.dumps(masked, ensure_ascii=False))
+
+    def _mask_json(self, value: Any) -> Any:
+        if isinstance(value, str):
+            return self._mask_keeping_ids(value)
+        if isinstance(value, list):
+            return [self._mask_json(v) for v in value]
+        if isinstance(value, dict):
+            return {self._mask_keeping_ids(k): self._mask_json(v) for k, v in value.items()}
+        if isinstance(value, int) and not isinstance(value, bool):  # an ID or phone number written as a number
+            masked = self._mask(str(value))
+            return value if masked == str(value) else masked
+        return value
+
+    def _mask_keeping_ids(self, text: str) -> str:
+        out, end = [], 0
+        for m in _ID.finditer(text):
+            out += [self._mask(text[end : m.start()]), m.group(0)]
+            end = m.end()
+        return "".join([*out, self._mask(text[end:])])
+
+    def _redaction(self, out: str) -> Redaction:
+        return Redaction(out, {token: value for (_, value), token in self._forward.items() if token in out})
+
+    def _mask(self, text: str) -> str:
         out = text
         for kind, value in self._values:
             out = re.sub(re.escape(value), self._replacer(kind, value), out, flags=re.IGNORECASE)
@@ -200,7 +271,7 @@ class Redactor:
         for kind, pattern in _PATTERNS:
             if kind != "EMAIL":
                 out = pattern.sub(self._replacer(kind), out)
-        return Redaction(out, {token: value for (_, value), token in self._forward.items() if token in out})
+        return out
 
 
 def redact(text: str, known: Mapping[str, Iterable[str]] | None = None) -> Redaction:

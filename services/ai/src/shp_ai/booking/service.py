@@ -14,7 +14,7 @@ import logging
 import re
 import time
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -492,6 +492,8 @@ def run_turn(
     _, base_system = prompts.load(TASK)
     system = base_system + _build_calendar_context(prior_options)
     messages = [ChatMessage("system", system), *history, ChatMessage("user", message)]
+    if names is not None and router.budget_exhausted():  # no model will be called: do not wait for the names
+        raise BookingUnavailableError
     deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
     try:
         known_pii = {"PERSON": names()} if names is not None else {}
@@ -536,12 +538,15 @@ def run_turn(
                 attempts=attempts,
                 cancel_choices=next_cancel_choices,
             )
-        messages.append(_assistant_tool_call_message(result.text, result.tool_calls))
-        for call in result.tool_calls:
+        # The model writes placeholders; the booking needs the real values, and the router masks them again next round.
+        tool_calls = tuple(
+            replace(c, arguments=result.restore(c.arguments, json_text=True) if c.arguments else c.arguments)
+            for c in result.tool_calls
+        )
+        messages.append(_assistant_tool_call_message(result.text, tool_calls))
+        for call in tool_calls:
             try:
                 raw = json.loads(call.arguments) if call.arguments else {}
-                if isinstance(raw, dict):  # the model writes placeholders; the booking needs the real values
-                    raw = {k: result.restore(v) if isinstance(v, str) else v for k, v in raw.items()}
                 normalized = _normalize_llm_tool_args(
                     call.name,
                     raw if isinstance(raw, dict) else {},
