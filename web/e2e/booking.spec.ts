@@ -113,10 +113,29 @@ test.describe('UI security', () => {
     expect(dialogs).toBe(0);
   });
 
-  // Not implemented in the UI yet: keep the test as fixme so it is not forgotten (see the WEB-xx backlog).
-  test.fixme('TC-NFR-SEC14 staff are signed out automatically after 15 minutes of inactivity', async ({ page }) => {
+  test('TC-NFR-SEC14 staff are signed out automatically after 15 minutes of inactivity', async ({ page }) => {
     await loginAs(page, 'doctor');
     await page.clock.fastForward('16:00');
+    await expect(page).toHaveURL(/\/login/);
+  });
+
+  test('TC-NFR-SEC14 activity resets the staff idle timer', async ({ page }) => {
+    await loginAs(page, 'doctor');
+    await page.clock.fastForward('14:00');
+    await page.mouse.move(50, 50);
+    await page.mouse.down();
+    await page.mouse.up();
+    await page.clock.fastForward('14:00');
+    await expect(page).not.toHaveURL(/\/login/);
+    await page.clock.fastForward('02:00');
+    await expect(page).toHaveURL(/\/login/);
+  });
+
+  test('TC-NFR-SEC14 patients stay signed in past 15 minutes and are signed out after 30', async ({ page }) => {
+    await loginAs(page, 'patient');
+    await page.clock.fastForward('16:00');
+    await expect(page).not.toHaveURL(/\/login/);
+    await page.clock.fastForward('15:00');
     await expect(page).toHaveURL(/\/login/);
   });
 });

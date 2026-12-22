@@ -3,6 +3,7 @@ import { getConfig } from '@/config';
 import { AuthContext, type AuthState } from './context';
 import type { SessionUser } from './roles';
 import * as session from './session';
+import { useIdleSignOut } from './useIdleSignOut';
 
 export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const [user, setUser] = useState<SessionUser | undefined>();
@@ -25,6 +26,10 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       active = false;
     };
   }, []);
+
+  useIdleSignOut(user, () => {
+    void session.signOut().finally(() => setUser(undefined));
+  });
 
   const value = useMemo<AuthState>(
     () => ({
