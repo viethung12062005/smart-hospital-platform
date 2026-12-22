@@ -129,6 +129,55 @@ def test_a_second_run_changes_nothing() -> None:
     assert (counts["created"], counts["updated"], counts["unchanged"]) == (0, 0, 4)
 
 
+class WriteError(Exception):
+    """Stands for a pymongo write error, which has a ``code``."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+class RacingProjection(FakeProjection):
+    """The upsert fails with ``code``, after the E13 consumer inserted ``winner``."""
+
+    def __init__(self, winner: dict[str, Any], code: int = 11000) -> None:
+        super().__init__({})
+        self.winner = winner
+        self.code = code
+
+    def update_one(
+        self, query: dict[str, Any], update: dict[str, Any], upsert: bool = False
+    ) -> Any:
+        if upsert:
+            self.docs[query["_id"]] = dict(self.winner)
+            raise WriteError(self.code)
+        return super().update_one(query, update)
+
+
+@pytest.mark.parametrize(
+    "winner, expected, outcome",
+    [
+        (projected(1, True), projected(2, False), "updated"),
+        (projected(3, True), projected(3, True), "unchanged"),
+    ],
+)
+def test_a_concurrent_insert_is_upgraded_only_when_it_is_older(
+    winner: dict[str, Any], expected: dict[str, Any], outcome: str
+) -> None:
+    ml = RacingProjection(winner)
+    counts = tool.backfill(
+        FakeConsents([consent("p-race", 2, "withdrawn")]), ml, apply=True
+    )
+    assert ml.docs == {"p-race": expected}
+    assert counts["created"] == 0 and counts[outcome] == 1
+
+
+def test_another_write_error_is_not_hidden() -> None:
+    ml = RacingProjection(projected(1, True), code=91)
+    with pytest.raises(WriteError):
+        tool.backfill(FakeConsents([consent("p", 2, "withdrawn")]), ml, apply=True)
+
+
 def test_dry_run_is_the_default_and_counts_like_apply_without_writing() -> None:
     ml = FakeProjection(ML)
     counts = tool.backfill(FakeConsents(CLINICAL), ml)

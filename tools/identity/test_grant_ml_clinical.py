@@ -39,6 +39,12 @@ case "$1 $2" in
 esac
 """
 
+# Stands for `kubectl exec ... --`: it logs and runs the command it is given.
+FAKE_PREFIX = """#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$FAKE_DIR/prefix_argv"
+exec "$@"
+"""
+
 
 def generated_policy() -> dict[str, Any]:
     policies = realm.build("prod")["clientPolicies"]["policies"]
@@ -49,12 +55,17 @@ def start(
     tmp_path: Path,
     policies: list[dict[str, Any]],
     *args: str,
-    prefix: str = "env ",  # a prefix command, as with `kubectl exec ... -- kcadm.sh`
+    prefix: str | None = None,  # default: FAKE_PREFIX; "" for a one-word KCADM_CMD
     clients: str = '[{"id": "ml-id"}]',
 ) -> subprocess.CompletedProcess[str]:
     fake = tmp_path / "kcadm.sh"
     fake.write_text(FAKE_KCADM, encoding="utf-8")
     fake.chmod(0o755)
+    if prefix is None:
+        wrapper = tmp_path / "in-pod"
+        wrapper.write_text(FAKE_PREFIX, encoding="utf-8")
+        wrapper.chmod(0o755)
+        prefix = f"{wrapper} "
     (tmp_path / "policies.json").write_text(json.dumps({"policies": policies}))
     (tmp_path / "config").mkdir()
     env = {
@@ -71,7 +82,10 @@ def start(
 
 
 def run(
-    tmp_path: Path, policies: list[dict[str, Any]], *args: str, prefix: str = "env "
+    tmp_path: Path,
+    policies: list[dict[str, Any]],
+    *args: str,
+    prefix: str | None = None,
 ) -> dict[str, Any] | None:
     result = start(tmp_path, policies, *args, prefix=prefix)
     assert result.returncode == 0, result.stderr
@@ -109,9 +123,9 @@ def test_a_one_word_kcadm_command_works(tmp_path: Path) -> None:
     assert (tmp_path / "password").read_text() == PASSWORD
 
 
-@pytest.mark.parametrize("prefix", ["", "env "])
+@pytest.mark.parametrize("prefix", ["", None])
 def test_a_dry_run_changes_nothing_and_leaves_no_token(
-    tmp_path: Path, prefix: str
+    tmp_path: Path, prefix: str | None
 ) -> None:
     assert run(tmp_path, [], "--dry-run", prefix=prefix) is None
     calls = (tmp_path / "argv").read_text().splitlines()
@@ -127,3 +141,8 @@ def test_the_token_file_is_removed_after_success_and_after_failure(
     assert start(tmp_path, [], clients=clients).returncode == code
     assert (tmp_path / "password").exists()  # it did log in
     assert list((tmp_path / "config").iterdir()) == []
+    # The file is in the pod, so rm must go through the prefix, for the path kcadm logged in with.
+    login = (tmp_path / "argv").read_text().splitlines()[0]
+    config = login.split("--config ")[1]
+    in_pod = (tmp_path / "prefix_argv").read_text().splitlines()
+    assert in_pod[-1] == f"rm -f {config}"

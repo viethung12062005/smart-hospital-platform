@@ -32,25 +32,30 @@ demo consent seeding for AI-processing consent (`C32`–`C34`, `E13`).
     order: the policy guards the scope, so it goes last. If the script corrected a policy that already
     existed, leave the policy in place. Without the scope or the role, `ml` fails closed (no no-show
     scoring).
+    The parentheses run the commands in a subshell: it stops at the first error and always removes the
+    admin token, also when pasted into an interactive shell. Leave out the steps that do not apply.
     ```bash
-    CFG="$(mktemp)"
-    KC_CLI_PASSWORD="$KEYCLOAK_ADMIN_PASSWORD" kcadm.sh config credentials --config "$CFG" \
-      --server http://localhost:8080/idp --realm master --user admin
-    ML_ID="$(kcadm.sh get clients -r shp -q clientId=svc-ml --fields id --config "$CFG" \
-      | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"])')"
-    SCOPE_ID="$(kcadm.sh get client-scopes -r shp --fields id,name --config "$CFG" \
-      | python3 -c 'import json,sys; print(next(s["id"] for s in json.load(sys.stdin) if s["name"] == "call-clinical"))')"
+    (
+      set -euo pipefail
+      CFG_DIR="$(mktemp -d)"
+      trap 'rm -rf "$CFG_DIR"' EXIT
+      CFG="$CFG_DIR/kcadm.config"  # must not exist yet: kcadm cannot parse an empty file
+      KC_CLI_PASSWORD="$KEYCLOAK_ADMIN_PASSWORD" kcadm.sh config credentials --config "$CFG" \
+        --server http://localhost:8080/idp --realm master --user admin
+      ML_ID="$(kcadm.sh get clients -r shp -q clientId=svc-ml --fields id --config "$CFG" \
+        | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"])')"
+      SCOPE_ID="$(kcadm.sh get client-scopes -r shp --fields id,name --config "$CFG" \
+        | python3 -c 'import json,sys; print(next(s["id"] for s in json.load(sys.stdin) if s["name"] == "call-clinical"))')"
 
-    # 1. Detach the optional scope call-clinical from svc-ml.
-    kcadm.sh delete "clients/$ML_ID/optional-client-scopes/$SCOPE_ID" -r shp --config "$CFG"
-    # 2. Remove the realm role internal.clinical from the svc-ml service account.
-    kcadm.sh remove-roles -r shp --uusername service-account-svc-ml --rolename internal.clinical --config "$CFG"
-    # 3. Drop the client policy and keep all others.
-    POLICIES="$(kcadm.sh get client-policies/policies -r shp --config "$CFG" \
-      | python3 -c 'import json,sys; d=json.load(sys.stdin); d["policies"]=[p for p in d["policies"] if p["name"] != "shp-reject-call-clinical-plus-call-scheduling"]; print(json.dumps(d))')" \
-      && printf '%s' "$POLICIES" | kcadm.sh update client-policies/policies -r shp -f - --config "$CFG"
-
-    rm -f "$CFG"
+      # 1. Detach the optional scope call-clinical from svc-ml.
+      kcadm.sh delete "clients/$ML_ID/optional-client-scopes/$SCOPE_ID" -r shp --config "$CFG"
+      # 2. Remove the realm role internal.clinical from the svc-ml service account.
+      kcadm.sh remove-roles -r shp --uusername service-account-svc-ml --rolename internal.clinical --config "$CFG"
+      # 3. Drop the client policy and keep all others.
+      POLICIES="$(kcadm.sh get client-policies/policies -r shp --config "$CFG" \
+        | python3 -c 'import json,sys; d=json.load(sys.stdin); d["policies"]=[p for p in d["policies"] if p["name"] != "shp-reject-call-clinical-plus-call-scheduling"]; print(json.dumps(d))')"
+      printf '%s' "$POLICIES" | kcadm.sh update client-policies/policies -r shp -f - --config "$CFG"
+    )
     ```
 - **NetworkPolicy**: No new NetworkPolicy rule is needed. Both `shp-gitops/envs/services-common.yaml`
   and `shp-gitops/envs/oci/ml/values.yaml` already allow same-namespace `podSelector: {}` ingress and

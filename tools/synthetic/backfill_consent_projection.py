@@ -25,6 +25,7 @@ from collections.abc import Iterator
 from typing import Any
 
 PURPOSE_AI = "ai-processing"
+DUPLICATE_KEY = 11000
 FIELDS = {
     "_id": 0,
     "patientId": 1,
@@ -48,11 +49,17 @@ def latest_consents(consents: Any) -> Iterator[dict[str, Any]]:
 
 def _write(projection: Any, patient_id: str, fields: dict[str, Any]) -> str:
     """Create the projection or replace an older one; the version check is part of the update filter."""
-    created = projection.update_one(
-        {"_id": patient_id}, {"$setOnInsert": fields}, upsert=True
-    )
-    if created.upserted_id is not None:
-        return "created"
+    try:
+        created = projection.update_one(
+            {"_id": patient_id}, {"$setOnInsert": fields}, upsert=True
+        )
+        if created.upserted_id is not None:
+            return "created"
+    except Exception as exc:
+        # DuplicateKeyError: the E13 consumer inserted this patient at the same time. The driver is
+        # not imported here, so check the code.
+        if getattr(exc, "code", None) != DUPLICATE_KEY:
+            raise
     updated = projection.update_one(
         {"_id": patient_id, "version": {"$lt": fields["version"]}}, {"$set": fields}
     )
