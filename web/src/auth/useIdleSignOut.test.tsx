@@ -1,3 +1,4 @@
+import type { Role } from './roles';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MOCK_USERS } from './session';
@@ -16,6 +17,16 @@ describe('useIdleSignOut (NFR-SEC14)', () => {
   it('gives the staff limit to mixed and empty roles', () => {
     expect(idleLimitMs({ ...MOCK_USERS.patient, roles: ['patient', 'doctor'] })).toBe(STAFF_IDLE_MS);
     expect(idleLimitMs({ ...MOCK_USERS.patient, roles: [] })).toBe(STAFF_IDLE_MS);
+  });
+
+  it('limits staff to 15 minutes and patients to 30 minutes (NFR-SEC14)', () => {
+    expect(STAFF_IDLE_MS).toBe(15 * 60 * 1000);
+    expect(PATIENT_IDLE_MS).toBe(30 * 60 * 1000);
+  });
+
+  it('gives an unknown role the staff limit', () => {
+    expect(idleLimitMs({ ...MOCK_USERS.patient, roles: ['unknown' as Role] })).toBe(STAFF_IDLE_MS);
+    expect(idleLimitMs({ ...MOCK_USERS.patient, roles: ['patient', 'unknown' as Role] })).toBe(STAFF_IDLE_MS);
   });
 
   it.each([
