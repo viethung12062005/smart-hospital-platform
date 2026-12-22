@@ -106,7 +106,12 @@ _CARD_CLAIM_PATTERNS = (
     re.compile(r"\b(?:bam|nhan|chon|an|click)\s+(?:nut\s+)?xac\s+nhan\b", re.IGNORECASE),
     re.compile(r"\bxac\s+nhan[^.\n]{0,40}\bben\s+duoi\b", re.IGNORECASE),
     # Claims that a cancellation was performed or prepared without a card.
-    re.compile(r"\bda\s+(?:(?:chuan\s+bi|tien\s+hanh|thuc\s+hien)\s+)?huy\b", re.IGNORECASE),
+    # Active first-person/assistant completion ("mình đã hủy", "đã tiến hành hủy"); bare "đã hủy" is not enough.
+    re.compile(r"\bda\s+(?:chuan\s+bi|tien\s+hanh|thuc\s+hien)\s+huy\b", re.IGNORECASE),
+    re.compile(r"\b(?:minh|toi|em|chung\s+toi|he\s+thong|tro\s+ly)\s+da\s+huy\b", re.IGNORECASE),
+    re.compile(r"(?:^|[.!?\n])\s*da\s+huy\b", re.IGNORECASE),
+    # Passive completion ("lịch ... đã được hủy", "đã bị hủy").
+    re.compile(r"\b(?:lich|cuoc\s+hen)\b[^.!?\n]{0,60}?\bda\s+(?:duoc|bi)\s+huy\b", re.IGNORECASE),
     re.compile(r"\bhuy\s+(?:lich|hen)[^.!?\n]{0,80}\b(?:thanh\s+cong|xong|hoan\s+tat)\b", re.IGNORECASE),
     re.compile(
         r"\b(?:i(?:'ve|\s+have)?|we(?:'ve|\s+have)?|(?:has|have)\s+been|was|successfully)"
@@ -124,6 +129,7 @@ _CARD_CLAIM_PATTERNS = (
     re.compile(r"\b(?:click|press|tap|hit|select|use)\s+(?:the\s+)?confirm(?:\s+button)?\b", re.IGNORECASE),
     re.compile(r"\bconfirm[^.\n]{0,40}\bbelow\b", re.IGNORECASE),
 )
+_CONDITIONAL_RE = re.compile(r"\b(?:neu|if|khi|when|unless|truoc\s+khi|before)\b", re.IGNORECASE)
 _NON_CARD_THE_ACCENTED_RE = re.compile(r"(?<!\w)(?:thể|thế)(?!\w)", re.IGNORECASE)
 
 _CANCEL_CORE_PHRASES: frozenset[tuple[str, ...]] = frozenset(
@@ -474,8 +480,13 @@ def claims_card(text: str) -> bool:
     for pattern in _CARD_CLAIM_PATTERNS:
         for match in pattern.finditer(norm):
             prefix = norm[max(0, match.start() - 40) : match.start()]
-            if not _NEGATED_CLAIM_PREFIX_RE.search(prefix):
-                return True
+            if _NEGATED_CLAIM_PREFIX_RE.search(prefix):
+                continue
+            # Conditional/policy sentences ("Nếu lịch đã được hủy trước 24h...") are not completion claims.
+            sentence_start = max(norm.rfind(c, 0, match.end()) for c in ".!?\n") + 1
+            if _CONDITIONAL_RE.search(norm[sentence_start : match.end()]):
+                continue
+            return True
     return False
 
 
@@ -597,7 +608,10 @@ def parse_list_pick(message: str, prior_choices: Sequence[str]) -> tuple[str, in
 
     low = _lower(message)
     # A quantity before an appointment noun is not a numbered-list selection.
-    if re.search(r"(?<![#\w])\d+\s+(?:lich|cuoc\s+hen|appointments?|bookings?)\b", normalize_text(low)):
+    if re.search(
+        r"(?<![#\w])\d+\s+(?:cai\s+|muc\s+)?(?:lich|cuoc\s+hen|appointments?|bookings?)\b|(?<![#\w])\d+\s+(?:cai|muc)\b",
+        normalize_text(low),
+    ):
         return None
     if _FORBIDDEN_ACCENTED_RE.search(low):
         return None
