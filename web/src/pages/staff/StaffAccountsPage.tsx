@@ -241,7 +241,7 @@ export function StaffAccountsPage() {
       updateAdminUser(row.subject, { disabled: !row.disabled }, `W/"${row.version}"`),
     onSuccess: (updated, row) => {
       // The lock response may omit the username; the row the admin clicked always has it.
-      const name = updated.username ?? row.username ?? updated.subject;
+      const name = row.username ?? updated.username ?? row.displayName ?? row.subject;
       notifications.show({
         color: updated.disabled ? 'orange' : 'teal',
         message: updated.disabled ? `Đã khóa tài khoản ${name}.` : `Đã mở khóa tài khoản ${name}.`,

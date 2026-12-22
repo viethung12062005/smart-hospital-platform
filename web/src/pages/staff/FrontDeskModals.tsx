@@ -90,20 +90,22 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
       // Today: search from now, so slots that already started (the server refuses them with 409) are not offered.
       const isToday = dayText === today.format('YYYY-MM-DD');
       const now = dayjs();
-      const found = await searchSlots({
+      return searchSlots({
         specialty: specialty ?? undefined,
         practitioner: practitioner ?? undefined,
         from: isToday ? now.toISOString() : dayText,
         to: day!.add(1, 'day').format('YYYY-MM-DD'),
         status: 'free',
       });
-      return isToday ? found.filter((s) => !s.start || dayjs(s.start).isAfter(now)) : found;
     },
     enabled: !!specialty && !!practitioner && !!day,
   });
 
-  const activeSlot =
-    slot ?? (!slot && initialSlotId ? (slots.data ?? []).find((s) => s.id === initialSlotId) : undefined);
+  const isToday = day?.format('YYYY-MM-DD') === today.format('YYYY-MM-DD');
+  const now = dayjs();
+  const availableSlots = (slots.data ?? []).filter((s) => !isToday || dayjs(s.start).isAfter(now));
+  const selectedSlot = slot ?? (initialSlotId ? availableSlots.find((s) => s.id === initialSlotId) : undefined);
+  const activeSlot = selectedSlot && (!isToday || dayjs(selectedSlot.start).isAfter(now)) ? selectedSlot : undefined;
 
   const book = useMutation({
     mutationFn: () => {
@@ -152,6 +154,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
 
   function handleConfirm(): void {
     if (submitting.current || book.isPending || !selectedPatient?.id || !activeSlot?.id) return;
+    if (isToday && !dayjs(activeSlot.start).isAfter(dayjs())) return;
     submitting.current = true;
     book.mutate();
   }
@@ -308,11 +311,11 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
           </Text>
         ) : slots.isLoading ? (
           <Loading />
-        ) : (slots.data ?? []).length === 0 ? (
+        ) : availableSlots.length === 0 ? (
           <EmptyState title={t('book.noSlots')} />
         ) : (
           <div className="shp-slots" role="listbox" aria-label={t('book.slots')}>
-            {(slots.data ?? []).map((s) => (
+            {availableSlots.map((s) => (
               <button
                 key={s.id}
                 type="button"

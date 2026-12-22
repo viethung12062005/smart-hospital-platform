@@ -29,6 +29,7 @@ async function collectBundlePages<T extends Resource>(
   maxPages = MAX_PAGES,
 ): Promise<T[]> {
   const out: T[] = [];
+  const seenTokens = new Set<string>();
   let token: string | undefined;
   for (let page = 0; page < maxPages; page++) {
     const qs = new URLSearchParams(baseParams);
@@ -36,7 +37,8 @@ async function collectBundlePages<T extends Resource>(
     const { data } = await apiRequest<Bundle>(`${basePath}?${qs}`);
     out.push(...bundleEntries<T>(data));
     token = nextPageToken(data);
-    if (!token) break;
+    if (!token || seenTokens.has(token)) break;
+    seenTokens.add(token);
   }
   return out;
 }
@@ -176,7 +178,14 @@ export async function searchAppointments(q: AppointmentQuery): Promise<Appointme
   if (q.from) qs.append('date', `ge${q.from}`);
   if (q.to) qs.append('date', `lt${q.to}`);
   // Follow the Bundle next link so a busy day is not cut at the first 100 entries (07 section 4).
-  return collectBundlePages<Appointment>('/fhir/Appointment', qs, APPOINTMENT_MAX_PAGES);
+  const appointments = await collectBundlePages<Appointment>('/fhir/Appointment', qs, APPOINTMENT_MAX_PAGES);
+  const seen = new Set<string>();
+  return appointments.filter((appointment) => {
+    if (!appointment.id) return true;
+    if (seen.has(appointment.id)) return false;
+    seen.add(appointment.id);
+    return true;
+  });
 }
 
 /** S12: read a single Appointment by ID. */

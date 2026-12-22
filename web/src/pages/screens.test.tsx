@@ -286,3 +286,65 @@ describe('find a doctor', () => {
     expect(screen.queryByRole('link', { name: 'Đặt lịch' })).not.toBeInTheDocument();
   });
 });
+
+describe('book on behalf (nurse)', () => {
+  it('offers only slots starting after now on the clinic day, including after a slow response', async () => {
+    vi.setSystemTime(new Date('2026-11-04T02:00:00Z'));
+    server.use(
+      http.get('/fhir/Slot', ({ request }) => {
+        expect(new URL(request.url).searchParams.getAll('start')).toEqual([
+          'ge2026-11-04T02:00:00.000Z',
+          'lt2026-11-05',
+        ]);
+        vi.setSystemTime(new Date('2026-11-04T02:15:00Z'));
+        return HttpResponse.json({
+          resourceType: 'Bundle',
+          type: 'searchset',
+          entry: ['01:45', '02:00', '02:15', '02:30'].map((time, index) => ({
+            resource: {
+              resourceType: 'Slot',
+              id: `demo-slot-${index}`,
+              status: 'free',
+              schedule: { reference: 'Schedule/sch-pr-001' },
+              start: `2026-11-04T${time}:00Z`,
+              end: '2026-11-04T03:00:00Z',
+            },
+          })),
+        });
+      }),
+    );
+    renderApp('/queue?book=1&specialty=cardiology&practitioner=pr-001&date=2026-11-04', 'nurse');
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('option', { name: '09:30' })).toBeInTheDocument();
+    expect(within(dialog).queryByRole('option', { name: '08:45' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('option', { name: '09:00' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('option', { name: '09:15' })).not.toBeInTheDocument();
+  });
+});
+
+describe('staff account lock (admin)', () => {
+  it.each([undefined, 'stale.username'])(
+    'uses the loaded row username when the response username is %s',
+    async (responseUsername) => {
+      const account = {
+        subject: 'synthetic-staff-subject',
+        fhirUser: 'Practitioner/pr-001',
+        roles: ['nurse'],
+        username: 'demo.nurse',
+        disabled: false,
+        version: 1,
+      };
+      server.use(
+        http.get('/api/v1/admin/users', () => HttpResponse.json({ items: [account] })),
+        http.put('/api/v1/admin/users/synthetic-staff-subject', () =>
+          HttpResponse.json({ ...account, username: responseUsername, disabled: true, version: 2 }),
+        ),
+      );
+      const user = userEvent.setup();
+      renderApp('/staff-accounts', 'admin');
+      const row = (await screen.findByText(account.username)).closest('tr')!;
+      await user.click(within(row).getByRole('button', { name: 'Khóa' }));
+      expect(await screen.findByText('Đã khóa tài khoản demo.nurse.')).toBeInTheDocument();
+    },
+  );
+});
