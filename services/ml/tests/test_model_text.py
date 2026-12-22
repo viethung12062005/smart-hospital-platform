@@ -1,0 +1,199 @@
+"""Crafted model texts never reach the native LightGBM parser (CVE-2026-92786, GHSA-fhjh-xqqj-cjf5)."""
+
+import hashlib
+import json
+import re
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+
+import lightgbm as lgb
+import numpy as np
+import pandas as pd
+import pytest
+
+from shp_ml import synth
+from shp_ml.features import FEATURES, training_frame
+from shp_ml.model import NoShowModel
+from shp_ml.model_text import InvalidModelTextError, validate_model_text
+from shp_ml.pipeline import PARAM_GRID, _params
+from shp_ml.registry import FileRegistry
+from shp_ml.serving import ModelHolder
+
+
+def _train(frame: pd.DataFrame, rounds: int = 5, **params: Any) -> lgb.Booster:
+    data = lgb.Dataset(frame[FEATURES], frame["label"])
+    return lgb.train({**_params(PARAM_GRID[0], 1), **params}, data, num_boost_round=rounds)
+
+
+@pytest.fixture(scope="module")
+def frame() -> pd.DataFrame:
+    return training_frame(synth.generate(rows=3000, patients=1500, seed=1))
+
+
+@pytest.fixture(scope="module")
+def booster(frame: pd.DataFrame) -> lgb.Booster:
+    return _train(frame)
+
+
+@pytest.fixture(scope="module")
+def text(booster: lgb.Booster) -> str:
+    return str(booster.model_to_string())
+
+
+def _resize(text: str) -> str:
+    """Recompute tree_sizes, so that a crafted text fails on the crafted field and not on the sizes."""
+    start = text.index("\nTree=") + 1
+    blocks = re.split(r"(?=^Tree=)", text[start : text.index("end of trees\n")], flags=re.M)[1:]
+    sizes = " ".join(str(len(b)) for b in blocks)
+    return re.sub(r"^tree_sizes=.*$", f"tree_sizes={sizes}", text, count=1, flags=re.M)
+
+
+def _set(key: str, change: Callable[[list[str]], list[str]]) -> Callable[[str], str]:
+    """Change the values of the first line with this key."""
+
+    def edit(text: str) -> str:
+        line = re.search(rf"^{key}=(.*)$", text, flags=re.M)
+        assert line is not None
+        return _resize(text[: line.start(1)] + " ".join(change(line[1].split(" "))) + text[line.end(1) :])
+
+    return edit
+
+
+def _first(value: str) -> Callable[[list[str]], list[str]]:
+    return lambda items: [value, *items[1:]]
+
+
+def _parameters(line: str) -> Callable[[str], str]:
+    """Add this text as the first line of the parameter section."""
+    return lambda text: text.replace("\nparameters:\n", f"\nparameters:\n{line}\n", 1)
+
+
+def _heading(new: str) -> Callable[[str], str]:
+    """Replace the heading of the parameter section."""
+    return lambda text: text.replace("\nparameters:\n", f"\n{new}\n", 1)
+
+
+def _tail_end(new: str) -> Callable[[str], str]:
+    """Replace the line that ends the parameter section."""
+    return lambda text: text.replace("\nend of parameters\n", f"\n{new}\n", 1)
+
+
+CRAFTED: dict[str, tuple[Callable[[str], str], str]] = {
+    "node index too large": (_set("left_child", _first("999999")), "child index outside"),
+    "leaf index too large": (_set("right_child", _first("-999999")), "child index outside"),
+    "cycle to the root": (_set("left_child", _first("0")), "more than once"),
+    "shared child": (_set("left_child", lambda v: [v[1], *v[1:]]), "more than once"),
+    "child not a number": (_set("left_child", _first("1x")), "not a list of integers"),
+    "short child list": (_set("right_child", lambda v: v[:-1]), "right_child has"),
+    "split_feature too large": (_set("split_feature", _first(str(len(FEATURES)))), "split_feature outside"),
+    "split_feature negative": (_set("split_feature", _first("-1")), "split_feature outside"),
+    "split_gain not a number": (_set("split_gain", _first("abc")), "split_gain is not"),
+    "threshold nan": (_set("threshold", _first("nan")), "threshold is not"),
+    "leaf_value overflow": (_set("leaf_value", _first("1e999")), "leaf_value is not"),
+    "too many leaves declared": (_set("num_leaves", _first("16")), "values, expected 15"),
+    "huge num_leaves": (_set("num_leaves", _first("2000000000")), "num_leaves outside"),
+    "zero num_leaves": (_set("num_leaves", _first("0")), "num_leaves outside"),
+    "num_cat mismatch": (_set("num_cat", _first("1")), "categorical nodes do not match"),
+    "num_cat zero with sets": (_set("num_cat", _first("0")), "unexpected or missing field"),
+    "unknown decision_type": (_set("decision_type", _first("12")), "unknown decision_type"),
+    "cat_boundaries not from 0": (_set("cat_boundaries", _first("1")), "cat_boundaries is not"),
+    "cat_boundaries past the end": (_set("cat_boundaries", lambda v: [*v[:-1], "9999"]), "cat_threshold has"),
+    "cat_threshold negative": (_set("cat_threshold", _first("-1")), "cat_threshold outside"),
+    "linear tree": (_set("is_linear", _first("1")), "linear trees"),
+    "repeated field": (lambda t: _resize(t.replace("\nshrinkage=", "\nnum_leaves=15\nshrinkage=", 1)), "repeated"),
+    "unknown field": (lambda t: _resize(t.replace("\nshrinkage=", "\nleaf_coeff=1\nshrinkage=", 1)), "unexpected"),
+    "missing field": (lambda t: _resize(re.sub(r"\nleft_child=.*", "", t, count=1)), "missing field"),
+    "wrong tree_sizes": (lambda t: re.sub(r"tree_sizes=\d+", "tree_sizes=10", t, count=1), "tree"),
+    "tree_sizes past the end": (lambda t: re.sub(r"tree_sizes=\d+", "tree_sizes=99999999", t, count=1), "tree_sizes"),
+    "tree missing in tree_sizes": (lambda t: re.sub(r"(tree_sizes=.*) \d+", r"\1", t, count=1), "tree_sizes"),
+    "two classes": (lambda t: t.replace("num_class=1", "num_class=2", 1), "num_class"),
+    "more features": (lambda t: t.replace("max_feature_idx=11", "max_feature_idx=99", 1), "max_feature_idx"),
+    "carriage return": (lambda t: t.replace("\nTree=0\n", "\nTree=0\r\n", 1), "unexpected characters"),
+    "no end marker": (lambda t: t.replace("end of trees\n", "", 1), "no end of trees"),
+    "empty": (lambda _: "", "no end of trees"),
+    # The next three crash LightGBM 4.7.0 (SIGSEGV) or make it fail with a string or memory error.
+    "parameter without a name": (_parameters("["), "parameters: malformed line"),
+    "parameter not in brackets": (_parameters("zzz"), "parameters: malformed line"),
+    "parameter without a value": (_parameters("[verbosity:"), "parameters: malformed line"),
+    "parameter breaks the JSON": (_parameters('[data: a", "x": "y]'), "parameters: malformed line"),
+    "parameter with a backslash": (_parameters("[data: a\\]"), "parameters: malformed line"),
+    "parameter with a tab": (_parameters("[data: a\tb]"), "parameters: malformed line"),
+    "second parameters inside": (_parameters("parameters:\n["), "parameters: malformed line"),
+    "parameters right after the trees": (
+        lambda t: t.replace("end of trees\n", "end of trees\nparameters:\n[\n", 1),
+        "parameters: malformed line",
+    ),
+    "parameters after the end": (_tail_end("end of parameters\nparameters:\n["), "parameters: unexpected line"),
+    "end before the parameters": (_heading("end of parameters\nparameters:\n["), "parameters: unexpected line"),
+    "prefix before parameters": (_heading("xparameters:\n["), "parameters: unexpected line"),
+    "space before parameters": (_heading(" parameters:\n["), "parameters: unexpected line"),
+    "space after parameters": (_heading("parameters: \n["), "parameters: unexpected line"),
+    "capital in parameters": (_heading("Parameters:\n["), "parameters: unexpected line"),
+    "unicode line break": (_heading("x\x85parameters:\n["), "parameters: unexpected line"),
+    "carriage return in parameters": (_heading("x\rparameters:\r["), "parameters: unexpected characters"),
+    "zero byte in parameters": (_parameters("[data: \0]"), "unexpected characters"),
+    "no end of parameters": (_tail_end(""), "parameters: malformed line"),
+    "space after the end": (_tail_end("end of parameters "), "parameters: malformed line"),
+    "cut inside the parameters": (lambda t: t[: t.index("[verbosity: ")], "parameters: no end"),
+    "text after pandas_categorical": (lambda t: t + "parameters:\n[\n", "parameters: unexpected line"),
+}
+
+
+def test_real_model_is_accepted_and_scores_the_same(frame: pd.DataFrame, booster: lgb.Booster, text: str) -> None:
+    assert "\ncat_threshold=" in text  # the sample covers categorical splits
+    model = NoShowModel.from_text(text, "1", 0.5)
+    np.testing.assert_array_equal(model.predict_frame(frame), booster.predict(frame[FEATURES]))
+    validate_model_text(model.to_text(), FEATURES)  # a loaded model written again is still accepted
+
+
+def test_single_leaf_and_numeric_only_trees_are_accepted(frame: pd.DataFrame) -> None:
+    stump = str(_train(frame, 2, min_data_in_leaf=5000).model_to_string())
+    assert "\nnum_leaves=1\n" in stump
+    validate_model_text(stump, FEATURES)
+    numeric = str(_train(frame, 1, feature_contri=[1.0] * 7 + [0.0] * 5).model_to_string())
+    assert "\nnum_cat=0\n" in numeric and "\nnum_leaves=1\n" not in numeric
+    validate_model_text(numeric, FEATURES)
+
+
+def test_parameter_values_that_training_can_write_are_accepted(text: str) -> None:
+    for line in ("[monotone_constraints: ]", "[interaction_constraints: [0,1],[2]]", "[data: /tmp/a: b.csv]"):
+        validate_model_text(_parameters(line)(text), FEATURES)
+
+
+@pytest.mark.parametrize("case", CRAFTED)
+def test_crafted_model_is_rejected_before_lightgbm(case: str, text: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    craft, message = CRAFTED[case]
+    crafted = craft(text)
+    assert crafted != text
+    native = Mock()
+    monkeypatch.setattr(lgb, "Booster", native)
+    # The attacker can also write the matching hash: it is stored next to the model.
+    with pytest.raises(InvalidModelTextError, match=message):
+        NoShowModel.from_text(crafted, "2", 0.5, hashlib.sha256(crafted.encode()).hexdigest())
+    native.assert_not_called()
+
+
+def test_linear_model_from_lightgbm_is_rejected(frame: pd.DataFrame) -> None:
+    linear = str(_train(frame, 2, linear_tree=True).model_to_string())
+    with pytest.raises(InvalidModelTextError):
+        validate_model_text(linear, FEATURES)
+
+
+def test_holder_keeps_the_running_model_when_a_new_one_is_crafted(
+    tmp_path: Path, text: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    reg = FileRegistry(tmp_path)
+    good = reg.register(text, {"threshold": 0.5}, "card")
+    reg.set_alias("production", good)
+    holder = ModelHolder(reg, False)
+    assert holder.refresh()
+
+    bad = reg.register(CRAFTED["node index too large"][0](text), {"threshold": 0.5}, "card")
+    assert json.loads((tmp_path / "models" / bad / "meta.json").read_text())["modelSha256"]
+    reg.set_alias("production", bad)
+    assert not holder.refresh()
+    running = holder.production()
+    assert running is not None and running[0].version == good
+    assert "child index outside the tree" in caplog.text
