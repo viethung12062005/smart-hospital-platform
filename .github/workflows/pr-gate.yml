@@ -4,11 +4,13 @@
 #   pending  while any workflow for that commit is still running
 #   failure  if any of them failed, was cancelled or timed out
 #   success  otherwise (skipped jobs count as success)
+# The workflow_run list below must name every PR-triggered workflow: the gate only re-evaluates when a listed one finishes,
+# so an unlisted workflow that finishes last would leave a stale pending/success status. Add new PR workflows to it.
 # The protect-main ruleset requires only "pr-gate". pr-checks runs on every PR, so the status always gets written.
 name: pr-gate
 on:
   workflow_run:
-    workflows: [pr-checks, pr-title, "CodeQL Advanced", contracts, qa, identity, libs-java, libs-python, ml-train, svc-ai, svc-audit, svc-clinical, svc-document, svc-gateway, svc-ml, svc-notification, svc-scheduling, svc-web]
+    workflows: [pr-checks, pr-title, "CodeQL Advanced", contracts, qa, identity, libs-java, libs-python, ml-train, svc-ai, svc-audit, svc-clinical, svc-document, svc-gateway, svc-ml, svc-notification, svc-scheduling, svc-web, img-audit-copy, img-backups, img-keycloak, img-mlflow, mongo-contract, obs-runbooks, oci-deploy, arm64-smoke]
     types: [completed]
 permissions:
   actions: read
