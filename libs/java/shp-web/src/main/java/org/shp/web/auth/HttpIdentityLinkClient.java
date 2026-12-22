@@ -44,7 +44,12 @@ public final class HttpIdentityLinkClient implements IdentityLinkClient {
   public static HttpIdentityLinkClient create(
       String clinicalUrl, ClientHttpRequestInterceptor interceptor) {
     var factory =
-        new JdkClientHttpRequestFactory(HttpClient.newBuilder().connectTimeout(TIMEOUT).build());
+        new JdkClientHttpRequestFactory(
+            HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .connectTimeout(TIMEOUT)
+                .build());
     factory.setReadTimeout(TIMEOUT);
     return new HttpIdentityLinkClient(
         RestClient.builder()

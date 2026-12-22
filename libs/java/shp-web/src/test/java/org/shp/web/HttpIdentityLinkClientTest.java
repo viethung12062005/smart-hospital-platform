@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.shp.authz.LinkedProfile;
@@ -51,17 +52,35 @@ class HttpIdentityLinkClientTest {
   /** A cold identity cache must not queue behind a small connection pool. */
   @Test
   void concurrentLookupsDoNotQueueBehindASmallConnectionPool() throws Exception {
+    assertThat(Class.forName("org.apache.hc.client5.http.classic.HttpClient")).isNotNull();
     int callers = 20;
     var arrived = new CountDownLatch(callers);
+    var inFlight = new AtomicInteger();
+    var peakInFlight = new AtomicInteger();
     var server =
         server(exchange -> {
-          arrived.countDown();
-          boolean allArrived = await(arrived, 1);
-          respond(
-              exchange, allArrived ? 200 : 503, "{\"fhirUser\":\"Patient/p1\",\"disabled\":false}");
+          int current = inFlight.incrementAndGet();
+          peakInFlight.accumulateAndGet(current, Math::max);
+          try {
+            arrived.countDown();
+            boolean allArrived = await(arrived, 2);
+            boolean authed =
+                "Bearer svc-token".equals(exchange.getRequestHeaders().getFirst("Authorization"));
+            respond(
+                exchange,
+                allArrived && authed ? 200 : 500,
+                "{\"fhirUser\":\"Patient/p1\",\"disabled\":false}");
+          } finally {
+            inFlight.decrementAndGet();
+          }
         });
     try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
-      var client = HttpIdentityLinkClient.create(url(server), passThrough());
+      ClientHttpRequestInterceptor attachToken =
+          (req, body, exec) -> {
+            req.getHeaders().setBearerAuth("svc-token");
+            return exec.execute(req, body);
+          };
+      var client = HttpIdentityLinkClient.create(url(server), attachToken);
       var lookups =
           IntStream.range(0, callers)
               .mapToObj(i -> pool.submit(() -> client.find("s" + i)))
@@ -69,6 +88,7 @@ class HttpIdentityLinkClientTest {
       for (var lookup : lookups) {
         assertThat(lookup.get()).isPresent();
       }
+      assertThat(peakInFlight.get()).isEqualTo(callers);
     } finally {
       server.stop(0);
     }
