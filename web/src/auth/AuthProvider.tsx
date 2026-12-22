@@ -29,11 +29,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   }, []);
 
   const queryClient = useQueryClient();
-  /** Ends the session locally whatever the identity provider answers, and drops cached patient data. */
+  /** Clears the screen and cached patient data first: a hanging identity provider must not keep them visible. */
   const endSession = useCallback(async () => {
-    await session.signOut().catch(() => undefined);
     queryClient.clear();
     setUser(undefined);
+    await session.signOut().catch(() => undefined);
   }, [queryClient]);
 
   useIdleSignOut(user, () => void endSession());

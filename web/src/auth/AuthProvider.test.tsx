@@ -62,4 +62,15 @@ describe('AuthProvider sign-out (NFR-SEC14)', () => {
     expect(screen.getByTestId('user').textContent).toBe('none');
     expect(client.getQueryData(['patient', 'p-001'])).toBeUndefined();
   });
+
+  it('clears the screen at once when the identity provider never answers', async () => {
+    vi.spyOn(session, 'currentUser').mockResolvedValue(session.MOCK_USERS.doctor);
+    const signOut = vi.spyOn(session, 'signOut').mockReturnValue(new Promise(() => undefined));
+    const client = setup();
+    expect(await screen.findByText('mock-doctor')).toBeTruthy();
+    await act(async () => screen.getByText('out').click());
+    expect(signOut).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('user').textContent).toBe('none');
+    expect(client.getQueryData(['patient', 'p-001'])).toBeUndefined();
+  });
 });
