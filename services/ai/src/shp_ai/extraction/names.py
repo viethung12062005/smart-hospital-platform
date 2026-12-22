@@ -12,7 +12,7 @@ văn an"), which cannot be told from prose.
 
 import re
 import unicodedata
-from itertools import takewhile, zip_longest
+from bisect import bisect_left
 
 # Pure name-field labels never open clinical prose, so even a space-separated value (OCR dropped ':') is safe.
 _PURE_NAME_LABEL_SRC = (
@@ -215,6 +215,13 @@ _CLINICAL_TERMS: tuple[str, ...] = (
     "nghề nghiệp",
     "mã số",
     "ghi chú",
+    "quê quán",
+    "nguyên quán",
+    "dân tộc",
+    "quốc tịch",
+    "tôn giáo",
+    "medical record",
+    "date of birth",
     "lab result",
     "test result",
     "test name",
@@ -225,6 +232,7 @@ _CLINICAL_TERMS: tuple[str, ...] = (
 # These can also end a name ("Nguyễn Trung Tâm", "Lê Dương Tính"), so they count only at the start of the value.
 _LEADING_CLINICAL_TERMS: tuple[str, ...] = (
     "trung tâm",
+    "trương lực",
     "bình thường",
     "âm tính",
     "dương tính",
@@ -241,6 +249,10 @@ _LEADING_CLINICAL_TERMS: tuple[str, ...] = (
 _UNACCENTED_HEADINGS: frozenset[str] = frozenset(
     {
         "ngay sinh",
+        "que quan",
+        "dan toc",
+        "quoc tich",
+        "ton giao",
         "nam sinh",
         "gioi tinh",
         "dia chi",
@@ -259,9 +271,15 @@ _UNACCENTED_HEADINGS: frozenset[str] = frozenset(
     }
 )
 
-# Common surnames that do not also open a clinical sentence ("Cao huyết áp", "Hồ sơ").
-_SURNAMES: frozenset[str] = frozenset(
-    "nguyễn trần lê phạm hoàng huỳnh vũ võ đặng bùi đỗ ngô đinh trịnh đoàn nguyen tran pham huynh trinh".split()
+# Common surnames, with their accents or typed without any: "Đặng" and "Dang" count, "Đang thở oxy" does not.
+# Surnames that open clinical sentences without accents ("Ho khan", "Cao huyết áp", "Do té ngã") are left out.
+_ACCENTED_SURNAMES: frozenset[str] = frozenset(
+    "nguyễn trần lê phạm hoàng huỳnh vũ võ đặng bùi đỗ ngô đinh trịnh đoàn phan dương trương lý đào mai lương phùng "
+    "vương châu".split()
+)
+_PLAIN_SURNAMES: frozenset[str] = frozenset(
+    "nguyen tran le pham hoang huynh vu vo dang bui ngo dinh trinh doan phan duong truong ly dao mai luong phung "
+    "vuong chau".split()
 )
 
 _CLINICAL_TERM_RE = re.compile(
@@ -316,15 +334,24 @@ def _cut_fields(text: str) -> str:
     return s[: idx_map[inline_m.start()]].strip() if inline_m else s
 
 
+def _starts_with_surname(words: list[str]) -> bool:
+    return bool(words) and (words[0].casefold() in _ACCENTED_SURNAMES or words[0].casefold() in _PLAIN_SURNAMES)
+
+
 def _cut_prose(value: str) -> str:
     """The name at the start of a value that may be prose: "Nguyễn Văn An nhập viện" -> "Nguyễn Văn An", or ""."""
-    sentence = re.split(r"(?<=\w\w)\.\s", value, maxsplit=1)[0]
+    sentence = re.split(r"(?<=\w\w)\.\s|:", value, maxsplit=1)[0]
     words = list(_WORD_RE.finditer(sentence))
-    capitalised = list(takewhile(lambda w: w.group()[0].isupper(), words))
-    if len(capitalised) >= 2:
-        return sentence[: capitalised[-1].end()]
+    end = 0
+    count = 0
+    for word in words:
+        if not word.group()[0].isupper() or re.match(r"-?\d", sentence[word.end() :]):  # "B12", "COVID-19"
+            break
+        end, count = word.end(), count + 1
+    if count >= 2:
+        return sentence[:end]
     # "Nguyễn văn an" is a name, "Viêm phổi cộng đồng" is not.
-    return sentence if capitalised and words[0].group().casefold() in _SURNAMES else ""
+    return sentence if count and _starts_with_surname([w.group() for w in words]) else ""
 
 
 def _clean_candidate(raw: str, name_label: bool) -> str | None:
@@ -353,13 +380,12 @@ def _clean_candidate(raw: str, name_label: bool) -> str | None:
     untitled = _LEADING_TITLE_RE.sub("", s).strip(":-–—|.,;_ \t")
     if not (_ANH_NAME_RE.match(s) and len(_WORD_RE.findall(untitled)) < 2):  # "Anh Thư" is a whole name
         s = untitled
-    if not s or _DISALLOWED_CHARS_RE.search(s):
-        return None
-
     if _is_label(s):
         return None
     if not name_label:
         s = _cut_prose(s)
+    if not s or _DISALLOWED_CHARS_RE.search(s):
+        return None
 
     words = _WORD_RE.findall(s)
     if not (2 <= len(words) <= 6):
@@ -418,7 +444,7 @@ def _next_line_value(lines: list[str], start_idx: int) -> str:
 
 
 def _is_header_row(lines: list[str], idx: int) -> bool:
-    following = next((line.strip() for line in lines[idx + 1 :] if line.strip()), "")
+    following = next((lines[j].strip() for j in range(idx + 1, len(lines)) if lines[j].strip()), "")
     return "-" in following and _TABLE_SEP_RE.match(following) is not None
 
 
@@ -451,19 +477,21 @@ def extract_labelled_names(text: str) -> tuple[str, ...]:
         cols = _split_columns(line)
         if cols is not None:
             delim, cells = cols
+            below: list[str] = []
+            is_header = False
+            if any(_is_label(cell) for cell in cells):
+                nxt = _next_data_line(lines, idx + 1)
+                below = _split_with_delim(unicodedata.normalize("NFC", nxt), delim) if nxt is not None else []
+                is_header = _is_header_row(lines, idx)
             for col_idx, cell in enumerate(cells):
                 if not _is_label(cell):
                     continue
-                matched_inline = False
-                if not _is_header_row(lines, idx) and col_idx + 1 < len(cells) and not _is_label(cells[col_idx + 1]):
-                    matched_inline = _add(cells[col_idx + 1], _is_name_label(cell))
-                # Without a separator row, "Họ và tên | Quê quán | Dân tộc" may still be a header: read both cells.
-                if not matched_inline or (len(cells) >= 3 and _is_name_label(cell)):
-                    nxt = _next_data_line(lines, idx + 1)
-                    if nxt is not None:
-                        next_cells = _split_with_delim(unicodedata.normalize("NFC", nxt), delim)
-                        if col_idx < len(next_cells) and (not matched_inline or len(next_cells) == len(cells)):
-                            _add(next_cells[col_idx], _is_name_label(cell))
+                name_label = _is_name_label(cell)
+                beside = cells[col_idx + 1] if col_idx + 1 < len(cells) and not _is_label(cells[col_idx + 1]) else ""
+                found_beside = _add(beside, name_label)
+                # A separator row usually marks a header: read both cells unless the first is surely a name.
+                if not found_beside or (is_header and not _starts_with_surname(_WORD_RE.findall(beside))):
+                    _add(below[col_idx] if col_idx < len(below) else "", name_label)
 
         # 2. Colon-delimited `Label: Value` (same line, or next non-empty line if value is blank).
         folded_line, idx_map = _fold_with_map(line)
@@ -484,13 +512,15 @@ def extract_labelled_names(text: str) -> tuple[str, ...]:
             continue
 
         # 4. Inline "BS. Name" or pure name-field label where OCR dropped the colon.
+        colon_starts = [m.start() for m in colon_matches]
+        in_colon_label = {i for m in colon_matches for i in range(m.start(), m.end())}
         for pattern, name_label in ((_BS_DOT_RE, False), (_PURE_SPACE_LABEL_RE, True)):
-            if name_label and colon_matches:
-                continue
-            matches = list(pattern.finditer(folded_line))
-            for m, following in zip_longest(matches, matches[1:]):
+            matches = [m for m in pattern.finditer(folded_line) if m.start() not in in_colon_label]
+            stops = sorted([m.start() for m in matches] + colon_starts)
+            for m in matches:
+                stop_idx = bisect_left(stops, m.end())
                 start = idx_map[m.end()]
-                end = idx_map[following.start()] if following else len(line)
+                end = idx_map[stops[stop_idx]] if stop_idx < len(stops) else len(line)
                 _add(line[start : min(end, start + _MAX_VALUE_CHARS)], name_label)
 
     return tuple(found)

@@ -391,18 +391,51 @@ def test_lower_case_prose_after_a_role_label_is_not_a_name() -> None:
         ("Họ và tên:\nNguyễn Văn An   Tuổi: 45", ("Nguyễn Văn An",)),
         ("Họ và tên\nNguyễn Văn An Tuổi: 45", ("Nguyễn Văn An",)),
         ("Họ và tên:\nQuê quán: Hà Nội", ()),
+        ("BS. Nguyễn Văn Hùng kê đơn Vitamin B12 mỗi ngày.", ("Nguyễn Văn Hùng",)),
+        ("BS. Trần Thị Bình chỉ định chụp X-quang/CT ngực.", ("Trần Thị Bình",)),
+        ("Bệnh nhân: Nguyễn Văn An điều trị COVID-19.", ("Nguyễn Văn An",)),
+        ("Patient: John Smith has HbA1c=7.5%.", ("John Smith",)),
+        ("Bệnh nhân: Nguyễn Văn An. Kết quả HbA1c tăng.", ("Nguyễn Văn An",)),
+        ("Bệnh nhân: Nguyễn Văn An: Viêm phổi cộng đồng", ("Nguyễn Văn An",)),
+        ("Bệnh nhân: Vitamin B12 mỗi ngày", ()),
+        ("Bệnh nhân: Đang thở oxy", ()),
+        ("Bệnh nhân: Trương lực cơ giảm", ()),
+        # A dropped colon next to a label with a colon.
+        ("Họ tên Nguyễn Văn An | Bác sĩ: Trần Thị Bình", ("Trần Thị Bình", "Nguyễn Văn An")),
+        ("Bác sĩ: Trần Thị Bình | Họ tên Nguyễn Văn An", ("Trần Thị Bình", "Nguyễn Văn An")),
+        ("Họ tên Nguyễn Văn An Bác sĩ: Trần Thị Bình", ("Trần Thị Bình", "Nguyễn Văn An")),
+        # Tables of keys and values, and tables with a header row.
+        ("| Họ tên | Nguyễn Văn An | Tuổi | 45 |\n| Dị ứng | Penicillin | Nhóm máu | O |", ("Nguyễn Văn An",)),
+        ("| Patient Name | John Smith | Age | 45 |\n| Drug Allergy | Penicillin | Ward | ICU |", ("John Smith",)),
+        ("Họ tên\tNguyễn Văn An\tTuổi\t45\nDị ứng\tPenicillin\tKhoa\tNội", ("Nguyễn Văn An",)),
+        ("| Patient | Medical Record | Ward |\n| DOAN VAN HAU | MRN-123 | Cardiology |", ("DOAN VAN HAU",)),
+        ("| Họ và tên | Quê quán |\n| ĐOÀN VĂN HẬU | Hà Nội |", ("ĐOÀN VĂN HẬU",)),
+        ("| Họ và tên | Quê quán | Dân tộc |\n| ĐOÀN VĂN HẬU | Hà Nội | Kinh |", ("ĐOÀN VĂN HẬU",)),
+        ("| Họ tên | Nguyễn Văn An |\n|---|---|\n| Tuổi | 45 |", ("Nguyễn Văn An",)),
+        ("| Họ tên | Nguyễn Văn An |\n|---|---|\n| Dị ứng | Penicillin |", ("Nguyễn Văn An",)),
     ],
 )
 def test_names_and_clinical_text_on_the_same_line(text: str, expected: tuple[str, ...]) -> None:
     assert extract_labelled_names(text) == expected
 
 
-def test_a_header_row_without_a_separator_does_not_hide_the_name() -> None:
-    text = "| Họ và tên | Quê quán | Dân tộc |\n| ĐOÀN VĂN HẬU | Hà Nội | Kinh |"
-    assert "ĐOÀN VĂN HẬU" in extract_labelled_names(text)
+@pytest.mark.parametrize(
+    "name",
+    ["Hoang van dung", "Le thi hoa", "Dang thu trang", "Phan thị mai", "Dương văn nam", "Trương minh quân"],
+)
+def test_a_name_with_only_its_first_letter_in_upper_case_is_masked(name: str) -> None:
+    assert extract_labelled_names(f"Bệnh nhân: {name}") == (name,)
 
 
-@pytest.mark.parametrize("text", ["BS. " * 4000 + "x", "Họ và tên " * 2000 + "x"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "BS. " * 4000 + "x",
+        "Họ và tên " * 2000 + "x",
+        "| Họ tên " * 800 + "|\n" + "|---|\n" * 8000,
+        "| Họ tên " * 4000 + "|\n" + "| x " * 4000 + "|",
+    ],
+)
 def test_repeated_labels_take_linear_time(text: str) -> None:
     start = time.monotonic()
     extract_labelled_names(text)
