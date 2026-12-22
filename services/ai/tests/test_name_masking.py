@@ -22,6 +22,7 @@ from .conftest import DOCTOR, PATIENT, bearer, fake_providers
 from .test_assistant import ASK, MD, grounded, indexed
 from .test_assistant_stream import stream, tokens_after_last_reset
 from .test_booking import CHAT, SLOT_ID, scheduling_mock
+from .test_summary import PID, FakeExchanger
 
 DOCTOR_NAME = "Trần Văn Bình"
 PATIENT_NAME = "Nguyễn Thị Hoà"
@@ -206,3 +207,97 @@ def test_directory_rejects_an_unexpected_reference_and_accepts_an_unlinked_accou
         directory(calls, httpx.Response(200, json=RECORD), "Patient/../../internal").names(USER)
     assert len(calls) == 1
     assert directory([], httpx.Response(500), None).names(USER) == ()
+
+
+SUMMARY_URL = f"/api/v1/ai/patients/{PID}/summary"
+
+
+def summary_clinical(note: str, patient: httpx.Response, seen: list[tuple[str, str]]) -> httpx.Client:
+    def handler(req: httpx.Request) -> httpx.Response:
+        path = req.url.path
+        if path == f"/fhir/Patient/{PID}":
+            seen.append((path, req.headers["authorization"]))
+            return patient
+        if path.endswith("/timeline"):
+            visit = {"time": "2026-11-20T02:15:00Z", "type": "encounter", "id": "e1", "ref": "Encounter/e1"}
+            who = {"practitioner": {"display": f"BS. {DOCTOR_NAME}"}}
+            items = [{**visit, **who, "title": "Khám Tim mạch", "summary": note}] if note else []
+            return httpx.Response(200, json={"items": items})
+        return httpx.Response(200, json={"entry": []})
+
+    return httpx.Client(transport=httpx.MockTransport(handler), base_url="http://clinical")
+
+
+def echo_visit(msgs: Sequence[ChatMessage]) -> str:
+    """A summary that repeats the visit as the model sees it."""
+    seen = re.search(r'<record id="(E\d+)" type="encounter"[^>]*>([^<]*)</record>', msgs[-1].content)
+    assert seen
+    return json.dumps({"recentVisits": [{"text": seen.group(2), "sources": [seen.group(1)]}]}, ensure_ascii=False)
+
+
+def summary_api(api: Any, note: str, patient: httpx.Response) -> tuple[Any, list[FakeProvider], list[tuple[str, str]]]:
+    seen: list[tuple[str, str]] = []
+    fakes = [FakeProvider("deepseek", reply=echo_visit), FakeProvider("gemini", reply=echo_visit)]
+    tc, deps = api(
+        providers=fake_providers(deepseek=fakes[0], gemini=fakes[1]),
+        directory=StaticDirectory({"dr-cardio": ("cardiology",)}, {("dr-cardio", PID)}, set()),
+        exchanger=FakeExchanger(),
+        clinical_http=summary_clinical(note, patient, seen),
+    )
+    deps.settings.clinical_url = "http://clinical"
+    return tc, fakes, seen
+
+
+def summarise(tc: Any, key: str = "names-1") -> httpx.Response:
+    r: httpx.Response = tc.post(SUMMARY_URL, json={}, headers={**bearer(**DOCTOR), "Idempotency-Key": key})
+    return r
+
+
+def patient_record() -> httpx.Response:
+    return httpx.Response(200, json={"id": PID, "name": [{"family": "Nguyễn", "given": ["Thị", "Hoà"]}]})
+
+
+@pytest.mark.parametrize(
+    "written",
+    [PATIENT_NAME, "Nguyễn Thị Hòa", "NGUYEN THI HOA", unicodedata.normalize("NFD", PATIENT_NAME), "Thị Hoà Nguyễn"],
+)
+def test_summary_masks_the_patient_and_restores_the_name(api: Any, written: str) -> None:
+    note = f"{written} đau ngực khi gắng sức, {DOCTOR_NAME} khám"
+    tc, fakes, seen = summary_api(api, note, patient_record())
+    with tc:
+        r = summarise(tc)
+        assert r.status_code == 200, r.json()
+        assert written not in sent(*fakes) and DOCTOR_NAME not in sent(*fakes)
+        assert re.search(r"\[PERSON_\d\] đau ngực khi gắng sức, \[PERSON_\d\] khám", sent(fakes[0]))
+        assert r.json()["sections"]["recentVisits"] == [{"text": f"Khám Tim mạch: {note}", "sources": ["Encounter/e1"]}]
+        assert seen == [(f"/fhir/Patient/{PID}", "Bearer obo-clinical")]  # with the doctor's exchanged token
+        assert summarise(tc, "names-2").status_code == 200 and len(seen) == 1  # a cached summary reads no name
+
+
+@pytest.mark.parametrize(
+    ("patient", "status", "code"),
+    [
+        (httpx.Response(503), 503, "dependency-unavailable"),
+        (httpx.Response(403, json={"code": "forbidden"}), 403, "forbidden"),
+        (httpx.Response(200, text=f"<p>{PATIENT_NAME}</p>"), 503, "dependency-unavailable"),
+        (httpx.Response(200, json={"name": [PATIENT_NAME]}), 503, "dependency-unavailable"),
+    ],
+)
+def test_summary_calls_no_model_when_the_patient_name_is_unknown(
+    api: Any, caplog: pytest.LogCaptureFixture, patient: httpx.Response, status: int, code: str
+) -> None:
+    tc, fakes, seen = summary_api(api, f"{PATIENT_NAME} đau ngực", patient)
+    with tc, caplog.at_level(logging.DEBUG):
+        for _ in range(2):  # the idempotency key is released on error
+            r = summarise(tc)
+            assert (r.status_code, r.json()["code"]) == (status, code)
+        assert len(seen) == 2 and not any(f.received for f in fakes)
+        assert PATIENT_NAME not in caplog.text and PATIENT_NAME not in r.text
+
+
+def test_summary_of_an_empty_record_reads_no_name(api: Any) -> None:
+    tc, fakes, seen = summary_api(api, "", httpx.Response(503))
+    with tc:
+        r = summarise(tc)
+        assert r.status_code == 200 and r.json()["mode"] == "structured-timeline"
+        assert not seen and not any(f.received for f in fakes)

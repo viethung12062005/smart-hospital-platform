@@ -38,7 +38,7 @@ class Directory(Protocol):
     def care_via(self, principal: Principal, patient_id: str) -> str | None: ...
 
 
-def _names_of(record: dict[str, Any]) -> tuple[str, ...]:
+def names_of(record: dict[str, Any]) -> tuple[str, ...]:
     """Every full name in a FHIR record, in both word orders. Raises on an unexpected shape."""
     found: dict[str, None] = {}
     for n in record.get("name") or []:
@@ -103,7 +103,7 @@ class ClinicalDirectory:
             res = self._http.get(f"{self._base}/fhir/{ref}", headers={"Authorization": f"Bearer {principal.token}"})
             if res.status_code != 200:
                 raise ShpError("dependency-unavailable")
-            found = _names_of(res.json())
+            found = names_of(res.json())
         except (httpx.HTTPError, ValueError, TypeError, AttributeError):
             # `from None`: a parse error can quote the record
             raise ShpError("dependency-unavailable") from None
