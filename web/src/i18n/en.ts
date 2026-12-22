@@ -468,6 +468,7 @@ export const en: Messages = {
     filterDoctor: 'Filter by doctor',
     allDoctors: 'All doctors',
     searchPatientPlaceholder: 'Search name, phone or MRN…',
+    searchPatientNamePlaceholder: 'Search by patient name…',
     searchMinChars: 'Enter at least 2 characters to search patients on the server.',
     moreResults: 'Showing {{count}} appointments — more results available.',
     loadMore: 'Load more',

@@ -292,7 +292,9 @@ export function QueuePage() {
   const isQueueLoading =
     (patientSearchEnabled && patientSearch.isLoading) ||
     (useMultiPatientMode ? multiPatientAppts.isLoading : useSinglePagedMode && appts.isLoading);
-  const queueError = appts.error ?? multiPatientAppts.error ?? patientSearch.error;
+  const queueError =
+    (patientSearchEnabled ? patientSearch.error : null) ??
+    (useMultiPatientMode ? multiPatientAppts.error : useSinglePagedMode ? appts.error : null);
   const isWindowError =
     checkInError?.error instanceof ApiError &&
     (checkInError.error.code === 'checkin-out-of-window' || checkInError.error.code === 'business-rule');
@@ -418,7 +420,7 @@ export function QueuePage() {
               w={210}
               aria-label={t('queue.searchPatient')}
               leftSection={<IconSearch size={14} />}
-              placeholder={t('queue.searchPatientPlaceholder')}
+              placeholder={isDoctorOnly ? t('queue.searchPatientNamePlaceholder') : t('queue.searchPatientPlaceholder')}
               value={text}
               onChange={(e) => {
                 setSelectedPatient(undefined);

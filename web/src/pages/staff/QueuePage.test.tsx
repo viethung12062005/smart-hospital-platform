@@ -13,6 +13,7 @@ import {
   decodeCccd,
   maskCccd,
 } from '@/api/nationalId';
+import { resetDirectoryLookupLimiter } from '@/hooks/useDirectoryNames';
 import { mockDb, resetMockDb } from '@/mocks/handlers';
 import { server } from '@/mocks/server';
 import { renderApp } from '@/test/render';
@@ -22,8 +23,10 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date(2026, 10, 4, 9, 0, 0));
   resetMockDb();
+  resetDirectoryLookupLimiter();
 });
 afterEach(() => {
+  resetDirectoryLookupLimiter();
   vi.restoreAllMocks();
   vi.useRealTimers();
 });
@@ -801,6 +804,76 @@ describe('QueuePage search, names and paging', () => {
     const row = (await screen.findByText('Đỗ Khách 1')).closest('tr') as HTMLElement;
     await user.click(within(row).getByRole('button', { name: 'Đổi lịch' }));
     const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText(/Chưa cập nhật bác sĩ/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/BS #/)).not.toBeInTheDocument();
+  });
+
+  it('uses a name-only search placeholder for doctors and full search hint for nurses', async () => {
+    const doctorView = renderApp('/queue', 'doctor');
+    const doctorBox = await screen.findByRole('textbox', { name: /Tìm bệnh nhân/i });
+    expect(doctorBox).toHaveAttribute('placeholder', 'Tìm theo tên bệnh nhân…');
+    expect(doctorBox.getAttribute('placeholder')).not.toMatch(/SĐT|mã BN/i);
+    doctorView.unmount();
+
+    renderApp('/queue', 'nurse');
+    const nurseBox = await screen.findByRole('textbox', { name: /Tìm bệnh nhân/i });
+    expect(nurseBox).toHaveAttribute('placeholder', 'Tìm tên, SĐT hoặc mã BN…');
+  });
+
+  it('hides stale unfiltered queue errors once multi-patient search succeeds', async () => {
+    const user = userEvent.setup();
+    server.use(
+      matches([patient(1), patient(2)]),
+      http.get('/fhir/Appointment', ({ request }) => {
+        const patientParam = new URL(request.url).searchParams.get('patient');
+        if (!patientParam) {
+          return HttpResponse.json({ code: 'server-error', detail: 'Lỗi tải hàng đợi mặc định' }, { status: 500 });
+        }
+        if (patientParam === 'Patient/p-x1') return bundle([appointment(1)]);
+        if (patientParam === 'Patient/p-x2') return bundle([appointment(2)]);
+        return bundle([]);
+      }),
+    );
+
+    renderApp('/queue', 'nurse');
+    expect(await screen.findByText('Lỗi tải hàng đợi mặc định')).toBeInTheDocument();
+
+    await search(user, 'Khách');
+    expect(await screen.findByRole('link', { name: 'Đỗ Khách 1' })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: 'Đỗ Khách 2' })).toBeInTheDocument();
+    expect(screen.queryByText('Lỗi tải hàng đợi mặc định')).not.toBeInTheDocument();
+  });
+
+  it('shows unknown doctor without a stray leading separator in reschedule dialog when practitioner is absent', async () => {
+    const user = userEvent.setup();
+    const apptNoDoctor = {
+      ...appointment(1),
+      serviceType: [{ coding: [{ system: 'urn:shp:specialty', code: 'cardiology' }] }],
+      participant: [{ actor: { reference: 'Patient/p-x1', display: 'Đỗ Khách 1' }, status: 'accepted' as const }],
+    };
+    server.use(
+      http.get('/fhir/Appointment', () => bundle([apptNoDoctor])),
+      http.get('/fhir/Practitioner', () => bundle([])),
+    );
+    renderApp('/queue', 'nurse');
+    const row = (await screen.findByText('Đỗ Khách 1')).closest('tr') as HTMLElement;
+    await user.click(within(row).getByRole('button', { name: 'Đổi lịch' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Chưa cập nhật bác sĩ · Tim mạch')).toBeInTheDocument();
+    expect(within(dialog).queryByText(/^\s*·/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/BS #/)).not.toBeInTheDocument();
+  });
+
+  it('shows neutral doctor text, not BS #id, in the cancel-on-behalf dialog', async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.get('/fhir/Appointment', () => bundle([appointment(1)])),
+      http.get('/fhir/Practitioner', () => bundle([])),
+    );
+    renderApp('/queue', 'nurse');
+    const row = (await screen.findByText('Đỗ Khách 1')).closest('tr') as HTMLElement;
+    await user.click(within(row).getByRole('button', { name: 'Hủy lịch' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Hủy lịch hẹn' });
     expect(await within(dialog).findByText(/Chưa cập nhật bác sĩ/)).toBeInTheDocument();
     expect(within(dialog).queryByText(/BS #/)).not.toBeInTheDocument();
   });

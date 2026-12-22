@@ -467,6 +467,7 @@ export const vi = {
     filterDoctor: 'Lọc theo bác sĩ',
     allDoctors: 'Tất cả bác sĩ',
     searchPatientPlaceholder: 'Tìm tên, SĐT hoặc mã BN…',
+    searchPatientNamePlaceholder: 'Tìm theo tên bệnh nhân…',
     searchMinChars: 'Nhập ít nhất 2 ký tự để tìm bệnh nhân trên máy chủ.',
     moreResults: 'Đang hiển thị {{count}} lịch hẹn — còn thêm kết quả.',
     loadMore: 'Xem thêm',

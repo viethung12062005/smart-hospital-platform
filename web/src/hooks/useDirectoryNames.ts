@@ -2,6 +2,7 @@ import type { Appointment, Patient } from '@medplum/fhirtypes';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useMemo } from 'react';
+import { ApiError } from '@/api/client';
 import { getPatient, searchPractitioners } from '@/api/clinical';
 import { formatBirthDate, formatName, refId } from '@/api/fhir';
 import { participantName, participantRef } from '@/api/scheduling';
@@ -29,26 +30,192 @@ function toPatientSummary(p: Patient): PatientSummaryProfile | undefined {
   return { id: p.id, name, mrn, gender, birthDate, age, phone };
 }
 
-// Each missing name is one gateway request (limit: 600/min, burst 120). Name lookups share one token
-// bucket that stays well below it, so a long list fills in gradually and leaves room for other calls.
+// Each missing name is one gateway request (default limit: 600/min, burst 120 per user).
+// Name lookups share one FIFO concurrency + token-bucket limiter well below that limit,
+// leaving headroom for interactive calls, releasing waiters immediately on abort/unmount,
+// and applying a shared cooldown on 429 without uncontrolled retries.
 const LOOKUP_BURST = 60;
 const LOOKUPS_PER_SECOND = 5;
-let lookupTokens = LOOKUP_BURST;
-let lookupRefilledAt = performance.now();
+const LOOKUP_MAX_CONCURRENCY = 6;
+const DEFAULT_429_COOLDOWN_MS = 1000;
+const MIN_429_COOLDOWN_MS = 200;
+const MAX_429_COOLDOWN_MS = 10_000;
 
-async function waitForLookupSlot(signal: AbortSignal): Promise<void> {
-  for (;;) {
-    signal.throwIfAborted();
-    const now = performance.now();
-    lookupTokens = Math.min(LOOKUP_BURST, lookupTokens + ((now - lookupRefilledAt) / 1000) * LOOKUPS_PER_SECOND);
-    lookupRefilledAt = now;
-    if (lookupTokens >= 1) {
-      lookupTokens -= 1;
-      return;
-    }
-    const waitMs = ((1 - lookupTokens) / LOOKUPS_PER_SECOND) * 1000;
-    await new Promise((resolve) => setTimeout(resolve, waitMs));
+interface LookupWaiter {
+  readonly signal: AbortSignal;
+  readonly resolve: () => void;
+  readonly reject: (reason: unknown) => void;
+  readonly onAbort: () => void;
+}
+
+let lookupTokens = LOOKUP_BURST;
+let lookupRefilledAt: number | undefined;
+let lookupInFlight = 0;
+let lookupCooldownUntil = 0;
+let lookupDrainTimer: ReturnType<typeof setTimeout> | undefined;
+const lookupWaiters: LookupWaiter[] = [];
+
+function abortError(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+}
+
+function clearDrainTimer(): void {
+  if (lookupDrainTimer !== undefined) {
+    clearTimeout(lookupDrainTimer);
+    lookupDrainTimer = undefined;
   }
+}
+
+function scheduleDrain(delayMs: number): void {
+  clearDrainTimer();
+  lookupDrainTimer = setTimeout(
+    () => {
+      lookupDrainTimer = undefined;
+      drainLookupQueue();
+    },
+    Math.max(1, Math.ceil(delayMs)),
+  );
+}
+
+function refillTokens(now: number): void {
+  if (lookupRefilledAt === undefined) {
+    lookupRefilledAt = now;
+    lookupTokens = Math.max(0, Math.min(LOOKUP_BURST, lookupTokens));
+    return;
+  }
+  if (now < lookupRefilledAt) {
+    // Clock moved backward (e.g. fake timers or clock adjustment): rebase without deducting tokens.
+    lookupRefilledAt = now;
+    lookupCooldownUntil = 0;
+    lookupTokens = Math.max(0, Math.min(LOOKUP_BURST, lookupTokens));
+    return;
+  }
+  if (now < lookupCooldownUntil) {
+    lookupRefilledAt = now;
+    lookupTokens = 0;
+    return;
+  }
+  const effectiveStart = Math.max(lookupRefilledAt, lookupCooldownUntil);
+  const elapsedMs = Math.max(0, now - effectiveStart);
+  lookupTokens = Math.max(0, Math.min(LOOKUP_BURST, lookupTokens + (elapsedMs / 1000) * LOOKUPS_PER_SECOND));
+  lookupRefilledAt = now;
+}
+
+function drainLookupQueue(): void {
+  if (lookupWaiters.length === 0) {
+    clearDrainTimer();
+    return;
+  }
+  const now = performance.now();
+  refillTokens(now);
+
+  if (now < lookupCooldownUntil) {
+    scheduleDrain(lookupCooldownUntil - now);
+    return;
+  }
+
+  while (lookupWaiters.length > 0 && lookupInFlight < LOOKUP_MAX_CONCURRENCY && lookupTokens >= 1) {
+    const next = lookupWaiters.shift()!;
+    next.signal.removeEventListener('abort', next.onAbort);
+    if (next.signal.aborted) continue;
+    lookupTokens = Math.max(0, lookupTokens - 1);
+    lookupInFlight += 1;
+    next.resolve();
+  }
+
+  if (lookupWaiters.length === 0 || lookupInFlight >= LOOKUP_MAX_CONCURRENCY) {
+    clearDrainTimer();
+    return;
+  }
+  const waitMs = ((1 - lookupTokens) / LOOKUPS_PER_SECOND) * 1000;
+  scheduleDrain(waitMs);
+}
+
+function acquireLookupSlot(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.reject(abortError(signal));
+  }
+  const now = performance.now();
+  refillTokens(now);
+  if (
+    lookupWaiters.length === 0 &&
+    now >= lookupCooldownUntil &&
+    lookupInFlight < LOOKUP_MAX_CONCURRENCY &&
+    lookupTokens >= 1
+  ) {
+    lookupTokens = Math.max(0, lookupTokens - 1);
+    lookupInFlight += 1;
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve, reject) => {
+    const waiter: LookupWaiter = {
+      signal,
+      resolve,
+      reject,
+      onAbort: () => {
+        const idx = lookupWaiters.indexOf(waiter);
+        if (idx !== -1) lookupWaiters.splice(idx, 1);
+        if (lookupWaiters.length === 0) clearDrainTimer();
+        reject(abortError(signal));
+      },
+    };
+    signal.addEventListener('abort', waiter.onAbort, { once: true });
+    lookupWaiters.push(waiter);
+    drainLookupQueue();
+  });
+}
+
+function releaseLookupSlot(): void {
+  lookupInFlight = Math.max(0, lookupInFlight - 1);
+  drainLookupQueue();
+}
+
+function noteLookupRateLimited(retryAfterMs?: number): void {
+  const now = performance.now();
+  refillTokens(now);
+  lookupTokens = 0;
+  const cooldownMs = Math.min(
+    MAX_429_COOLDOWN_MS,
+    Math.max(MIN_429_COOLDOWN_MS, retryAfterMs ?? DEFAULT_429_COOLDOWN_MS),
+  );
+  lookupCooldownUntil = Math.max(lookupCooldownUntil, now + cooldownMs);
+  if (lookupWaiters.length > 0) {
+    scheduleDrain(lookupCooldownUntil - now);
+  }
+}
+
+async function fetchPatientWithLimiter(id: string, signal: AbortSignal): Promise<Patient> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await acquireLookupSlot(signal);
+    try {
+      return await getPatient(id, { signal, retry429: false });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 429) {
+        noteLookupRateLimited(err.retryAfterMs);
+        if (attempt === 0 && !signal.aborted) {
+          continue;
+        }
+      }
+      throw err;
+    } finally {
+      releaseLookupSlot();
+    }
+  }
+  throw new Error('unreachable');
+}
+
+/** Resets shared directory lookup limiter state between tests. */
+export function resetDirectoryLookupLimiter(): void {
+  clearDrainTimer();
+  while (lookupWaiters.length > 0) {
+    const waiter = lookupWaiters.shift()!;
+    waiter.signal.removeEventListener('abort', waiter.onAbort);
+    waiter.reject(new DOMException('The operation was aborted.', 'AbortError'));
+  }
+  lookupTokens = LOOKUP_BURST;
+  lookupRefilledAt = undefined;
+  lookupInFlight = 0;
+  lookupCooldownUntil = 0;
 }
 
 export interface PractitionerDirectoryState {
@@ -107,10 +274,7 @@ export function usePatientProfilesById(
   const queries = useQueries({
     queries: ids.map((id) => ({
       queryKey: ['patient-name', id],
-      queryFn: async ({ signal }: { signal: AbortSignal }) => {
-        await waitForLookupSlot(signal);
-        return getPatient(id);
-      },
+      queryFn: ({ signal }: { signal: AbortSignal }) => fetchPatientWithLimiter(id, signal),
       staleTime: 5 * 60_000,
       retry: false,
     })),
@@ -160,6 +324,23 @@ export function usePatientNames(appointments: readonly Appointment[], enabled = 
   }, [appointments, enabled]);
 
   return usePatientNamesById(ids, enabled);
+}
+
+/**
+ * Resolves a practitioner's display name using the loaded directory, falling back to
+ * neutral loading/unknown labels rather than opaque IDs.
+ */
+export function resolvePractitionerLabel(
+  inlineDisplay: string | undefined,
+  practitionerId: string | undefined,
+  directory: PractitionerDirectoryState,
+  labels: { readonly loading: string; readonly unknown: string },
+): string {
+  if (inlineDisplay) return inlineDisplay;
+  if (!practitionerId) return labels.unknown;
+  const resolved = directory.names.get(practitionerId);
+  if (resolved) return resolved;
+  return directory.isLoading ? labels.loading : labels.unknown;
 }
 
 /**
