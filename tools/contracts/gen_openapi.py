@@ -242,6 +242,18 @@ OPERATIONS = {
                         "properties": {"documentId": string(format="uuid"), "state": enum(["scanning"])}}}}},
         },
     },
+    ("document", "D11"): {
+        "description": (
+            "Streams the document bytes when SHP_BLOB_SAME_ORIGIN_PROXY=true. Use the url returned by D5 unchanged: "
+            "it is signed for one document and one caller and is valid for 5 minutes. "
+            "A missing, altered or expired link, or a link issued to another user, returns 403 forbidden (audited)."
+        ),
+        "parameters": [
+            query_param("exp", {"type": "integer", "format": "int64"}, "Link expiry in epoch milliseconds", required=True),
+            query_param("sig", string(minLength=1),
+                        "Unpadded base64url HMAC-SHA256 over the document id, the caller subject and exp", required=True),
+        ],
+    },
     ("audit", "A2"): {
         "description": (
             "Creates an asynchronous CSV export for a range of at most 366 days. "

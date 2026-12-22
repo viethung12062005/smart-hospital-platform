@@ -126,7 +126,6 @@ class DependentProfilesApiTest extends ClinicalApiTestBase {
         .isEqualTo(201); // one day short
   }
 
-  /** AC-DP.3: an 11th profile is rejected. */
   /** TC-AC-DP.1: age 17 → 422 and nothing is created. */
   @Test
   void aSeventeenYearOldIsRefusedAndNothingIsCreated() throws Exception {
@@ -139,6 +138,7 @@ class DependentProfilesApiTest extends ClinicalApiTestBase {
     assertThat(mongo.count(new Query(), "profile_links")).isEqualTo(linksBefore);
   }
 
+  /** AC-DP.3: an 11th profile is rejected. */
   @Test
   void anEleventhProfileIsRejected() throws Exception {
     for (int i = 0; i < 10; i++) {

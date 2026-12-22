@@ -45,6 +45,13 @@ class BreakGlassScopeApiTest extends ClinicalApiTestBase {
     emergency = "bgs-emergency-" + patient;
     link(owner, "Practitioner/" + ownerId);
     link(emergency, "Practitioner/" + emergencyId);
+    mongo.insert(
+        new Document("_id", patient)
+            .append("patientId", patient)
+            .append("versionId", 1)
+            .append("resource", new Document("resourceType", "Patient").append("id", patient))
+            .append("search", new Document("active", true)),
+        "patients");
     mongo.save(
         new Document("_id", ownerId + "|" + patient)
             .append("validUntil", Date.from(Instant.now().plus(30, ChronoUnit.DAYS))),
@@ -134,6 +141,8 @@ class BreakGlassScopeApiTest extends ClinicalApiTestBase {
     // The session is live: the same caller can read.
     var read = call("GET", "/fhir/Condition?patient=" + patient, bearer, null);
     assertThat(read.statusCode()).as(read.body()).isEqualTo(200);
+    var readPatient = call("GET", "/fhir/Patient/" + patient, bearer, null);
+    assertThat(readPatient.statusCode()).as(readPatient.body()).isEqualTo(200);
 
     Map<String, HttpResponse<String>> writes = new LinkedHashMap<>();
     writes.put("observation", call("POST", "/fhir/Observation", bearer, observation()));
@@ -186,6 +195,7 @@ class BreakGlassScopeApiTest extends ClinicalApiTestBase {
     String bearer = token(emergency, "doctor");
 
     List<String> reads = new ArrayList<>();
+    reads.add("/fhir/Patient/" + patient);
     reads.add("/fhir/Condition?patient=" + patient);
     reads.add("/fhir/Observation?patient=" + patient);
     reads.add("/fhir/Encounter?patient=" + patient);

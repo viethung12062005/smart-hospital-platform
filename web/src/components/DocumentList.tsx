@@ -161,7 +161,7 @@ function DocumentLink({ documentId, name }: { readonly documentId: string; reado
       };
 
       throwIfInactive();
-      const l = await getDownloadLink(documentId, controller.signal);
+      let l = await getDownloadLink(documentId, controller.signal);
       throwIfInactive();
       if (!isSameOriginPath(l.url)) {
         if (!/^https?:\/\//i.test(l.url) && !l.url.startsWith('blob:')) {
@@ -170,7 +170,18 @@ function DocumentLink({ documentId, name }: { readonly documentId: string; reado
         revokeCurrentBlob();
         return l;
       }
-      const blob = await fetchDocumentBlob(l.url, l.contentType, controller.signal);
+      let blob: Blob;
+      try {
+        blob = await fetchDocumentBlob(l.url, l.contentType, controller.signal);
+      } catch (e) {
+        if (!(e instanceof StorageError) || e.status !== 403) throw e;
+        // the link is no longer accepted (clock skew, or the signing key changed): ask for a new one, once
+        throwIfInactive();
+        l = await getDownloadLink(documentId, controller.signal);
+        throwIfInactive();
+        if (!isSameOriginPath(l.url)) throw new StorageError(400);
+        blob = await fetchDocumentBlob(l.url, l.contentType, controller.signal);
+      }
       throwIfInactive();
       revokeCurrentBlob();
       if (typeof URL.createObjectURL === 'function') {

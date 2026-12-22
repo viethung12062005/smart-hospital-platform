@@ -54,5 +54,9 @@ shp:
     quarantine-container: ${SHP_BLOB_QUARANTINE_CONTAINER:quarantine}
     kb-container: ${SHP_BLOB_KB_CONTAINER:kb}
     same-origin-proxy: ${SHP_BLOB_SAME_ORIGIN_PROXY:false}
+    # HMAC key of the same-origin download links (10 D11), at least 32 bytes, shared by all replicas. Blank: SHP_PAGE_TOKEN_KEY.
+    # With neither, the service starts only in the dev/test profiles or with content-link-ephemeral=true (single replica).
+    content-link-key: ${SHP_BLOB_CONTENT_LINK_KEY:}
+    content-link-ephemeral: ${SHP_BLOB_CONTENT_LINK_EPHEMERAL:false}
 server:
   port: 8080

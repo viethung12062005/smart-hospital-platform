@@ -43,6 +43,9 @@ public final class ContentLinkSigner {
     Objects.requireNonNull(documentId, "documentId");
     Objects.requireNonNull(subject, "subject");
     Objects.requireNonNull(expiresAt, "expiresAt");
+    if (hasLineBreak(documentId) || hasLineBreak(subject)) {
+      throw new IllegalArgumentException("documentId and subject must not contain a line break.");
+    }
     long expMillis = expiresAt.toEpochMilli();
     String sig = mac(documentId, subject, expMillis);
     return "/api/v1/documents/" + documentId + "/content?exp=" + expMillis + "&sig=" + sig;
@@ -60,7 +63,9 @@ public final class ContentLinkSigner {
         || sigParam == null
         || expParam.isBlank()
         || sigParam.isBlank()
-        || now == null) {
+        || now == null
+        || hasLineBreak(documentId)
+        || hasLineBreak(subject)) {
       return false;
     }
     long expMillis;
@@ -80,6 +85,11 @@ public final class ContentLinkSigner {
       return false;
     }
     return now.isBefore(Instant.ofEpochMilli(expMillis));
+  }
+
+  /** A line break separates the signed fields, so a value containing one would be ambiguous. */
+  private static boolean hasLineBreak(String value) {
+    return value.indexOf('\n') >= 0;
   }
 
   private String mac(String documentId, String subject, long expMillis) {

@@ -440,6 +440,8 @@ class SameOriginDocumentProxyApiTest {
   void sameOriginContentLinkEnforcesFiveMinuteExpirySignatureAndUserBinding() throws Exception {
     // Prepare an available, released document so both nurse and patient have Document/download.
     String docId = uploadAvailableDocument("proxy-expiry-001").documentId();
+    String otherDocId = uploadAvailableDocument("proxy-expiry-002").documentId();
+    assertThat(otherDocId).isNotEqualTo(docId);
     String nurse1Token = DocumentUploadApiTest.token("nurse", "nurse-1");
     String nurse2Token = DocumentUploadApiTest.token("nurse", "nurse-2");
     String patientToken = DocumentUploadApiTest.token("patient", "pat-a");
@@ -520,6 +522,24 @@ class SameOriginDocumentProxyApiTest {
             org.assertj.core.groups.Tuple.tuple(
                 AuditActions.DOWNLOAD_URL, AuditActions.ERROR, "Document/" + docId + "?exp&sig"));
 
+    // nurse-1 may download the second document too, but not with the first document's signature.
+    AUDIT.clear();
+    var otherDocument =
+        sendString(
+            HttpRequest.newBuilder(URI.create(baseUrl() + nurseUrl.replace(docId, otherDocId)))
+                .header("Authorization", "Bearer " + nurse1Token)
+                .GET()
+                .build());
+    assertThat(otherDocument.statusCode()).isEqualTo(403);
+    assertThat(AUDIT.records())
+        .hasSize(1)
+        .extracting(AuditRecord::action, AuditRecord::outcome, AuditRecord::resource)
+        .containsExactly(
+            org.assertj.core.groups.Tuple.tuple(
+                AuditActions.DOWNLOAD_URL,
+                AuditActions.ERROR,
+                "Document/" + otherDocId + "?exp&sig"));
+
     // Tampered expiry (extending exp by 1 hour) is refused: 403 + ERROR audit.
     String tamperedUrl =
         patUrl.replaceFirst("exp=\\d+", "exp=" + issuedAt.plus(Duration.ofHours(1)).toEpochMilli());
@@ -554,6 +574,17 @@ class SameOriginDocumentProxyApiTest {
         .containsExactly(
             org.assertj.core.groups.Tuple.tuple(
                 AuditActions.DOWNLOAD_URL, AuditActions.ERROR, "Document/" + docId));
+
+    // At exactly 5 minutes the link is already expired.
+    NOW.set(issuedAt.plus(Duration.ofMinutes(5)));
+    assertThat(
+            sendString(
+                    HttpRequest.newBuilder(URI.create(baseUrl() + patUrl))
+                        .header("Authorization", "Bearer " + patientToken)
+                        .GET()
+                        .build())
+                .statusCode())
+        .isEqualTo(403);
 
     // After 5 minutes (+5m01s): 403 (not 404) for patient + ERROR audit.
     NOW.set(issuedAt.plus(Duration.ofMinutes(5)).plusSeconds(1));

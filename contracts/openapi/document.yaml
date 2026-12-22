@@ -682,12 +682,29 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/Problem'
+      description: 'Streams the document bytes when SHP_BLOB_SAME_ORIGIN_PROXY=true. Use the url returned by D5 unchanged: it is signed for one
+        document and one caller and is valid for 5 minutes. A missing, altered or expired link, or a link issued to another user, returns 403
+        forbidden (audited).'
       parameters:
       - name: id
         in: path
         required: true
         schema:
           type: string
+      - name: exp
+        in: query
+        required: true
+        description: Link expiry in epoch milliseconds
+        schema:
+          type: integer
+          format: int64
+      - name: sig
+        in: query
+        required: true
+        description: Unpadded base64url HMAC-SHA256 over the document id, the caller subject and exp
+        schema:
+          type: string
+          minLength: 1
 components:
   schemas:
     OperationOutcome:
