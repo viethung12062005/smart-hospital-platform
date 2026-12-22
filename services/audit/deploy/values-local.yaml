@@ -4,6 +4,8 @@ image:
   tag: dev
 env:
   OTEL_SERVICE_NAME: audit
+  # Service tokens for A8 carry only this audience (ADR-0017); user tokens (shp-api) are still accepted.
+  OIDC_AUDIENCE: svc-audit
   SPRING_MONGODB_URI: mongodb://mongodb.shp-deps.svc.cluster.local:27017/?directConnection=true
   # WORM audit container (05-storage-audit-blob §1.2). Azurite starts empty, so create the container;
   # the connection string comes from dev/chart/app-values-local.yaml. Azurite has no immutability.

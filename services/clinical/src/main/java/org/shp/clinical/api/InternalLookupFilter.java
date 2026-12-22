@@ -45,6 +45,7 @@ public final class InternalLookupFilter extends OncePerRequestFilter {
   public enum Route {
     CARE("^/internal/v1/care-relationships/check$"),
     ROLES("^/internal/v1/practitioners/([^/]+)/roles$"),
+    SUMMARY("^/internal/v1/practitioners/([^/]+)/summary$"),
     CONTACT("^/internal/v1/patients/([^/]+)/contact$"),
     AGE_BAND("^/internal/v1/patients/([^/]+)/age-band$"),
     CONSENT("^/internal/v1/patients/([^/]+)/consents/check$");
@@ -131,6 +132,7 @@ public final class InternalLookupFilter extends OncePerRequestFilter {
     switch (route) {
       case CARE -> care(req, res);
       case ROLES -> roles(id, req, res);
+      case SUMMARY -> summary(id, req, res);
       case CONTACT -> contact(id, req, res);
       case AGE_BAND -> ageBand(id, req, res);
       case CONSENT -> consent(id, req, res);
@@ -177,6 +179,22 @@ public final class InternalLookupFilter extends OncePerRequestFilter {
               return item;
             })
             .toList();
+    ok(res, body);
+  }
+
+  private void summary(String id, HttpServletRequest req, HttpServletResponse res)
+      throws IOException {
+    var summary =
+        isId(id)
+            ? lookups.practitionerSummary(id)
+            : Optional.<org.shp.clinical.app.ClinicalReads.PractitionerSummary>empty();
+    if (summary.isEmpty()) {
+      ErrorWriter.write(req, res, ErrorCatalog.get("not-found"), null, null);
+      return;
+    }
+    Map<String, Object> body = new LinkedHashMap<>();
+    body.put("displayName", summary.get().displayName());
+    body.put("department", summary.get().department());
     ok(res, body);
   }
 

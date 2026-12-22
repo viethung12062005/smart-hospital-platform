@@ -80,6 +80,7 @@ There is no write/edit/delete endpoint (AC-09.2); writing happens only through e
 | A5 | `GET /api/v1/audit/break-glass` | List of break-glass sessions awaiting DPO review | DPO, A |
 | A6 | `PUT /api/v1/audit/break-glass/{id}` | Record the DPO review of a break-glass session | DPO (`Audit:review`) |
 | A7 | `GET /api/v1/audit/my-access-log` | Patient views who accessed their own record in the last 12 months | P (`PatientAccessLog:read`) |
+| A8 | `GET /internal/v1/patients/{id}/access-log` | Internal read of a patient's 12-month access log (for personal data export) | clinical (`internal.audit`) |
 
 ### A1 `GET /api/v1/audit/events`
 | Parameter | Note |
@@ -121,13 +122,17 @@ Status `new` → `acknowledged`, permission `Audit:review` (DPO only). Body `{ "
 (`note` 1 to 1000 characters). `If-Match` with the item's version is required (428 if missing, 412 if stale). The transition is
 irreversible; the review is stored in `break_glass_reviews`, separately from the immutable audit records.
 
-### A7 `GET /api/v1/audit/my-access-log` (`view-my-access-log`, AC-AL.1 — design only in Part 1, needs SA agreement)
+### A7 `GET /api/v1/audit/my-access-log` (`view-my-access-log`, AC-AL.1)
 Permission: `PatientAccessLog:read` (`P`, `PATRQT`). Parameters: `limit` (1–100, default 20), `cursor` (keyset by `occurredAt desc, eventId`).
-- The patient filter is **always forced** to the caller's own `fhirUser` patient id (any `patientId` query param is rejected as `400 unsupported-parameter`).
+- The patient filter is **always forced** to the caller's own `fhirUser` patient id (own patient only, no guardian; any `patientId` query param is rejected as `400 unsupported-parameter`).
+- Reads from the `patient_access_log` MongoDB projection (populated right after the AUD-01 consumer transaction, 365-day TTL on `occurredAt`, index `{patientId:1, occurredAt:-1, _id:-1}`).
 - Returns entries from the last 12 months, newest first: `{ "items": [{ "occurredAt", "actorRole", "actorName", "department", "action", "purposeOfUse", "emergencyAccess", "dpoReviewStatus" }], "nextCursor" }`.
-- Omits `client.ip`, `client.userAgent`, clinical content, and break-glass `reason`.
-- Writes a `read` audit record (`resource = PatientAccessLog/<patientId>`, `purposeOfUse = PATRQT`). Target latency ≤ 1 minute from access event (AC-AL.1).
-- **SA decision needed**: 12-month query store (`patient_access_log` MongoDB projection with 365-day TTL vs extending `SHPAudit_CL` interactive retention to 365 days; see [05](05-storage-audit-blob.md) §1.3) and whether a guardian may view a child's access log (currently own patient only per SRS).
+- `actorName` and `department` are resolved from `clinical` (`GET /internal/v1/practitioners/{id}/summary`); never returns raw `actor.subject`, `client.ip`, `client.userAgent`, clinical content, or break-glass `reason`.
+- For emergency access (`emergencyAccess: true`), `dpoReviewStatus` is `"reviewed"` once the DPO acknowledges the break-glass review in `break_glass_reviews`, or `"pending"` otherwise (`null` for non-emergency rows).
+- Writes a `read` audit record (`resource = PatientAccessLog` plus query parameter names, `patientId` = the caller's own patient id, `purposeOfUse = PATRQT`). Target latency ≤ 1 minute from access event (AC-AL.1).
+
+### A8 `GET /internal/v1/patients/{id}/access-log` (internal, called by `svc-clinical` for data export)
+Parameters: `limit` (1–100, default 20), `cursor`. Requires a service token with role `internal.audit` and an allowed caller `azp` (`svc-clinical`; `identity/realm/services.json`), issued for `svc-audit` only (a token with any additional audience, `shp-api` or another service, is refused). Every call, allowed or denied, writes a `read` audit record (actor role `system`, `HOPERAT`, `resource = PatientAccessLog/<id>`). Never routed through the gateway. Returns the same `{ "items", "nextCursor" }` shape and redaction rules as A7 for the requested patient id.
 
 ## 3. ML (`/api/v1/ml` + internal)
 

@@ -7,9 +7,9 @@
 | Metric | Value |
 |---|---|
 | Test case | 207 |
-| Automated or partially automated | 129 (62%) |
-| Fully automated | 86 |
-| P0 (security, patient data, patient safety) | 126, automated at least partially: 81 |
+| Automated or partially automated | 130 (62%) |
+| Fully automated | 87 |
+| P0 (security, patient data, patient safety) | 126, automated at least partially: 82 |
 
 ## By module and status
 
@@ -19,7 +19,7 @@
 | clinical | 44 | 29 | 5 | 10 | 0 |
 | documents | 10 | 5 | 3 | 2 | 0 |
 | nfr | 62 | 7 | 18 | 33 | 4 |
-| privacy-admin | 15 | 6 | 2 | 7 | 0 |
+| privacy-admin | 15 | 7 | 2 | 6 | 0 |
 | scheduling | 21 | 17 | 2 | 2 | 0 |
 | security | 29 | 8 | 10 | 11 | 0 |
 | system | 10 | 4 | 2 | 4 | 0 |
@@ -31,7 +31,7 @@
 | unit | 5 | 2 | 2 | 1 | 0 |
 | contract | 1 | 0 | 1 | 0 | 0 |
 | integration | 31 | 11 | 10 | 10 | 0 |
-| api | 91 | 47 | 14 | 30 | 0 |
+| api | 91 | 48 | 14 | 29 | 0 |
 | e2e | 10 | 1 | 4 | 5 | 0 |
 | security | 12 | 8 | 0 | 4 | 0 |
 | performance | 10 | 0 | 5 | 5 | 0 |
@@ -51,7 +51,6 @@
 | TC-AC-05.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-10.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-10.1-break-glass-alert | Waiting for the corresponding feature or environment to be implemented. | qnt124 |
-| TC-AC-AL.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-BG.3 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-CP.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-FB.1 | Waiting for the corresponding feature or environment to be implemented. | 24021501-hunglk |
@@ -147,7 +146,7 @@
 | AC-16.1 | TC-AC-16.1 (resilience, P1) | planned |
 | AC-16.2 | TC-AC-16.2 (resilience, P1) | planned |
 | AC-AD.1 | TC-AC-AD.1 (e2e, P1) | automated |
-| AC-AL.1 | TC-AC-AL.1 (api, P0) | planned |
+| AC-AL.1 | TC-AC-AL.1 (api, P0) | automated |
 | AC-AS.1 | TC-AC-AS.1 (ai-eval, P1) | planned |
 | AC-BG.1 | TC-AC-BG.1 (api, P0) | partial |
 | AC-BG.1 | TC-SEC-25 (api, P0) | planned |

@@ -62,6 +62,11 @@ public class InternalLookups {
     return Optional.of(reads.roles(practitionerId));
   }
 
+  /** Empty when the practitioner does not exist (404). */
+  public Optional<ClinicalReads.PractitionerSummary> practitionerSummary(String practitionerId) {
+    return reads.practitionerSummary(practitionerId);
+  }
+
   /** Empty when the patient does not exist (404). */
   public Optional<Contact> contact(String patientId) {
     return reads

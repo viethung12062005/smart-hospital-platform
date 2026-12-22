@@ -42,6 +42,12 @@ shp:
     max-records: 5000
     max-age: 60s
     poll-interval: 1s
+  patient-access-log:
+    # One-time backfill of entries recorded before the projection existed (05 §1.3). Off by default. To run it,
+    # enable it in a rollout AFTER every replica has this version; a finished run id is never repeated, so the
+    # setting may stay on. Set a new run id to repeat the backfill (repair).
+    backfill-enabled: ${SHP_PATIENT_ACCESS_LOG_BACKFILL_ENABLED:false}
+    backfill-run-id: ${SHP_PATIENT_ACCESS_LOG_BACKFILL_RUN_ID:initial}
   audit-integrity:
     # Hash chain check over the whole WORM log; its latest result is served by A4.
     initial-delay: 1m

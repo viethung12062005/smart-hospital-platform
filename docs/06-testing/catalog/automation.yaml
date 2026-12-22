@@ -944,6 +944,21 @@ automation:
     refs:
       - services/ai/tests/test_consent.py::test_summary_consent_lifecycle_cache_idempotency_and_fail_closed
       - web/src/pages/clinical/PatientAiSummary.test.tsx
+  TC-AC-AL.1:
+    status: automated
+    refs:
+      - services/audit/src/test/java/org/shp/audit/PatientAccessLogApiTest.java::doctorAccessAppearsForPatientThroughRealMessagePathAndIsIdempotent
+      - services/audit/src/test/java/org/shp/audit/PatientAccessLogApiTest.java::emergencyAccessShowsPendingThenReviewedAfterDpoAcknowledges
+      - services/audit/src/test/java/org/shp/audit/PatientAccessLogApiTest.java::rejectsPatientIdOverrideAndNonPatientRoles
+      - services/audit/src/test/java/org/shp/audit/PatientAccessLogApiTest.java::supportsKeysetPagingAndFiltersOlderThan365Days
+      - services/audit/src/test/java/org/shp/audit/PatientAccessLogApiTest.java::internalEndpointAllowsSvcClinicalAndRejectsOthers
+      - services/audit/src/test/java/org/shp/audit/app/PatientAccessLogBackfillTest.java::readsSpoolAndEveryWormBlobOnceAndNeverRepeatsACompletedRun
+      - services/audit/src/test/java/org/shp/audit/app/PatientAccessLogBackfillTest.java::resumesAtTheFirstUnfinishedDayAfterAFailure
+      - services/audit/src/test/java/org/shp/audit/app/PatientAccessLogBackfillTest.java::onlyOneReplicaWorksUntilTheLeaseExpires
+      - services/audit/src/test/java/org/shp/audit/app/AuditIntakeProjectionTest.java::projectsAfterTheCommitAndSwallowsAProjectionFailure
+      - services/audit/src/test/java/org/shp/audit/app/AuditIntakeProjectionTest.java::aRedeliveredEventIsProjectedAgainAndItsPendingMarkerRemoved
+      - services/audit/src/test/java/org/shp/audit/app/PatientAccessLogRepairTest.java::aFailedProjectionIsRepairedEvenAfterItsRecordLeftTheSpool
+      - web/src/pages/patient/MyAccessLogPage.test.tsx
 
 
 review_policy: >-
