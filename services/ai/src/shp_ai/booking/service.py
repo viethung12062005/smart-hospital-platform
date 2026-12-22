@@ -5,14 +5,15 @@
   execute: they only create `pending_actions` (TTL 5 minutes) and end the turn — the real action runs only at AI8
   after user confirmation.
 - Any model failure (the router cannot answer) → `BookingUnavailableError` so the API returns 503 with a fallback
-  form (AC-14.3).
+  form (AC-14.3). The same when the patient's name, which must be masked for the model, cannot be looked up.
 - The bot only sees the caller's own `patientId`; there is no tool to read clinical records (AC-14.2).
 """
 
 import json
+import logging
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -45,6 +46,7 @@ from shp_platform.errors import ShpError
 from shp_platform.llm import ChatMessage, Router
 from shp_platform.llm.router import RouterResult
 
+LOG = logging.getLogger("shp.ai.booking")
 TASK = "booking-agent"
 MAX_ROUNDS = 6
 TOTAL_TIMEOUT_SECONDS = 10.0
@@ -440,6 +442,7 @@ def run_turn(
     *,
     last_booked_appointment_id: str | None = None,
     prior_cancel_choices: Sequence[str] | None = None,
+    names: Callable[[], Sequence[str]] | None = None,
 ) -> TurnResult:
     active_cancel_choices = list(prior_cancel_choices or ())
     is_short_list_pick = (
@@ -490,12 +493,17 @@ def run_turn(
     system = base_system + _build_calendar_context(prior_options)
     messages = [ChatMessage("system", system), *history, ChatMessage("user", message)]
     deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
+    try:
+        known_pii = {"PERSON": names()} if names is not None else {}
+    except ShpError as exc:
+        LOG.warning("name lookup failed, no model called: %s", exc.info.code)
+        raise BookingUnavailableError from None
     options: list[Option] = []
     attempts: list[RouterResult] = []
     for round_no in range(1, MAX_ROUNDS + 1):
         if time.monotonic() >= deadline:
             return TurnResult(DEFAULT_REPLY_NO_CONVERGENCE, options, rounds_used=round_no - 1, attempts=attempts)
-        result = router.complete(TASK, messages, tools=TOOL_SCHEMAS)
+        result = router.complete(TASK, messages, known_pii, tools=TOOL_SCHEMAS)
         attempts.append(result)
         if not result.answered:
             raise BookingUnavailableError
@@ -532,6 +540,8 @@ def run_turn(
         for call in result.tool_calls:
             try:
                 raw = json.loads(call.arguments) if call.arguments else {}
+                if isinstance(raw, dict):  # the model writes placeholders; the booking needs the real values
+                    raw = {k: result.restore(v) if isinstance(v, str) else v for k, v in raw.items()}
                 normalized = _normalize_llm_tool_args(
                     call.name,
                     raw if isinstance(raw, dict) else {},

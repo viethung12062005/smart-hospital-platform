@@ -3,8 +3,12 @@ for 5 minutes.
 
 sub → /internal/v1/identity/{sub} → Practitioner/<id> → /internal/v1/practitioners/{id}/roles → specialty.
 Called with the ai service token (client credentials). A clinical error → 503; never guess permissions.
+
+`names`: the caller's own name, masked before a call to an LLM provider. Read from the caller's own FHIR record with
+the caller's token (12 §1: AI calls other services with the user's rights). An error is raised, never "no name".
 """
 
+import re
 import time
 from collections.abc import Callable
 from typing import Any, Protocol
@@ -15,6 +19,7 @@ from shp_platform.errors import ShpError
 from shp_platform.security import Principal
 
 CACHE_SECONDS = 300
+_OWN_RECORD = re.compile(r"(Patient|Practitioner)/[A-Za-z0-9-]{1,64}")
 
 
 class TokenSource(Protocol):
@@ -26,9 +31,22 @@ class Directory(Protocol):
 
     def fhir_user(self, principal: Principal) -> str | None: ...
 
+    def names(self, principal: Principal) -> tuple[str, ...]: ...
+
     def has_care(self, principal: Principal, patient_id: str) -> bool: ...
 
     def care_via(self, principal: Principal, patient_id: str) -> str | None: ...
+
+
+def _names_of(record: dict[str, Any]) -> tuple[str, ...]:
+    """Every full name in a FHIR record, in both word orders. Raises on an unexpected shape."""
+    found: dict[str, None] = {}
+    for n in record.get("name") or []:
+        given, family = " ".join(n.get("given") or []), n.get("family") or ""
+        for value in (n.get("text") or "", f"{family} {given}", f"{given} {family}"):
+            if value.strip():
+                found[value.strip()] = None
+    return tuple(found)
 
 
 class ClinicalDirectory:
@@ -68,6 +86,29 @@ class ClinicalDirectory:
     def fhir_user(self, principal: Principal) -> str | None:
         ident = self._get(f"/internal/v1/identity/{principal.subject}")
         return ident.get("fhirUser") if ident and not ident.get("disabled") else None
+
+    def names(self, principal: Principal) -> tuple[str, ...]:
+        """The caller's names; empty only when the account is linked to no record or the record holds no name."""
+        try:
+            ident = self._get(f"/internal/v1/identity/{principal.subject}")
+            ref = ident.get("fhirUser") if ident else None
+            if not ref:
+                return ()
+            if not _OWN_RECORD.fullmatch(ref):
+                raise ShpError("dependency-unavailable")
+            key = f"names:{principal.subject}:{ref}"
+            hit = self._cache.get(key)
+            if hit and hit[0] > self._clock():
+                return tuple(hit[1])
+            res = self._http.get(f"{self._base}/fhir/{ref}", headers={"Authorization": f"Bearer {principal.token}"})
+            if res.status_code != 200:
+                raise ShpError("dependency-unavailable")
+            found = _names_of(res.json())
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            # `from None`: a parse error can quote the record
+            raise ShpError("dependency-unavailable") from None
+        self._cache[key] = (self._clock() + CACHE_SECONDS, found)
+        return found
 
     def departments(self, principal: Principal) -> tuple[str, ...]:
         claimed = principal.claims.get("shp_departments")
@@ -109,13 +150,18 @@ class StaticDirectory:
         departments: dict[str, tuple[str, ...]] | None = None,
         care: set[tuple[str, str]] | None = None,
         break_glass: set[tuple[str, str]] | None = None,
+        names: dict[str, tuple[str, ...]] | None = None,
     ) -> None:
+        self._names = names or {}
         self._deps = departments or {}
         self._care = care or set()
         self._bg = break_glass or set()
 
     def departments(self, principal: Principal) -> tuple[str, ...]:
         return self._deps.get(principal.subject, ())
+
+    def names(self, principal: Principal) -> tuple[str, ...]:
+        return self._names.get(principal.subject, ())
 
     def fhir_user(self, principal: Principal) -> str | None:
         return f"Practitioner/{principal.subject}"

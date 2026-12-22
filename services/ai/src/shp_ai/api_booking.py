@@ -6,7 +6,7 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, FastAPI, Header, Request
 from pydantic import BaseModel, Field
 
-from shp_ai import main, usage
+from shp_ai import main, name_lookup, usage
 from shp_ai.assistant import conversations as conv
 from shp_ai.booking import pending
 from shp_ai.booking.scheduling import SchedulingClient, SlotConflictError
@@ -50,6 +50,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
     @r.post("/chat")
     def chat(request: Request, body: ChatBody, p: Annotated[Principal, Depends(patient)]) -> dict[str, Any]:
         d = deps()
+        names = name_lookup.start(d.directory, p)
         cid = conv.open_conversation(d.db, p.subject, body.conversationId, KIND)
         convo_doc = d.db.conversations.find_one({"_id": cid}) or {}
         raw_prior = convo_doc.get("lastOptions")
@@ -86,6 +87,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 prior_options=prior_options,
                 last_booked_appointment_id=last_booked_appointment_id,
                 prior_cancel_choices=prior_cancel_choices,
+                names=names,
             )
         except BookingUnavailableError:
             record_audit(

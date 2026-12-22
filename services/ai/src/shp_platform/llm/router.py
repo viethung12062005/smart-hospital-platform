@@ -29,7 +29,7 @@ from shp_platform.llm.provider import (
     StreamingProvider,
     estimate_tokens,
 )
-from shp_platform.pii import Redaction, StreamRestorer, redact
+from shp_platform.pii import Redaction, Redactor, StreamRestorer
 
 
 @dataclass(frozen=True)
@@ -61,6 +61,14 @@ class RouterResult:
     budget_exceeded: bool = False
     tool_calls: tuple[Any, ...] = ()  # ToolCall; empty unless the task calls complete(..., tools=...)
     errors: list[str] = field(default_factory=list)  # "deepseek:timeout"; contains no content
+    redactions: Sequence[Redaction] = field(default=(), repr=False)  # what was masked for the step that answered
+
+    def restore(self, value: str) -> str:
+        """Put masked values back into text taken from `tool_calls` (`text` is already restored). `tool_calls` keeps
+        the placeholders because the caller sends it back to the model."""
+        for r in self.redactions:
+            value = r.restore(value)
+        return value
 
 
 @dataclass(frozen=True)
@@ -236,6 +244,7 @@ class Router:
             for r in redactions:
                 text = r.restore(text)
             self._succeeded(result, step, level, c, text)
+            result.redactions = redactions
             return result
         return result
 
@@ -343,7 +352,8 @@ class Router:
         # role="tool": tool-result JSON produced by the backend (slot/appointment ids...), not natural text from
         # the user; redacting PII here would corrupt ids the model must read back intact in the next turn
         # (booking-agent).
-        redactions = [redact(m.content, known) if m.role != "tool" else Redaction(m.content, {}) for m in messages]
+        redactor = Redactor(known)
+        redactions = [redactor.redact(m.content) if m.role != "tool" else Redaction(m.content, {}) for m in messages]
         sent = [
             ChatMessage(m.role, r.text, tool_call_id=m.tool_call_id, tool_calls=m.tool_calls)
             for m, r in zip(messages, redactions, strict=True)
