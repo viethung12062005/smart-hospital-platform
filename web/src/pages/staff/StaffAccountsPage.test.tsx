@@ -133,6 +133,14 @@ describe('StaffAccountsPage (/staff-accounts)', () => {
     expect(await screen.findByText('Đã khóa tài khoản ĐD. Trần Thu Hà.')).toBeInTheDocument();
   });
 
+  it('does not advertise username search in the filter placeholder since GET /api/v1/admin/users omits username', async () => {
+    renderApp('/staff-accounts', 'admin');
+    expect(await screen.findByText('BS. Lê Minh Quân')).toBeInTheDocument();
+    const searchInput = screen.getByRole('textbox', { name: /Tìm kiếm tài khoản nhân sự/i });
+    expect(searchInput).toBeInTheDocument();
+    expect(searchInput.getAttribute('placeholder')?.toLowerCase()).not.toContain('username');
+  });
+
   it.each<Role>(['patient', 'doctor', 'nurse', 'dpo'])('forbids %s role from /staff-accounts', async (role) => {
     renderApp('/staff-accounts', role);
     expect(await screen.findByText('Bạn không có quyền xem trang này.')).toBeInTheDocument();

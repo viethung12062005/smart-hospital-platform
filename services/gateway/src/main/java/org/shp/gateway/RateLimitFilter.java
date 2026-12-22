@@ -92,16 +92,17 @@ class RateLimitFilter implements GlobalFilter, Ordered {
     Policy policy = policyFor(exchange.getRequest());
     return key(exchange, policy)
         .flatMap(k -> limiter.isAllowed(policy.id(), policy.id() + ":" + k))
-        .flatMap(r -> {
-          if (r.isAllowed()) {
+        .map(RedisRateLimiter.Response::isAllowed)
+        // Public paths (health, info) have no user: not limited.
+        .defaultIfEmpty(true)
+        .flatMap(allowed -> {
+          if (allowed) {
             return chain.filter(exchange);
           }
           var res = exchange.getResponse();
           res.getHeaders().set("Retry-After", Long.toString(policy.retryAfterSeconds()));
           return GatewaySecurity.problem(res, HttpStatus.TOO_MANY_REQUESTS, "rate-limited");
-        })
-        // Public paths (health, info) have no user: not limited.
-        .switchIfEmpty(Mono.defer(() -> chain.filter(exchange)));
+        });
   }
 
   private static Mono<String> key(ServerWebExchange exchange, Policy policy) {

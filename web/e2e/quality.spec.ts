@@ -9,6 +9,7 @@ const STAFF_SCREENS: [Role, string][] = [
   ['nurse', '/schedule'],
   ['doctor', '/patients'],
   ['doctor', '/patients/p-001'],
+  ['admin', '/staff-accounts'],
 ];
 
 async function violations(page: import('@playwright/test').Page) {
