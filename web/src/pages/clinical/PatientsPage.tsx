@@ -47,7 +47,7 @@ export function PatientsPage() {
   const patients = useQuery({
     queryKey: ['patients', query],
     queryFn: () => searchPatients(query),
-    enabled: query.length >= 2,
+    enabled: query.length >= 3,
   });
 
   function submit(e: FormEvent): void {
@@ -87,7 +87,7 @@ export function PatientsPage() {
             onChange={(e) => setInput(e.currentTarget.value)}
             aria-label={t('common.search')}
           />
-          <Button type="submit" disabled={input.trim().length < 2}>
+          <Button type="submit" disabled={input.trim().length < 3}>
             {t('common.search')}
           </Button>
           {query && (
