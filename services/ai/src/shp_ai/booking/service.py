@@ -58,6 +58,8 @@ _VN_WEEKDAYS = ("Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu"
 _DMY_RE = re.compile(r"^(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?$")
 # Explicit calendar dates in a patient message: 25/12[/2026], 25-12-2026, 2026-12-25, "25 tháng 12 [năm 2026]".
 _SHIFT_LABELS_VI = {"morning": " buổi sáng", "afternoon": " buổi chiều", "evening": " buổi tối"}
+_SHIFT_ORDER = ("morning", "afternoon", "evening")
+_ALL_SHIFTS = frozenset(_SHIFT_ORDER)
 _BOOKING_INTENT_RE = re.compile(
     r"(đặt\s+lịch|đặt\s+khám|đặt\s+hẹn|muốn\s+đặt|book\s+appointment)",
     re.IGNORECASE,
@@ -288,10 +290,57 @@ def _coerce_date_str(val: Any, today: date) -> Any:
     return s
 
 
-def _no_slot_reply(day: date, shift: str, specialty: str) -> str:
+@dataclass(frozen=True)
+class _EmptySearch:
+    specialty: str
+    shift: str
+    practitioner_id: str | None = None
+    practitioner_name: str | None = None
+
+
+def _shift_clause(shifts: set[str]) -> str:
+    if "all" in shifts or shifts >= _ALL_SHIFTS:
+        return ""
+    ordered = [_SHIFT_LABELS_VI[s].strip() for s in _SHIFT_ORDER if s in shifts]
+    return f" {' và '.join(ordered)}" if ordered else ""
+
+
+def _no_slot_reply(day: date, searches: Sequence[_EmptySearch]) -> str:
+    grouped: dict[tuple[str, str | None], set[str]] = {}
+    doc_names: dict[tuple[str, str | None], str | None] = {}
+    for item in searches:
+        key = (item.specialty, item.practitioner_id)
+        grouped.setdefault(key, set()).add(item.shift)
+        if item.practitioner_name and not doc_names.get(key):
+            doc_names[key] = item.practitioner_name
+
+    # Drop a practitioner-scoped search only if a specialty-wide search covered all its shifts.
+    effective: list[tuple[str, str | None, set[str]]] = []
+    for (spec, pid), shifts in grouped.items():
+        if pid is not None and (spec, None) in grouped:
+            wide = grouped[(spec, None)]
+            if "all" in wide or wide >= _ALL_SHIFTS or shifts <= wide:
+                continue
+        effective.append((spec, pid, shifts))
+
+    scopes: list[str] = []
+    has_practitioner = False
+    for spec, pid, shifts in effective:
+        spec_label = SPECIALTY_LABELS_VI[spec]
+        shift_part = _shift_clause(shifts)
+        if pid is not None:
+            has_practitioner = True
+            doc_name = doc_names.get((spec, pid))
+            doc_part = f" với {doc_name}" if doc_name else " với bác sĩ bạn chọn"
+        else:
+            doc_part = ""
+        scopes.append(f"{spec_label}{doc_part}{shift_part}")
+
+    joined = " và ".join(scopes) if len(scopes) <= 2 else ", ".join(scopes)
+    suggestion = "bác sĩ, ngày hoặc buổi khác" if has_practitioner else "ngày hoặc buổi khác"
     return (
-        f"Ngày {day.strftime('%d/%m/%Y')} không còn khung giờ khám {SPECIALTY_LABELS_VI[specialty]}"
-        f"{_SHIFT_LABELS_VI.get(shift, '')} nào còn trống. Bạn chọn ngày hoặc buổi khác giúp mình nhé."
+        f"Ngày {day.strftime('%d/%m/%Y')} không còn khung giờ khám {joined} nào còn trống. "
+        f"Bạn chọn {suggestion} giúp mình nhé."
     )
 
 
@@ -513,22 +562,23 @@ def run_turn(
     deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
     options: list[Option] = []
     attempts: list[RouterResult] = []
-    empty_searches: list[tuple[str, str]] = []  # (specialty, shift)
+    empty_searches: list[_EmptySearch] = []
     search_failed = False
 
     def closing_reply(fallback: str) -> str:
         """Say the written day is full only if every search of the turn ran and none found a slot."""
-        if requested is None or options or search_failed or not empty_searches:
+        if requested is None or options or search_failed or not empty_searches or has_cancel_intent(message):
             return fallback
-        specialty, shift = empty_searches[-1]
-        if len({s for _, s in empty_searches}) > 1:
-            shift = "all"
-        return _no_slot_reply(requested, shift, specialty)
+        return _no_slot_reply(requested, empty_searches)
 
     for round_no in range(1, MAX_ROUNDS + 1):
         if time.monotonic() >= deadline:
             return TurnResult(
-                closing_reply(DEFAULT_REPLY_NO_CONVERGENCE), options, rounds_used=round_no - 1, attempts=attempts
+                closing_reply(DEFAULT_REPLY_NO_CONVERGENCE),
+                options,
+                rounds_used=round_no - 1,
+                attempts=attempts,
+                cancel_choices=active_cancel_choices,
             )
         result = router.complete(TASK, messages, tools=TOOL_SCHEMAS)
         attempts.append(result)
@@ -598,7 +648,10 @@ def run_turn(
                 if found:
                     options = found  # an empty search does not drop the slots an earlier one found
                 else:
-                    empty_searches.append((args["specialty"], args["shift"]))
+                    pid = args.get("practitionerId")
+                    empty_searches.append(
+                        _EmptySearch(args["specialty"], args["shift"], pid, doctor_names.get(pid) if pid else None)
+                    )
                 for o in found:
                     option_summaries[o.slot_id] = o.summary
                 messages.append(
@@ -676,4 +729,10 @@ def run_turn(
                     attempts,
                     cancel_choices=next_cancel_choices,
                 )
-    return TurnResult(closing_reply(DEFAULT_REPLY_NO_CONVERGENCE), options, rounds_used=MAX_ROUNDS, attempts=attempts)
+    return TurnResult(
+        closing_reply(DEFAULT_REPLY_NO_CONVERGENCE),
+        options,
+        rounds_used=MAX_ROUNDS,
+        attempts=attempts,
+        cancel_choices=active_cancel_choices,
+    )

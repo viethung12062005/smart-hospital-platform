@@ -1049,3 +1049,211 @@ def test_cancel_choices_survive_an_empty_search() -> None:
         prior_cancel_choices=[OWN_ID, FOREIGN_ID],
     )
     assert result.cancel_choices
+
+
+def test_existing_appointment_date_is_not_locked_over_booking_request() -> None:
+    today = date(2026, 12, 22)
+    # Clause 1 describes an existing appointment; must never lock 25 December.
+    assert requested_date("Ngày 25/12 có lịch khám của tôi, muốn đặt lịch ngày mai", today) is None
+    assert requested_date("Ngay 25/12 co lich kham cua toi, muon dat lich ngay mai", today) is None
+    assert requested_date("Ngày 25/12 có lịch khám của tôi", today) is None
+    assert requested_date("Ngày 25/12 có lịch khám của tôi không?", today) is None
+
+    # When the model searches tomorrow, normalization preserves tomorrow instead of locking 25/12.
+    tomorrow = TODAY + timedelta(days=1)
+    norm = _normalize_llm_tool_args(
+        SEARCH_SLOTS,
+        {"specialty": "cardiology", "from": tomorrow.isoformat(), "to": (tomorrow + timedelta(days=1)).isoformat()},
+        user_message="Ngày 25/12 có lịch khám của tôi, muốn đặt lịch ngày mai",
+    )
+    assert norm["from"] == tomorrow.isoformat()
+    assert norm["to"] == (tomorrow + timedelta(days=1)).isoformat()
+
+    # When the booking request clause carries an explicit date, lock that date (not the existing one).
+    assert requested_date("Ngày 25/12 có lịch khám của tôi, muốn đặt lịch ngày 26/12", today) == date(2026, 12, 26)
+    assert requested_date("Ngày 25/12 có lịch khám của tôi nhưng muốn đặt lịch ngày 26/12", today) == date(2026, 12, 26)
+
+    # When it is unclear which date belongs to the booking request, lock nothing.
+    assert requested_date("Đặt lịch khám ngày 25/12, ngày 26/12", today) is None
+    assert requested_date("Đặt lịch khám ngày 25/12, hoặc đặt lịch ngày 26/12", today) is None
+    assert requested_date("Đặt lịch khám ngày 25/12, muốn khám ngày 26/12", today) is None
+    assert requested_date("Đặt lịch khám ngày 25/12 nhưng ngày 26/12 cũng được", today) is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Ngày 25/12 có lịch khám của tôi, huy hộ tôi",
+        "Ngay 25/12 co lich kham cua toi, huy ho toi",
+        "Ngày 25/12 có lịch khám của tôi, hủy hộ tôi",
+        "Ngày 25/12 có lịch khám của tôi, huỷ hộ tôi",
+        "Ngày 25/12 có lịch khám của tôi, huy giùm tôi",
+        "Ngay 25/12 co lich kham cua toi, huy gium toi",
+        "Ngày 25/12 có lịch khám của tôi, huy dùm tôi",
+        "Ngay 25/12 co lich kham cua toi, huy dum toi",
+        "Ngày 25/12 có lịch khám của tôi, huy giúp tôi",
+        "Ngày 25/12 có lịch khám của tôi, huy cho tôi",
+        "Ngày 25/12 có lịch khám của tôi, cancel",
+        "Huy ho toi lich kham ngay 25/12 duoc khong?",
+        "Ngày 25/12 có lịch khám không, huy hộ tôi",
+    ],
+)
+def test_cancel_intent_never_locks_a_date(message: str) -> None:
+    assert requested_date(message, date(2026, 12, 22)) is None
+
+
+@pytest.mark.parametrize("exhaust_by", ["max_rounds", "deadline"])
+def test_cancel_choices_survive_exhausted_tool_loop(monkeypatch: pytest.MonkeyPatch, exhaust_by: str) -> None:
+    from shp_ai.booking import service
+    from shp_platform.llm.router import RouterResult
+
+    seen_ranges: list[tuple[date, date]] = []
+
+    class LoopingRouter:
+        def complete(self, *a: Any, **kw: Any) -> RouterResult:
+            return RouterResult(answered=True, text="", tool_calls=_call(*_search("all")))
+
+    class StubScheduling:
+        def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
+            return []
+
+        def search_slots(self, specialty: str, start: date, end: date, practitioner_id: str | None = None) -> list[Any]:
+            seen_ranges.append((start, end))
+            return []
+
+    if exhaust_by == "deadline":
+        ticks = iter([0.0, service.TOTAL_TIMEOUT_SECONDS + 0.1])
+        monkeypatch.setattr("shp_ai.booking.service.time.monotonic", lambda: next(ticks, 1e9))
+
+    result = service.run_turn(
+        LoopingRouter(),  # type: ignore[arg-type]
+        StubScheduling(),  # type: ignore[arg-type]
+        "patient-1",
+        [],
+        "Ngày 25/12 có lịch khám của tôi, huy hộ tôi",
+        prior_cancel_choices=[OWN_ID, FOREIGN_ID],
+    )
+    assert result.cancel_choices == [OWN_ID, FOREIGN_ID]
+    assert all(start != date(2026, 12, 25) for start, _ in seen_ranges)
+
+
+def test_no_slot_reply_names_only_searched_periods_not_whole_day(api: Any) -> None:
+    # An evening slot exists on 10/12; the model only searches morning and afternoon.
+    http = _slots_by_start(["2026-12-10T11:30:00Z"], [])
+    model = _searches_then(_search("morning"), _search("afternoon"))
+    tc, _ = api(providers=fake_providers(deepseek=model), scheduling_http=http)
+    with tc:
+        body = tc.post(
+            CHAT,
+            json={"message": "Ngày 10/12/2026 có lịch khám Tim mạch không?"},
+            headers=bearer(**PATIENT),
+        ).json()
+        assert body["options"] == []
+        assert "buổi sáng" in body["reply"] and "buổi chiều" in body["reply"]
+        assert "Tim mạch nào còn trống" not in body["reply"]
+
+
+def test_no_slot_reply_for_single_practitioner_names_practitioner_not_whole_specialty(api: Any) -> None:
+    doc_id = "11111111-1111-4111-8111-111111111111"
+    search_doc = (
+        SEARCH_SLOTS,
+        {
+            "specialty": "cardiology",
+            "from": TODAY.isoformat(),
+            "to": (TODAY + timedelta(days=7)).isoformat(),
+            "shift": "morning",
+            "practitionerId": doc_id,
+        },
+    )
+
+    def clinical_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/fhir/PractitionerRole":
+            return httpx.Response(
+                200,
+                json={
+                    "entry": [
+                        {
+                            "resource": {
+                                "resourceType": "PractitionerRole",
+                                "active": True,
+                                "practitioner": {"reference": f"Practitioner/{doc_id}"},
+                                "specialty": [{"coding": [{"code": "cardiology"}]}],
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "entry": [
+                    {
+                        "resource": {
+                            "resourceType": "Practitioner",
+                            "id": doc_id,
+                            "name": [{"family": "Lê", "given": ["Minh Quân"]}],
+                        }
+                    }
+                ]
+            },
+        )
+
+    model = _searches_then(search_doc)
+    tc, _ = api(
+        providers=fake_providers(deepseek=model),
+        scheduling_http=_slots_by_start([], []),
+        clinical_http=httpx.Client(transport=httpx.MockTransport(clinical_handler)),
+    )
+    with tc:
+        body = tc.post(
+            CHAT,
+            json={"message": "Đặt lịch khám Tim mạch ngày 10/12/2026"},
+            headers=bearer(**PATIENT),
+        ).json()
+        assert body["options"] == []
+        assert "BS. Lê Minh Quân" in body["reply"]
+        assert "buổi sáng" in body["reply"]
+        assert "Tim mạch buổi sáng nào còn trống" not in body["reply"]
+
+    # Even when doctor lookup has no display name, never claim the whole specialty is full.
+    tc_unknown, _ = api(
+        providers=fake_providers(deepseek=_searches_then(search_doc)),
+        scheduling_http=_slots_by_start([], []),
+    )
+    with tc_unknown:
+        body2 = tc_unknown.post(
+            CHAT,
+            json={"message": "Đặt lịch khám Tim mạch ngày 10/12/2026"},
+            headers=bearer(**PATIENT),
+        ).json()
+        assert body2["options"] == []
+        assert "bác sĩ" in body2["reply"]
+        assert "Tim mạch buổi sáng nào còn trống" not in body2["reply"]
+
+
+@pytest.mark.parametrize(
+    ("make_input", "n_small", "n_large"),
+    [
+        (lambda n: "dat lich 25/12" + " " * n + "x", 1_000, 10_000),
+        (lambda n: "lich trong " * n + "x 25/12", 200, 2_000),
+    ],
+    ids=["trailing-spaces", "repeated-trigger-filler"],
+)
+def test_requested_date_scaling_is_linear(make_input: Any, n_small: int, n_large: int) -> None:
+    today = date(2026, 12, 22)
+    small = make_input(n_small)
+    large = make_input(n_large)
+
+    def measure(text: str, repeats: int = 5) -> float:
+        best = float("inf")
+        for _ in range(repeats):
+            t0 = time.perf_counter()
+            requested_date(text, today)
+            best = min(best, time.perf_counter() - t0)
+        return best
+
+    # Warm up before comparing growth between 10x input lengths (linear ~10x, quadratic ~100x).
+    requested_date(small, today)
+    t_small = measure(small)
+    t_large = measure(large)
+    assert t_large / max(t_small, 1e-6) < 35.0
