@@ -1,0 +1,286 @@
+"""AIP-14: labelled person names in document extraction are masked before any provider call, restored in output,
+and fail closed if masking raises an error."""
+
+import json
+import re
+import unicodedata
+import uuid
+from collections.abc import Sequence
+from typing import Any
+
+import pytest
+
+from shp_ai.deps import Deps
+from shp_ai.extraction import (
+    DOC_TYPE_LAB_RESULT,
+    DOC_TYPE_REFERRAL,
+    ExtractionPipeline,
+    FakeDocumentFetcher,
+    FakeOcrEngine,
+    JobStatus,
+    OcrResult,
+    extract_document,
+    get_job,
+    ingest_document_uploaded,
+)
+from shp_ai.extraction.names import extract_labelled_names
+from shp_ai.llm_config import DEFAULT, build_router
+from shp_platform.llm import ChatMessage, FakeProvider, Router
+
+from .conftest import fake_providers
+from .test_extraction_pipeline import _uploaded_event
+
+
+def _sent(*providers: FakeProvider) -> str:
+    return "\n".join(m.content for p in providers for call in p.received for m in call)
+
+
+def _extraction_router(*providers: FakeProvider) -> Router:
+    return build_router(DEFAULT, list(providers), budget=None)
+
+
+def _lab_reply(msgs: Sequence[ChatMessage]) -> str:
+    return json.dumps(
+        {
+            "classification": {"docType": DOC_TYPE_LAB_RESULT, "category": "lab_result", "confidence": 0.96},
+            "fields": [
+                {"name": "glucose", "value": 6.8, "unit": "mmol/L", "confidence": 0.94, "page": 1, "bbox": None}
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+
+def _referral_echo_reply(msgs: Sequence[ChatMessage]) -> str:
+    """Return a referral whose reason echoes the masked patient token seen in the prompt."""
+    content = msgs[-1].content
+    match = re.search(r"Họ và tên:\s*(\[PERSON_\d+\])", content)
+    token = match.group(1) if match else "unknown"
+    return json.dumps(
+        {
+            "classification": {"docType": DOC_TYPE_REFERRAL, "category": "referral", "confidence": 0.95},
+            "fields": [
+                {"name": "specialty", "value": "Tim mạch", "unit": None, "confidence": 0.95, "page": 1, "bbox": None},
+                {
+                    "name": "reason",
+                    "value": f"Chuyển tuyến cho {token} do tăng huyết áp",
+                    "unit": None,
+                    "confidence": 0.93,
+                    "page": 1,
+                    "bbox": None,
+                },
+            ],
+        },
+        ensure_ascii=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("label", "name"),
+    [
+        ("Họ tên", "Nguyễn Văn An"),
+        ("Họ và tên", "Trần Thị Hoa"),
+        ("Tên bệnh nhân", "Lê Minh Quân"),
+        ("Bệnh nhân", "Phạm Thị Mai"),
+        ("BN", "Hoàng Văn Dũng"),
+        ("Patient", "Nguyen Thi Lan"),
+        ("Patient name", "Tran Van Binh"),
+        ("Full name", "Le Quoc Huy"),
+        ("Bác sĩ", "BS. Vũ Ngọc Sơn"),
+        ("BS", "Đặng Thu Trang"),
+        ("Người nhà", "Bùi Văn Hải"),
+        ("Họ tên / Name", "Lê Thu Lập (giả lập)"),
+        ("Bác sĩ xét nghiệm", "BS. Mẫu Giả Lập"),
+        ("Bác sĩ kê đơn", "BS. Thử Nghiệm (giả lập)"),
+        ("Người chuyển", "BS. Mô Phỏng (giả lập)"),
+    ],
+)
+def test_labelled_names_are_extracted_and_masked_before_provider_call(label: str, name: str) -> None:
+    ocr_text = f"PHIẾU XÉT NGHIỆM\n{label}: {name}\nGlucose: 6.8 mmol/L\n"
+    ds = FakeProvider("deepseek", reply=_lab_reply)
+    out = extract_document(_extraction_router(ds), ocr_text, source_doc_type=DOC_TYPE_LAB_RESULT)
+
+    assert out.fallback is None
+    assert out.fields[0]["name"] == "glucose"
+    assert out.fields[0]["value"] == 6.8
+    captured = _sent(ds)
+    core = name.removeprefix("BS. ").replace(" (giả lập)", "")
+    assert core not in captured
+    assert "[PERSON_1]" in captured
+    assert "Glucose: 6.8 mmol/L" in captured
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Họ tên: Nguyễn Thị Hoà",
+        "ho ten: nguyen thi hoa",
+        "HỌ VÀ TÊN: NGUYỄN THỊ HÒA",
+        "HO VA TEN: NGUYEN THI HOA",
+        "ten benh nhan: Nguyen Thi Hoa",
+        "BENH NHAN: NGUYEN THI HOA",
+        "bac si: Nguyen Thi Hoa",
+        "NGUOI NHA: Nguyen Thi Hoa",
+        f"Họ tên: {unicodedata.normalize('NFD', 'Nguyễn Thị Hoà')}",
+    ],
+)
+def test_diacritics_and_case_variants_are_masked(line: str) -> None:
+    ocr_text = f"PHIẾU XÉT NGHIỆM\n{line}\nGlucose: 6.8 mmol/L"
+    ds = FakeProvider("deepseek", reply=_lab_reply)
+    extract_document(_extraction_router(ds), ocr_text, source_doc_type=DOC_TYPE_LAB_RESULT)
+
+    captured = _sent(ds)
+    assert "nguyen thi hoa" not in captured.lower()
+    assert "nguyễn thị hoà" not in unicodedata.normalize("NFC", captured).lower()
+    assert "nguyễn thị hòa" not in unicodedata.normalize("NFC", captured).lower()
+    assert "[PERSON_1]" in captured
+    assert "Glucose: 6.8 mmol/L" in captured
+
+
+@pytest.mark.parametrize(
+    ("ocr_text", "expected_name"),
+    [
+        ("| Họ tên | Nguyễn Văn An | Tuổi | 45 |\nGlucose: 6.8 mmol/L", "Nguyễn Văn An"),
+        ("Patient name\tNguyen Van An\tAge\t45\nGlucose: 6.8 mmol/L", "Nguyen Van An"),
+        ("Full name    Trần Văn Bình    Sex    Male\nGlucose: 6.8 mmol/L", "Trần Văn Bình"),
+        ("Họ tên | Năm sinh | Giới tính\nNguyễn Văn An | 1980 | Nam\nGlucose: 6.8 mmol/L", "Nguyễn Văn An"),
+        ("Họ tên\tTuổi\tGiới tính\nTrần Thị Mai\t45\tNữ\nGlucose: 6.8 mmol/L", "Trần Thị Mai"),
+        ("Họ và tên:\nNGUYỄN THỊ HOÀ\nGlucose: 6.8 mmol/L", "NGUYỄN THỊ HOÀ"),
+        ("Patient Name\nTran Van Binh\nGlucose: 6.8 mmol/L", "Tran Van Binh"),
+        ("Họ tên: Nguyễn Văn An, 45 tuổi, Nam\nGlucose: 6.8 mmol/L", "Nguyễn Văn An"),
+        ("Bệnh nhân: Lê Minh Quân - Tuổi: 52\nGlucose: 6.8 mmol/L", "Lê Minh Quân"),
+    ],
+)
+def test_table_columns_and_next_line_values_are_masked(ocr_text: str, expected_name: str) -> None:
+    ds = FakeProvider("deepseek", reply=_lab_reply)
+    extract_document(_extraction_router(ds), ocr_text, source_doc_type=DOC_TYPE_LAB_RESULT)
+
+    captured = _sent(ds)
+    assert expected_name not in captured
+    assert "[PERSON_1]" in captured
+    assert "Glucose: 6.8 mmol/L" in captured
+
+
+def test_repeated_full_name_occurrences_are_all_masked() -> None:
+    ocr_text = (
+        "GIẤY CHUYỂN TUYẾN\n"
+        "Họ và tên: Nguyễn Văn An\n"
+        "Bác sĩ: BS. Trần Văn Bình\n"
+        "Người nhà: Lê Thị Mai\n"
+        "Ghi chú: Bệnh nhân Nguyễn Văn An (NGUYEN VAN AN) nhập viện do tăng huyết áp.\n"
+        "Bác sĩ Trần Văn Bình đã trao đổi với Lê Thị Mai.\n"
+        "Glucose: 6.8 mmol/L\n"
+    )
+    ds = FakeProvider("deepseek", reply=_referral_echo_reply)
+    out = extract_document(_extraction_router(ds), ocr_text, source_doc_type=DOC_TYPE_REFERRAL)
+
+    captured = _sent(ds)
+    for forbidden in ("Nguyễn Văn An", "NGUYEN VAN AN", "Trần Văn Bình", "Lê Thị Mai"):
+        assert forbidden not in captured
+    assert "[PERSON_1]" in captured
+    assert "Glucose: 6.8 mmol/L" in captured
+    # Output restores the masked name where the router restores placeholders
+    reason_field = next(f for f in out.fields if f["name"] == "reason")
+    assert "Nguyễn Văn An" in reason_field["value"]
+    assert "[PERSON_" not in reason_field["value"]
+
+
+def test_false_positives_preserve_clinical_content() -> None:
+    ocr_text = (
+        "PHIẾU XÉT NGHIỆM\n"
+        "Bệnh nhân nam 45 tuổi\n"
+        "Bệnh nhân: nam 45 tuổi\n"
+        "Bệnh nhân đau ngực khi gắng sức, khó thở\n"
+        "Patient presents with chest pain and fever\n"
+        "Người nhà khai bệnh nhân sốt 2 ngày\n"
+        "Họ tên:\n"
+        "Mã BN: SYN-0001\n"
+        "Glucose: 6.8 mmol/L\n"
+        "HbA1c: 7.2 %\n"
+        "Hemoglobin: 131 g/L\n"
+        "Creatinin: 108 umol/L\n"
+        "Cholesterol TP: 5.1 mmol/L\n"
+        "Huyết áp: 135/85 mmHg\n"
+        "Natri: 138 mEq/L\n"
+        "Bạch cầu (WBC): 8.3 10^9/L\n"
+        "Tiểu cầu: 264 G/L\n"
+    )
+    assert extract_labelled_names(ocr_text) == ()
+
+    ds = FakeProvider("deepseek", reply=_lab_reply)
+    extract_document(_extraction_router(ds), ocr_text, source_doc_type=DOC_TYPE_LAB_RESULT)
+    captured = _sent(ds)
+    assert "[PERSON_" not in captured
+    for expected in (
+        "Bệnh nhân nam 45 tuổi",
+        "Bệnh nhân: nam 45 tuổi",
+        "Glucose: 6.8 mmol/L",
+        "HbA1c: 7.2 %",
+        "Hemoglobin: 131 g/L",
+        "Creatinin: 108 umol/L",
+        "Cholesterol TP: 5.1 mmol/L",
+        "Huyết áp: 135/85 mmHg",
+        "Natri: 138 mEq/L",
+        "Bạch cầu (WBC): 8.3 10^9/L",
+        "Tiểu cầu: 264 G/L",
+    ):
+        assert expected in captured
+
+
+def test_mixed_labelled_name_and_clinical_prose_keeps_clinical_content() -> None:
+    ocr_text = (
+        "PHIẾU XÉT NGHIỆM\nHọ tên: Nguyễn Văn An\nBệnh nhân nam 45 tuổi, theo dõi tăng huyết áp\nGlucose: 6.8 mmol/L\n"
+    )
+    ds = FakeProvider("deepseek", reply=_lab_reply)
+    extract_document(_extraction_router(ds), ocr_text, source_doc_type=DOC_TYPE_LAB_RESULT)
+
+    captured = _sent(ds)
+    assert "Nguyễn Văn An" not in captured
+    assert "[PERSON_1]" in captured
+    assert "Bệnh nhân nam 45 tuổi, theo dõi tăng huyết áp" in captured
+    assert "Glucose: 6.8 mmol/L" in captured
+
+
+def test_fallback_provider_also_receives_masked_text() -> None:
+    ds = FakeProvider("deepseek", reply=lambda _msgs: "not-json")
+    gm = FakeProvider("gemini", reply=_lab_reply)
+    ocr_text = "Họ tên: Nguyễn Thị Hoà\nGlucose: 6.8 mmol/L"
+
+    out = extract_document(_extraction_router(ds, gm), ocr_text, source_doc_type=DOC_TYPE_LAB_RESULT)
+    assert out.fallback is None
+    assert len(ds.received) == 1 and len(gm.received) == 1
+    assert "Nguyễn Thị Hoà" not in _sent(ds, gm)
+    assert "[PERSON_1]" in _sent(ds) and "[PERSON_1]" in _sent(gm)
+
+
+def test_masking_error_fails_closed_without_calling_provider(monkeypatch: pytest.MonkeyPatch, make_deps: Any) -> None:
+    def boom(_text: str) -> tuple[str, ...]:
+        raise RuntimeError("name detector exploded")
+
+    monkeypatch.setattr("shp_ai.extraction.extractor.extract_labelled_names", boom)
+
+    ds = FakeProvider("deepseek", reply=_lab_reply)
+    gm = FakeProvider("gemini", reply=_lab_reply)
+    ocr_text = "Họ tên: Nguyễn Văn An\nGlucose: 6.8 mmol/L"
+
+    with pytest.raises(RuntimeError, match="name detector exploded"):
+        extract_document(_extraction_router(ds, gm), ocr_text, source_doc_type=DOC_TYPE_LAB_RESULT)
+    assert ds.received == [] and gm.received == []
+
+    # Through ExtractionPipeline: fails closed at extract stage without calling any provider
+    deps: Deps = make_deps(providers=fake_providers(deepseek=ds, gemini=gm))
+    doc_id = str(uuid.uuid4())
+    raw_evt = _uploaded_event(document_id=doc_id, doc_type=DOC_TYPE_LAB_RESULT)
+    _, job_id = ingest_document_uploaded(deps.client, deps.db, "ai", raw_evt)
+    assert job_id is not None
+
+    pipeline = ExtractionPipeline(
+        deps,
+        fetcher=FakeDocumentFetcher({doc_id: (b"img", "image/png")}),
+        ocr_engine=FakeOcrEngine(OcrResult(engine="fake-ocr", pages=1, text=ocr_text)),
+    )
+    failed = pipeline.process_job(job_id)
+    assert failed["status"] in (JobStatus.QUEUED.value, JobStatus.FAILED.value)
+    saved = get_job(deps.db, job_id)
+    assert saved is not None and saved["attempts"] == 1
+    assert ds.received == [] and gm.received == []
