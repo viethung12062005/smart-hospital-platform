@@ -129,7 +129,7 @@ class AuditConsumerConfig {
             return;
           }
         } catch (RuntimeException e) {
-          log.warn("Patient access log backfill failed, will retry: {}", e.toString());
+          log.warn("Patient access log backfill failed, will retry: {}", e.getClass().getSimpleName());
         }
         Thread.sleep(BACKFILL_RETRY);
       }

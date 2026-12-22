@@ -129,9 +129,8 @@ class ClinicalDirectory:
             CONSENT_CHECKS.labels(outcome="unavailable").inc()
             CONSENT_CHECK_ERRORS.labels(reason="transport").inc()
             LOG.warning(
-                "clinical C34 consent check failed (transport/token error: %s) for patient=%s; failing closed",
+                "clinical C34 consent check failed (transport/token error: %s); failing closed",
                 type(exc).__name__,
-                patient_id,
             )
             raise ShpError("dependency-unavailable") from exc
         if res.status_code != 200:
@@ -139,24 +138,20 @@ class ClinicalDirectory:
             if res.status_code == 404:
                 CONSENT_CHECK_ERRORS.labels(reason="endpoint_not_found").inc()
                 LOG.warning(
-                    "clinical C34 consent check returned 404 for patient=%s; "
-                    "clinical may be deployed without C34 — failing closed",
-                    patient_id,
+                    "clinical C34 consent check returned 404; clinical may be deployed without C34 — failing closed",
                 )
             elif res.status_code in (401, 403):
                 CONSENT_CHECK_ERRORS.labels(reason="unauthorized").inc()
                 LOG.warning(
-                    "clinical C34 consent check returned %d for patient=%s; "
+                    "clinical C34 consent check returned %d; "
                     "verify Keycloak svc-ai call-clinical scope and internal.clinical role — failing closed",
                     res.status_code,
-                    patient_id,
                 )
             else:
                 CONSENT_CHECK_ERRORS.labels(reason="http_status").inc()
                 LOG.warning(
-                    "clinical C34 consent check returned HTTP %d for patient=%s; failing closed",
+                    "clinical C34 consent check returned HTTP %d; failing closed",
                     res.status_code,
-                    patient_id,
                 )
             raise ShpError("dependency-unavailable")
         try:
@@ -164,18 +159,12 @@ class ClinicalDirectory:
         except ValueError as exc:
             CONSENT_CHECKS.labels(outcome="unavailable").inc()
             CONSENT_CHECK_ERRORS.labels(reason="invalid_payload").inc()
-            LOG.warning(
-                "clinical C34 consent check returned non-JSON payload for patient=%s; failing closed",
-                patient_id,
-            )
+            LOG.warning("clinical C34 consent check returned non-JSON payload; failing closed")
             raise ShpError("dependency-unavailable") from exc
         if not isinstance(body, dict) or not isinstance(body.get("granted"), bool):
             CONSENT_CHECKS.labels(outcome="unavailable").inc()
             CONSENT_CHECK_ERRORS.labels(reason="invalid_payload").inc()
-            LOG.warning(
-                "clinical C34 consent check returned malformed payload for patient=%s; failing closed",
-                patient_id,
-            )
+            LOG.warning("clinical C34 consent check returned malformed payload; failing closed")
             raise ShpError("dependency-unavailable")
         granted = bool(body["granted"])
         CONSENT_CHECKS.labels(outcome="granted" if granted else "denied").inc()

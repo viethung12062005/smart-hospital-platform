@@ -102,7 +102,10 @@ public class HttpPractitionerDirectoryClient implements PractitionerDirectoryCli
       return store(practitionerId, Optional.empty(), now);
     } catch (RuntimeException e) {
       retryAt = clock.instant().plus(FAILURE_BACKOFF);
-      log.warn("Practitioner summary lookup failed for id {}: {}", practitionerId, e.toString());
+      log.warn(
+          "Practitioner summary lookup failed for id {}: {}",
+          practitionerId,
+          e.getClass().getSimpleName());
       return Optional.empty();
     }
   }

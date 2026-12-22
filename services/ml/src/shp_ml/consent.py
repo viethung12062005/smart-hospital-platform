@@ -31,10 +31,7 @@ class FailClosedConsentChecker:
     def check_ai_processing(self, patient_id: str) -> ConsentState:
         CONSENT_CHECKS.labels(outcome="unavailable").inc()
         CONSENT_CHECK_ERRORS.labels(reason="unconfigured").inc()
-        LOG.warning(
-            "ML consent checker is unconfigured (CLINICAL_URL / SHP_CLINICAL_URL empty); failing closed for patient=%s",
-            patient_id,
-        )
+        LOG.warning("ML consent checker is unconfigured (CLINICAL_URL / SHP_CLINICAL_URL empty); failing closed")
         return ConsentState.UNAVAILABLE
 
 
@@ -59,7 +56,7 @@ class ClinicalConsentChecker:
         if not self._base:
             CONSENT_CHECKS.labels(outcome="unavailable").inc()
             CONSENT_CHECK_ERRORS.labels(reason="unconfigured").inc()
-            LOG.warning("ML consent checker has empty clinical base_url; failing closed for patient=%s", patient_id)
+            LOG.warning("ML consent checker has empty clinical base_url; failing closed")
             return ConsentState.UNAVAILABLE
         try:
             tok = self._tokens.token("clinical")
@@ -72,9 +69,8 @@ class ClinicalConsentChecker:
             CONSENT_CHECKS.labels(outcome="unavailable").inc()
             CONSENT_CHECK_ERRORS.labels(reason="transport").inc()
             LOG.warning(
-                "clinical C34 consent check failed (transport/token error: %s) for patient=%s; failing closed",
+                "clinical C34 consent check failed (transport/token error: %s); failing closed",
                 type(exc).__name__,
-                patient_id,
             )
             return ConsentState.UNAVAILABLE
         if res.status_code != 200:
@@ -82,24 +78,20 @@ class ClinicalConsentChecker:
             if res.status_code == 404:
                 CONSENT_CHECK_ERRORS.labels(reason="endpoint_not_found").inc()
                 LOG.warning(
-                    "clinical C34 consent check returned 404 for patient=%s; "
-                    "clinical may be deployed without C34 — failing closed",
-                    patient_id,
+                    "clinical C34 consent check returned 404; clinical may be deployed without C34 — failing closed",
                 )
             elif res.status_code in (401, 403):
                 CONSENT_CHECK_ERRORS.labels(reason="unauthorized").inc()
                 LOG.warning(
-                    "clinical C34 consent check returned %d for patient=%s; "
+                    "clinical C34 consent check returned %d; "
                     "verify Keycloak svc-ml call-clinical scope and internal.clinical role — failing closed",
                     res.status_code,
-                    patient_id,
                 )
             else:
                 CONSENT_CHECK_ERRORS.labels(reason="http_status").inc()
                 LOG.warning(
-                    "clinical C34 consent check returned HTTP %d for patient=%s; failing closed",
+                    "clinical C34 consent check returned HTTP %d; failing closed",
                     res.status_code,
-                    patient_id,
                 )
             return ConsentState.UNAVAILABLE
         try:
@@ -107,18 +99,12 @@ class ClinicalConsentChecker:
         except ValueError:
             CONSENT_CHECKS.labels(outcome="unavailable").inc()
             CONSENT_CHECK_ERRORS.labels(reason="invalid_payload").inc()
-            LOG.warning(
-                "clinical C34 consent check returned non-JSON payload for patient=%s; failing closed",
-                patient_id,
-            )
+            LOG.warning("clinical C34 consent check returned non-JSON payload; failing closed")
             return ConsentState.UNAVAILABLE
         if not isinstance(body, dict) or not isinstance(body.get("granted"), bool):
             CONSENT_CHECKS.labels(outcome="unavailable").inc()
             CONSENT_CHECK_ERRORS.labels(reason="invalid_payload").inc()
-            LOG.warning(
-                "clinical C34 consent check returned malformed payload for patient=%s; failing closed",
-                patient_id,
-            )
+            LOG.warning("clinical C34 consent check returned malformed payload; failing closed")
             return ConsentState.UNAVAILABLE
         state = ConsentState.GRANTED if body["granted"] else ConsentState.DENIED
         CONSENT_CHECKS.labels(outcome=state.value).inc()

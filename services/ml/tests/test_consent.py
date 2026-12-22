@@ -1,13 +1,14 @@
 """End-to-end consent enforcement tests for ML no-show scoring and training export (AC-CS.1)."""
 
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
 import pytest
 
-from shp_ml.consent import ClinicalConsentChecker, ConsentState
+from shp_ml.consent import ClinicalConsentChecker, ConsentState, FailClosedConsentChecker
 from shp_ml.consumer import BOOKED, CONSENT_CHANGED, SCORED, NoShowConsumer, iso
 from shp_ml.metrics import CONSENT_CHECK_ERRORS, CONSENT_CHECKS
 from shp_ml.registry import FileRegistry
@@ -184,3 +185,41 @@ def test_ml_consent_check_rollout_mismatch_logs_and_metrics(caplog: pytest.LogCa
         assert CONSENT_CHECK_ERRORS.labels(reason=reason)._value.get() == before_err + 1
         assert CONSENT_CHECKS.labels(outcome="unavailable")._value.get() == before_unavail + 1
         assert any(str(status) in rec.message for rec in caplog.records)
+        assert pid not in caplog.text
+
+
+def _raise_with_url(req: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError(f"cannot reach {req.url}")
+
+
+@pytest.mark.parametrize(
+    ("handler", "expected_msg"),
+    [
+        (_raise_with_url, "ConnectError"),
+        (lambda req: httpx.Response(404), "404"),
+        (lambda req: httpx.Response(403), "403"),
+        (lambda req: httpx.Response(500), "500"),
+        (lambda req: httpx.Response(200, text="not json"), "non-JSON"),
+        (lambda req: httpx.Response(200, json={"granted": "yes"}), "malformed"),
+    ],
+)
+def test_ml_consent_failure_log_has_no_patient_id(
+    caplog: pytest.LogCaptureFixture, handler: Callable[[httpx.Request], httpx.Response], expected_msg: str
+) -> None:
+    pid = str(uuid.uuid4())
+    checker = ClinicalConsentChecker(
+        "http://clinical", StaticToken("svc-tok"), http=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    with caplog.at_level("WARNING"):
+        assert checker.check_ai_processing(pid) == ConsentState.UNAVAILABLE
+    assert expected_msg in caplog.text
+    assert pid not in caplog.text
+
+
+def test_ml_unconfigured_consent_log_has_no_patient_id(caplog: pytest.LogCaptureFixture) -> None:
+    pid = str(uuid.uuid4())
+    with caplog.at_level("WARNING"):
+        assert FailClosedConsentChecker().check_ai_processing(pid) == ConsentState.UNAVAILABLE
+        assert ClinicalConsentChecker("", StaticToken("t")).check_ai_processing(pid) == ConsentState.UNAVAILABLE
+    assert len(caplog.records) == 2
+    assert pid not in caplog.text

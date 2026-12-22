@@ -3,7 +3,7 @@
 import json
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -302,6 +302,34 @@ def test_consent_check_rollout_mismatch_logs_and_metrics(caplog: pytest.LogCaptu
         assert CONSENT_CHECK_ERRORS.labels(reason=expected_reason)._value.get() == before_err + 1
         assert CONSENT_CHECKS.labels(outcome="unavailable")._value.get() == before_unavail + 1
         assert any(expected_msg in rec.message for rec in caplog.records)
+        assert PID not in caplog.text
 
     _check_status(404, "endpoint_not_found", "404")
     _check_status(403, "unauthorized", "403")
+
+
+def _raise_with_url(req: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError(f"cannot reach {req.url}")
+
+
+@pytest.mark.parametrize(
+    ("handler", "expected_msg"),
+    [
+        (_raise_with_url, "ConnectError"),
+        (lambda req: httpx.Response(404), "404"),
+        (lambda req: httpx.Response(403), "403"),
+        (lambda req: httpx.Response(500), "500"),
+        (lambda req: httpx.Response(200, text="not json"), "non-JSON"),
+        (lambda req: httpx.Response(200, json={"granted": "yes"}), "malformed"),
+    ],
+)
+def test_consent_failure_log_has_no_patient_id(
+    caplog: pytest.LogCaptureFixture, handler: Callable[[httpx.Request], httpx.Response], expected_msg: str
+) -> None:
+    directory = ClinicalDirectory(
+        "http://clinical", StaticToken("svc-tok"), http=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    with caplog.at_level("WARNING"), pytest.raises(ShpError):
+        directory.has_ai_consent(PID)
+    assert expected_msg in caplog.text
+    assert PID not in caplog.text

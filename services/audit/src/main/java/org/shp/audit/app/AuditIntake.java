@@ -57,7 +57,7 @@ public class AuditIntake {
         log.warn(
             "Patient access log projection failed for event {}, will retry: {}",
             event.id(),
-            e.toString());
+            e.getClass().getSimpleName());
       }
     }
     return first;

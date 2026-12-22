@@ -43,7 +43,7 @@ public class PatientAccessLogRepairJob implements AutoCloseable {
       }
     } catch (RuntimeException e) {
       // An escaping exception would cancel the schedule.
-      log.warn("Patient access log repair failed, will retry: {}", e.toString());
+      log.warn("Patient access log repair failed, will retry: {}", e.getClass().getSimpleName());
     }
   }
 
