@@ -22,12 +22,25 @@ import { useTranslation } from 'react-i18next';
 import { Link, useSearchParams } from 'react-router-dom';
 import { searchPatients } from '@/api/clinical';
 import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
-import { formatBirthDate, formatName } from '@/api/fhir';
-import { appointmentSpecialty, bookAppointment, cancelAppointment, searchDoctors, searchSlots } from '@/api/scheduling';
+import { formatBirthDate, formatName, refId } from '@/api/fhir';
+import {
+  appointmentSpecialty,
+  bookAppointment,
+  cancelAppointment,
+  participantName,
+  participantRef,
+  searchDoctors,
+  searchSlots,
+} from '@/api/scheduling';
 import { CANCEL_REASONS, SPECIALTIES, specialtyName } from '@/api/terminology';
 import { vnDateTime, vnDay, vnDayStart, vnTime, vnToday } from '@/api/vnTime';
 import { EmptyState, Loading, ProblemAlert } from '@/components/ui';
-import { resolveParticipantName, usePatientNames, usePractitionerNames } from '@/hooks/useDirectoryNames';
+import {
+  resolveParticipantName,
+  resolvePractitionerLabel,
+  usePatientNames,
+  usePractitionerDirectory,
+} from '@/hooks/useDirectoryNames';
 import { type ConflictReload, isRefreshedAfterConflict } from '@/pages/patient/appointmentConflict';
 import { ConflictReloadAlert } from '@/pages/patient/ConflictReloadAlert';
 
@@ -429,10 +442,16 @@ export function CancelOnBehalfModal(props: {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { appointment, conflict } = props;
-  const practitionerNames = usePractitionerNames();
+  const practitionerDirectory = usePractitionerDirectory();
   const patientNames = usePatientNames([appointment]);
   const resolvedPatient = resolveParticipantName(appointment, 'Patient', patientNames);
-  const resolvedDoctor = resolveParticipantName(appointment, 'Practitioner', practitionerNames);
+  const resolvedDoctor = resolvePractitionerLabel(
+    participantName(appointment, 'Practitioner'),
+    refId(participantRef(appointment, 'Practitioner')),
+    practitionerDirectory,
+    { loading: t('appt.loadingDoctor'), unknown: t('appt.unknownDoctor') },
+  );
+  const specialty = appointmentSpecialty(appointment);
   const [reason, setReason] = useState<string | null>('patient-request');
   const idemKey = useRef<string | undefined>(undefined);
   const submitting = useRef(false);
@@ -483,8 +502,7 @@ export function CancelOnBehalfModal(props: {
             {t('appt.patient')}: {resolvedPatient}
           </Text>
           <Text size="sm" c="dimmed">
-            {resolvedDoctor}
-            {appointmentSpecialty(appointment) ? ` · ${specialtyName(appointmentSpecialty(appointment))}` : ''}
+            {[resolvedDoctor, specialty ? specialtyName(specialty) : undefined].filter(Boolean).join(' · ')}
           </Text>
         </div>
         <Select

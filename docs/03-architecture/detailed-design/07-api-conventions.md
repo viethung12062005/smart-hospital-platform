@@ -96,9 +96,9 @@ Example:
 
 | Group | Limit |
 |---|---|
-| Default | 120 requests/minute, burst 30 |
+| Default | 600 requests/minute, burst 120 |
 | `$book`, `$reschedule` | 10/minute |
-| `POST /fhir/Patient/_search` | 60/minute (anti data scraping) |
+| `POST /fhir/Patient/_search` | 120/minute, burst 30 (anti data scraping) |
 | AI (`/api/v1/ai/*`) | 20/minute, at most 3 concurrent streams |
 | Registration (`/api/v1/registration`) | 5/hour per IP |
 

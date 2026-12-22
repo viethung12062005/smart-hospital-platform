@@ -110,6 +110,24 @@ class EncounterAddendumApiTest extends ClinicalApiTestBase {
     await().untilAsserted(() -> assertAudit(doctorSubject, "success"));
   }
 
+  /** The web client sends every /fhir request as application/fhir+json. */
+  @Test
+  void acceptsTheFhirMediaTypeOfTheWebClient() throws Exception {
+    seed("finished");
+    var response =
+        call(
+            "POST",
+            "/fhir/Encounter/" + encounter + "/$addendum",
+            token(doctorSubject, "doctor"),
+            "{\"text\":\"Test addendum\"}",
+            "If-Match",
+            "W/\"1\"",
+            "Content-Type",
+            "application/fhir+json");
+    assertThat(response.statusCode()).isEqualTo(200);
+    assertThat(encounters.find(encounter).orElseThrow().version()).isEqualTo(2);
+  }
+
   @Test
   void nurseAndDoctorWithoutCareArePolicyDenialsWithAudit() throws Exception {
     seed("finished");

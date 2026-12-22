@@ -132,8 +132,7 @@ def platform_config(name: str, db: str) -> str:
   @Bean
   IdentityLinkClient identityLinkClient(
       @Value("${shp.clinical.url}") String clinicalUrl, ServiceTokenInterceptor serviceToken) {
-    return new HttpIdentityLinkClient(
-        RestClient.builder().baseUrl(clinicalUrl).requestInterceptor(serviceToken).build());
+    return HttpIdentityLinkClient.create(clinicalUrl, serviceToken);
   }
 """
     )
@@ -234,7 +233,6 @@ import org.springframework.data.mongodb.core.MongoTemplate;
     extra_imports = "" if name == "clinical" else """import org.shp.web.auth.HttpIdentityLinkClient;
 import org.shp.web.auth.ServiceTokenInterceptor;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.web.client.RestClient;
 """
     lines = f"""package {pkg}.config;
 
