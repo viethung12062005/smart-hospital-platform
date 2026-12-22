@@ -62,9 +62,19 @@ _INLINE_FIELD_RE = re.compile(
 # The same labels where OCR dropped the colon. Words that can end a name are left out: "Nguyễn Đăng Khoa",
 # "Nguyen Nam Sinh".
 _BARE_FIELD_RE = re.compile(
-    r"\s(?:giới\s+tính|năm\s+sinh|ngày\s+sinh|mã\s+bn|mã\s+bệnh\s+nhân|địa\s+chỉ|chẩn\s+đoán|điện\s+thoại|sđt|tuổi"
-    r"|gioi\s+tinh|ngay\s+sinh|ma\s+bn|dia\s+chi|chan\s+doan|dien\s+thoai)(?!\w)",
+    r"\s(?:giới\s+tính|năm\s+sinh|ngày\s+sinh|mã\s+bn|mã\s+bệnh\s+nhân|địa\s+chỉ|chẩn\s+đoán|điện\s+thoại|sđt"
+    r"|gioi\s+tinh|ngay\s+sinh|ma\s+bn|dia\s+chi|chan\s+doan|dien\s+thoai|(?:tuổi|tuoi|nam\s+sinh)(?=\s+\d))(?!\w)",
     re.IGNORECASE,
+)
+
+# "Nguyễn Văn An Khoa Tim mạch": a department after a whole name; "Nguyễn Đăng Khoa" and "Trần Khoa Nam" are names.
+_DEPARTMENT_RE = re.compile(r"^\w+(?:\s+\w+){1,4}?(\s+khoa)\s+\w", re.IGNORECASE)
+
+# The usual field headings of a form, compared without accents with the whole cell.
+_FORM_HEADING_RE = re.compile(
+    r"(?:tuoi|gioi(?: tinh)?|(?:ngay|nam)(?: thang nam)? sinh|dia chi|(?:ma|so) (?:bn|benh nhan|ho so|bhyt|hsba)|mrn"
+    r"|khoa(?: (?:phong|dieu tri|kham|yeu cau))?|phong|giuong|buong|chan doan(?: .*)?|dien thoai|sdt|bhyt|cccd|cmnd"
+    r"|age|sex|gender|dob|date of birth|address|phone|department|ward|diagnosis)\s*:?"
 )
 
 _SYNTHETIC_SUFFIX_RE = re.compile(r"\s*(\((?:giả\s+lập|gia\s+lap|test|synthetic)\))\s*$", re.IGNORECASE)
@@ -279,6 +289,9 @@ _LEADING_CLINICAL_TERMS: tuple[str, ...] = (
     "khám",
     # States of a patient, often in capitals: "Bệnh nhân: HÔN MÊ".
     "hôn mê",
+    "sốc",
+    "chảy máu",
+    "ngất",
     "mất",
     "lơ mơ",
     "tỉnh",
@@ -356,16 +369,6 @@ _UNACCENTED_HEADINGS: frozenset[str] = frozenset(
         "chan doan",
         "chuyen khoa",
         "khoa dieu tri",
-        "hon me",
-        "mat y thuc",
-        "lo mo",
-        "co giat",
-        "nguy kich",
-        "tu vong",
-        "dot quy",
-        "kho tho",
-        "met moi",
-        "chong mat",
     }
 )
 
@@ -384,7 +387,7 @@ _PLAIN_SURNAMES: frozenset[str] = frozenset(
 _RARER_SURNAMES: frozenset[str] = frozenset(
     "lâm lam tạ ta tô to hà ha cao lưu luu tăng tang kiều kieu triệu trieu tống tong từ tu chu nghiêm nghiem mạc mac "
     "thạch thach kim ninh khuất khuat lục luc doãn doan phí phi đàm dam cù cu giang thân than quách quach thái thai la "
-    "hồ ho đồng dong tôn ton hứa hua".split()
+    "ho đồng dong tôn ton hứa hua".split()
 )
 _MIDDLE_NAMES: frozenset[str] = frozenset(("văn", "thị", "van", "thi"))
 # Surnames that are ordinary words in lower case: "mai ra viện", "đinh nội tủy", "dương vật".
@@ -397,6 +400,12 @@ _UNACCENTED_OPENER_RE = re.compile(
     r"|non|co giat|truyen|nam vien|nhap vien|chay (?:mau|dich|mu)|hon me|bi|met moi)"
     r"|duong (?:tinh|huyet|tho|tieu|dung|mau|uong|tiem)|phan (?:ung|ve|biet|loai)|ngo doc|ly do"
     r"|truong luc|vo mach|dinh duong|mai tang)\b"
+)
+# States of a patient in text typed without accents, at its start: "BENH NHAN: HON ME SAU".
+_UNACCENTED_STATE_RE = re.compile(
+    r"(?:hon me|mat y thuc|lo mo|co giat|nguy kich|tu vong|dot quy|kho tho|met moi|chong mat|viem (?:phoi|gan|da|ruot"
+    r"|phe quan|tuy|hong)|(?:tang|ha|cao) huyet ap|tinh tao|nhoi mau|ngung (?:tim|tho)|soc (?:phan ve|nhiem)|chay mau"
+    r"|suy (?:tim|than|ho hap|gan)|dau (?:nguc|bung|dau)|dai thao duong)\b"
 )
 # A value, not a heading: "45", "BN123", "Nam", "ICU". "HbA1c", "CA125", "CD117" and "Nội dung" are headings.
 _ROW_VALUE_RE = re.compile(
@@ -443,13 +452,15 @@ def _is_clinical(words: list[str]) -> bool:
     return (
         not _CLINICAL_WORDS.isdisjoint(folded.split())
         or _CLINICAL_TERM_RE.search(text) is not None
+        or _FORM_HEADING_RE.fullmatch(folded) is not None
         or folded == text
-        and text in _UNACCENTED_HEADINGS
+        and (text in _UNACCENTED_HEADINGS or _UNACCENTED_STATE_RE.match(text) is not None)
     )
 
 
 _SPACED_NAME_RE = re.compile(
-    r"([^\W\d_]+(?: [^\W\d_]+)?)(?: {2,}|\t+)([^\W\d_]+(?: [^\W\d_]+){0,3})(?=$|[|\t,;(]| {2})"
+    r"([^\W\d_]+(?: [^\W\d_]+)?)(?: {2,}|\t+)"
+    r"([^\W\d_]+(?: [^\W\d_]+){0,3}(?:(?: {2,}|\t+)[^\W\d_]+)?)(?=$|[\t(]| {2})"
 )
 
 
@@ -469,15 +480,15 @@ def _spaced_name(text: str) -> str:
 
 def _cut_fields(text: str) -> str:
     """`text` up to the next column, inline metadata label ("Tuổi: 45") or doctor ("BS. ...")."""
-    if spaced := _spaced_name(text):
-        return spaced
-    s = re.split(r"\||\t| {2,}|,|;|\s+[–—-]\s+|\s+(?i:bs)\.\s", text, maxsplit=1)[0].strip()
+    s = re.split(r"\||,|;|\s+[–—-]\s+|\s+(?i:bs)\.\s", text, maxsplit=1)[0].strip()
     folded_s, idx_map = _fold_with_map(s)
-    inline_m = _INLINE_FIELD_RE.search(folded_s)
-    if inline_m:
+    if inline_m := _INLINE_FIELD_RE.search(folded_s):
         s = s[: idx_map[inline_m.start()]].strip()
-    bare_m = _BARE_FIELD_RE.search(s)
-    return s[: bare_m.start()].strip() if bare_m else s
+    if bare_m := _BARE_FIELD_RE.search(s):
+        s = s[: bare_m.start()].strip()
+    if department_m := _DEPARTMENT_RE.match(s):
+        s = s[: department_m.start(1)].strip()
+    return _spaced_name(s) or re.split(r"\t| {2,}", s, maxsplit=1)[0].strip()
 
 
 def _starts_with_surname(words: list[str]) -> bool:
@@ -502,7 +513,7 @@ def _is_lower_case_name(words: list[str]) -> bool:
     if words[0] in _RARER_SURNAMES:
         return words[1] in _MIDDLE_NAMES
     if words[0] in _WORDLIKE_SURNAMES:
-        return words[1] in _MIDDLE_NAMES | _ACCENTED_SURNAMES
+        return words[1] in _MIDDLE_NAMES | _ACCENTED_SURNAMES | _PLAIN_SURNAMES
     return _starts_with_surname(words)
 
 
@@ -520,7 +531,10 @@ def _cut_prose(value: str) -> str:
         return sentence[:end]
     # "Nguyễn văn an" is a name, "Viêm phổi cộng đồng" is not.
     texts = [w.group() for w in words]
-    return sentence if (count and _starts_with_surname(texts)) or _is_lower_case_name(texts) else ""
+    if count and _starts_with_surname(texts):
+        return sentence
+    # Also "Cao thị mai", where only the first word is capitalised.
+    return sentence if _is_lower_case_name([texts[0].casefold(), *texts[1:]] if texts else []) else ""
 
 
 def _clean_candidate(raw: str, name_label: bool) -> str | None:
@@ -633,11 +647,6 @@ def _further_rows(lines: list[str], header_idx: int, delim: str, width: int) -> 
     return rows[1:]
 
 
-def _is_sentence_case(cell: str) -> bool:
-    words = _WORD_RE.findall(cell)
-    return len(words) >= 2 and not all(word[0].isupper() for word in words)
-
-
 def _table_values(
     beside: str,
     beneath: str,
@@ -665,7 +674,7 @@ def _table_values(
         return (beneath,)
     if has_row_value:  # "| Patient Name | John Smith | Age | 45 |"
         return (beside,)
-    if not is_header and _is_sentence_case(next_label) and not _is_sentence_case(first):
+    if columns >= 4 and _FORM_HEADING_RE.fullmatch(_fold(next_label)):
         return (beside,)  # "| Họ tên | John Smith | Chẩn đoán | Viêm phổi |"
     return (beside,) if columns == 2 and not is_header else (beside, beneath)
 

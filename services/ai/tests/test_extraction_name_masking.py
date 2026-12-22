@@ -514,6 +514,30 @@ def test_names_and_clinical_text_on_the_same_line(text: str, expected: tuple[str
         ("Họ tên: Nguyễn Văn An Giới tính Nam", ("Nguyễn Văn An",)),
         ("Bệnh nhân: NGUYEN VAN AN NGAY SINH 01/02/1980", ("NGUYEN VAN AN",)),
         ("Họ tên: Nguyễn Đăng Khoa", ("Nguyễn Đăng Khoa",)),
+        ("Họ tên: Nguyễn Khoa Điềm", ("Nguyễn Khoa Điềm",)),
+        ("Họ tên: Nguyễn Văn An Khoa Tim mạch", ("Nguyễn Văn An",)),
+        ("HO TEN: NGUYEN VAN AN TUOI 45", ("NGUYEN VAN AN",)),
+        ("Họ tên: Lê Văn Tuổi", ("Lê Văn Tuổi",)),
+        ("Họ tên: Nguyen Nam Sinh", ("Nguyen Nam Sinh",)),
+        (
+            "| Họ tên | John Smith | Khoa | Tim mạch |\n| Amlodipine Besylate | 5 mg | Đường dùng | Uống |",
+            ("John Smith",),
+        ),
+        (
+            "| Họ tên | John Smith | CHẨN ĐOÁN | Viêm phổi |\n|---|---|---|---|\n| Insulin Glargine | 5 mg | a | b |",
+            ("John Smith",),
+        ),
+        ("| Họ tên | Mã BN |\n|---|---|\n| - | BN001 |\n| Trần Thị Bình | BN002 |", ("Trần Thị Bình",)),
+        ("| Họ tên | Mã BN | Chẩn đoán | Khoa |\n| John Smith | BN001 | Viêm phổi | Nội |", ("John Smith",)),
+        ("Họ tên: Trần  Thị Bình Tuổi: 38", ("Trần  Thị Bình",)),
+        ("Họ tên: Nguyễn  Văn An Giới tính Nam", ("Nguyễn  Văn An",)),
+        ("Bệnh nhân: Lê  Văn Dũng | Giới tính: Nam", ("Lê  Văn Dũng",)),
+        ("Họ tên: Nguyễn  Văn An - Tuổi: 45", ("Nguyễn  Văn An",)),
+        ("Họ tên: Nguyễn  Văn  An", ("Nguyễn  Văn  An",)),
+        ("BS. Cao thị mai", ("Cao thị mai",)),
+        ("Bệnh nhân: Lâm văn minh", ("Lâm văn minh",)),
+        ("Bệnh nhân: hồ ngọc hà", ("hồ ngọc hà",)),
+        ("Bệnh nhân: mai hoang anh", ("mai hoang anh",)),
     ],
 )
 def test_common_layouts_of_a_labelled_name_are_found(text: str, names: tuple[str, ...]) -> None:
@@ -521,7 +545,23 @@ def test_common_layouts_of_a_labelled_name_are_found(text: str, names: tuple[str
 
 
 @pytest.mark.parametrize(
-    "state", ["HÔN MÊ", "CO GIẬT", "Tỉnh Táo", "mai ra viện", "đinh nội tủy", "ho khan", "MẤT Ý THỨC", "HON ME"]
+    "state",
+    [
+        "HÔN MÊ",
+        "CO GIẬT",
+        "Tỉnh Táo",
+        "mai ra viện",
+        "đinh nội tủy",
+        "ho khan",
+        "MẤT Ý THỨC",
+        "HON ME",
+        "HON ME SAU",
+        "CO GIAT TOAN THAN",
+        "VIEM PHOI",
+        "TANG HUYET AP",
+        "TINH TAO",
+        "SỐC PHẢN VỆ",
+    ],
 )
 def test_the_state_of_a_patient_is_not_a_name(state: str) -> None:
     assert extract_labelled_names(f"Bệnh nhân: {state}") == ()
@@ -578,4 +618,4 @@ def test_clinical_text_without_accents_after_a_role_label_is_kept(text: str) -> 
 def test_repeated_labels_take_linear_time(text: str) -> None:
     start = time.monotonic()
     extract_labelled_names(text)
-    assert time.monotonic() - start < 1
+    assert time.monotonic() - start < 5  # 0.3 s on a developer machine; the CI runner also measures coverage
