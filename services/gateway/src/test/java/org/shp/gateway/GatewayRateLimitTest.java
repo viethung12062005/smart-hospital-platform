@@ -1,6 +1,7 @@
 package org.shp.gateway;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
@@ -15,11 +16,13 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -61,6 +64,7 @@ class GatewayRateLimitTest {
           .withExposedPorts(6379);
 
   static final HttpServer UPSTREAM;
+  static final AtomicInteger UPSTREAM_HITS = new AtomicInteger();
 
   static {
     try {
@@ -68,6 +72,8 @@ class GatewayRateLimitTest {
       UPSTREAM.createContext(
           "/",
           ex -> {
+            UPSTREAM_HITS.incrementAndGet();
+            ex.getRequestBody().readAllBytes();
             byte[] b = "{}".getBytes(StandardCharsets.UTF_8);
             ex.sendResponseHeaders(200, b.length);
             ex.getResponseBody().write(b);
@@ -201,6 +207,56 @@ class GatewayRateLimitTest {
     assertThat(r.headers().firstValue("Retry-After")).hasValue("6");
     // the booking limit does not eat into the same user's default quota
     assertThat(send("GET", "/fhir/Slot", t).statusCode()).isEqualTo(200);
+  }
+
+  @Test
+  void rateLimitedPostWithBodyNeverReachesUpstream() throws Exception {
+    UPSTREAM_HITS.set(0);
+    String t = token("u-" + UUID.randomUUID());
+    String payload =
+        "{\"resourceType\":\"Parameters\",\"parameter\":[{\"name\":\"slot\",\"valueReference\":{\"reference\":\"Slot/00000000-0000-0000-0000-000000000001\"}}]}";
+    List<Integer> bookCodes = new ArrayList<>();
+    for (int i = 0; i < 15; i++) {
+      var req =
+          HttpRequest.newBuilder(
+                  URI.create(
+                      "http://localhost:"
+                          + env.getProperty("local.server.port")
+                          + "/fhir/Appointment/$book"))
+              .header("Authorization", "Bearer " + t)
+              .header("Content-Type", "application/fhir+json")
+              .POST(HttpRequest.BodyPublishers.ofString(payload))
+              .build();
+      bookCodes.add(HTTP.send(req, HttpResponse.BodyHandlers.ofString()).statusCode());
+    }
+    assertThat(bookCodes.subList(0, 10)).containsOnly(200);
+    assertThat(bookCodes.subList(10, 15)).containsOnly(429);
+
+    // Same check on another body-bearing route (clinical registration, 5/hour per IP).
+    String ip = "203.0.113." + (1 + (int) (Math.random() * 250));
+    List<Integer> regCodes = new ArrayList<>();
+    for (int i = 0; i < 7; i++) {
+      var req =
+          HttpRequest.newBuilder(
+                  URI.create(
+                      "http://localhost:"
+                          + env.getProperty("local.server.port")
+                          + "/api/v1/registration"))
+              .header("Authorization", "Bearer " + token("u-" + UUID.randomUUID()))
+              .header("X-Forwarded-For", ip)
+              .header("Content-Type", "application/json")
+              .POST(HttpRequest.BodyPublishers.ofString("{\"name\":\"Synthetic\"}"))
+              .build();
+      regCodes.add(HTTP.send(req, HttpResponse.BodyHandlers.ofString()).statusCode());
+    }
+    assertThat(regCodes.subList(0, 5)).containsOnly(200);
+    assertThat(regCodes.subList(5, 7)).containsOnly(429);
+
+    // Allow any asynchronous leaked upstream forwarding to land if the bug were present.
+    await()
+        .during(Duration.ofMillis(300))
+        .atMost(Duration.ofSeconds(5))
+        .untilAsserted(() -> assertThat(UPSTREAM_HITS.get()).isEqualTo(15));
   }
 
   @Test
