@@ -32,8 +32,15 @@ _ROLE_LABEL_SRC = (
     r"|nguoi\s+benh"
     r"|bn"
     r"|patient"
-    r"|bac\s+si(?:\s+(?:xet\s+nghiem|ke\s+don|dieu\s+tri|kham|chi\s+dinh|phu\s+trach|thuc\s+hien|doc\s+ket\s+qua|chuyen))?"
-    r"|bs\.?(?:\s+(?:xet\s+nghiem|ke\s+don|dieu\s+tri|kham|chi\s+dinh|phu\s+trach))?"
+    r"|(?:bac\s+si|bs\.?)(?:\s+(?:xet\s+nghiem|ke\s+don|dieu\s+tri|kham(?:\s+benh)?|chi\s+dinh|phu\s+trach|thuc\s+hien"
+    r"|doc\s+(?:ket\s+qua|phim)|chuyen|ket\s+luan|chan\s+doan|sieu\s+am|x\s*-?\s*quang|noi\s+soi|phau\s+thuat|gay\s+me"
+    r"|gia\s+dinh|truc))?"
+    r"|dieu\s+duong(?:\s+(?:truong|phu\s+trach|tiep\s+nhan|cham\s+soc|thuc\s+hien))?"
+    r"|(?:ky|phau|thu)\s+thuat\s+vien|ktv|ho\s+sinh|nu\s+ho\s+sinh|duoc\s+si|y\s+si|y\s+ta"
+    r"|truong\s+(?:khoa|phong)(?:\s+(?:xet\s+nghiem|kham\s+benh))?|giam\s+doc"
+    r"|nguoi\s+(?:lap(?:\s+(?:phieu|bang))?|thuc\s+hien|lay\s+mau|nhan(?:\s+mau)?|giao|ky|giam\s+ho|dai\s+dien|lien\s+he"
+    r"|bao\s+tin|cham\s+soc|cap\s+phat|kham)"
+    r"|nurse|technician|pharmacist|radiologist|surgeon"
     r"|nguoi\s+nha(?:\s+(?:benh\s+nhan|nguoi\s+benh|bn))?"
     r"|nguoi\s+than"
     r"|nguoi\s+chuyen"
@@ -52,9 +59,11 @@ _PURE_SPACE_LABEL_RE = re.compile(rf"(?<![a-z0-9]){_PURE_NAME_LABEL_SRC}{_BILING
 _BS_DOT_RE = re.compile(r"(?<![a-z0-9])bs\.\s+", re.IGNORECASE)
 
 _INLINE_FIELD_RE = re.compile(
-    r"\s+(?:"
+    r"\s+(?:so\s+)?(?:"
     r"tuoi|gioi(?:\s+tinh)?|nam\s+sinh|ngay\s+sinh|ma\s+bn|mrn|dob|age|sex|gender"
-    r"|sdt|dien\s+thoai|phone|dia\s+chi|address|khoa|phong|chan\s+doan|ngay|date|bhyt|cccd|cmnd"
+    r"|sdt|dien\s+thoai|phone|dia\s+chi|address|khoa|phong|chan\s+doan|ngay|date|bhyt|cccd|cmnd|giuong|buong"
+    r"|nghe\s+nghiep|dan\s+toc|quoc\s+tich|nhom\s+mau|can\s+nang|ma\s+(?:so|ho\s+so|benh\s+nhan)|ho\s+so"
+    r"|ngay\s+(?:vao\s+vien|kham|nhap\s+vien)|email"
     r")\s*:",
     re.IGNORECASE,
 )
@@ -62,13 +71,19 @@ _INLINE_FIELD_RE = re.compile(
 # The same labels where OCR dropped the colon. Words that can end a name are left out: "Nguyễn Đăng Khoa",
 # "Nguyen Nam Sinh".
 _BARE_FIELD_RE = re.compile(
-    r"\s(?:giới\s+tính|năm\s+sinh|ngày\s+sinh|mã\s+bn|mã\s+bệnh\s+nhân|địa\s+chỉ|chẩn\s+đoán|điện\s+thoại|sđt"
-    r"|gioi\s+tinh|ngay\s+sinh|ma\s+bn|dia\s+chi|chan\s+doan|dien\s+thoai|(?:tuổi|tuoi|nam\s+sinh)(?=\s+\d))(?!\w)",
+    r"\s(?:(?:số|so)\s+)?(?:giới\s+tính|năm\s+sinh|ngày\s+sinh|mã\s+bn|mã\s+bệnh\s+nhân|địa\s+chỉ|chẩn\s+đoán|điện\s+thoại|sđt"
+    r"|gioi\s+tinh|ngay\s+sinh|ma\s+bn|dia\s+chi|chan\s+doan|dien\s+thoai|sdt|ma\s+benh\s+nhan|bhyt|cccd|cmnd"
+    r"|nghề\s+nghiệp|nghe\s+nghiep|dân\s+tộc|dan\s+toc|quốc\s+tịch|quoc\s+tich|nhóm\s+máu|nhom\s+mau"
+    r"|(?:tuổi|tuoi|nam\s+sinh|phòng|phong|giường|giuong|buồng|buong)(?=\s+\d))(?!\w)",
     re.IGNORECASE,
 )
 
 # "Nguyễn Văn An Khoa Tim mạch": a department after a whole name; "Nguyễn Đăng Khoa" and "Trần Khoa Nam" are names.
-_DEPARTMENT_RE = re.compile(r"^\w+(?:\s+\w+){1,4}?(\s+khoa)\s+(?!khoa\b)\w", re.IGNORECASE)
+# "Trần Minh Khoa chỉ định xét nghiệm" is a name before prose, so a department in lower case must be a known one.
+_DEPARTMENT_RE = re.compile(r"^\w+(?:\s+\w+){1,4}?(\s+khoa)\s+(?!khoa\b)(\w+)", re.IGNORECASE)
+_DEPARTMENTS: frozenset[str] = frozenset(
+    "noi ngoai nhi san phu tim mat rang tai da than ho cap hoi ung truyen xet kham duoc co".split()
+)
 
 # The usual field headings of a form, compared without accents with the whole cell.
 _FORM_HEADING_RE = re.compile(
@@ -94,6 +109,9 @@ _TABLE_SEP_RE = re.compile(r"^[\s|:\-]+$")
 # Words of laboratory reports and English clinical prose that are no part of a person name, compared without accents.
 _CLINICAL_WORDS: frozenset[str] = frozenset(
     {
+        *"acute chronic syndrome disease failure infection breath hypertension diabetes pneumonia fibrillation".split(),
+        *"embolism thrombosis shock seizure seizures fracture bleeding pain fever cough stroke sepsis asthma".split(),
+        *"anemia cancer injury appendicitis hepatitis gastritis bronchitis arthritis nausea vomiting stable".split(),
         "glucose",
         "hba1c",
         "hemoglobin",
@@ -407,7 +425,7 @@ _RARER_SURNAMES: frozenset[str] = frozenset(
 _MIDDLE_NAMES: frozenset[str] = frozenset(("văn", "thị", "van", "thi"))
 _COMMON_MIDDLE_NAMES: frozenset[str] = _MIDDLE_NAMES | frozenset(
     "hữu đức minh ngọc thanh quốc xuân kim hoàng bảo gia khánh anh thu hồng tuấn đình công quang thành phương như "
-    "huu duc quoc xuan hoang bao khanh hong tuan dinh cong nhu".split()
+    "huu duc quoc xuan hoang bao khanh hong tuan dinh cong nhu ngoc".split()
 )
 # Surnames that are ordinary words in lower case: "mai ra viện", "đinh nội tủy", "dương vật".
 _WORDLIKE_SURNAMES: frozenset[str] = frozenset("mai đinh dinh dương duong".split())
@@ -424,7 +442,7 @@ _UNACCENTED_OPENER_RE = re.compile(
 _UNACCENTED_STATE_RE = re.compile(
     r"(?:hon me|mat y thuc|lo mo|co giat|nguy kich|tu vong|dot quy|kho tho|met moi|chong mat|viem (?:phoi|gan|da|ruot"
     r"|phe quan|tuy|hong)|(?:tang|ha|cao) huyet ap|tinh tao|nhoi mau|ngung (?:tim|tho)|soc (?:phan ve|nhiem)|chay mau"
-    r"|suy (?:tim|than|ho hap|gan)|dau (?:nguc|bung|dau)|dai thao duong|sot|khong|chua ghi nhan"
+    r"|suy (?:tim|than|ho hap|gan)|dau (?:nguc|bung|dau)|tran (?:dich|khi)|dai thao duong|sot|khong|chua ghi nhan"
     r"|gay (?:xuong|co)|chan thuong|tieu chay|xuat huyet|di ung|buon non|ngo doc|roi loan|thoai hoa|thieu mau|loet"
     r"|trao nguoc|soi (?:than|mat)|phu (?:chan|hai|phoi|toan)|vang da|liet|sut can|mat ngu"
     r"|nhiem|nu (?:mang|\d)|cao tuoi"
@@ -503,13 +521,16 @@ def _spaced_name(text: str) -> str:
 
 def _cut_fields(text: str) -> str:
     """`text` up to the next column, inline metadata label ("Tuổi: 45") or doctor ("BS. ...")."""
-    s = re.split(r"\||,|;|\s+[–—-]\s+|\s+(?i:bs)\.\s", text, maxsplit=1)[0].strip()
+    s = re.split(r"\||,|;|/|\s+[–—-]\s+|\s+(?i:bs)\.\s", text, maxsplit=1)[0].strip()
     folded_s, idx_map = _fold_with_map(s)
     if inline_m := _INLINE_FIELD_RE.search(folded_s):
         s = s[: idx_map[inline_m.start()]].strip()
     if bare_m := _BARE_FIELD_RE.search(s):
         s = s[: bare_m.start()].strip()
-    if department_m := _DEPARTMENT_RE.match(s):
+    department_m = _DEPARTMENT_RE.match(s)
+    if department_m and (
+        _fold(department_m.group(2)) in _DEPARTMENTS or department_m.group(2)[0].isupper() and not s.isupper()
+    ):
         s = s[: department_m.start(1)].strip()
     return _spaced_name(s) or re.split(r"\t| {2,}", s, maxsplit=1)[0].strip()
 
@@ -525,7 +546,12 @@ def _starts_with_surname(words: list[str]) -> bool:
 
 def _is_table_name(words: list[str]) -> bool:
     return _starts_with_surname(words) or (
-        words[0].casefold() in _RARER_SURNAMES and all(word[0].isupper() for word in words)
+        all(word[0].isupper() for word in words)
+        and (
+            words[0].casefold() in _RARER_SURNAMES
+            # "Do" is "Đỗ" without accents, or "due to".
+            or (words[0].casefold() == "do" and (len(words) == 2 or words[1].casefold() in _COMMON_MIDDLE_NAMES))
+        )
     )
 
 
@@ -540,6 +566,21 @@ def _is_lower_case_name(words: list[str]) -> bool:
     return _starts_with_surname(words)
 
 
+# The shape of a Vietnamese syllable without accents: "NGUC", not "SMITH".
+_SYLLABLE_RE = re.compile(
+    r"(?:ngh?|gh|gi|kh|ph|th|tr|ch|nh|qu|[bcdghklmnprstvx])?[aeiouy]{1,3}(?:ng|nh|ch|[cmnpt])?", re.IGNORECASE
+)
+_LONGEST_NAME = 5
+
+
+def _without_prose(sentence: str, words: list[re.Match[str]]) -> str:
+    """`sentence` starts with a surname and its case does not show where the name ends: "bùi văn an nhập viện vì ho"."""
+    if len(words) <= _LONGEST_NAME:
+        return sentence
+    middle = [w.group().casefold() in _COMMON_MIDDLE_NAMES for w in words[1:3]]
+    return sentence[: words[3 if all(middle) else 2].end()]
+
+
 def _cut_prose(value: str) -> str:
     """The name at the start of a value that may be prose: "Nguyễn Văn An nhập viện" -> "Nguyễn Văn An", or ""."""
     sentence = re.split(r"(?<=\w\w)\.\s|:", value, maxsplit=1)[0]
@@ -551,13 +592,25 @@ def _cut_prose(value: str) -> str:
             break
         end, count = word.end(), count + 1
     if count >= 2:
-        return sentence[:end]
+        name = sentence[:end]
+        texts = [w.group() for w in words[:count]]
+        # Capitals say nothing about a name when all is in capitals: "TỨC NGỰC TRÁI". "JOHN SMITH" stays a name.
+        if name.isupper():
+            if _is_table_name(texts):
+                return _without_prose(name, words[:count])
+            if count == 2 and _ANH_NAME_RE.match(name):  # "ANH THƯ"
+                return name
+            if not name.isascii() or all(_SYLLABLE_RE.fullmatch(text) for text in texts):
+                return ""
+        return name
     # "Nguyễn văn an" is a name, "Viêm phổi cộng đồng" is not.
     texts = [w.group() for w in words]
     if count and _starts_with_surname(texts):
-        return sentence
+        return _without_prose(sentence, words)
     # Also "Cao thị mai", where only the first word is capitalised.
-    return sentence if _is_lower_case_name([texts[0].casefold(), *texts[1:]] if texts else []) else ""
+    if not texts or not _is_lower_case_name([texts[0].casefold(), *texts[1:_LONGEST_NAME]]):
+        return ""
+    return _without_prose(sentence, words)
 
 
 def _clean_candidate(raw: str, name_label: bool) -> str | None:
@@ -634,10 +687,16 @@ def _split_with_delim(line: str, delim: str) -> list[str]:
     return [c.strip() for c in re.split(r" {2,}", line.strip()) if c.strip()]
 
 
+# The hint under a signature heading: "(Ký, ghi rõ họ tên)".
+_SIGN_HINT_RE = re.compile(r"\((?:ky|ghi ro|signature|sign|full name|chu ky)[^()]*\)")
+
+
 def _next_data_line(lines: list[str], start_idx: int) -> str | None:
     for j in range(start_idx, len(lines)):
         candidate = lines[j].strip()
         if not candidate or _TABLE_SEP_RE.match(candidate):
+            continue
+        if candidate[0] == "(" and _SIGN_HINT_RE.fullmatch(_fold(candidate[:_MAX_VALUE_CHARS])):
             continue
         return lines[j]
     return None

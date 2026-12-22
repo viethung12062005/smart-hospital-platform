@@ -634,6 +634,20 @@ _LAYOUTS = (
     "| Họ tên | {n} | Tuổi | 45 |\n| Địa chỉ | Hà Nội | Khoa | Nội |",
     "| STT | Họ tên | Mã BN | Khoa |\n|---|---|---|---|\n| 1 | {n} | BN001 | Nội |",
     "Mã BN\tHọ tên\tGiới tính\nBN001\t{n}\tNam",
+    "Họ tên: {n} / Nam / 45 tuổi",
+    "Họ tên: {n} BHYT DN4791234567890",
+    "Họ tên: {n} Phòng 204",
+    "Họ tên: {n} CCCD 001080012345",
+    "HO TEN: {n} SDT 0912345678",
+    "HO TEN: {n} MA BENH NHAN BN001",
+    "Họ tên: {n} Số điện thoại: 0912345678",
+    "Bác sĩ kết luận: {n}",
+    "Bác sĩ siêu âm: {n}",
+    "Điều dưỡng: {n}",
+    "Kỹ thuật viên: {n}",
+    "Trưởng khoa: {n}",
+    "Người lập phiếu: {n}",
+    "BÁC SĨ ĐIỀU TRỊ\n(Ký, ghi rõ họ tên)\n\n{n}",
 )
 
 
@@ -655,3 +669,34 @@ def test_conditions_after_a_role_label_stay_readable(state: str) -> None:
     plain = "".join(c for c in decomposed if not unicodedata.combining(c))
     for text in (state, state.upper(), plain, plain.upper()):
         assert extract_labelled_names(f"Bệnh nhân: {text}") == ()
+
+
+@pytest.mark.parametrize("write", [str, str.upper, str.lower, str.capitalize])
+@pytest.mark.parametrize("prose", ["BS. {n} chỉ định xét nghiệm máu.", "Bệnh nhân: {n} nhập viện vì đau ngực."])
+def test_a_name_before_prose_is_found(prose: str, write: Callable[[str], str]) -> None:
+    for name in ("Nguyễn Văn An", "Trần Minh Khoa", "Lê Thị Thu Hà"):
+        text = write(prose.format(n=name)) if write is not str.capitalize else prose.format(n=name.capitalize())
+        text = text.replace("BỆNH NHÂN", "Bệnh nhân")
+        found = extract_labelled_names(text)
+        assert found and found[0].casefold().startswith(name.casefold()), text
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        "TỨC NGỰC TRÁI",
+        "RUNG NHĨ MẠN TÍNH",
+        "TUC NGUC TRAI",
+        "XO GAN MAT BU",
+        "NHIN MO",
+        "ACUTE APPENDICITIS",
+        "Chronic Kidney Disease",
+    ],
+)
+def test_capitals_alone_do_not_make_a_name(state: str) -> None:
+    assert extract_labelled_names(f"Bệnh nhân: {state}") == ()
+
+
+@pytest.mark.parametrize("name", ["JOHN SMITH", "JOHN PAUL SMITH", "DO VAN AN", "DO HANH", "ANH THƯ"])
+def test_names_in_capitals_are_found(name: str) -> None:
+    assert extract_labelled_names(f"Bệnh nhân: {name}") == (name,)
