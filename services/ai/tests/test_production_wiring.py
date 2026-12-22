@@ -15,7 +15,7 @@ from shp_ai.assistant import conversations
 from shp_ai.blobstore import MemoryBlobStore
 from shp_ai.extraction import jobs as extraction_jobs
 from shp_ai.kb.index import OpenSearchIndex
-from shp_ai.llm_config import providers_from
+from shp_ai.llm_config import build_router, providers_from
 from shp_ai.settings import Settings
 from shp_ai.wiring import validate_production_settings
 from shp_platform import idempotency, mongo
@@ -271,8 +271,6 @@ def test_the_daily_token_budget_defaults_to_two_million_and_reaches_the_budget(
     def fake_budget(db: Any, limit: int) -> object:
         limits.append(limit)
         return budget
-
-    build_router = wiring.build_router
 
     def spy_router(config: Any, providers: Any, used: Any, *args: Any) -> Any:
         routed.append(used)

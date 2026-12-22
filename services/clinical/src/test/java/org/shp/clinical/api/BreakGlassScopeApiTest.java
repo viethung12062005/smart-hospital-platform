@@ -210,19 +210,37 @@ class BreakGlassScopeApiTest extends ClinicalApiTestBase {
                 stored.getDate("startedAt").toInstant(), stored.getDate("expiresAt").toInstant()))
         .isEqualTo(Duration.ofMinutes(60));
 
-    // Now started 61 minutes ago. The margin also absorbs small steps of the host clock.
-    session(Instant.now().minus(Duration.ofMinutes(1)));
+    ttlMonitor(false);
+    try {
+      // Now started 61 minutes ago. The margin also absorbs small steps of the host clock.
+      session(Instant.now().minus(Duration.ofMinutes(1)));
 
-    List<String> reads = new ArrayList<>();
-    reads.add("/fhir/Patient/" + patient);
-    reads.add("/fhir/Condition?patient=" + patient);
-    reads.add("/fhir/Observation?patient=" + patient);
-    reads.add("/fhir/Encounter?patient=" + patient);
-    reads.add("/fhir/AllergyIntolerance?patient=" + patient);
-    reads.add("/api/v1/clinical/patients/" + patient + "/timeline");
-    for (String path : reads) {
-      var r = call("GET", path, bearer, null);
-      assertThat(r.statusCode()).as(path + " " + r.body()).isEqualTo(403);
+      List<String> reads = new ArrayList<>();
+      reads.add("/fhir/Patient/" + patient);
+      reads.add("/fhir/Condition?patient=" + patient);
+      reads.add("/fhir/Observation?patient=" + patient);
+      reads.add("/fhir/Encounter?patient=" + patient);
+      reads.add("/fhir/AllergyIntolerance?patient=" + patient);
+      reads.add("/api/v1/clinical/patients/" + patient + "/timeline");
+      for (String path : reads) {
+        var r = call("GET", path, bearer, null);
+        assertThat(r.statusCode()).as(path + " " + r.body()).isEqualTo(403);
+      }
+      // Still stored, so the refusals came from the expiry check.
+      assertThat(
+              mongo.findById(
+                  emergencyId + "|" + patient, Document.class, BreakGlassService.COLLECTION))
+          .isNotNull();
+    } finally {
+      ttlMonitor(true);
     }
+  }
+
+  /** The TTL index removes an expired session within a minute, which would hide a missing check. */
+  private void ttlMonitor(boolean enabled) {
+    mongo
+        .getMongoDatabaseFactory()
+        .getMongoDatabase("admin")
+        .runCommand(new Document("setParameter", 1).append("ttlMonitorEnabled", enabled));
   }
 }
