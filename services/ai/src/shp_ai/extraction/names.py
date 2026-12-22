@@ -166,6 +166,9 @@ _CLINICAL_WORDS: frozenset[str] = frozenset(
 # Vietnamese terms are therefore compared as whole words with their accents ("Triệu Thị Mai", "Nguyễn Chí Sơn" and
 # "Trần Kim Tuyến" are names; "triệu chứng", "chỉ số" and "chuyển tuyến" are not).
 _CLINICAL_TERMS: tuple[str, ...] = (
+    "đường dùng",
+    "phạm vi tham chiếu",
+    "lý lịch",
     "sốt",
     "bệnh",
     "thuốc",
@@ -295,6 +298,10 @@ _UNACCENTED_HEADINGS: frozenset[str] = frozenset(
         "nghe nghiep",
         "ma so",
         "ghi chu",
+        "duong dung",
+        "pham vi",
+        "pham vi tham chieu",
+        "ly lich",
         "ket qua",
         "chi so",
         "don vi",
@@ -319,10 +326,13 @@ _PLAIN_SURNAMES: frozenset[str] = frozenset(
 
 # Clinical text typed without accents that opens with the letters of a surname: "Dang tho oxy" is "Đang thở oxy".
 _UNACCENTED_OPENER_RE = re.compile(
-    r"(?:dang (?:tho|dieu tri|dung|uong|mang thai|sot|theo doi|dau|kho|ho|non|co giat|truyen|nam|chay|hon me)"
-    r"|duong (?:tinh|huyet|tho|tieu)|phan (?:ung|ve|biet|loai)|ngo doc|ly do"
+    r"(?:dang (?:tho|dieu tri|dung|uong|mang thai|sot|theo doi|dau|kho (?:tho|nuot|ngu)|ho (?:khan|dom|ra|nhieu)"
+    r"|non|co giat|truyen|nam vien|nhap vien|chay mau|hon me|bi|met moi)"
+    r"|duong (?:tinh|huyet|tho|tieu|dung|mau|uong|tiem)|phan (?:ung|ve|biet|loai)|ngo doc|ly do"
     r"|truong luc|vo mach|dinh duong|mai tang)\b"
 )
+# A value, not a heading: "45", "Nam", "ICU". "HbA1c" and "SpO2" are headings.
+_ROW_VALUE_RE = re.compile(r"(?:\d|(?:male|female|nam|nữ|nu|icu|nội|ngoại|nhi|sản)\b)", re.IGNORECASE)
 _DIGIT_NEXT_RE = re.compile(r"-?\d")
 _CLINICAL_TERM_RE = re.compile(
     rf"(?<!\w)(?:{'|'.join(_CLINICAL_TERMS)})(?!\w)|^(?:{'|'.join(_LEADING_CLINICAL_TERMS)})(?!\w)"
@@ -495,21 +505,25 @@ def _is_header_row(lines: list[str], idx: int) -> bool:
     return "-" in following and _TABLE_SEP_RE.match(following) is not None
 
 
-def _table_values(cells: list[str], beside: str, beneath: str, name_label: bool, is_header: bool) -> tuple[str, ...]:
-    """Which cells hold the name of a label in the row `cells`: the one beside it (keys and values in one row), the one
-    beneath it (a header row), or both when nothing tells them apart, so that a name is not sent by mistake."""
+def _table_values(
+    beside: str, beneath: str, name_label: bool, *, columns: int, has_row_value: bool, is_header: bool
+) -> tuple[str, ...]:
+    """Which cells hold the name of a label in a row: the one beside it (keys and values in one row), the one beneath it
+    (a header row), or both when nothing tells them apart, so that a name is not sent by mistake."""
     first, second = _clean_candidate(beside, name_label), _clean_candidate(beneath, name_label)
     if first is None or second is None:
         return (beside, beneath)
-    if _starts_with_surname(_WORD_RE.findall(first)):
-        return (beside,)
-    if _starts_with_surname(_WORD_RE.findall(second)):
+    first_is_name = _starts_with_surname(_WORD_RE.findall(first))
+    second_is_name = _starts_with_surname(_WORD_RE.findall(second))
+    if first_is_name != second_is_name:
+        return (beside,) if first_is_name else (beneath,)
+    if first_is_name:  # one of them may be a heading such as "Phạm vi tham chiếu"
+        return (beside, beneath)
+    if columns % 2:  # keys and values come in pairs
         return (beneath,)
-    if any(c.isdigit() for cell in cells for c in cell):  # "| Patient Name | John Smith | Age | 45 |"
+    if has_row_value:  # "| Patient Name | John Smith | Age | 45 |"
         return (beside,)
-    if len(cells) % 2:  # keys and values come in pairs
-        return (beneath,)
-    return (beside,) if len(cells) == 2 and not is_header else (beside, beneath)
+    return (beside,) if columns == 2 and not is_header else (beside, beneath)
 
 
 def extract_labelled_names(text: str) -> tuple[str, ...]:
@@ -542,18 +556,26 @@ def extract_labelled_names(text: str) -> tuple[str, ...]:
         if cols is not None:
             delim, cells = cols
             below: list[str] = []
-            is_header = False
+            is_header = has_row_value = False
             if any(_is_label(cell) for cell in cells):
                 nxt = _next_data_line(lines, idx + 1)
                 below = _split_with_delim(unicodedata.normalize("NFC", nxt), delim) if nxt is not None else []
                 is_header = _is_header_row(lines, idx)
+                has_row_value = any(_ROW_VALUE_RE.match(cell) for cell in cells[1::2])
             for col_idx, cell in enumerate(cells):
                 if not _is_label(cell):
                     continue
                 name_label = _is_name_label(cell)
                 beside = cells[col_idx + 1] if col_idx + 1 < len(cells) and not _is_label(cells[col_idx + 1]) else ""
                 beneath = below[col_idx] if col_idx < len(below) else ""
-                for value in _table_values(cells, beside, beneath, name_label, is_header):
+                for value in _table_values(
+                    beside,
+                    beneath,
+                    name_label,
+                    columns=len(cells),
+                    has_row_value=has_row_value,
+                    is_header=is_header,
+                ):
                     _add(value, name_label)
 
         # 2. Colon-delimited `Label: Value` (same line, or next non-empty line if value is blank).

@@ -444,6 +444,28 @@ def test_lower_case_prose_after_a_role_label_is_not_a_name() -> None:
         ("| Họ và tên | Quê quán | Dân tộc |\n| ĐOÀN VĂN HẬU | Hà Nội | Kinh |", ("ĐOÀN VĂN HẬU",)),
         ("| Họ tên | Nguyễn Văn An |\n|---|---|\n| Tuổi | 45 |", ("Nguyễn Văn An",)),
         ("| Họ tên | Nguyễn Văn An |\n|---|---|\n| Dị ứng | Penicillin |", ("Nguyễn Văn An",)),
+        (
+            "| Patient Name | John Smith | Sex | Male |\n| Insulin Glargine | 20 IU | Route | SC |",
+            ("John Smith",),
+        ),
+        (
+            "| Họ tên | Lâm Văn Minh | Giới tính | Nam |\n| Amlodipine Besylate | 5 mg | Đường dùng | Uống |",
+            ("Lâm Văn Minh",),
+        ),
+        ("Patient Name\tJohn Smith\tSex\tMale\nInsulin Glargine\t20 IU\tRoute\tSC", ("John Smith",)),
+        ("| Patient Name | Next Visit | HbA1c |\n|---|---|---|\n| John Smith | 2026-01-01 | 7.2% |", ("John Smith",)),
+        ("| Patient Name | Clinical Note | SpO2 |\n|---|---|---|\n| John Smith | Stable | 98% |", ("John Smith",)),
+        ("| Ho va ten | Duong dung | Lieu dung |\n|---|---|---|\n| NGUYEN VAN AN | Uong | 5 mg |", ("NGUYEN VAN AN",)),
+        (
+            "| Họ và tên | Phạm vi tham chiếu | Kết quả |\n|---|---|---|\n| Nguyễn Văn An | 3.9-6.1 | 6.8 |",
+            ("Nguyễn Văn An",),
+        ),
+        ("| Ho ten | Next Visit |\n| Dang Nam Khanh | 2026-01-01 |", ("Dang Nam Khanh",)),
+        ("| Ho ten | Dang Nam Khanh |\n|---|---|\n| Amlodipine Besylate | 5 mg |", ("Dang Nam Khanh",)),
+        # Both cells look like names: both are masked.
+        ("| Họ tên | Nguyễn Văn An |\n| Trần Thị Bình | 45 |", ("Nguyễn Văn An", "Trần Thị Bình")),
+        # A name may contain the first words of a heading.
+        ("Họ tên: Phạm Vi Anh", ("Phạm Vi Anh",)),
     ],
 )
 def test_names_and_clinical_text_on_the_same_line(text: str, expected: tuple[str, ...]) -> None:
@@ -452,7 +474,8 @@ def test_names_and_clinical_text_on_the_same_line(text: str, expected: tuple[str
 
 @pytest.mark.parametrize(
     "name",
-    ["Hoang van dung", "Le thi hoa", "Dang thu trang", "Phan thị mai", "Dương văn nam", "Trương minh quân"],
+    ["Hoang van dung", "Le thi hoa", "Dang thu trang", "Phan thị mai", "Dương văn nam", "Trương minh quân"]
+    + ["Dang nam khanh", "Dang nam anh", "Dang ho minh"],
 )
 def test_a_name_with_only_its_first_letter_in_upper_case_is_masked(name: str) -> None:
     assert extract_labelled_names(f"Bệnh nhân: {name}") == (name,)
@@ -460,7 +483,16 @@ def test_a_name_with_only_its_first_letter_in_upper_case_is_masked(name: str) ->
 
 @pytest.mark.parametrize(
     "text",
+    ["Duong dung tinh mach", "Duong mau tang cao", "Dang nhap vien cap cuu", "Dang bi sot cao", "Dang ho ra mau"],
+)
+def test_clinical_text_without_accents_after_a_role_label_is_kept(text: str) -> None:
+    assert extract_labelled_names(f"Benh nhan: {text}") == ()
+
+
+@pytest.mark.parametrize(
+    "text",
     [
+        "| Patient Name | John Smith " * 2000 + "|\n" + "| Insulin Glargine | 20 IU " * 2000 + "|",
         "BS. " * 4000 + "x",
         "Họ và tên " * 2000 + "x",
         "| Họ tên " * 800 + "|\n" + "|---|\n" * 8000,
