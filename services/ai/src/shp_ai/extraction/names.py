@@ -220,13 +220,22 @@ _CLINICAL_TERMS: tuple[str, ...] = (
     "nghề nghiệp",
     "mã số",
     "ghi chú",
-    "viêm",
     "dị ứng",
     "nhóm máu",
     "chức vụ",
     "phòng ban",
     "hồ sơ",
+    "nơi sinh",
+    "số phòng",
+    "số giường",
+    "mã bhyt",
+    "số bhyt",
     "quê quán",
+    "birth date",
+    "phone number",
+    "home address",
+    "ward number",
+    "chief complaint",
     "nguyên quán",
     "dân tộc",
     "quốc tịch",
@@ -243,6 +252,9 @@ _CLINICAL_TERMS: tuple[str, ...] = (
 # These can also end a name ("Nguyễn Trung Tâm", "Lê Dương Tính"), so they count only at the start of the value.
 _LEADING_CLINICAL_TERMS: tuple[str, ...] = (
     "trung tâm",
+    "viêm",
+    "suy",
+    "hen",
     "trương lực",
     "bình thường",
     "âm tính",
@@ -266,6 +278,12 @@ _UNACCENTED_HEADINGS: frozenset[str] = frozenset(
         "phong ban",
         "ho so",
         "benh an",
+        "noi sinh",
+        "so phong",
+        "so giuong",
+        "ma bhyt",
+        "so bhyt",
+        "phan loai",
         "que quan",
         "dan toc",
         "quoc tich",
@@ -292,7 +310,7 @@ _UNACCENTED_HEADINGS: frozenset[str] = frozenset(
 # Surnames that open clinical sentences without accents ("Ho khan", "Cao huyết áp", "Do té ngã") are left out.
 _ACCENTED_SURNAMES: frozenset[str] = frozenset(
     "nguyễn trần lê phạm hoàng huỳnh vũ võ đặng bùi đỗ ngô đinh trịnh đoàn phan dương trương lý đào mai lương phùng "
-    "vương châu".split()
+    "vương châu hồ".split()
 )
 _PLAIN_SURNAMES: frozenset[str] = frozenset(
     "nguyen tran le pham hoang huynh vu vo dang bui ngo dinh trinh doan phan duong truong ly dao mai luong phung "
@@ -301,7 +319,8 @@ _PLAIN_SURNAMES: frozenset[str] = frozenset(
 
 # Clinical text typed without accents that opens with the letters of a surname: "Dang tho oxy" is "Đang thở oxy".
 _UNACCENTED_OPENER_RE = re.compile(
-    r"(?:dang (?:tho|dieu tri|dung|uong|mang thai|sot|theo doi)|duong (?:tinh|huyet)|phan (?:ung|ve)|ngo doc|ly do"
+    r"(?:dang (?:tho|dieu tri|dung|uong|mang thai|sot|theo doi|dau|kho|ho|non|co giat|truyen|nam|chay|hon me)"
+    r"|duong (?:tinh|huyet|tho|tieu)|phan (?:ung|ve|biet|loai)|ngo doc|ly do"
     r"|truong luc|vo mach|dinh duong|mai tang)\b"
 )
 _DIGIT_NEXT_RE = re.compile(r"-?\d")
@@ -476,6 +495,23 @@ def _is_header_row(lines: list[str], idx: int) -> bool:
     return "-" in following and _TABLE_SEP_RE.match(following) is not None
 
 
+def _table_values(cells: list[str], beside: str, beneath: str, name_label: bool, is_header: bool) -> tuple[str, ...]:
+    """Which cells hold the name of a label in the row `cells`: the one beside it (keys and values in one row), the one
+    beneath it (a header row), or both when nothing tells them apart, so that a name is not sent by mistake."""
+    first, second = _clean_candidate(beside, name_label), _clean_candidate(beneath, name_label)
+    if first is None or second is None:
+        return (beside, beneath)
+    if _starts_with_surname(_WORD_RE.findall(first)):
+        return (beside,)
+    if _starts_with_surname(_WORD_RE.findall(second)):
+        return (beneath,)
+    if any(c.isdigit() for cell in cells for c in cell):  # "| Patient Name | John Smith | Age | 45 |"
+        return (beside,)
+    if len(cells) % 2:  # keys and values come in pairs
+        return (beneath,)
+    return (beside,) if len(cells) == 2 and not is_header else (beside, beneath)
+
+
 def extract_labelled_names(text: str) -> tuple[str, ...]:
     """Return deduplicated full person names found after form/table labels in `text`."""
     if not text:
@@ -517,13 +553,8 @@ def extract_labelled_names(text: str) -> tuple[str, ...]:
                 name_label = _is_name_label(cell)
                 beside = cells[col_idx + 1] if col_idx + 1 < len(cells) and not _is_label(cells[col_idx + 1]) else ""
                 beneath = below[col_idx] if col_idx < len(below) else ""
-                if is_header:
-                    # Keys and values can also have a separator row: a listed surname beside the label is masked too.
-                    found_beneath = _add(beneath, name_label)
-                    if not found_beneath or _starts_with_surname(_WORD_RE.findall(beside)):
-                        _add(beside, name_label)
-                elif not _add(beside, name_label):
-                    _add(beneath, name_label)
+                for value in _table_values(cells, beside, beneath, name_label, is_header):
+                    _add(value, name_label)
 
         # 2. Colon-delimited `Label: Value` (same line, or next non-empty line if value is blank).
         folded_line, idx_map = _fold_with_map(line)
