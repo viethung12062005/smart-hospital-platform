@@ -190,9 +190,28 @@ class BreakGlassScopeApiTest extends ClinicalApiTestBase {
   @Test
   @DisplayName("TC-AC-BG.1: after 60 minutes the reads are 403 again")
   void anExpiredSessionNoLongerReads() throws Exception {
-    // Started 61 minutes ago. The margin also absorbs small steps of the host clock.
-    session(Instant.now().minus(Duration.ofMinutes(1)));
     String bearer = token(emergency, "doctor");
+    var started =
+        call(
+            "POST",
+            "/api/v1/clinical/break-glass",
+            bearer,
+            JSON.writeValueAsString(
+                Map.of(
+                    "patientId",
+                    patient,
+                    "reason",
+                    "Patient unconscious, emergency access for a test")));
+    assertThat(started.statusCode()).as(started.body()).isEqualTo(201);
+    Document stored =
+        mongo.findById(emergencyId + "|" + patient, Document.class, BreakGlassService.COLLECTION);
+    assertThat(
+            Duration.between(
+                stored.getDate("startedAt").toInstant(), stored.getDate("expiresAt").toInstant()))
+        .isEqualTo(Duration.ofMinutes(60));
+
+    // Now started 61 minutes ago. The margin also absorbs small steps of the host clock.
+    session(Instant.now().minus(Duration.ofMinutes(1)));
 
     List<String> reads = new ArrayList<>();
     reads.add("/fhir/Patient/" + patient);

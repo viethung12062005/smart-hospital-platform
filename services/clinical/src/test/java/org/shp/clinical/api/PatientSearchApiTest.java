@@ -109,14 +109,17 @@ class PatientSearchApiTest extends ClinicalApiTestBase {
         .containsExactly(an);
   }
 
-  /** AC-06.1: "va" is a prefix of the last token, not a loose match: "Lan" does not match. */
+  /**
+   * AC-06.1: "an" is a prefix of the last token, not a loose match: "Vân" and "Lan" only contain
+   * it.
+   */
   @Test
   void theLastTokenPrefixExcludesANameThatOnlyContainsIt() throws Exception {
     String lan = newPatient("Nguyễn", "Lan", "+84901000024", "1992-02-02").id();
-    assertThat(results(search(token(nurse, "nurse"), "name", "nguyen va")))
+    assertThat(results(search(token(nurse, "nurse"), "name", "nguyen an")))
         .extracting(p -> p.getIdElement().getIdPart())
-        .containsExactlyInAnyOrder(an, van)
-        .doesNotContain(lan);
+        .containsExactly(an)
+        .doesNotContain(van, lan);
     assertThat(results(search(token(nurse, "nurse"), "name", "nguyen lan")))
         .extracting(p -> p.getIdElement().getIdPart())
         .containsExactly(lan);
