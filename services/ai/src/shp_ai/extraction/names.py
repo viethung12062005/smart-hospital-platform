@@ -169,6 +169,7 @@ _CLINICAL_TERMS: tuple[str, ...] = (
     "đường dùng",
     "phạm vi tham chiếu",
     "lý lịch",
+    "nội dung",
     "sốt",
     "bệnh",
     "thuốc",
@@ -299,9 +300,9 @@ _UNACCENTED_HEADINGS: frozenset[str] = frozenset(
         "ma so",
         "ghi chu",
         "duong dung",
-        "pham vi",
         "pham vi tham chieu",
         "ly lich",
+        "noi dung",
         "ket qua",
         "chi so",
         "don vi",
@@ -326,13 +327,16 @@ _PLAIN_SURNAMES: frozenset[str] = frozenset(
 
 # Clinical text typed without accents that opens with the letters of a surname: "Dang tho oxy" is "Đang thở oxy".
 _UNACCENTED_OPENER_RE = re.compile(
-    r"(?:dang (?:tho|dieu tri|dung|uong|mang thai|sot|theo doi|dau|kho (?:tho|nuot|ngu)|ho (?:khan|dom|ra|nhieu)"
-    r"|non|co giat|truyen|nam vien|nhap vien|chay mau|hon me|bi|met moi)"
+    r"(?:dang (?:tho|dieu tri|dung|uong|mang thai|sot|theo doi|dau"
+    r"|kho (?:tho|nuot|ngu|chiu)|ho (?:khan|dom|ra|nhieu|tung con)"
+    r"|non|co giat|truyen|nam vien|nhap vien|chay (?:mau|dich|mu)|hon me|bi|met moi)"
     r"|duong (?:tinh|huyet|tho|tieu|dung|mau|uong|tiem)|phan (?:ung|ve|biet|loai)|ngo doc|ly do"
     r"|truong luc|vo mach|dinh duong|mai tang)\b"
 )
-# A value, not a heading: "45", "Nam", "ICU". "HbA1c" and "SpO2" are headings.
-_ROW_VALUE_RE = re.compile(r"(?:\d|(?:male|female|nam|nữ|nu|icu|nội|ngoại|nhi|sản)\b)", re.IGNORECASE)
+# A value, not a heading: "45", "BN123", "Nam", "ICU". "HbA1c", "ICD10", "CA125" and "Nội dung" are headings.
+_ROW_VALUE_RE = re.compile(
+    r"\d|(?!ca)[a-z]{1,4}-?\d{3}|(?:male|female|nam|nữ|nu|icu|nội|ngoại|nhi|sản)\s*$", re.IGNORECASE
+)
 _DIGIT_NEXT_RE = re.compile(r"-?\d")
 _CLINICAL_TERM_RE = re.compile(
     rf"(?<!\w)(?:{'|'.join(_CLINICAL_TERMS)})(?!\w)|^(?:{'|'.join(_LEADING_CLINICAL_TERMS)})(?!\w)"

@@ -464,6 +464,13 @@ def test_lower_case_prose_after_a_role_label_is_not_a_name() -> None:
         ("| Ho ten | Dang Nam Khanh |\n|---|---|\n| Amlodipine Besylate | 5 mg |", ("Dang Nam Khanh",)),
         # Both cells look like names: both are masked.
         ("| Họ tên | Nguyễn Văn An |\n| Trần Thị Bình | 45 |", ("Nguyễn Văn An", "Trần Thị Bình")),
+        ("| Họ tên | Nội dung |\n|---|---|\n| Lâm Văn Minh | Theo dõi |", ("Lâm Văn Minh",)),
+        ("| Patient Name | Next Visit | Dose | CA125 |\n| John Smith | x | y | z |", ("Next Visit", "John Smith")),
+        (
+            "| Họ tên | Lâm Văn Minh | Mã BN | BN123 |\n| Amlodipine Besylate | 5 mg | Đường dùng | Uống |",
+            ("Lâm Văn Minh",),
+        ),
+        ("Ho ten: Pham Vi", ("Pham Vi",)),
         # A name may contain the first words of a heading.
         ("Họ tên: Phạm Vi Anh", ("Phạm Vi Anh",)),
     ],
@@ -483,7 +490,8 @@ def test_a_name_with_only_its_first_letter_in_upper_case_is_masked(name: str) ->
 
 @pytest.mark.parametrize(
     "text",
-    ["Duong dung tinh mach", "Duong mau tang cao", "Dang nhap vien cap cuu", "Dang bi sot cao", "Dang ho ra mau"],
+    ["Duong dung tinh mach", "Duong mau tang cao", "Dang nhap vien cap cuu", "Dang bi sot cao", "Dang ho ra mau"]
+    + ["Dang ho tung con", "Dang kho chiu", "Dang chay dich"],
 )
 def test_clinical_text_without_accents_after_a_role_label_is_kept(text: str) -> None:
     assert extract_labelled_names(f"Benh nhan: {text}") == ()
