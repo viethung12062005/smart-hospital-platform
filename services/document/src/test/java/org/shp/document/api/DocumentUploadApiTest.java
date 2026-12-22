@@ -177,6 +177,7 @@ class DocumentUploadApiTest {
 
   @Autowired Environment env;
   @Autowired MongoTemplate mongo;
+  @Autowired com.mongodb.client.MongoClient client;
 
   @BeforeEach
   void reset() {
@@ -193,6 +194,8 @@ class DocumentUploadApiTest {
     mongo.dropCollection("document_references");
     mongo.dropCollection("upload_sessions");
     mongo.dropCollection("idempotency_keys");
+    // Keep the TTL index: only the documents go.
+    mongo.getCollection("upload_quota_guards").deleteMany(new org.bson.Document());
   }
 
   static String token(String role, String subject) {
@@ -373,6 +376,61 @@ class DocumentUploadApiTest {
     }
 
     assertThat(mongo.getCollection("document_references").countDocuments()).isEqualTo(30);
+  }
+
+  /** Fails without the guard: the upload would not wait for the other transaction. */
+  @Test
+  void anUploadIsRefusedWhileAnotherTransactionHoldsTheQuotaGuard() throws Exception {
+    String caller = token("nurse", "nurse-1");
+    String requestBody = body("application/pdf", "10");
+    var guards = mongo.getCollection("upload_quota_guards");
+
+    try (var other = client.startSession()) {
+      other.startTransaction();
+      guards.insertOne(
+          other,
+          new org.bson.Document("_id", "nurse-1")
+              .append("version", 1L)
+              .append("updatedAt", new Date()));
+
+      var refused = post(caller, "quota-guard-held", requestBody);
+      assertThat(refused.statusCode()).isEqualTo(429);
+      assertThat(refused.headers().firstValue("Retry-After")).contains("1");
+      assertThat(mongo.getCollection("document_references").countDocuments()).isZero();
+      assertThat(mongo.getCollection("idempotency_keys").countDocuments()).isZero();
+      other.abortTransaction();
+    }
+
+    assertThat(post(caller, "quota-guard-held", requestBody).statusCode()).isEqualTo(201);
+    var guard = guards.find().first();
+    assertThat(guard.getString("_id")).isEqualTo("nurse-1");
+    assertThat(guard.getLong("version")).isEqualTo(1L);
+    assertThat(guard.getDate("updatedAt")).isNotNull();
+  }
+
+  @Test
+  void theQuotaGuardExpiresADayAfterTheLastUpload() {
+    assertThat(mongo.getCollection("upload_quota_guards").listIndexes())
+        .anySatisfy(index -> {
+          assertThat(index.get("key", org.bson.Document.class)).containsOnlyKeys("updatedAt");
+          assertThat(((Number) index.get("expireAfterSeconds")).longValue()).isEqualTo(86400L);
+        });
+  }
+
+  @Test
+  void replayAfterTheSessionWasCompletedIsAConflict() throws Exception {
+    String caller = token("nurse", "nurse-1");
+    String requestBody = body("application/pdf", "10");
+    assertThat(post(caller, "completed-session", requestBody).statusCode()).isEqualTo(201);
+    mongo.updateMulti(
+        new org.springframework.data.mongodb.core.query.Query(),
+        new org.springframework.data.mongodb.core.query.Update().set("state", "completed"),
+        "upload_sessions");
+
+    var replay = post(caller, "completed-session", requestBody);
+
+    assertThat(replay.statusCode()).isEqualTo(409);
+    assertThat(json(replay).get("code").asString()).isEqualTo("invalid-state-transition");
   }
 
   @Test

@@ -56,12 +56,14 @@ d.upload_sessions.createIndex({ expiresAt: 1 }, { name: "ttl_upload_sessions_exp
 // the upload count; the rolling 60-minute count uses document_references.
 ensureCollection(d, "upload_quota_guards", { $jsonSchema: {
   bsonType: "object",
-  required: ["_id", "version"],
+  required: ["_id", "version", "updatedAt"],
   properties: {
     _id: { bsonType: "string", minLength: 1 },
-    version: { bsonType: ["int", "long"], minimum: 1 }
+    version: { bsonType: ["int", "long"], minimum: 1 },
+    updatedAt: { bsonType: "date" }
   }
 } });
+d.upload_quota_guards.createIndex({ updatedAt: 1 }, { name: "ttl_upload_quota_guards_24h", expireAfterSeconds: 24 * 3600 });
 
 // ---------------- resource_history (as in clinical) ----------------
 ensureCollection(d, "resource_history", { $jsonSchema: { bsonType: "object",

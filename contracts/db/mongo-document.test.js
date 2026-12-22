@@ -30,17 +30,22 @@ check("upload session without expiresAt is rejected", rejects(() => { const s = 
 check("upload session with empty allowedTypes is rejected", rejects(() => d.upload_sessions.insertOne(session({ _id: "up-4", allowedTypes: [] }))));
 check("a valid quota guard is accepted",
   accepts(() => d.upload_quota_guards.insertOne({
-    _id: "synthetic-subject", version: NumberLong("1")
+    _id: "synthetic-subject", version: NumberLong("1"), updatedAt: now
   })));
 
 check("quota guard without version is rejected",
   rejects(() => d.upload_quota_guards.insertOne({
-    _id: "missing-version"
+    _id: "missing-version", updatedAt: now
   })));
 
 check("quota guard with invalid version is rejected",
   rejects(() => d.upload_quota_guards.insertOne({
-    _id: "invalid-version", version: NumberLong("0")
+    _id: "invalid-version", version: NumberLong("0"), updatedAt: now
+  })));
+
+check("quota guard without updatedAt is rejected",
+  rejects(() => d.upload_quota_guards.insertOne({
+    _id: "missing-updated-at", version: NumberLong("1")
   })));
 
 check("quota guard supports atomic increment",
@@ -56,6 +61,7 @@ check("quota guard increment is persisted",
 check("outbox event with a malformed type is rejected", rejects(() => d.outbox.insertOne({ _id: "e1", eventType: "DocumentAvailable", subject: "x", payload: {}, occurredAt: now })));
 
 check("upload_sessions has a TTL index on expiresAt", d.upload_sessions.getIndexes().some(i => i.key.expiresAt === 1 && i.expireAfterSeconds === 0));
+check("quota guard TTL 24 hours", d.upload_quota_guards.getIndexes().some(i => i.name === "ttl_upload_quota_guards_24h" && i.expireAfterSeconds === 86400));
 check("inbox TTL 14 days", d.inbox.getIndexes().some(i => i.name === "ttl_inbox_14d" && i.expireAfterSeconds === 1209600));
 check("idempotency TTL 24 hours", d.idempotency_keys.getIndexes().some(i => i.name === "ttl_idempotency_24h" && i.expireAfterSeconds === 86400));
 check("document_references has the three indexes of 03 §3", ["ix_document_references_patient_date", "ix_document_references_encounter_id", "ix_document_references_state_updated"]

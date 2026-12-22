@@ -306,6 +306,12 @@ OPERATIONS = {
                     "$ref": "#/components/schemas/DocumentUploadSession"
                 }}},
             },
+            "409": {
+                "description": "Key reused with a different body, or invalid-state-transition: the upload session of this key is expired, completed or removed; start again with a new key",
+                "content": {"application/problem+json": {"schema": {
+                    "$ref": "#/components/schemas/Problem"
+                }}},
+            },
             "413": {
                 "description": "Declared file size outside the allowed range",
                 "content": {"application/problem+json": {"schema": {

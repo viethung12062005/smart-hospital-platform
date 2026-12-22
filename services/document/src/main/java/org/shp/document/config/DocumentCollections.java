@@ -32,6 +32,13 @@ class DocumentCollections {
                   .named("ttl_upload_sessions")
                   .expire(Duration.ZERO));
       mongo
+          .indexOps("upload_quota_guards")
+          .createIndex(
+              new Index()
+                  .on("updatedAt", Sort.Direction.ASC)
+                  .named("ttl_upload_quota_guards_24h")
+                  .expire(Duration.ofHours(24)));
+      mongo
           .indexOps("document_references")
           .createIndex(
               new Index()

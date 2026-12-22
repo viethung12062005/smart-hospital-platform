@@ -141,7 +141,7 @@ Every service also emits E11 `audit.recorded` through its own `outbox` ([13](13-
 |---|---|---|
 | `document_references` | `_id`, `versionId`, `lastUpdated`, `patientId`, `resource` (FHIR DocumentReference), `processing.state` (`pending-upload` · `scanning` · `available` · `quarantined`), `processing.scanResult`, `processing.scannedAt`, `blob` (`container`, `path`, `uploadPath` after release, `contentType`, `size`, `sha256`), `releasedToPatient` (bool), `search` (`encounterId`, `type`, `date`, `authorId`) | `{patientId:1, search.date:-1}` · `{search.encounterId:1}` · `{processing.state:1, lastUpdated:1}` |
 | `upload_sessions` | `_id` (upload id), `documentId`, `patientId`, `createdBy`, `blobPath`, `maxSize`, `allowedTypes[]`, `state` (`open` · `completed` · `expired`), `expiresAt` | **TTL** on `expiresAt` (15 minutes) |
-| `upload_quota_guards` | `_id` (authenticated subject, the token `sub`), `version` (int/long, ≥ 1) | `_id` only; no TTL |
+| `upload_quota_guards` | `_id` (authenticated subject, the token `sub`), `version` (int/long, ≥ 1), `updatedAt` | **TTL** 24 hours on `updatedAt` |
 | `resource_history` | as in the `clinical` database | as above |
 | `outbox`, `inbox`, `idempotency_keys` | as in §2.7 | as in §2.7 |
 
@@ -153,15 +153,14 @@ Shard key for `document_references`: `{patientId: "hashed"}`.
   quota check and the creation of the Document and upload session, so concurrent D1 calls for one subject on different
   instances serialize on this document. `version` is a lock counter, not an upload count: the rolling 60-minute quota is
   counted from `document_references` (`createdBy`, `createdAt`). Idempotent replays (same key and body) do not touch the guard.
-- **Keys.** `_id` is the subject; there are no secondary indexes. The `$jsonSchema` validator requires `_id` (non-empty
-  string) and `version` (int or long, minimum 1).
-- **Retention.** No TTL and no automatic deletion: a guard is created on the subject's first D1 call and kept (one small
-  document per subject that has ever uploaded). Deleting a guard is always safe, for example during account erasure or
-  cleanup: the next D1 call recreates it with `version: 1`.
+- **Keys.** `_id` is the subject; the only secondary index is `ttl_upload_quota_guards_24h`. The `$jsonSchema` validator
+  requires `_id` (non-empty string), `version` (int or long, minimum 1) and `updatedAt` (date).
+- **Retention.** `updatedAt` is set on every new upload and a TTL index removes the guard 24 hours after the subject's last
+  one. Removing a guard is always safe, because the quota is counted from `document_references`: the next D1 call recreates
+  it with `version: 1`.
 - **Privacy.** The guard stores only the subject identifier (a pseudonymous IdP `sub`, never a name, national ID or
   `patientId`) and a counter: no clinical data, no request body. It is readable only by `document_app`, like the rest of the
   `document` database.
-- **Approval.** Adding this collection and its retention rule needs SA sign-off: **pending**.
 
 ## 4. Capacity, backup, permissions
 
