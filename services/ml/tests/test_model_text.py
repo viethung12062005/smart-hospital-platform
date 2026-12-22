@@ -14,7 +14,7 @@ import pandas as pd
 import pytest
 
 from shp_ml import synth
-from shp_ml.features import FEATURES, training_frame
+from shp_ml.features import CATEGORICAL, FEATURES, training_frame
 from shp_ml.model import NoShowModel
 from shp_ml.model_text import InvalidModelTextError, validate_model_text
 from shp_ml.pipeline import PARAM_GRID, _params
@@ -80,6 +80,28 @@ def _tail_end(new: str) -> Callable[[str], str]:
     return lambda text: text.replace("\nend of parameters\n", f"\n{new}\n", 1)
 
 
+def _pandas_categorical(value: str) -> Callable[[str], str]:
+    """Replace the payload of the pandas_categorical line."""
+    return lambda text: re.sub(r"^pandas_categorical:.*$", f"pandas_categorical:{value}", text, count=1, flags=re.M)
+
+
+def _categorical_threshold(value: str) -> Callable[[str], str]:
+    """Replace the threshold of the first categorical node with `value`."""
+
+    def edit(text: str) -> str:
+        decision_match = re.search(r"^decision_type=(.*)$", text, flags=re.M)
+        assert decision_match is not None
+        decisions = [int(x) for x in decision_match[1].split(" ")]
+        cat_idx = next(i for i, d in enumerate(decisions) if d & 1)
+        threshold_match = re.search(r"^threshold=(.*)$", text, flags=re.M)
+        assert threshold_match is not None
+        items = threshold_match[1].split(" ")
+        items[cat_idx] = value
+        return _resize(text[: threshold_match.start(1)] + " ".join(items) + text[threshold_match.end(1) :])
+
+    return edit
+
+
 CRAFTED: dict[str, tuple[Callable[[str], str], str]] = {
     "node index too large": (_set("left_child", _first("999999")), "child index outside"),
     "leaf index too large": (_set("right_child", _first("-999999")), "child index outside"),
@@ -90,7 +112,12 @@ CRAFTED: dict[str, tuple[Callable[[str], str], str]] = {
     "split_feature too large": (_set("split_feature", _first(str(len(FEATURES)))), "split_feature outside"),
     "split_feature negative": (_set("split_feature", _first("-1")), "split_feature outside"),
     "split_gain not a number": (_set("split_gain", _first("abc")), "split_gain is not"),
+    "split_gain inf": (_set("split_gain", _first("inf")), "split_gain is not"),
     "threshold nan": (_set("threshold", _first("nan")), "threshold is not"),
+    "threshold -inf": (_set("threshold", _first("-inf")), "threshold is not"),
+    "threshold +inf": (_set("threshold", _first("+inf")), "threshold is not"),
+    "threshold 1e999": (_set("threshold", _first("1e999")), "threshold is not"),
+    "threshold inf on categorical node": (_categorical_threshold("inf"), "categorical nodes do not match"),
     "leaf_value overflow": (_set("leaf_value", _first("1e999")), "leaf_value is not"),
     "too many leaves declared": (_set("num_leaves", _first("16")), "values, expected 15"),
     "huge num_leaves": (_set("num_leaves", _first("2000000000")), "num_leaves outside"),
@@ -138,6 +165,13 @@ CRAFTED: dict[str, tuple[Callable[[str], str], str]] = {
     "space after the end": (_tail_end("end of parameters "), "parameters: malformed line"),
     "cut inside the parameters": (lambda t: t[: t.index("[verbosity: ")], "parameters: no end"),
     "text after pandas_categorical": (lambda t: t + "parameters:\n[\n", "parameters: unexpected line"),
+    "pandas_categorical number": (_pandas_categorical("123"), "invalid pandas_categorical"),
+    "pandas_categorical short list": (_pandas_categorical("[[]]"), "invalid pandas_categorical"),
+    "pandas_categorical invalid json": (_pandas_categorical("{bad"), "invalid pandas_categorical"),
+    "pandas_categorical null": (_pandas_categorical("null"), "invalid pandas_categorical"),
+    "pandas_categorical empty list": (_pandas_categorical("[]"), "invalid pandas_categorical"),
+    "pandas_categorical non-scalar": (_pandas_categorical("[[{}], [], [], [], []]"), "invalid pandas_categorical"),
+    "pandas_categorical null element": (_pandas_categorical("[[null], [], [], [], []]"), "invalid pandas_categorical"),
 }
 
 
@@ -160,6 +194,41 @@ def test_single_leaf_and_numeric_only_trees_are_accepted(frame: pd.DataFrame) ->
 def test_parameter_values_that_training_can_write_are_accepted(text: str) -> None:
     for line in ("[monotone_constraints: ]", "[interaction_constraints: [0,1],[2]]", "[data: /tmp/a: b.csv]"):
         validate_model_text(_parameters(line)(text), FEATURES)
+
+
+def test_real_model_with_inf_threshold_is_accepted_and_scores_the_same(frame: pd.DataFrame) -> None:
+    inf_frame = frame.copy()
+    inf_frame["lead_time_days"] = np.where(
+        inf_frame["label"] == 1,
+        np.nan,
+        np.where(inf_frame.index % 2 == 0, 0.0, -1.0),
+    )
+    booster = _train(inf_frame, rounds=3)
+    inf_text = str(booster.model_to_string())
+    assert any(
+        "inf" in line.split("=", 1)[1].split(" ") for line in inf_text.splitlines() if line.startswith("threshold=")
+    )
+
+    model = NoShowModel.from_text(inf_text, "1", 0.5)
+    np.testing.assert_array_equal(model.predict_frame(inf_frame), booster.predict(inf_frame[FEATURES]))
+    np.testing.assert_array_equal(
+        model.booster.predict(inf_frame[FEATURES], pred_contrib=True),
+        booster.predict(inf_frame[FEATURES], pred_contrib=True),
+    )
+    validate_model_text(model.to_text(), FEATURES)
+
+
+def test_pandas_categorical_matching_frame_categories_is_accepted(frame: pd.DataFrame, text: str) -> None:
+    line = next(ln for ln in text.splitlines() if ln.startswith("pandas_categorical:"))
+    parsed = json.loads(line.removeprefix("pandas_categorical:"))
+    assert isinstance(parsed, list) and len(parsed) == len(CATEGORICAL)
+
+    empty_lists = _pandas_categorical(json.dumps([[] for _ in CATEGORICAL]))(text)
+    model = NoShowModel.from_text(empty_lists, "1", 0.5)
+    assert model.predict_frame(frame.iloc[:2]).shape == (2,)
+
+    scalars = _pandas_categorical(json.dumps([["7"], [1], [2.5], [True], ["30-39"]]))(text)
+    validate_model_text(scalars, FEATURES)
 
 
 @pytest.mark.parametrize("case", CRAFTED)

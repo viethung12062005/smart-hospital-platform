@@ -8,8 +8,13 @@ everything else.
 Error messages name the tree and the field but never repeat model content, so they are safe to log.
 """
 
+import json
+import math
 import re
 from collections.abc import Sequence
+from typing import Any, NoReturn
+
+from shp_ml.features import CATEGORICAL
 
 MAX_LEAVES = 1024  # training uses 31 at most; also bounds the depth of recursive native code
 
@@ -68,11 +73,19 @@ def _ints(fields: dict[str, str], key: str, size: int | None, where: str) -> lis
     return [int(i) for i in items]
 
 
-def _floats(fields: dict[str, str], key: str, size: int, where: str) -> list[float]:
+def _floats(fields: dict[str, str], key: str, size: int, where: str, *, allow_inf: bool = False) -> list[float]:
     items = fields[key].split(" ") if fields[key] else []
-    values = [float(i) if _FLOAT.fullmatch(i) else float("inf") for i in items]
-    if any(abs(v) == float("inf") for v in values):
-        raise InvalidModelTextError(f"{where}: {key} is not a list of finite numbers")
+    values: list[float] = []
+    for item in items:
+        if allow_inf and item == "inf":
+            values.append(float("inf"))
+            continue
+        if not _FLOAT.fullmatch(item):
+            raise InvalidModelTextError(f"{where}: {key} is not a list of finite numbers")
+        value = float(item)
+        if not math.isfinite(value):
+            raise InvalidModelTextError(f"{where}: {key} is not a list of finite numbers")
+        values.append(value)
     if len(values) != size:
         raise InvalidModelTextError(f"{where}: {key} has {len(values)} values, expected {size}")
     return values
@@ -137,7 +150,7 @@ def _check_tree(block: str, index: int, features: int) -> None:
 
     nodes = leaves - 1
     ints = {k: _ints(fields, k, nodes, where) for k in _NODE_INTS}
-    floats = {k: _floats(fields, k, nodes, where) for k in _NODE_FLOATS}
+    floats = {k: _floats(fields, k, nodes, where, allow_inf=(k == "threshold")) for k in _NODE_FLOATS}
     _floats(fields, "shrinkage", 1, where)
     _floats(fields, "leaf_value", leaves, where)
     # LightGBM writes these two empty for a single-leaf tree and does not read them back in that case.
@@ -155,7 +168,27 @@ def _check_tree(block: str, index: int, features: int) -> None:
         _check_shape(ints["left_child"], ints["right_child"], leaves, where)
 
 
-def _check_parameters(tail: str) -> None:
+def _reject_json_constant(token: str) -> NoReturn:
+    raise ValueError(f"unsupported JSON constant: {token}")
+
+
+def _is_scalar(value: Any) -> bool:
+    return isinstance(value, str | int) or (isinstance(value, float) and math.isfinite(value))
+
+
+def _check_pandas_categorical(raw: str, categorical_count: int) -> None:
+    try:
+        parsed: Any = json.loads(raw, parse_constant=_reject_json_constant)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise InvalidModelTextError("parameters: invalid pandas_categorical") from exc
+    if not isinstance(parsed, list) or len(parsed) != categorical_count:
+        raise InvalidModelTextError("parameters: invalid pandas_categorical")
+    for categories in parsed:
+        if not isinstance(categories, list) or not all(_is_scalar(v) for v in categories):
+            raise InvalidModelTextError("parameters: invalid pandas_categorical")
+
+
+def _check_parameters(tail: str, categorical_count: int) -> None:
     """Check the text after the trees: importances, one parameter section, then the category lists.
 
     LightGBM reads every line between "parameters:" and "end of parameters" without checking it, and crashes on one that
@@ -175,6 +208,7 @@ def _check_parameters(tail: str) -> None:
         elif state == "before" and line == "parameters:":
             state = "inside"
         elif state != "last" and line.startswith("pandas_categorical:"):
+            _check_pandas_categorical(line.removeprefix("pandas_categorical:"), categorical_count)
             state = "last"
         elif state != "before" or not (line == "feature_importances:" or _IMPORTANCE.fullmatch(line)):
             raise InvalidModelTextError("parameters: unexpected line")
@@ -182,7 +216,7 @@ def _check_parameters(tail: str) -> None:
         raise InvalidModelTextError("parameters: no end")
 
 
-def validate_model_text(text: str, features: Sequence[str]) -> None:
+def validate_model_text(text: str, features: Sequence[str], categorical_count: int = len(CATEGORICAL)) -> None:
     """Raise InvalidModelTextError unless `text` is a well-formed model over exactly these features."""
     head, sep, tail = text.partition(_END)
     if not sep:
@@ -220,4 +254,4 @@ def validate_model_text(text: str, features: Sequence[str]) -> None:
         position += size
     if position != len(head):
         raise InvalidModelTextError("header: tree_sizes does not match the tree blocks")
-    _check_parameters(tail)
+    _check_parameters(tail, categorical_count)
