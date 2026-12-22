@@ -166,12 +166,51 @@ CRAFTED: dict[str, tuple[Callable[[str], str], str]] = {
     "cut inside the parameters": (lambda t: t[: t.index("[verbosity: ")], "parameters: no end"),
     "text after pandas_categorical": (lambda t: t + "parameters:\n[\n", "parameters: unexpected line"),
     "pandas_categorical number": (_pandas_categorical("123"), "invalid pandas_categorical"),
-    "pandas_categorical short list": (_pandas_categorical("[[]]"), "invalid pandas_categorical"),
+    "pandas_categorical short list": (_pandas_categorical('[["a"]]'), "invalid pandas_categorical"),
     "pandas_categorical invalid json": (_pandas_categorical("{bad"), "invalid pandas_categorical"),
     "pandas_categorical null": (_pandas_categorical("null"), "invalid pandas_categorical"),
     "pandas_categorical empty list": (_pandas_categorical("[]"), "invalid pandas_categorical"),
-    "pandas_categorical non-scalar": (_pandas_categorical("[[{}], [], [], [], []]"), "invalid pandas_categorical"),
-    "pandas_categorical null element": (_pandas_categorical("[[null], [], [], [], []]"), "invalid pandas_categorical"),
+    "pandas_categorical non-scalar": (
+        _pandas_categorical('[[{}], ["1"], ["2"], ["3"], ["4"]]'),
+        "invalid pandas_categorical",
+    ),
+    "pandas_categorical null element": (
+        _pandas_categorical('[[null], ["1"], ["2"], ["3"], ["4"]]'),
+        "invalid pandas_categorical",
+    ),
+    "pandas_categorical duplicate string": (
+        _pandas_categorical('[["a", "a"], ["1"], ["2"], ["3"], ["4"]]'),
+        "invalid pandas_categorical",
+    ),
+    "pandas_categorical duplicate int and bool": (
+        _pandas_categorical('[[1, true], ["1"], ["2"], ["3"], ["4"]]'),
+        "invalid pandas_categorical",
+    ),
+    "pandas_categorical duplicate zero and false": (
+        _pandas_categorical('[[0, false], ["1"], ["2"], ["3"], ["4"]]'),
+        "invalid pandas_categorical",
+    ),
+    "pandas_categorical duplicate int and float": (
+        _pandas_categorical('[[1, 1.0], ["1"], ["2"], ["3"], ["4"]]'),
+        "invalid pandas_categorical",
+    ),
+    "pandas_categorical duplicate float64 collision": (
+        _pandas_categorical('[[9007199254740993, 9007199254740992.0], ["1"], ["2"], ["3"], ["4"]]'),
+        "invalid pandas_categorical",
+    ),
+    "pandas_categorical empty column": (
+        _pandas_categorical('[[], ["1"], ["2"], ["3"], ["4"]]'),
+        "invalid pandas_categorical",
+    ),
+    "pandas_categorical all empty columns": (_pandas_categorical("[[], [], [], [], []]"), "invalid pandas_categorical"),
+    "missing pandas_categorical": (
+        lambda t: re.sub(r"\npandas_categorical:.*\n?", "\n", t, count=1),
+        "missing pandas_categorical",
+    ),
+    "pandas_categorical before parameters": (
+        _heading('pandas_categorical:[["a"],["b"],["c"],["d"],["e"]]\nparameters:'),
+        "parameters: unexpected line",
+    ),
 }
 
 
@@ -222,13 +261,11 @@ def test_pandas_categorical_matching_frame_categories_is_accepted(frame: pd.Data
     line = next(ln for ln in text.splitlines() if ln.startswith("pandas_categorical:"))
     parsed = json.loads(line.removeprefix("pandas_categorical:"))
     assert isinstance(parsed, list) and len(parsed) == len(CATEGORICAL)
-
-    empty_lists = _pandas_categorical(json.dumps([[] for _ in CATEGORICAL]))(text)
-    model = NoShowModel.from_text(empty_lists, "1", 0.5)
-    assert model.predict_frame(frame.iloc[:2]).shape == (2,)
+    assert all(isinstance(categories, list) and len(categories) > 0 for categories in parsed)
 
     scalars = _pandas_categorical(json.dumps([["7"], [1], [2.5], [True], ["30-39"]]))(text)
-    validate_model_text(scalars, FEATURES)
+    model = NoShowModel.from_text(scalars, "1", 0.5)
+    assert model.predict_frame(frame.iloc[:2]).shape == (2,)
 
 
 @pytest.mark.parametrize("case", CRAFTED)
@@ -250,8 +287,18 @@ def test_linear_model_from_lightgbm_is_rejected(frame: pd.DataFrame) -> None:
         validate_model_text(linear, FEATURES)
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "node index too large",
+        "pandas_categorical duplicate int and bool",
+        "pandas_categorical duplicate int and float",
+        "pandas_categorical empty column",
+        "missing pandas_categorical",
+    ],
+)
 def test_holder_keeps_the_running_model_when_a_new_one_is_crafted(
-    tmp_path: Path, text: str, caplog: pytest.LogCaptureFixture
+    case: str, tmp_path: Path, frame: pd.DataFrame, booster: lgb.Booster, text: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     reg = FileRegistry(tmp_path)
     good = reg.register(text, {"threshold": 0.5}, "card")
@@ -259,10 +306,12 @@ def test_holder_keeps_the_running_model_when_a_new_one_is_crafted(
     holder = ModelHolder(reg, False)
     assert holder.refresh()
 
-    bad = reg.register(CRAFTED["node index too large"][0](text), {"threshold": 0.5}, "card")
+    craft, expected_message = CRAFTED[case]
+    bad = reg.register(craft(text), {"threshold": 0.5}, "card")
     assert json.loads((tmp_path / "models" / bad / "meta.json").read_text())["modelSha256"]
     reg.set_alias("production", bad)
     assert not holder.refresh()
     running = holder.production()
     assert running is not None and running[0].version == good
-    assert "child index outside the tree" in caplog.text
+    np.testing.assert_array_equal(running[0].predict_frame(frame.iloc[:2]), booster.predict(frame.iloc[:2][FEATURES]))
+    assert expected_message in caplog.text

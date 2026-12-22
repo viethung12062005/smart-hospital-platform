@@ -14,6 +14,8 @@ import re
 from collections.abc import Sequence
 from typing import Any, NoReturn
 
+import pandas as pd
+
 from shp_ml.features import CATEGORICAL
 
 MAX_LEAVES = 1024  # training uses 31 at most; also bounds the depth of recursive native code
@@ -184,8 +186,17 @@ def _check_pandas_categorical(raw: str, categorical_count: int) -> None:
     if not isinstance(parsed, list) or len(parsed) != categorical_count:
         raise InvalidModelTextError("parameters: invalid pandas_categorical")
     for categories in parsed:
-        if not isinstance(categories, list) or not all(_is_scalar(v) for v in categories):
+        if (
+            not isinstance(categories, list)
+            or not categories
+            or not all(_is_scalar(v) for v in categories)
+            or len(set(categories)) != len(categories)
+        ):
             raise InvalidModelTextError("parameters: invalid pandas_categorical")
+        try:
+            pd.CategoricalDtype(categories)
+        except (TypeError, ValueError) as exc:
+            raise InvalidModelTextError("parameters: invalid pandas_categorical") from exc
 
 
 def _check_parameters(tail: str, categorical_count: int) -> None:
@@ -207,13 +218,15 @@ def _check_parameters(tail: str, categorical_count: int) -> None:
                 raise InvalidModelTextError("parameters: malformed line")
         elif state == "before" and line == "parameters:":
             state = "inside"
-        elif state != "last" and line.startswith("pandas_categorical:"):
+        elif state == "after" and line.startswith("pandas_categorical:"):
             _check_pandas_categorical(line.removeprefix("pandas_categorical:"), categorical_count)
             state = "last"
         elif state != "before" or not (line == "feature_importances:" or _IMPORTANCE.fullmatch(line)):
             raise InvalidModelTextError("parameters: unexpected line")
     if state == "inside":
         raise InvalidModelTextError("parameters: no end")
+    if state != "last":
+        raise InvalidModelTextError("parameters: missing pandas_categorical")
 
 
 def validate_model_text(text: str, features: Sequence[str], categorical_count: int = len(CATEGORICAL)) -> None:
