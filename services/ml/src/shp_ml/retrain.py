@@ -35,9 +35,7 @@ Doc = dict[str, Any]
 
 
 def export_facts(db: Database[Doc], now: datetime) -> pd.DataFrame:
-    withdrawn = {
-        str(c["_id"]) for c in db.patient_consents.find({"aiProcessing": False}, {"_id": 1})
-    }
+    withdrawn = {str(c["_id"]) for c in db.patient_consents.find({"aiProcessing": False}, {"_id": 1})}
     rows = [
         {
             "appointment_id": f["_id"],

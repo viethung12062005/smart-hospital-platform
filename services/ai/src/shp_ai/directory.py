@@ -5,16 +5,30 @@ sub → /internal/v1/identity/{sub} → Practitioner/<id> → /internal/v1/pract
 Called with the ai service token (client credentials). A clinical error → 503; never guess permissions.
 """
 
+import logging
 import time
 from collections.abc import Callable
 from typing import Any, Protocol
 
 import httpx
+from prometheus_client import Counter
 
 from shp_platform.errors import ShpError
 from shp_platform.security import Principal
 
+LOG = logging.getLogger("shp.ai.consent")
 CACHE_SECONDS = 300
+
+CONSENT_CHECKS = Counter(
+    "shp_ai_consent_check_total",
+    "AI-processing consent check outcomes",
+    ["outcome"],
+)
+CONSENT_CHECK_ERRORS = Counter(
+    "shp_ai_consent_check_errors_total",
+    "Errors calling clinical C34 consent check",
+    ["reason"],
+)
 
 
 class TokenSource(Protocol):
@@ -111,17 +125,61 @@ class ClinicalDirectory:
                 params={"purpose": "ai-processing"},
                 headers={"Authorization": f"Bearer {token}"},
             )
-        except httpx.HTTPError as exc:
+        except Exception as exc:  # noqa: BLE001
+            CONSENT_CHECKS.labels(outcome="unavailable").inc()
+            CONSENT_CHECK_ERRORS.labels(reason="transport").inc()
+            LOG.warning(
+                "clinical C34 consent check failed (transport/token error: %s) for patient=%s; failing closed",
+                type(exc).__name__,
+                patient_id,
+            )
             raise ShpError("dependency-unavailable") from exc
         if res.status_code != 200:
+            CONSENT_CHECKS.labels(outcome="unavailable").inc()
+            if res.status_code == 404:
+                CONSENT_CHECK_ERRORS.labels(reason="endpoint_not_found").inc()
+                LOG.warning(
+                    "clinical C34 consent check returned 404 for patient=%s; "
+                    "clinical may be deployed without C34 — failing closed",
+                    patient_id,
+                )
+            elif res.status_code in (401, 403):
+                CONSENT_CHECK_ERRORS.labels(reason="unauthorized").inc()
+                LOG.warning(
+                    "clinical C34 consent check returned %d for patient=%s; "
+                    "verify Keycloak svc-ai call-clinical scope and internal.clinical role — failing closed",
+                    res.status_code,
+                    patient_id,
+                )
+            else:
+                CONSENT_CHECK_ERRORS.labels(reason="http_status").inc()
+                LOG.warning(
+                    "clinical C34 consent check returned HTTP %d for patient=%s; failing closed",
+                    res.status_code,
+                    patient_id,
+                )
             raise ShpError("dependency-unavailable")
         try:
             body = res.json()
         except ValueError as exc:
+            CONSENT_CHECKS.labels(outcome="unavailable").inc()
+            CONSENT_CHECK_ERRORS.labels(reason="invalid_payload").inc()
+            LOG.warning(
+                "clinical C34 consent check returned non-JSON payload for patient=%s; failing closed",
+                patient_id,
+            )
             raise ShpError("dependency-unavailable") from exc
         if not isinstance(body, dict) or not isinstance(body.get("granted"), bool):
+            CONSENT_CHECKS.labels(outcome="unavailable").inc()
+            CONSENT_CHECK_ERRORS.labels(reason="invalid_payload").inc()
+            LOG.warning(
+                "clinical C34 consent check returned malformed payload for patient=%s; failing closed",
+                patient_id,
+            )
             raise ShpError("dependency-unavailable")
-        return bool(body["granted"])
+        granted = bool(body["granted"])
+        CONSENT_CHECKS.labels(outcome="granted" if granted else "denied").inc()
+        return granted
 
 
 class StaticDirectory:

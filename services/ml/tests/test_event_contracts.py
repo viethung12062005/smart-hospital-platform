@@ -49,8 +49,10 @@ def consumer(mongo_uri: str, name: str) -> tuple[Any, Any, NoShowConsumer]:
     """Real consumer and schema on a throwaway database; no model, so nothing is scored."""
     client, db = fresh_db(mongo_uri, name)
     ensure_schema(db)
-    return client, db, NoShowConsumer(
-        client, db, ModelHolder(None), consent_checker=StaticConsentChecker(allow_all=True)
+    return (
+        client,
+        db,
+        NoShowConsumer(client, db, ModelHolder(None), consent_checker=StaticConsentChecker(allow_all=True)),
     )
 
 

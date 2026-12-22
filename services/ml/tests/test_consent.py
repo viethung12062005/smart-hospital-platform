@@ -5,9 +5,11 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+import pytest
 
-from shp_ml.consent import ClinicalConsentChecker
+from shp_ml.consent import ClinicalConsentChecker, ConsentState
 from shp_ml.consumer import BOOKED, CONSENT_CHANGED, SCORED, NoShowConsumer, iso
+from shp_ml.metrics import CONSENT_CHECK_ERRORS, CONSENT_CHECKS
 from shp_ml.registry import FileRegistry
 from shp_ml.retrain import export_facts
 from shp_ml.serving import ModelHolder
@@ -128,9 +130,7 @@ def test_default_consumer_fails_closed_without_checker(mongo_uri: str, registry:
     assert db.outbox.count_documents({"eventType": SCORED}) == 0
 
 
-def test_consent_changed_event_excludes_withdrawn_patient_from_training(
-    mongo_uri: str, registry: FileRegistry
-) -> None:
+def test_consent_changed_event_excludes_withdrawn_patient_from_training(mongo_uri: str, registry: FileRegistry) -> None:
     client, db = fresh_db(mongo_uri, f"ml_train_consent_{uuid.uuid4().hex[:8]}")
     ensure_schema(db)
     holder = ModelHolder(registry, shadow_enabled=False)
@@ -161,3 +161,24 @@ def test_consent_changed_event_excludes_withdrawn_patient_from_training(
 
     df = export_facts(db, now)
     assert set(df["patient_id"].tolist()) == {p_keep}
+
+
+def test_ml_consent_check_rollout_mismatch_logs_and_metrics(caplog: pytest.LogCaptureFixture) -> None:
+    """If ml is deployed before clinical (404) or without Keycloak role (403), fail closed with visible log + metric."""
+    pid = str(uuid.uuid4())
+    for status, reason in ((404, "endpoint_not_found"), (403, "unauthorized")):
+        transport = httpx.MockTransport(lambda req, code=status: httpx.Response(code))
+        checker = ClinicalConsentChecker(
+            "http://clinical",
+            StaticToken("svc-tok"),
+            http=httpx.Client(transport=transport),
+        )
+        before_err = CONSENT_CHECK_ERRORS.labels(reason=reason)._value.get()
+        before_unavail = CONSENT_CHECKS.labels(outcome="unavailable")._value.get()
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="shp.ml.consent"):
+            state = checker.check_ai_processing(pid)
+        assert state == ConsentState.UNAVAILABLE
+        assert CONSENT_CHECK_ERRORS.labels(reason=reason)._value.get() == before_err + 1
+        assert CONSENT_CHECKS.labels(outcome="unavailable")._value.get() == before_unavail + 1
+        assert any(str(status) in rec.message for rec in caplog.records)

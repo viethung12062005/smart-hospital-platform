@@ -1,0 +1,113 @@
+# AI-Processing Consent Rollout Runbook (AC-CS.1)
+
+This runbook covers the deployment prerequisites, rollout order, live Keycloak update, and synthetic
+demo consent seeding for AI-processing consent (`C32`–`C34`, `E13`).
+
+## 1. Prerequisites (`shp-gitops`, Keycloak, NetworkPolicy)
+
+- **Keycloak realm (`identity/realm/services.json`)**: `ml.calls` now includes `"clinical"`, granting
+  `svc-ml` the optional scope `call-clinical`, realm role `internal.clinical` on
+  `service-account-svc-ml`, and the single-target client policy
+  `shp-reject-call-clinical-plus-call-scheduling`.
+  - **Fresh clusters / `shp-gitops`**: copy the regenerated `identity/realm/dist/realm-shp-prod.json`
+    (AKS) or `identity/realm/dist/realm-shp-oci.json` (OCI k3d) into
+    `shp-gitops/platform/charts/shp-keycloak/files/realm-shp.json` and verify with
+    `python3 -I tools/identity/realm.py --check --gitops ../shp-gitops`.
+  - **Existing live realms** (`--import-realm` skips existing realms): apply the idempotent script
+    through `kubectl port-forward` (never expose `/idp/admin` publicly):
+    ```bash
+    KEYCLOAK_SERVER=http://localhost:8080/idp \
+    KEYCLOAK_ADMIN_USER=admin \
+    KEYCLOAK_ADMIN_PASSWORD="$KEYCLOAK_ADMIN_PASSWORD" \
+    bash tools/identity/grant-ml-clinical.sh --dry-run
+
+    KEYCLOAK_SERVER=http://localhost:8080/idp \
+    KEYCLOAK_ADMIN_USER=admin \
+    KEYCLOAK_ADMIN_PASSWORD="$KEYCLOAK_ADMIN_PASSWORD" \
+    bash tools/identity/grant-ml-clinical.sh
+    ```
+- **NetworkPolicy**: No new NetworkPolicy rule is needed. Both `shp-gitops/envs/services-common.yaml`
+  and `shp-gitops/envs/oci/ml/values.yaml` already allow same-namespace `podSelector: {}` ingress and
+  egress (`ml` -> `clinical` in `shp-apps`) and egress to `shp-iam` port `8080` (Keycloak token
+  endpoint).
+- **Environment variables for `ml`**: `ml` reads `CLINICAL_URL` with fallback to `SHP_CLINICAL_URL`
+  (already set to `http://clinical` in `shp-gitops/envs/services-common.yaml`), `OIDC_TOKEN_ENDPOINT`
+  / `TOKEN_ENDPOINT` (already set in `envs/oci/services.yaml`), and `OIDC_CLIENT_SECRET` /
+  `CLIENT_SECRET` (already mounted from `shp-oidc-clients` key `svc-ml` in `envs/oci/ml/values.yaml`)
+  or `OIDC_CLIENT_ASSERTION_FILE` / `CLIENT_ASSERTION_FILE` (AKS federated JWT).
+
+## 2. Rollout Order and Compatibility
+
+Deploy in this exact order:
+
+1. **Keycloak**: run `tools/identity/grant-ml-clinical.sh` on any existing live realm (and sync
+   `realm-shp.json` in `shp-gitops`).
+2. **`clinical`**: roll out `services/clinical` so `C32`, `C33`, `C34`
+   (`/internal/v1/patients/{id}/consents/check`), `clinical.consents` indexes, and `E13` outbox
+   events are live.
+3. **`web` + synthetic demo consent seeding** (non-prod / demo environments only): roll out `web`
+   (Privacy page) and run `tools/synthetic/seed_consent.py` BEFORE `ai` and `ml` enforce consent.
+4. **`ai` and `ml`**: roll out `services/ai` and `services/ml` to enforce fail-closed C34 consent
+   checks.
+
+### Out-of-Order Compatibility (if `ai` or `ml` deploys before `clinical` or Keycloak)
+
+Both `ai` and `ml` **fail closed** and emit explicit warning logs and Prometheus metrics so an
+out-of-order rollout never fails silently:
+
+- **`ai`**:
+  - Returns `503 dependency-unavailable` (summary/extraction) and writes an audit event with
+    `outcome="error", reason="consent-check-unavailable"`.
+  - Logs a `WARNING` on `shp.ai.consent` explicitly naming HTTP `404` (`clinical may be deployed
+    without C34`), HTTP `401`/`403` (`verify Keycloak svc-ai call-clinical scope and
+    internal.clinical role`), or transport/token failure.
+  - Increments `shp_ai_consent_check_total{outcome="unavailable"}` and
+    `shp_ai_consent_check_errors_total{reason="endpoint_not_found"|"unauthorized"|"http_status"|"transport"|"invalid_payload"}`.
+- **`ml`**:
+  - Skips no-show scoring without dropping appointment facts, writes an audit event with
+    `outcome="error", reason="consent-unavailable"`, and increments
+    `shp_ml_scoring_skipped_total{reason="consent-unavailable"}`.
+  - Logs a `WARNING` on `shp.ml.consent` (and on `shp.ml` at startup if `CLINICAL_URL` /
+    `SHP_CLINICAL_URL` is unset) explicitly naming `404`, `401`/`403`, or transport/config errors.
+  - Increments `shp_ml_consent_check_total{outcome="unavailable"}` and
+    `shp_ml_consent_check_errors_total{reason="unconfigured"|"endpoint_not_found"|"unauthorized"|"http_status"|"transport"|"invalid_payload"}`.
+
+## 3. Demo Data: Synthetic Consent Seeding
+
+Run `tools/synthetic/seed_consent.py` **after `clinical` is live and before `ai` and `ml` switch to
+enforcement**, on demo/local environments only:
+
+```bash
+python3 -m tools.synthetic.seed_consent \
+  --base-url https://<demo-host> \
+  --manifest /path/to/synthetic-demo-consents.json \
+  --dry-run
+
+python3 -m tools.synthetic.seed_consent \
+  --base-url https://<demo-host> \
+  --manifest /path/to/synthetic-demo-consents.json
+```
+
+Manifest format (tokens come from environment variables, never stored in the manifest):
+
+```json
+{
+  "syntheticSeed": true,
+  "termsVersion": "synthetic-seed-v1",
+  "patients": [
+    { "patientId": "<synthetic-patient-1-uuid>", "tokenEnv": "SHP_DEMO_PATIENT_1_TOKEN", "grant": true },
+    { "patientId": "<synthetic-patient-2-uuid>", "tokenEnv": "SHP_DEMO_PATIENT_2_TOKEN", "grant": false }
+  ]
+}
+```
+
+Guarantees:
+- **Synthetic demo patients only**: the script never queries or enumerates patients from MongoDB or
+  the API; other patients never receive silent consent.
+- **Visibly marked**: `termsVersion` must start with `synthetic-seed-`, which is stored on the
+  immutable `clinical.consents` version 1 record and published in `E13`.
+- **Real audit & event**: calls `C33` (`POST /api/v1/clinical/patients/{id}/consents`) with
+  `If-Match: W/"0"`, producing the `Consent:update` audit record and `shp.clinical.consent-changed.v1`.
+- **At least one synthetic patient without consent**: the script refuses any manifest that does not
+  include at least one `grant: false` synthetic patient.
+- **Idempotent**: re-running skips any patient that already has consent version >= 1.

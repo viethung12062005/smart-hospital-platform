@@ -144,7 +144,7 @@ SHPAudit_CL | where Outcome == "denied" | summarize n = count() by ActorSubject,
 | `stshpdocs<suffix>` | `documents` | `patients/{patientId}/{documentId}/v{version}/original.{pdf\|jpg\|png}` | Shared key disabled, managed identity only (Entra); private endpoint; versioning + soft delete 14 days |
 | | `quarantine` | as above | Files with malware are moved here; only the security admin can read them |
 | | `kb` | `kb/{kbDocumentId}/v{version}/{filename}` | Original documents of the RAG knowledge base (ai service) |
-| | `data-exports` | `data-exports/{patientId}/{requestId}/package.zip.enc` | Encrypted personal data export packages (`process-data-request`, AC-DR.1); AES-256 encrypted with a one-time password sent via SMS; lifecycle auto-delete after 24 hours (needs SA agreement on storage account/container provisioning) |
+| | `data-exports` | `data-exports/{patientId}/{requestId}/package.zip.enc` | Encrypted personal data export packages (`process-data-request`, AC-DR.1); AES-256 encrypted with a one-time password sent via email; lifecycle auto-delete after 24 hours (needs SA agreement on storage account/container provisioning) |
 | `stshpaudit<suffix>` | `audit` | see §1.2 | WORM |
 
 - **Upload**: the client receives a **user delegation SAS** with only `create/write` permission for exactly one blob, valid for 10 minutes; the

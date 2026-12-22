@@ -97,19 +97,25 @@ def build_app(
             start_daily(st.db, st.holder, stop)  # ML-10: 02:00 Vietnam time
             bus = make_bus(st.settings)
             if bus is not None:
-                checker: ConsentChecker = FailClosedConsentChecker()
-                if st.settings.clinical_url:
-                    import os
+                import os
 
-                    tok_url = os.environ.get("OIDC_TOKEN_ENDPOINT", "")
-                    cid = os.environ.get("OIDC_CLIENT_ID", "svc-ml")
-                    csec = os.environ.get("OIDC_CLIENT_SECRET", "")
-                    cfile = os.environ.get("OIDC_CLIENT_ASSERTION_FILE", "")
+                checker: ConsentChecker = FailClosedConsentChecker()
+                clinical_url = st.settings.clinical_url or os.environ.get("SHP_CLINICAL_URL", "")
+                if clinical_url:
+                    tok_url = os.environ.get("OIDC_TOKEN_ENDPOINT") or os.environ.get("TOKEN_ENDPOINT", "")
+                    cid = os.environ.get("OIDC_CLIENT_ID") or os.environ.get("CLIENT_ID", "svc-ml")
+                    csec = os.environ.get("OIDC_CLIENT_SECRET") or os.environ.get("CLIENT_SECRET", "")
+                    cfile = os.environ.get("OIDC_CLIENT_ASSERTION_FILE") or os.environ.get("CLIENT_ASSERTION_FILE", "")
                     if tok_url:
                         tokens = ServiceTokenProvider(tok_url, cid, csec, assertion_file=cfile)
-                        checker = ClinicalConsentChecker(st.settings.clinical_url, tokens)
+                        checker = ClinicalConsentChecker(clinical_url, tokens)
                     else:
-                        checker = ClinicalConsentChecker(st.settings.clinical_url, StaticToken())
+                        checker = ClinicalConsentChecker(clinical_url, StaticToken())
+                else:
+                    LOG.warning(
+                        "ML consumer starting without CLINICAL_URL / SHP_CLINICAL_URL; "
+                        "all no-show scoring will fail closed as consent-unavailable"
+                    )
                 consumer = NoShowConsumer(
                     st.client, st.db, st.holder, st.settings.consumer_name, consent_checker=checker
                 )

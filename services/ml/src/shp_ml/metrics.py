@@ -30,6 +30,12 @@ SHADOW_SCORE_PSI = Gauge(
 MODEL_INFO = Gauge("shp_ml_model_info", "Currently loaded model", ["model_version", "role"])
 EVENTS = Counter("shp_ml_events_total", "Events received by type and outcome", ["type", "outcome"])
 SCORING_SKIPPED = Counter("shp_ml_scoring_skipped_total", "Appointments not scored (no model yet)", ["reason"])
+CONSENT_CHECKS = Counter("shp_ml_consent_check_total", "AI-processing consent check outcomes", ["outcome"])
+CONSENT_CHECK_ERRORS = Counter(
+    "shp_ml_consent_check_errors_total",
+    "Errors calling clinical C34 consent check",
+    ["reason"],
+)
 DRIFT_PSI = Gauge("shp_ml_feature_psi", "Feature PSI over the last 7 days vs the training set", ["feature"])
 SCORE_PSI = Gauge("shp_ml_score_psi", "Prediction score PSI vs registration time")
 LIVE_AUC = Gauge("shp_ml_live_auc", "Live AUC over a rolling 14-day window")

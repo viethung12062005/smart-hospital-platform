@@ -8,12 +8,14 @@ from datetime import UTC, datetime
 from typing import Any
 
 import httpx
+import pytest
 
 from shp_ai.directory import ClinicalDirectory
-from shp_ai.extraction.jobs import JobStatus, get_job
+from shp_ai.extraction.jobs import EVENT_TYPE, JobStatus, get_job
 from shp_ai.extraction.ocr import OcrResult
-from shp_ai.extraction.service import CONSENT_EVENT_TYPE, EVENT_TYPE, ExtractionPipeline, make_consumer_handler
+from shp_ai.extraction.service import CONSENT_EVENT_TYPE, ExtractionPipeline, make_consumer_handler
 from shp_platform import audit, events
+from shp_platform.errors import ShpError
 from shp_platform.llm import ChatMessage, FakeProvider
 from shp_platform.service_token import StaticToken
 
@@ -277,3 +279,29 @@ def test_extraction_withdrawal_between_queueing_and_processing_retry_and_fail_cl
         assert len(fetch_calls) == 0
         assert len(ocr_calls) == 0
         assert len(model_calls) == 0
+
+
+def test_consent_check_rollout_mismatch_logs_and_metrics(caplog: pytest.LogCaptureFixture) -> None:
+    """If ai is deployed before clinical (404) or without Keycloak role (403), fail closed with visible log + metric."""
+    from shp_ai.directory import CONSENT_CHECK_ERRORS, CONSENT_CHECKS
+
+    def _check_status(status: int, expected_reason: str, expected_msg: str) -> None:
+        transport = httpx.MockTransport(lambda req: httpx.Response(status))
+        directory = ClinicalDirectory(
+            "http://clinical",
+            StaticToken("svc-tok"),
+            http=httpx.Client(transport=transport),
+        )
+        before_err = CONSENT_CHECK_ERRORS.labels(reason=expected_reason)._value.get()
+        before_unavail = CONSENT_CHECKS.labels(outcome="unavailable")._value.get()
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="shp.ai.consent"):
+            with pytest.raises(ShpError) as exc_info:
+                directory.has_ai_consent(PID)
+        assert exc_info.value.info.code == "dependency-unavailable"
+        assert CONSENT_CHECK_ERRORS.labels(reason=expected_reason)._value.get() == before_err + 1
+        assert CONSENT_CHECKS.labels(outcome="unavailable")._value.get() == before_unavail + 1
+        assert any(expected_msg in rec.message for rec in caplog.records)
+
+    _check_status(404, "endpoint_not_found", "404")
+    _check_status(403, "unauthorized", "403")

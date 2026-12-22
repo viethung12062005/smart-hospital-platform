@@ -133,7 +133,7 @@ If the bus is unavailable, the event stays in the outbox and is published when t
 `{ requestId, patientId, requestedAt }` — emitted atomically when a new pending data export request is created (C35). `notification` notifies DPO recipients (and reminds after 48 hours if still pending).
 
 ### E15 `clinical.data-request-resolved.v1` (design only in Part 1, needs SA agreement)
-`{ requestId, patientId, status: "ready"|"rejected", resolvedAt, expiresAt? }` — emitted when a data export package is ready for download or the request is rejected (C36). `notification` notifies the patient (no clinical data or password in the event; the one-time encryption password is sent via a separate SMS channel).
+`{ requestId, patientId, status: "ready"|"rejected", resolvedAt, expiresAt? }` — emitted when a data export package is ready for download or the request is rejected (C36). `notification` notifies the patient (no clinical data or password in the event; the one-time encryption password is sent via email).
 
 ## 4. Event flow diagram
 

@@ -88,17 +88,13 @@ def env(mongo_uri: str, registry: FileRegistry) -> tuple[Any, Any, NoShowConsume
     ensure_schema(db)  # idempotent (ML-11)
     holder = ModelHolder(registry, shadow_enabled=False)
     holder.refresh()
-    return client, db, NoShowConsumer(
-        client, db, holder, consent_checker=StaticConsentChecker(allow_all=True)
-    ), holder
+    return client, db, NoShowConsumer(client, db, holder, consent_checker=StaticConsentChecker(allow_all=True)), holder
 
 
 def test_no_model_still_records_fact_but_never_scores(mongo_uri: str) -> None:
     client, db = fresh_db(mongo_uri, "ml_nomodel")
     ensure_schema(db)
-    c = NoShowConsumer(
-        client, db, ModelHolder(None), consent_checker=StaticConsentChecker(allow_all=True)
-    )
+    c = NoShowConsumer(client, db, ModelHolder(None), consent_checker=StaticConsentChecker(allow_all=True))
     e = booked(str(uuid.uuid4()))
     c.handle(e)
     assert db.appointment_facts.count_documents({}) == 1
@@ -248,9 +244,7 @@ def test_api_m1_m2_m3_permissions_audit_and_latency(mongo_uri: str, registry: Fi
     tc, db = _client(mongo_uri, registry)
     with tc:
         e = booked(str(uuid.uuid4()))
-        c = NoShowConsumer(
-            db.client, db, ModelHolder(registry), consent_checker=StaticConsentChecker(allow_all=True)
-        )
+        c = NoShowConsumer(db.client, db, ModelHolder(registry), consent_checker=StaticConsentChecker(allow_all=True))
         c.holder.refresh()
         c.handle(e)
         appt = e["data"]["appointmentId"]
