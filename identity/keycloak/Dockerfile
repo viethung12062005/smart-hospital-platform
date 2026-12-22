@@ -17,9 +17,11 @@ FROM quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c
 # already carries glibc >= 2.34-290.el9_9.3 and sqlite-libs >= 3.34.1-13.el9_9.
 FROM registry.access.redhat.com/ubi9/ubi:9.9-1797914121@sha256:a4b526ded4838f37fb5a3dc14ff242e61444b765ca261caf7ce8a40061f476d5 AS os-patch
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+# Exact pins fail the build on purpose when Red Hat removes a version; raise the pins or drop this stage when that happens.
 ARG GLIBC_VERSION=2.34-290.el9_9.3
 ARG SQLITE_LIBS_VERSION=3.34.1-13.el9_9
 COPY --from=kc-base / /rootfs
+# hadolint shell=/bin/bash
 RUN rpm --root /rootfs --import /etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release \
  && rpm --root /rootfs -qa --qf '%{NEVRA}\n' | LC_ALL=C sort > /tmp/pkgs-before \
  && rpm --root /rootfs -qa --qf '%{NEVRA}\t%{NAME}\n' | LC_ALL=C sort > /tmp/pkgs-before.map \
@@ -34,15 +36,15 @@ RUN rpm --root /rootfs --import /etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release \
  && comm -13 /tmp/pkgs-before /tmp/pkgs-after > /tmp/pkgs-added \
  && test -s /tmp/pkgs-added \
  && while IFS= read -r nevra; do \
-      name=$(awk -F'\t' -v k="$nevra" '$1 == k { print $2 }' /tmp/pkgs-before.map); \
+      name=$(awk -F'\t' -v k="$nevra" '$1 == k { print $2 }' /tmp/pkgs-before.map) || exit 1; \
       case "$name" in glibc*|sqlite-libs) ;; *) echo "unexpected removed package: $nevra" >&2; exit 1 ;; esac; \
     done < /tmp/pkgs-removed \
  && while IFS= read -r nevra; do \
-      name=$(rpm --root /rootfs -q --qf '%{NAME}' "$nevra"); \
-      evr=$(rpm --root /rootfs -q --qf '%{EVR}' "$nevra"); \
+      name=$(rpm --root /rootfs -q --qf '%{NAME}' "$nevra") || exit 1; \
+      evr=$(rpm --root /rootfs -q --qf '%{EVR}' "$nevra") || exit 1; \
       case "$name" in \
-        glibc*) test "$evr" = "$GLIBC_VERSION" ;; \
-        sqlite-libs) test "$evr" = "$SQLITE_LIBS_VERSION" ;; \
+        glibc|glibc-common|glibc-langpack-en) test "$evr" = "$GLIBC_VERSION" || { echo "wrong version for $nevra: $evr" >&2; exit 1; } ;; \
+        sqlite-libs) test "$evr" = "$SQLITE_LIBS_VERSION" || { echo "wrong version for $nevra: $evr" >&2; exit 1; } ;; \
         *) echo "unexpected added package: $nevra" >&2; exit 1 ;; \
       esac; \
     done < /tmp/pkgs-added \
@@ -52,7 +54,7 @@ RUN rpm --root /rootfs --import /etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release \
       "glibc-langpack-en:${GLIBC_VERSION}" \
       "sqlite-libs:${SQLITE_LIBS_VERSION}"; do \
       pkg=${spec%%:*}; want=${spec#*:}; \
-      got=$(rpm --root /rootfs -q --qf '%{EVR}' "$pkg"); \
+      got=$(rpm --root /rootfs -q --qf '%{EVR}' "$pkg") || exit 1; \
       if [[ "$got" != "$want" ]]; then echo "version mismatch for $pkg: got $got, want $want" >&2; exit 1; fi; \
     done \
  && mapfile -t changed < /tmp/pkgs-added \
@@ -64,7 +66,7 @@ RUN rpm --root /rootfs --import /etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release \
         case "$f" in \
           /bin/*|/sbin/*|/lib/*|/lib64/*) top=${f#/}; top=${top%%/*}; if [[ -L "/rootfs/$top" ]]; then f="/usr$f"; fi ;; \
         esac; \
-        printf '%s\n' "${f#/}" >> /tmp/files-raw; \
+        printf '%s\n' "${f#/}" >> /tmp/files-raw || exit 1; \
       elif [[ "$state" == "not installed" || "$flags" == *g* || "$flags" == *d* ]]; then \
         continue; \
       else \
