@@ -390,7 +390,10 @@ export function QueuePage() {
           <Group gap="xs" wrap="wrap">
             <DatePickerInput
               size="xs"
-              aria-label={t('queue.date')}
+              // The accessible name has to contain the visible date (WCAG 2.5.3, label in name).
+              aria-label={
+                selectedDate ? `${t('queue.date')}: ${dayjs(selectedDate).format('DD/MM/YYYY')}` : t('queue.date')
+              }
               title={t('queue.date')}
               value={selectedDate}
               onChange={setSelectedDate}

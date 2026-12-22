@@ -1,6 +1,5 @@
 import {
   Alert,
-  Badge,
   Box,
   Button,
   Checkbox,
@@ -66,12 +65,13 @@ type RoleFilter = 'staff' | 'doctor' | 'nurse' | 'all';
 const DOCTOR_PREFIXES = ['BS.', 'ThS.BS.', 'TS.BS.', 'BS.CKI', 'BS.CKII'] as const;
 const NURSE_PREFIXES = ['ĐD.', 'CN.ĐD.'] as const;
 
-const ROLE_LABELS: Readonly<Record<string, { label: string; color: string }>> = {
-  doctor: { label: 'Bác sĩ', color: 'teal' },
-  nurse: { label: 'Điều dưỡng', color: 'blue' },
-  admin: { label: 'Quản trị', color: 'violet' },
-  dpo: { label: 'DPO', color: 'grape' },
-  patient: { label: 'Bệnh nhân', color: 'gray' },
+/** `tone` picks an `shp-chip` variant: its token pairs keep WCAG AA contrast, unlike Mantine's light badges. */
+const ROLE_LABELS: Readonly<Record<string, { label: string; tone: string }>> = {
+  doctor: { label: 'Bác sĩ', tone: 'teal' },
+  nurse: { label: 'Điều dưỡng', tone: 'info' },
+  admin: { label: 'Quản trị', tone: 'violet' },
+  dpo: { label: 'DPO', tone: 'violet' },
+  patient: { label: 'Bệnh nhân', tone: 'muted' },
 };
 
 const STAFF_CODE_RE = /^NV-\d{4}$/;
@@ -437,11 +437,11 @@ export function StaffAccountsPage() {
                       <td>
                         <Group gap={4} wrap="wrap">
                           {row.roles.map((r) => {
-                            const meta = ROLE_LABELS[r] ?? { label: r, color: 'gray' };
+                            const meta = ROLE_LABELS[r] ?? { label: r, tone: 'muted' };
                             return (
-                              <Badge key={r} size="sm" variant="light" color={meta.color}>
+                              <span key={r} className={`shp-chip shp-chip--${meta.tone}`}>
                                 {meta.label}
-                              </Badge>
+                              </span>
                             );
                           })}
                         </Group>
