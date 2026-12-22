@@ -59,6 +59,14 @@ _INLINE_FIELD_RE = re.compile(
     re.IGNORECASE,
 )
 
+# The same labels where OCR dropped the colon. Words that can end a name are left out: "Nguyễn Đăng Khoa",
+# "Nguyen Nam Sinh".
+_BARE_FIELD_RE = re.compile(
+    r"\s(?:giới\s+tính|năm\s+sinh|ngày\s+sinh|mã\s+bn|mã\s+bệnh\s+nhân|địa\s+chỉ|chẩn\s+đoán|điện\s+thoại|sđt|tuổi"
+    r"|gioi\s+tinh|ngay\s+sinh|ma\s+bn|dia\s+chi|chan\s+doan|dien\s+thoai)(?!\w)",
+    re.IGNORECASE,
+)
+
 _SYNTHETIC_SUFFIX_RE = re.compile(r"\s*(\((?:giả\s+lập|gia\s+lap|test|synthetic)\))\s*$", re.IGNORECASE)
 
 _LEADING_TITLE_RE = re.compile(
@@ -271,6 +279,7 @@ _LEADING_CLINICAL_TERMS: tuple[str, ...] = (
     "khám",
     # States of a patient, often in capitals: "Bệnh nhân: HÔN MÊ".
     "hôn mê",
+    "mất",
     "lơ mơ",
     "tỉnh",
     "nguy kịch",
@@ -347,6 +356,16 @@ _UNACCENTED_HEADINGS: frozenset[str] = frozenset(
         "chan doan",
         "chuyen khoa",
         "khoa dieu tri",
+        "hon me",
+        "mat y thuc",
+        "lo mo",
+        "co giat",
+        "nguy kich",
+        "tu vong",
+        "dot quy",
+        "kho tho",
+        "met moi",
+        "chong mat",
     }
 )
 
@@ -429,7 +448,9 @@ def _is_clinical(words: list[str]) -> bool:
     )
 
 
-_SPACED_NAME_RE = re.compile(r"([^\W\d_]+(?: [^\W\d_]+)?) {2,}([^\W\d_]+(?: [^\W\d_]+){0,3})(?=$|[|\t,;(]| {2})")
+_SPACED_NAME_RE = re.compile(
+    r"([^\W\d_]+(?: [^\W\d_]+)?)(?: {2,}|\t+)([^\W\d_]+(?: [^\W\d_]+){0,3})(?=$|[|\t,;(]| {2})"
+)
 
 
 def _spaced_name(text: str) -> str:
@@ -438,8 +459,11 @@ def _spaced_name(text: str) -> str:
     if m is None:
         return ""
     head = m.group(1).casefold().split()
-    broken = head[0] in _ACCENTED_SURNAMES | _PLAIN_SURNAMES and (len(head) == 1 or head[1] in _MIDDLE_NAMES)
     tail = m.group(2).split()
+    surname = head[0] in _ACCENTED_SURNAMES | _PLAIN_SURNAMES or (
+        head[0] in _RARER_SURNAMES and all(word[0].isupper() for word in [m.group(1), *tail])
+    )
+    broken = surname and (len(head) == 1 or head[1] in _MIDDLE_NAMES)
     return m.group() if broken and not _is_clinical(tail) and not _is_label(m.group(2)) else ""
 
 
@@ -450,7 +474,10 @@ def _cut_fields(text: str) -> str:
     s = re.split(r"\||\t| {2,}|,|;|\s+[–—-]\s+|\s+(?i:bs)\.\s", text, maxsplit=1)[0].strip()
     folded_s, idx_map = _fold_with_map(s)
     inline_m = _INLINE_FIELD_RE.search(folded_s)
-    return s[: idx_map[inline_m.start()]].strip() if inline_m else s
+    if inline_m:
+        s = s[: idx_map[inline_m.start()]].strip()
+    bare_m = _BARE_FIELD_RE.search(s)
+    return s[: bare_m.start()].strip() if bare_m else s
 
 
 def _starts_with_surname(words: list[str]) -> bool:
@@ -472,7 +499,11 @@ def _is_lower_case_name(words: list[str]) -> bool:
     """ "nguyễn văn an" after "Bệnh nhân:"; "mai ra viện" is prose."""
     if not 2 <= len(words) <= 5 or not all(word.islower() for word in words):
         return False
-    return _starts_with_surname(words) and (words[0] not in _WORDLIKE_SURNAMES or words[1] in _MIDDLE_NAMES)
+    if words[0] in _RARER_SURNAMES:
+        return words[1] in _MIDDLE_NAMES
+    if words[0] in _WORDLIKE_SURNAMES:
+        return words[1] in _MIDDLE_NAMES | _ACCENTED_SURNAMES
+    return _starts_with_surname(words)
 
 
 def _cut_prose(value: str) -> str:
@@ -602,8 +633,20 @@ def _further_rows(lines: list[str], header_idx: int, delim: str, width: int) -> 
     return rows[1:]
 
 
+def _is_sentence_case(cell: str) -> bool:
+    words = _WORD_RE.findall(cell)
+    return len(words) >= 2 and not all(word[0].isupper() for word in words)
+
+
 def _table_values(
-    beside: str, beneath: str, name_label: bool, *, columns: int, has_row_value: bool, is_header: bool
+    beside: str,
+    beneath: str,
+    name_label: bool,
+    *,
+    columns: int,
+    has_row_value: bool,
+    is_header: bool,
+    next_label: str = "",
 ) -> tuple[str, ...]:
     """Which cells hold the name of a label in a row: the one beside it (keys and values in one row), the one beneath it
     (a header row), or both when nothing tells them apart, so that a name is not sent by mistake."""
@@ -622,6 +665,8 @@ def _table_values(
         return (beneath,)
     if has_row_value:  # "| Patient Name | John Smith | Age | 45 |"
         return (beside,)
+    if not is_header and _is_sentence_case(next_label) and not _is_sentence_case(first):
+        return (beside,)  # "| Họ tên | John Smith | Chẩn đoán | Viêm phổi |"
     return (beside,) if columns == 2 and not is_header else (beside, beneath)
 
 
@@ -675,14 +720,18 @@ def extract_labelled_names(text: str) -> tuple[str, ...]:
                     columns=len(cells),
                     has_row_value=has_row_value,
                     is_header=is_header,
+                    next_label=cells[col_idx + 2] if col_idx + 2 < len(cells) else "",
                 ):
                     _add(value, name_label)
                 # A list has one name in each row under its header.
                 in_row = _clean_candidate(beside, name_label)
                 first_row = _clean_candidate(beneath, name_label)
-                if first_row is None or (in_row and _is_table_name(_WORD_RE.findall(in_row))):
+                if in_row and _is_table_name(_WORD_RE.findall(in_row)):
                     continue
-                if not is_header and not _is_table_name(_WORD_RE.findall(first_row)):
+                if is_header:
+                    if first_row is None and beneath and in_row:
+                        continue
+                elif first_row is None or not _is_table_name(_WORD_RE.findall(first_row)):
                     continue
                 if further is None:
                     further = _further_rows(lines, idx, delim, len(cells))

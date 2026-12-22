@@ -502,13 +502,27 @@ def test_names_and_clinical_text_on_the_same_line(text: str, expected: tuple[str
         ("Họ tên: Nguyễn Văn  An", ("Nguyễn Văn  An",)),
         ("Họ tên: Nguyễn Văn An  Nam", ("Nguyễn Văn An",)),
         ("Họ tên: Lê Hà\nBS. Lê Hạ", ("Lê Hà", "Lê Hạ")),
+        (
+            "| Họ tên | John Smith | Chẩn đoán | Viêm phổi |\n| Amlodipine Besylate | 5 mg | Đường dùng | Uống |",
+            ("John Smith",),
+        ),
+        ("| Họ tên | Tuổi |\n|---|---|\n| | 45 |\n| Trần Thị Bình | 48 |", ("Trần Thị Bình",)),
+        ("Họ tên: Lâm  Văn Minh", ("Lâm  Văn Minh",)),
+        ("Họ tên: Nguyễn\tVăn An", ("Nguyễn\tVăn An",)),
+        ("BS. cao thị mai", ("cao thị mai",)),
+        ("Bệnh nhân: mai hoàng anh", ("mai hoàng anh",)),
+        ("Họ tên: Nguyễn Văn An Giới tính Nam", ("Nguyễn Văn An",)),
+        ("Bệnh nhân: NGUYEN VAN AN NGAY SINH 01/02/1980", ("NGUYEN VAN AN",)),
+        ("Họ tên: Nguyễn Đăng Khoa", ("Nguyễn Đăng Khoa",)),
     ],
 )
 def test_common_layouts_of_a_labelled_name_are_found(text: str, names: tuple[str, ...]) -> None:
     assert extract_labelled_names(text) == names
 
 
-@pytest.mark.parametrize("state", ["HÔN MÊ", "CO GIẬT", "Tỉnh Táo", "mai ra viện", "đinh nội tủy", "ho khan"])
+@pytest.mark.parametrize(
+    "state", ["HÔN MÊ", "CO GIẬT", "Tỉnh Táo", "mai ra viện", "đinh nội tủy", "ho khan", "MẤT Ý THỨC", "HON ME"]
+)
 def test_the_state_of_a_patient_is_not_a_name(state: str) -> None:
     assert extract_labelled_names(f"Bệnh nhân: {state}") == ()
 
