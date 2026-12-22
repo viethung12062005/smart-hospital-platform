@@ -1,9 +1,11 @@
 package org.shp.clinical.infra;
 
+import java.util.Locale;
 import java.util.Map;
 import org.shp.clinical.app.OtpClient;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.web.client.RestClient;
 
 /**
@@ -43,8 +45,15 @@ public final class HttpOtpClient implements OtpClient {
                 throw new RateLimited();
               }
               if (res.getStatusCode().isSameCodeAs(HttpStatus.BAD_REQUEST)) {
-                throw new ChannelUnsupported(
-                    "Phone verification codes are not enabled; please use an email address.");
+                String detail = extractProblemDetail(res);
+                if (isDisabledChannelProblem(channelHint, detail)) {
+                  throw new ChannelUnsupported(
+                      detail != null && !detail.isBlank()
+                          ? detail
+                          : "Phone verification codes are not enabled; please use an email"
+                              + " address.");
+                }
+                throw new IllegalStateException("notification N8 returned 400");
               }
               if (!res.getStatusCode().is2xxSuccessful()) {
                 throw new IllegalStateException(
@@ -79,5 +88,22 @@ public final class HttpOtpClient implements OtpClient {
           Verified v = res.bodyTo(Verified.class);
           return v != null && v.ok() ? Result.OK : Result.INVALID;
         });
+  }
+
+  private static String extractProblemDetail(
+      RestClient.RequestHeadersSpec.ConvertibleClientHttpResponse res) {
+    try {
+      ProblemDetail problem = res.bodyTo(ProblemDetail.class);
+      return problem == null ? null : problem.getDetail();
+    } catch (RuntimeException ignored) {
+      return null;
+    }
+  }
+
+  private static boolean isDisabledChannelProblem(String channelHint, String detail) {
+    if (detail != null && !detail.isBlank()) {
+      return detail.toLowerCase(Locale.ROOT).contains("not enabled");
+    }
+    return "phone".equals(channelHint);
   }
 }

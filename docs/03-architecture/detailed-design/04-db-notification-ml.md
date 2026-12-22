@@ -37,8 +37,8 @@ Common conventions (same as [03](03-db-clinical-document.md)): `_id` is a UUIDv7
   "slaScheduledAt": ISODate("2026-12-02T01:15:00Z"),// quiet-hours-adjusted SLA baseline (set once from original milestone)
   "slaOutcome": "met",                   // met | missed | excluded; set once atomically for NFR-P8 counting
   "status": "scheduled",                 // scheduled | sending | sent | cancelled | dead-lettered | not-deliverable
-  "undeliverableReason": null,           // missing-email | contact-not-found | channel-disabled | no-permitted-destination
-  "cancelReason": null,                  // appointment-cancelled | appointment-rescheduled | expired
+  "undeliverableReason": null,           // missing-email | invalid-email | contact-not-found | channel-disabled | no-permitted-destination
+  "cancelReason": null,                  // appointment-cancelled | appointment-rescheduled | appointment-closed | expired
   "cancelRequestedAt": null,             // set if appointment closed while sendStartedAt was in flight
   "manualRetryAt": null,                 // timestamp of latest N7 operator retry
   "quietHoursDeferrals": 0,              // operational deferrals count

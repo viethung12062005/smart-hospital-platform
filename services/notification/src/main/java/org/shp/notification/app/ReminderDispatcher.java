@@ -170,7 +170,7 @@ public class ReminderDispatcher {
 
     // Revalidate appointment state for appointment reminders before doing any work (Finding 4 & 5).
     if (isAppointmentReminder(kind) && workQueue.isAppointmentClosed(subjectRef)) {
-      workQueue.cancelClaimForClosedAppointment(claimed, "appointment-closed", now);
+      cancelClosedAndCountMissIfOverdue(claimed, now);
       return;
     }
 
@@ -290,7 +290,7 @@ public class ReminderDispatcher {
     }
     Instant now = clock.instant();
     if (workQueue.isAppointmentClosed(subjectRef)) {
-      workQueue.cancelClaimForClosedAppointment(claimed, "appointment-closed", now);
+      cancelClosedAndCountMissIfOverdue(claimed, now);
       return false;
     }
     if (appointmentStart != null && !appointmentStart.isAfter(now)) {
@@ -298,6 +298,15 @@ public class ReminderDispatcher {
       return false;
     }
     return true;
+  }
+
+  private void cancelClosedAndCountMissIfOverdue(Document claimed, Instant now) {
+    if (workQueue.cancelClaimForClosedAppointment(claimed, "appointment-closed", now)) {
+      String slaOutcome = MongoReminderWorkQueue.recordedSlaOutcome(claimed);
+      if ("missed".equals(slaOutcome) && slaMetrics != null) {
+        slaMetrics.recordSla(claimed.getString("kind"), slaOutcome);
+      }
+    }
   }
 
   private void expireAndCountMiss(Document claimed, Instant now) {

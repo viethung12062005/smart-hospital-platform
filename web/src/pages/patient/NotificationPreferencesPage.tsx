@@ -1,9 +1,23 @@
-import { Alert, Button, Checkbox, Group, Radio, SimpleGrid, Stack, Switch, Text, TextInput } from '@mantine/core';
+import {
+  Alert,
+  Anchor,
+  Button,
+  Checkbox,
+  Group,
+  Radio,
+  SimpleGrid,
+  Stack,
+  Switch,
+  Text,
+  TextInput,
+} from '@mantine/core';
 import { notifications } from '@mantine/notifications';
 import { IconInfoCircle } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
+import { getMe, getPatientWithVersion } from '@/api/clinical';
 import { ApiError } from '@/api/client';
 import {
   getEnabledNotificationChannels,
@@ -28,6 +42,20 @@ export function NotificationPreferencesPage() {
     queryKey: ['notification-preferences'],
     queryFn: getNotificationPreferences,
   });
+  const meQuery = useQuery({
+    queryKey: ['me'],
+    queryFn: getMe,
+  });
+  const patientId = meQuery.data?.fhirUser?.startsWith('Patient/') ? meQuery.data.fhirUser.split('/')[1] : undefined;
+  const patientQuery = useQuery({
+    queryKey: ['patient-versioned', patientId],
+    queryFn: () => getPatientWithVersion(patientId!),
+    enabled: Boolean(patientId),
+  });
+
+  const missingEmail =
+    Boolean(patientQuery.data) &&
+    !patientQuery.data?.patient.telecom?.some((x) => x.system === 'email' && Boolean(x.value?.trim()));
 
   const loading = enabledQuery.isLoading || prefsQuery.isLoading;
   const error = enabledQuery.error ?? prefsQuery.error;
@@ -42,7 +70,12 @@ export function NotificationPreferencesPage() {
       ) : (
         enabledQuery.data &&
         prefsQuery.data && (
-          <PreferencesForm key={prefsQuery.data.etag} enabledChannels={enabledQuery.data} loaded={prefsQuery.data} />
+          <PreferencesForm
+            key={prefsQuery.data.etag}
+            enabledChannels={enabledQuery.data}
+            loaded={prefsQuery.data}
+            missingEmail={missingEmail}
+          />
         )
       )}
     </div>
@@ -52,9 +85,11 @@ export function NotificationPreferencesPage() {
 function PreferencesForm({
   enabledChannels,
   loaded,
+  missingEmail,
 }: {
   readonly enabledChannels: readonly NotificationChannel[];
   readonly loaded: VersionedNotificationPreferences;
+  readonly missingEmail: boolean;
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -128,6 +163,17 @@ function PreferencesForm({
     <Card title={t('notificationPrefs.cardTitle')}>
       <form onSubmit={submit} noValidate>
         <Stack gap="md" maw={560}>
+          {missingEmail && enabledChannels.includes('email') && (
+            <Alert color="yellow" variant="light" icon={<IconInfoCircle size={18} />}>
+              <Stack gap={4}>
+                <Text size="sm">{t('notificationPrefs.missingEmailNotice')}</Text>
+                <Anchor component={Link} to="/profile" size="sm" fw={600}>
+                  {t('notificationPrefs.missingEmailAction')}
+                </Anchor>
+              </Stack>
+            </Alert>
+          )}
+
           {disabledSavedChannels.length > 0 && (
             <Alert color="blue" variant="light" icon={<IconInfoCircle size={18} />}>
               {t('notificationPrefs.fallbackNotice')}

@@ -102,7 +102,10 @@ public class ReminderManagementService {
     if (!"dead-lettered".equals(reminder.getString("status"))) {
       throw new ShpException("invalid-state-transition");
     }
-    if (!nonExpiringNotice && (start == null || !start.isAfter(now))) {
+    if (!nonExpiringNotice
+        && (start == null
+            || !start.isAfter(now)
+            || store.isAppointmentClosed(reminder.getString("subjectRef")))) {
       throw new ShpException("invalid-state-transition");
     }
 

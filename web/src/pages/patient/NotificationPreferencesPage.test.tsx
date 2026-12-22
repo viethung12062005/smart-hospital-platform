@@ -74,4 +74,58 @@ describe('NotificationPreferencesPage', () => {
     ).toBeInTheDocument();
     expect(putCalls).toBe(0);
   });
+
+  it('shows a non-blocking banner linking to /profile when the patient has no email on file', async () => {
+    await i18n.changeLanguage('en');
+    server.use(
+      http.get('/api/v1/me', () =>
+        HttpResponse.json({ sub: 'phone-only-user', roles: ['patient'], fhirUser: 'Patient/p-phone-only' }),
+      ),
+      http.get('/fhir/Patient/p-phone-only', () =>
+        HttpResponse.json({
+          resourceType: 'Patient',
+          id: 'p-phone-only',
+          telecom: [{ system: 'phone', value: '+84901234567' }],
+        }),
+      ),
+      http.put('/api/v1/notifications/preferences', () =>
+        HttpResponse.json({ channels: ['email'], locale: 'en', version: 1 }, { headers: { ETag: 'W/"1"' } }),
+      ),
+    );
+
+    const user = userEvent.setup();
+    renderApp('/notifications/preferences', 'patient');
+
+    expect(await screen.findByText(/no email address on file/i)).toBeInTheDocument();
+    const profileLinks = screen.getAllByRole('link', { name: /add an email in my profile/i });
+    expect(profileLinks[0]).toHaveAttribute('href', '/profile');
+
+    // Non-blocking: saving still succeeds.
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText('Notification preferences saved.')).toBeInTheDocument();
+  });
+
+  it('does not show missing-email banner when the patient already has an email on file', async () => {
+    await i18n.changeLanguage('en');
+    server.use(
+      http.get('/api/v1/me', () =>
+        HttpResponse.json({ sub: 'email-user', roles: ['patient'], fhirUser: 'Patient/p-has-email' }),
+      ),
+      http.get('/fhir/Patient/p-has-email', () =>
+        HttpResponse.json({
+          resourceType: 'Patient',
+          id: 'p-has-email',
+          telecom: [
+            { system: 'phone', value: '+84901234567' },
+            { system: 'email', value: 'patient@example.test' },
+          ],
+        }),
+      ),
+    );
+
+    renderApp('/notifications/preferences', 'patient');
+
+    expect(await screen.findByText('Notification preferences')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByText(/no email address on file/i)).not.toBeInTheDocument());
+  });
 });

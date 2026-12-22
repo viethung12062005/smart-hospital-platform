@@ -51,6 +51,7 @@ shp:
       manage-base-url: ${SHP_REMINDER_MANAGE_BASE_URL:https://shp.local/appointments}
       concurrency: ${SHP_REMINDER_CONCURRENCY:16}
       max-sends-per-second: ${SHP_REMINDER_MAX_SENDS_PER_SECOND:20.0}
+      shutdown-timeout: ${SHP_REMINDER_SHUTDOWN_TIMEOUT:PT20S}
     dpo-alerts:
       poll-interval-ms: ${SHP_DPO_ALERT_POLL_INTERVAL_MS:15000}
       recovery-interval-ms: ${SHP_DPO_ALERT_RECOVERY_INTERVAL_MS:60000}

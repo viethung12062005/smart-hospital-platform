@@ -2,6 +2,7 @@ package org.shp.notification.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.shp.notification.infra.ReminderSlaMetrics;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -86,6 +88,7 @@ class ReminderThroughputNfrP8Test {
   @Autowired MongoTemplate mongo;
   @Autowired ReminderWorkLoop workLoop;
   @Autowired ReminderDispatcher dispatcher;
+  @Autowired MeterRegistry meterRegistry;
 
   @BeforeEach
   void reset() {
@@ -101,6 +104,7 @@ class ReminderThroughputNfrP8Test {
     long smtpDelayMs = 150;
     SMTP.setDelayMs(smtpDelayMs);
     CountDownLatch latch = SMTP.expectMessages(total);
+    double metBefore = slaMetCount();
 
     insertSimultaneousDueReminders(total);
 
@@ -114,7 +118,10 @@ class ReminderThroughputNfrP8Test {
     // 8s).
     assertThat(elapsed).isLessThan(Duration.ofSeconds(8));
     long sentCount = mongo.count(Query.query(Criteria.where("status").is("sent")), "reminders");
+    long metCount = mongo.count(Query.query(Criteria.where("slaOutcome").is("met")), "reminders");
     assertThat(sentCount).isEqualTo(total);
+    assertThat(metCount).isEqualTo(total);
+    assertThat(slaMetCount()).isEqualTo(metBefore + total);
     assertThat(SMTP.count()).isEqualTo(total);
   }
 
@@ -125,6 +132,7 @@ class ReminderThroughputNfrP8Test {
     long smtpDelayMs = 1_000;
     SMTP.setDelayMs(smtpDelayMs);
     CountDownLatch atLeast990 = SMTP.expectMessages(990);
+    double metBefore = slaMetCount();
 
     insertSimultaneousDueReminders(total);
 
@@ -137,7 +145,16 @@ class ReminderThroughputNfrP8Test {
     assertThat(SMTP.count()).isGreaterThanOrEqualTo(990);
     assertThat(elapsed).isLessThan(Duration.ofMinutes(5));
     long sentCount = mongo.count(Query.query(Criteria.where("status").is("sent")), "reminders");
+    long metCount = mongo.count(Query.query(Criteria.where("slaOutcome").is("met")), "reminders");
     assertThat(sentCount).isGreaterThanOrEqualTo(990);
+    assertThat(metCount).isGreaterThanOrEqualTo(990);
+    assertThat(slaMetCount() - metBefore).isGreaterThanOrEqualTo(990.0);
+  }
+
+  private double slaMetCount() {
+    return meterRegistry
+        .counter(ReminderSlaMetrics.SLA_METRIC, "kind", "t-24h", "outcome", "met")
+        .count();
   }
 
   private void insertSimultaneousDueReminders(int count) {

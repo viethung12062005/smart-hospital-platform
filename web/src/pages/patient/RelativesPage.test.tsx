@@ -48,6 +48,7 @@ describe('RelativesPage (WEB-35)', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Thêm trẻ em' }));
     const dialog = await screen.findByRole('dialog', { name: 'Thêm hồ sơ trẻ em dưới 16 tuổi' });
+    expect(within(dialog).getByText(/Nhắc lịch sẽ gửi qua địa chỉ email của người giám hộ/i)).toBeInTheDocument();
 
     await user.type(within(dialog).getByLabelText('Họ'), 'Nguyễn');
     await user.type(within(dialog).getByLabelText('Tên đệm và tên'), 'Gia Huy');

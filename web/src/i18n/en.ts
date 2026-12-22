@@ -410,7 +410,7 @@ export const en: Messages = {
     revoke: 'Revoke',
     limitReached: 'You have reached the maximum of {{max}} records per account.',
     childTitle: 'Add a child profile (under 16)',
-    childHint: 'For children under 16 only. Reminders are sent to the guardian’s phone number.',
+    childHint: 'For children under 16 only. Reminders are sent to the guardian’s email address.',
     family: 'Family name',
     given: 'Given name',
     gender: 'Gender',
@@ -675,6 +675,9 @@ export const en: Messages = {
     },
     fallbackNotice:
       'Your previously saved channel is currently disabled. Notifications automatically fall back to email; your saved setting is kept until you save changes.',
+    missingEmailNotice:
+      'Your profile currently has no email address on file, so email reminders cannot be delivered until you add one.',
+    missingEmailAction: 'Add an email in My profile',
     localeLabel: 'Notification language',
     locale: {
       vi: 'Vietnamese (Tiếng Việt)',

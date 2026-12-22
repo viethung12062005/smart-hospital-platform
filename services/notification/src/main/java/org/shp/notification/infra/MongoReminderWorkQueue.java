@@ -37,6 +37,9 @@ public class MongoReminderWorkQueue {
   /** NFR-P8 delivery SLA window measured from each eligible reminder's SLA baseline. */
   public static final Duration SLA_WINDOW = Duration.ofMinutes(5);
 
+  /** Default per-cycle cap on bulk backlog expiry so fresh due reminders are not starved. */
+  public static final int DEFAULT_RECONCILE_BATCH_LIMIT = 500;
+
   /**
    * Claims that may end with an unknown provider outcome before the reminder is dead-lettered. The
    * provider can have accepted each of them, so at-least-once recovery bounds automatic resends to
@@ -275,10 +278,19 @@ public class MongoReminderWorkQueue {
   }
 
   /**
-   * Reconciles stale scheduled appointment reminders in bulk so a large backlog does not starve
-   * newly due reminders. Cancellation and result-available notices are never expired here.
+   * Reconciles stale scheduled appointment reminders in bulk, capped per cycle so a large initial
+   * backlog does not starve newly due reminders. Cancellation and result-available notices are
+   * never expired here.
    */
   public long reconcileExpiredBacklog(Duration maxLateness, ReminderSlaMetrics slaMetrics) {
+    return reconcileExpiredBacklog(maxLateness, slaMetrics, DEFAULT_RECONCILE_BATCH_LIMIT);
+  }
+
+  public long reconcileExpiredBacklog(
+      Duration maxLateness, ReminderSlaMetrics slaMetrics, int limit) {
+    if (limit <= 0) {
+      return 0L;
+    }
     Instant now = clock.instant();
     long expired = 0;
 
@@ -290,11 +302,11 @@ public class MongoReminderWorkQueue {
             .in(ALL_APPOINTMENT_KINDS)
             .and("appointmentStart")
             .lte(Date.from(now));
-    expired += expireMatchingScheduled(pastStart, now, slaMetrics);
+    expired += expireMatchingScheduled(pastStart, now, slaMetrics, limit - expired);
 
     // 2. Timed appointment reminders (t-24h, t-6h-risk, t-2h) older than maxLateness, unless
     //    manually retried within maxLateness.
-    if (maxLateness != null && !maxLateness.isNegative()) {
+    if (expired < limit && maxLateness != null && !maxLateness.isNegative()) {
       Date latenessCutoff = Date.from(now.minus(maxLateness));
       Criteria staleOrigin =
           new Criteria()
@@ -314,14 +326,14 @@ public class MongoReminderWorkQueue {
                   Criteria.where("kind").in(TIMED_REMINDER_KINDS),
                   staleOrigin,
                   notRecentlyRetried);
-      expired += expireMatchingScheduled(staleTimed, now, slaMetrics);
+      expired += expireMatchingScheduled(staleTimed, now, slaMetrics, limit - expired);
     }
 
     return expired;
   }
 
   private long expireMatchingScheduled(
-      Criteria baseCriteria, Instant now, ReminderSlaMetrics slaMetrics) {
+      Criteria baseCriteria, Instant now, ReminderSlaMetrics slaMetrics, long remainingLimit) {
     long count = 0;
 
     // Branch 1: atomically expire AND record slaOutcome=missed in a single write when absent.
@@ -338,7 +350,7 @@ public class MongoReminderWorkQueue {
             .set("completedAt", Date.from(now))
             .set("slaOutcome", "missed")
             .set("slaEvaluatedAt", Date.from(now));
-    while (true) {
+    while (count < remainingLimit) {
       Document doc =
           mongoTemplate.findAndModify(
               withoutSla,
@@ -356,6 +368,8 @@ public class MongoReminderWorkQueue {
     }
 
     // Branch 2: slaOutcome already classified earlier -> expire without double-counting SLA.
+    // Must explicitly require slaOutcome to exist so a newly inserted document arriving between
+    // Branch 1 and Branch 2 is never expired without SLA classification.
     Update expireOnly =
         new Update()
             .set("status", "cancelled")
@@ -364,11 +378,13 @@ public class MongoReminderWorkQueue {
             .set("sendStartedAt", null)
             .set("updatedAt", Date.from(now))
             .set("completedAt", Date.from(now));
-    Query anyMatching = Query.query(baseCriteria);
-    while (true) {
+    Query withExistingSla =
+        Query.query(
+            new Criteria().andOperator(baseCriteria, Criteria.where("slaOutcome").exists(true)));
+    while (count < remainingLimit) {
       Document doc =
           mongoTemplate.findAndModify(
-              anyMatching,
+              withExistingSla,
               expireOnly,
               FindAndModifyOptions.options().returnNew(true),
               Document.class,
@@ -397,16 +413,10 @@ public class MongoReminderWorkQueue {
     Instant now = clock.instant();
 
     // Claims whose appointment was cancelled while a send was in flight: retire cleanly without
-    // resending an obsolete appointment reminder.
+    // resending an obsolete appointment reminder, and classify overdue vs pre-deadline SLA once.
     long cancelledInFlight =
-        update(
-            expiredClaims(now, Criteria.where("cancelRequestedAt").ne(null)),
-            new Update()
-                .set("status", "cancelled")
-                .set("lockedUntil", null)
-                .set("sendStartedAt", null)
-                .set("updatedAt", Date.from(now))
-                .set("completedAt", Date.from(now)));
+        cancelExpiredInFlightClaims(
+            expiredClaims(now, Criteria.where("cancelRequestedAt").ne(null)), now, slaMetrics);
 
     // Dead-letter branches run first, so that a reminder requeued below is not counted twice.
     long unknownDeadLettered =
@@ -488,6 +498,41 @@ public class MongoReminderWorkQueue {
         + resentPush
         + resentOther
         + unsent;
+  }
+
+  private long cancelExpiredInFlightClaims(
+      Query query, Instant now, ReminderSlaMetrics slaMetrics) {
+    Update cancelUpdate =
+        new Update()
+            .set("status", "cancelled")
+            .set("lockedUntil", null)
+            .set("sendStartedAt", null)
+            .set("updatedAt", Date.from(now))
+            .set("completedAt", Date.from(now));
+    long count = 0;
+    while (true) {
+      Document doc =
+          mongoTemplate.findAndModify(
+              query,
+              cancelUpdate,
+              FindAndModifyOptions.options().returnNew(true),
+              Document.class,
+              COLLECTION);
+      if (doc == null) {
+        break;
+      }
+      count++;
+      Instant baseline = slaBaseline(doc);
+      if (baseline != null) {
+        String targetSla = now.isBefore(baseline.plus(SLA_WINDOW)) ? "excluded" : "missed";
+        if (recordSlaOutcomeOnce(doc.getString("_id"), targetSla, now)
+            && "missed".equals(targetSla)
+            && slaMetrics != null) {
+          slaMetrics.recordSla(doc.getString("kind"), "missed");
+        }
+      }
+    }
+    return count;
   }
 
   private long deadLetterMatching(
@@ -605,11 +650,20 @@ public class MongoReminderWorkQueue {
   }
 
   /**
-   * Returns the SLA outcome ({@code "met"} or {@code "missed"}) if the most recent atomic queue
-   * transition on {@code claimed} was the one that transitioned {@code slaOutcome} from absent.
+   * Returns the SLA outcome ({@code "met"}, {@code "missed"}, or {@code "excluded"}) if the most
+   * recent atomic queue transition on {@code claimed} was the one that transitioned {@code
+   * slaOutcome} from absent.
    */
   public static String recordedSlaOutcome(Document claimed) {
     return claimed != null && claimed.get("_slaRecorded") instanceof String s ? s : null;
+  }
+
+  /**
+   * Returns the resulting reminder status written by the most recent {@link #finishAttempt} or
+   * {@link #finishUnknownAttempt} on {@code claimed}, or {@code null} when unknown.
+   */
+  public static String recordedFinalStatus(Document claimed) {
+    return claimed != null && claimed.get("_finalStatus") instanceof String s ? s : null;
   }
 
   private boolean updateOwnedWithAtomicSla(
@@ -685,60 +739,76 @@ public class MongoReminderWorkQueue {
       Instant baseline = slaBaseline(claimed);
       targetSla =
           baseline == null || !finishedAt.isAfter(baseline.plus(SLA_WINDOW)) ? "met" : "missed";
+    } else if (cancelRequested) {
+      Instant baseline = slaBaseline(claimed);
+      if (baseline != null) {
+        targetSla = finishedAt.isBefore(baseline.plus(SLA_WINDOW)) ? "excluded" : "missed";
+      }
     } else if (deadLettered) {
       targetSla = "missed";
     }
 
-    return updateOwnedWithAtomicSla(
-        claimed,
-        finishedAt,
-        targetSla,
-        () -> {
-          Update update =
-              new Update()
-                  .set("updatedAt", Date.from(finishedAt))
-                  .set("lockedUntil", null)
-                  .set("sendStartedAt", null);
+    String finalStatus =
+        sent
+            ? "sent"
+            : (cancelRequested ? "cancelled" : (deadLettered ? "dead-lettered" : "scheduled"));
+    claimed.remove("_finalStatus");
 
-          if (scheduledToFreeze != null) {
-            update.set("scheduledAt", scheduledToFreeze);
-          }
+    boolean updated =
+        updateOwnedWithAtomicSla(
+            claimed,
+            finishedAt,
+            targetSla,
+            () -> {
+              Update update =
+                  new Update()
+                      .set("updatedAt", Date.from(finishedAt))
+                      .set("lockedUntil", null)
+                      .set("sendStartedAt", null);
 
-          if (unknownOutcome) {
-            update.inc("unknownOutcomes", 1);
+              if (scheduledToFreeze != null) {
+                update.set("scheduledAt", scheduledToFreeze);
+              }
 
-            // An unknown outcome ends the claim, so it belongs to the last delivery.
-            if (!deliveries.isEmpty()
-                && PUSH.equals(deliveries.get(deliveries.size() - 1).getString("channel"))) {
-              update.set("unknownChannel", PUSH);
-            }
-          }
+              if (unknownOutcome) {
+                update.inc("unknownOutcomes", 1);
 
-          if (!deliveries.isEmpty()) {
-            update.push("deliveries").each(deliveries.toArray());
-          }
+                // An unknown outcome ends the claim, so it belongs to the last delivery.
+                if (!deliveries.isEmpty()
+                    && PUSH.equals(deliveries.get(deliveries.size() - 1).getString("channel"))) {
+                  update.set("unknownChannel", PUSH);
+                }
+              }
 
-          if (sent) {
-            // Even if cancellation arrived mid-flight, the provider accepted the message: record
-            // the truthful delivery outcome.
-            update.set("status", "sent");
-            update.set("completedAt", Date.from(finishedAt));
-          } else if (cancelRequested) {
-            // Provider did not accept and appointment is now closed: stop without retrying.
-            update.set("status", "cancelled");
-            update.set("completedAt", Date.from(finishedAt));
-          } else if (deadLettered) {
-            update.set("status", "dead-lettered");
-            update.set("completedAt", Date.from(finishedAt));
-          } else {
-            long[] backoffMinutes = {1, 5, 15, 60};
-            update.set("status", "scheduled");
-            update.set(
-                "dueAt",
-                Date.from(finishedAt.plus(Duration.ofMinutes(backoffMinutes[attempt - 1]))));
-          }
-          return update;
-        });
+              if (!deliveries.isEmpty()) {
+                update.push("deliveries").each(deliveries.toArray());
+              }
+
+              if (sent) {
+                // Even if cancellation arrived mid-flight, the provider accepted the message:
+                // record the truthful delivery outcome.
+                update.set("status", "sent");
+                update.set("completedAt", Date.from(finishedAt));
+              } else if (cancelRequested) {
+                // Provider did not accept and appointment is now closed: stop without retrying.
+                update.set("status", "cancelled");
+                update.set("completedAt", Date.from(finishedAt));
+              } else if (deadLettered) {
+                update.set("status", "dead-lettered");
+                update.set("completedAt", Date.from(finishedAt));
+              } else {
+                long[] backoffMinutes = {1, 5, 15, 60};
+                update.set("status", "scheduled");
+                update.set(
+                    "dueAt",
+                    Date.from(finishedAt.plus(Duration.ofMinutes(backoffMinutes[attempt - 1]))));
+              }
+              return update;
+            });
+    if (updated) {
+      claimed.put("_finalStatus", finalStatus);
+    }
+    return updated;
   }
 
   /**
@@ -769,12 +839,13 @@ public class MongoReminderWorkQueue {
 
   /**
    * Cancels a claimed appointment reminder when revalidation finds the appointment is already
-   * closed (cancelled or rescheduled). Excludes it from NFR-P8 SLA when cancelled before deadline.
+   * closed (cancelled or rescheduled). Classifies reminders cancelled before their 5-minute NFR-P8
+   * deadline as {@code excluded} and those already past deadline as {@code missed} (once).
    */
   public boolean cancelClaimForClosedAppointment(Document claimed, String reason, Instant now) {
     Instant baseline = slaBaseline(claimed);
     String targetSla =
-        baseline != null && now.isBefore(baseline.plus(SLA_WINDOW)) ? "excluded" : null;
+        baseline == null ? null : (now.isBefore(baseline.plus(SLA_WINDOW)) ? "excluded" : "missed");
     return updateOwnedWithAtomicSla(
         claimed,
         now,

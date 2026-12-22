@@ -7,12 +7,16 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import org.bson.Document;
@@ -43,6 +47,7 @@ public class ReminderWorkLoop {
   private final Clock clock;
   private final int concurrency;
   private final ExecutorService workers;
+  private volatile boolean stopping;
 
   public ReminderWorkLoop(MongoReminderWorkQueue workQueue) {
     this(workQueue, new ReminderDispatchProperties(), null, Clock.systemUTC());
@@ -87,7 +92,7 @@ public class ReminderWorkLoop {
   public int runBatch(Consumer<Document> processor) {
     int processed = 0;
 
-    while (processed < MAX_BATCH_SIZE && !Thread.currentThread().isInterrupted()) {
+    while (!stopping && processed < MAX_BATCH_SIZE && !Thread.currentThread().isInterrupted()) {
       Optional<Document> reminder = workQueue.claimNext();
       if (reminder.isEmpty()) {
         break;
@@ -108,9 +113,12 @@ public class ReminderWorkLoop {
   }
 
   private int runUpTo(Consumer<Document> processor, int limit) {
+    if (stopping) {
+      return 0;
+    }
     if (concurrency == 1 || limit == 1) {
       int processed = 0;
-      while (processed < limit && !Thread.currentThread().isInterrupted()) {
+      while (!stopping && processed < limit && !Thread.currentThread().isInterrupted()) {
         Optional<Document> reminder = workQueue.claimNext();
         if (reminder.isEmpty()) {
           break;
@@ -121,34 +129,49 @@ public class ReminderWorkLoop {
       return processed;
     }
 
+    AtomicBoolean cancelled = new AtomicBoolean(false);
     AtomicInteger remaining = new AtomicInteger(limit);
     AtomicInteger totalProcessed = new AtomicInteger(0);
     int workerCount = Math.min(concurrency, limit);
     List<Future<?>> futures = new ArrayList<>(workerCount);
 
     for (int i = 0; i < workerCount; i++) {
-      futures.add(
-          workers.submit(() -> {
-            while (!Thread.currentThread().isInterrupted()) {
-              if (limit != Integer.MAX_VALUE && remaining.getAndDecrement() <= 0) {
-                break;
+      if (stopping || cancelled.get()) {
+        break;
+      }
+      try {
+        futures.add(
+            workers.submit(() -> {
+              while (!stopping && !cancelled.get() && !Thread.currentThread().isInterrupted()) {
+                if (limit != Integer.MAX_VALUE && remaining.getAndDecrement() <= 0) {
+                  break;
+                }
+                Optional<Document> reminder = workQueue.claimNext();
+                if (reminder.isEmpty()) {
+                  break;
+                }
+                processor.accept(reminder.get());
+                totalProcessed.incrementAndGet();
               }
-              Optional<Document> reminder = workQueue.claimNext();
-              if (reminder.isEmpty()) {
-                break;
-              }
-              processor.accept(reminder.get());
-              totalProcessed.incrementAndGet();
-            }
-          }));
+            }));
+      } catch (RejectedExecutionException rejected) {
+        // Executor is shutting down; stop submitting new workers and drain already-submitted ones.
+        break;
+      }
     }
 
-    for (Future<?> f : futures) {
+    boolean callerInterrupted = false;
+    for (int i = 0; i < futures.size(); i++) {
+      Future<?> f = futures.get(i);
       try {
         f.get();
       } catch (InterruptedException e) {
-        Thread.currentThread().interrupt();
+        callerInterrupted = true;
+        cancelled.set(true);
+        drainRemainingOnInterrupt(futures, i);
         break;
+      } catch (CancellationException ignored) {
+        // Worker cancelled during shutdown/interrupt.
       } catch (ExecutionException e) {
         LOG.warn(
             "Reminder worker failed unexpectedly: {}",
@@ -157,11 +180,48 @@ public class ReminderWorkLoop {
                 : e.getCause().getClass().getSimpleName());
       }
     }
+    if (callerInterrupted) {
+      Thread.currentThread().interrupt();
+    }
     return totalProcessed.get();
+  }
+
+  private void drainRemainingOnInterrupt(List<Future<?>> futures, int startIndex) {
+    long deadlineNanos = System.nanoTime() + properties.getShutdownTimeout().toNanos();
+    for (int j = startIndex; j < futures.size(); j++) {
+      Future<?> pending = futures.get(j);
+      if (pending.isDone()) {
+        continue;
+      }
+      long remainingNanos = deadlineNanos - System.nanoTime();
+      if (remainingNanos <= 0L) {
+        pending.cancel(true);
+        continue;
+      }
+      try {
+        pending.get(remainingNanos, TimeUnit.NANOSECONDS);
+      } catch (TimeoutException e) {
+        pending.cancel(true);
+      } catch (InterruptedException e) {
+        pending.cancel(true);
+        Thread.currentThread().interrupt();
+      } catch (CancellationException ignored) {
+        // Cancelled cleanly.
+      } catch (ExecutionException e) {
+        LOG.warn(
+            "Reminder worker failed unexpectedly during drain: {}",
+            e.getCause() == null
+                ? e.getClass().getSimpleName()
+                : e.getCause().getClass().getSimpleName());
+      }
+    }
   }
 
   /** Reconciles stale scheduled appointment reminders before workers drain due reminders. */
   public long reconcileBacklog() {
+    if (stopping) {
+      return 0L;
+    }
     return workQueue.reconcileExpiredBacklog(properties.getMaxLateness(), slaMetrics);
   }
 
@@ -190,8 +250,25 @@ public class ReminderWorkLoop {
     return workQueue.evaluateOverdueSla(slaMetrics);
   }
 
+  /**
+   * Stops claiming new reminders and waits up to {@code shutdownTimeout} (default 20s, strictly
+   * inside Kubernetes' 30s default termination grace period) for in-flight SMTP/MongoDB finishes to
+   * persist before interrupting stuck workers.
+   */
   @PreDestroy
   public void shutdown() {
-    workers.shutdownNow();
+    stopping = true;
+    workers.shutdown();
+    long timeoutMs = properties.getShutdownTimeout().toMillis();
+    try {
+      if (!workers.awaitTermination(timeoutMs, TimeUnit.MILLISECONDS)) {
+        LOG.warn("Reminder workers did not finish within {} ms; forcing shutdown", timeoutMs);
+        workers.shutdownNow();
+        workers.awaitTermination(2, TimeUnit.SECONDS);
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      workers.shutdownNow();
+    }
   }
 }

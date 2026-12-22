@@ -20,6 +20,7 @@ public class ReminderDispatchProperties {
   private String manageBaseUrl = "https://shp.local/appointments";
   private int concurrency = 16;
   private double maxSendsPerSecond = 20.0;
+  private Duration shutdownTimeout = Duration.ofSeconds(20);
 
   public Dispatch getDispatch() {
     return dispatch;
@@ -86,6 +87,18 @@ public class ReminderDispatchProperties {
           "shp.notification.reminders.max-sends-per-second must be >= 0");
     }
     this.maxSendsPerSecond = maxSendsPerSecond;
+  }
+
+  public Duration getShutdownTimeout() {
+    return shutdownTimeout;
+  }
+
+  public void setShutdownTimeout(Duration shutdownTimeout) {
+    if (shutdownTimeout == null || shutdownTimeout.isNegative() || shutdownTimeout.isZero()) {
+      throw new IllegalArgumentException(
+          "shp.notification.reminders.shutdown-timeout must be positive");
+    }
+    this.shutdownTimeout = shutdownTimeout;
   }
 
   public static class Dispatch {

@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 import org.bson.Document;
+import org.shp.notification.app.ReminderService;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -43,6 +44,18 @@ public class MongoReminderManagementStore {
 
   public java.util.Optional<Document> findById(String reminderId) {
     return java.util.Optional.ofNullable(mongo.findById(reminderId, Document.class, COLLECTION));
+  }
+
+  /**
+   * Returns true when {@code subjectRef} is recorded as closed (cancelled or rescheduled) in {@code
+   * reminder_appointment_states}.
+   */
+  public boolean isAppointmentClosed(String subjectRef) {
+    if (subjectRef == null || subjectRef.isBlank()) {
+      return false;
+    }
+    return mongo.exists(
+        Query.query(Criteria.where("_id").is(subjectRef)), ReminderService.APPOINTMENT_STATES);
   }
 
   /**

@@ -408,7 +408,7 @@ export const vi = {
     revoke: 'Thu hồi',
     limitReached: 'Đã đạt giới hạn tối đa {{max}} hồ sơ cho một tài khoản.',
     childTitle: 'Thêm hồ sơ trẻ em dưới 16 tuổi',
-    childHint: 'Chỉ áp dụng cho trẻ dưới 16 tuổi. Nhắc lịch sẽ gửi qua số điện thoại của người giám hộ.',
+    childHint: 'Chỉ áp dụng cho trẻ dưới 16 tuổi. Nhắc lịch sẽ gửi qua địa chỉ email của người giám hộ.',
     family: 'Họ',
     given: 'Tên đệm và tên',
     gender: 'Giới tính',
@@ -672,6 +672,9 @@ export const vi = {
     },
     fallbackNotice:
       'Kênh bạn đã lưu trước đây hiện đang tắt. Thông báo tự động chuyển sang email; cài đặt cũ vẫn được giữ nguyên cho tới khi bạn lưu thay đổi.',
+    missingEmailNotice:
+      'Hồ sơ của bạn hiện chưa có địa chỉ email nên không thể nhận nhắc lịch qua email cho tới khi bạn bổ sung.',
+    missingEmailAction: 'Thêm email trong Hồ sơ của tôi',
     localeLabel: 'Ngôn ngữ thông báo',
     locale: {
       vi: 'Tiếng Việt',

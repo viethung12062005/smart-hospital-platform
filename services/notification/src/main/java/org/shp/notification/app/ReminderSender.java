@@ -48,7 +48,7 @@ public class ReminderSender {
   private static final String SMS = "sms";
 
   private static final Set<String> PERMANENT_ERRORS =
-      Set.of("invalid-number", "invalid-recipient", "unregistered-token");
+      Set.of("invalid-number", "invalid-recipient", "unregistered-token", "channel-disabled");
 
   /** Histogram base name; exported as shp_notification_send_latency_seconds_bucket. */
   static final String SEND_LATENCY_METRIC = "shp.notification.send.latency";
@@ -251,6 +251,19 @@ public class ReminderSender {
               return false;
             }
             if (!rateLimiter.acquire()) {
+              boolean wasInterrupted = Thread.interrupted();
+              try {
+                Instant now = clock.instant();
+                if (queue.releaseClaimBeforeSend(claimed, now)
+                    && queue.recordSlaOutcomeOnce(claimed.getString("_id"), "missed", now)
+                    && slaMetrics != null) {
+                  slaMetrics.recordSla(claimed.getString("kind"), "missed");
+                }
+              } finally {
+                if (wasInterrupted) {
+                  Thread.currentThread().interrupt();
+                }
+              }
               return false;
             }
             // Persisted first: if this worker stops from here on, recovery knows the provider may
@@ -283,7 +296,7 @@ public class ReminderSender {
           new Document("attemptNo", attempt)
               .append("channel", channelName)
               .append("provider", channelName)
-              .append("outcome", result.successful() ? "accepted" : "failed")
+              .append("outcome", deliveryOutcome(result))
               .append("providerMessageId", result.providerMessageId())
               .append("errorCode", result.errorCode())
               .append("latencyMs", latencyMs)
@@ -348,7 +361,12 @@ public class ReminderSender {
             .increment();
       }
 
-      if (!sent && (attempt == 5 || permanentFailure || unknownExhausted)) {
+      String finalStatus = MongoReminderWorkQueue.recordedFinalStatus(claimed);
+      boolean actuallyDeadLettered =
+          finalStatus != null
+              ? "dead-lettered".equals(finalStatus)
+              : (!sent && (attempt == 5 || permanentFailure || unknownExhausted));
+      if (actuallyDeadLettered) {
         metrics.counter("shp.notification.deadletter.total").increment();
         recordSendFailure(claimed, deliveries.get(deliveries.size() - 1));
       }
@@ -359,12 +377,24 @@ public class ReminderSender {
       }
 
       String slaOutcome = MongoReminderWorkQueue.recordedSlaOutcome(claimed);
-      if (slaOutcome != null && slaMetrics != null) {
+      if (("met".equals(slaOutcome) || "missed".equals(slaOutcome)) && slaMetrics != null) {
         slaMetrics.recordSla(claimed.getString("kind"), slaOutcome);
       }
     }
 
     return persisted;
+  }
+
+  private static String deliveryOutcome(NotificationResult result) {
+    if (result.successful()) {
+      return "accepted";
+    }
+    if (!result.outcomeUnknown()
+        && result.errorCode() != null
+        && PERMANENT_ERRORS.contains(result.errorCode())) {
+      return "failed-permanent";
+    }
+    return "failed-transient";
   }
 
   /**
@@ -378,7 +408,7 @@ public class ReminderSender {
         new Document("attemptNo", attempt)
             .append("channel", channelName)
             .append("provider", channelName)
-            .append("outcome", "failed")
+            .append("outcome", "failed-transient")
             .append("providerMessageId", null)
             .append("errorCode", "contact-unavailable")
             .append("latencyMs", 0L)
@@ -388,14 +418,21 @@ public class ReminderSender {
     if (persisted) {
       metrics
           .counter(
-              "shp.notification.delivery.attempts", "channel", channelName, "outcome", "failed")
+              "shp.notification.delivery.attempts",
+              "channel",
+              channelName,
+              "outcome",
+              "failed-transient")
           .increment();
-      if (attempt == 5) {
+      String finalStatus = MongoReminderWorkQueue.recordedFinalStatus(claimed);
+      boolean actuallyDeadLettered =
+          finalStatus != null ? "dead-lettered".equals(finalStatus) : (attempt == 5);
+      if (actuallyDeadLettered) {
         metrics.counter("shp.notification.deadletter.total").increment();
         recordSendFailure(claimed, delivery);
       }
       String slaOutcome = MongoReminderWorkQueue.recordedSlaOutcome(claimed);
-      if (slaOutcome != null && slaMetrics != null) {
+      if (("met".equals(slaOutcome) || "missed".equals(slaOutcome)) && slaMetrics != null) {
         slaMetrics.recordSla(claimed.getString("kind"), slaOutcome);
       }
     }

@@ -6,6 +6,7 @@ import java.util.function.Consumer;
 import org.shp.data.mongo.MongoInbox;
 import org.shp.messaging.EventConsumers;
 import org.shp.notification.app.ReminderService;
+import org.shp.notification.infra.ReminderSlaMetrics;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -26,8 +27,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 class ReminderConsumerConfig {
 
   @Bean
-  ReminderService reminders(MongoTemplate mongo, TransactionTemplate tx, Clock clock) {
-    return new ReminderService(mongo, tx, clock);
+  ReminderService reminders(
+      MongoTemplate mongo, TransactionTemplate tx, Clock clock, ReminderSlaMetrics slaMetrics) {
+    return new ReminderService(mongo, tx, clock, slaMetrics);
   }
 
   @Bean
