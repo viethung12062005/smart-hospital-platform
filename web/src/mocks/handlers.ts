@@ -18,7 +18,6 @@ import { http, HttpResponse, type HttpResponseResolver } from 'msw';
 import type { AdminUserAccount, ManagedProfile, ProfileRelationship, ProfileScope } from '@/api/clinical';
 import type { LeaveRequest, LeaveShift, ScheduleTemplateInput } from '@/api/scheduling';
 import type { TimelineItem, TimelineType } from '@/api/clinical';
-import { canSearchPatients } from '@/api/clinical';
 import { SPECIALTIES } from '@/api/terminology';
 import { VN_TIMEZONE, vnToday } from '@/api/vnTime';
 import { decodeJwtPayload, rolesFromClaims, type Role } from '@/auth/roles';
@@ -2041,7 +2040,8 @@ export const handlers = [
       const phone = form.get('phone');
       const mrn = form.get('identifier')?.split('|')[1];
       // AC-SP.1: like the real API, every name needs at least 3 characters, also beside another parameter.
-      if (form.getAll('name').some((n) => !canSearchPatients(n))) return outcome(request, 400, 'validation-failed');
+      if (form.getAll('name').some((n) => n.normalize('NFC').trim().length < 3))
+        return outcome(request, 400, 'validation-failed');
       const list = db.patients.filter((p) => {
         if (name) return strip(`${p.name?.[0]?.family} ${p.name?.[0]?.given?.join(' ')}`).includes(strip(name));
         if (phone) return p.telecom?.some((t) => t.value === phone);
