@@ -37,18 +37,19 @@ _FILLER_WORDS = (
     "kham benh lich hen tai gio khung slot cho trong khoa chuyen bac si vao buoi sang chieu toi hom ngay "
     "duoc giup minh em be con a an the for on visit appointment me my"
 )
+_WEEKDAY = r"thu\s+(?:hai|ba|tu|nam|sau|bay|[2-7])"
 _FILLER = "|".join(
     [
-        *_FILLER_WORDS.split(),
-        *sorted(_SPECIALTY_WORDS | {re.escape(code) for code in SPECIALTY_LABELS_VI}),
-        r"thu\s+\w+",
+        *sorted(set(_FILLER_WORDS.split()) | _SPECIALTY_WORDS | {re.escape(code) for code in SPECIALTY_LABELS_VI}),
+        _WEEKDAY,
     ]
 )
 _BEFORE_DATE_RE = re.compile(rf"(?<!\w){_TRIGGER}(?:\s+(?:{_FILLER}))*\s*$")
 # "Có lịch ... ngày D" only asks for a visit when it is a question.
 _HAS_SLOT_RE = re.compile(rf"(?<!\w)co\s+(?:lich|khung\s+gio|slot|cho)(?:\s+(?:{_FILLER}))*\s*$")
 # The other word order: "ngày D có lịch ...", "ngày D tôi muốn khám".
-_LEAD_IN_RE = re.compile(r"^\s*(?:(?:cho(?:\s+toi)?\s+hoi|sang|chieu|toi|buoi|hom|vao|ngay|thu\s+\w+|on)\s*)*$")
+_LEAD_IN_TOKEN = rf"(?:cho(?:\s+toi)?\s+hoi|sang|chieu|toi|buoi|hom|vao|ngay|{_WEEKDAY}|on)"
+_LEAD_IN_RE = re.compile(rf"^\s*(?:{_LEAD_IN_TOKEN}(?:\s+{_LEAD_IN_TOKEN})*\s*)?$")
 _AFTER_DATE_RE = re.compile(
     r"^\s*(?:(?:thi\s+)?(?:co|con)\s+(?:lich|khung\s+gio|gio|cho|slot)"
     r"|(?:toi|minh|em)\s+(?:muon|can)\s+(?:dat|di\s+kham|kham))(?!\w)"

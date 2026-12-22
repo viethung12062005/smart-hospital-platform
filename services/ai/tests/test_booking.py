@@ -1,6 +1,7 @@
 """US-062: booking chatbot (AI-29, AI-30, AI-31)."""
 
 import json
+import time
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
@@ -943,6 +944,8 @@ def test_a_date_not_tied_to_the_wanted_visit_is_ignored(message: str) -> None:
         ("Đặt lịch khám cho con tôi ngày 25/12", date(2026, 12, 25)),
         ("Đặt lịch giúp tôi ngày 25/12", date(2026, 12, 25)),
         ("Dat lich cho toi ngay 25/12", date(2026, 12, 25)),
+        ("Thứ năm ngày 25/12 có lịch khám không?", date(2026, 12, 25)),
+        ("Đặt lịch khám thứ 6 ngày 25/12", date(2026, 12, 25)),
     ],
 )
 def test_a_date_tied_to_the_wanted_visit_is_read(message: str, expected: date) -> None:
@@ -951,6 +954,21 @@ def test_a_date_tied_to_the_wanted_visit_is_read(message: str, expected: date) -
 
 def test_a_24_7_line_is_not_a_date() -> None:
     assert requested_date("Đặt lịch khám 24/7", date(2026, 12, 22)) is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "thu " + "aonthu " * 22 + "a x 25/12 co lich khong?",
+        "dat lich " + "khoa " * 22 + "x 25/12",
+        "co lich " + "khoa " * 22 + "x 25/12 khong?",
+    ],
+    ids=["lead-in", "before-date-filler", "has-slot-filler"],
+)
+def test_requested_date_is_linear_on_hostile_inputs(message: str) -> None:
+    start = time.perf_counter()
+    assert requested_date(message, date(2026, 12, 22)) is None
+    assert time.perf_counter() - start < 0.2
 
 
 def test_a_far_future_date_from_the_model_does_not_raise() -> None:
