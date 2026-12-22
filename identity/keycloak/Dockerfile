@@ -9,7 +9,23 @@ WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/root/.m2 mvn -B -q -pl identity/keycloak -am package -DskipTests -Dspotless.check.skip=true -Djacoco.skip=true
 
-FROM quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222 AS keycloak
+FROM quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222 AS kc-base
+
+# OS package fixes for the ubi9-micro base (no package manager inside it): a UBI9 stage upgrades glibc and sqlite-libs in a copy of
+# the base root file system, then only the files of those packages and the rpm database go back onto the base. Drop this stage
+# when the pinned base above already carries glibc >= 2.34-290.el9_9.3 and sqlite-libs >= 3.34.1-13.el9_9.
+FROM registry.access.redhat.com/ubi9/ubi:latest@sha256:a4b526ded4838f37fb5a3dc14ff242e61444b765ca261caf7ce8a40061f476d5 AS os-patch
+COPY --from=kc-base / /rootfs
+RUN dnf -y --installroot=/rootfs --releasever=9 --setopt=install_weak_deps=0 --setopt=tsflags=nodocs upgrade 'glibc*' sqlite-libs \
+ && mkdir /patch \
+ && rpm --root /rootfs -ql $(rpm --root /rootfs -qa 'glibc*' sqlite-libs) | sort -u | grep -v '^(contains no files)$' > /files \
+ && echo /var/lib/rpm >> /files \
+ && sed -i 's|^/||' /files \
+ && tar -C /rootfs -cf - --no-recursion -T /files | tar -C /patch -xf - \
+ && tar -C /rootfs -cf - var/lib/rpm | tar -C /patch -xf -
+
+FROM kc-base AS keycloak
+COPY --from=os-patch /patch/ /
 COPY --from=build /src/identity/keycloak/target/shp-keycloak.jar /opt/keycloak/providers/shp-keycloak.jar
 
 # Cluster image (`--target optimized`, started with `start --optimized`): the Quarkus build runs here instead of at every pod
