@@ -1606,13 +1606,20 @@ def test_conflicting_days_ask_the_patient_before_any_search(monkeypatch: pytest.
     assert "23/12/2026" in result.reply and "25/12/2026" in result.reply and "ngày nào" in result.reply
 
 
-def _run_searches(
+DOCTOR_TU = "11111111-1111-4111-8111-111111111111"
+DOCTOR_AN = "44444444-4444-4444-8444-444444444444"
+SLOT_ID_PRIOR = "99999999-9999-4999-8999-999999999999"
+
+
+def _run_searches_with_trace(
     message: str,
     free: list[tuple[str, str | None]],
     *searches: tuple[str, str | None, str],
     fail_calls: set[int] | None = None,
-) -> Any:
-    """Run one turn over (specialty, doctor, shift) searches; only a (specialty, doctor) pair in `free` has a slot."""
+    propose_slot_id: str | None = None,
+    prior_options: list[dict[str, str]] | None = None,
+) -> tuple[Any, list[list[ChatMessage]]]:
+    """Run one turn over (specialty, doctor, shift) searches; slots include their practitioner."""
     from shp_ai.booking import service
     from shp_platform.llm.router import RouterResult
 
@@ -1624,14 +1631,25 @@ def _run_searches(
                 SEARCH_SLOTS,
                 {"specialty": spec, "from": "2026-12-25", "to": "2026-12-25", "shift": shift}
                 | ({"practitionerId": doctor} if doctor else {}),
+                f"s{idx}",
             ),
         )
-        for spec, doctor, shift in searches
+        for idx, (spec, doctor, shift) in enumerate(searches)
     ]
+    if propose_slot_id is not None:
+        replies.append(
+            RouterResult(
+                answered=True,
+                text="",
+                tool_calls=_call(PROPOSE_BOOKING, {"slotId": propose_slot_id}, "prop_1"),
+            )
+        )
     replies.append(RouterResult(True, "Bạn chọn giờ rồi bấm Xác nhận trên thẻ bên dưới nhé."))
+    seen_messages: list[list[ChatMessage]] = []
 
     class StubRouter:
-        def complete(self, *a: Any, **kw: Any) -> RouterResult:
+        def complete(self, task: str, messages: Sequence[ChatMessage], **kw: Any) -> RouterResult:
+            seen_messages.append(list(messages))
             return replies.pop(0)
 
     class StubScheduling:
@@ -1639,19 +1657,45 @@ def _run_searches(
             self.calls = 0
 
         def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
-            return [{"practitionerId": DOCTOR_TU, "name": "BS. Tú"}]
+            return [
+                {"practitionerId": DOCTOR_TU, "name": "BS. Tú"},
+                {"practitionerId": DOCTOR_AN, "name": "BS. An"},
+            ]
 
         def search_slots(self, specialty: str, start: date, end: date, doctor: str | None = None) -> list[Any]:
             idx = self.calls
             self.calls += 1
             if fail_calls and idx in fail_calls:
                 raise ShpError("dependency-unavailable")
-            return [{"id": SLOT_ID, "start": "2026-12-25T01:30:00Z"}] if (specialty, doctor) in free else []
+            if (specialty, doctor) not in free:
+                return []
+            slot_doctor = doctor or DOCTOR_AN
+            return [
+                {
+                    "id": SLOT_ID,
+                    "start": "2026-12-25T01:30:00Z",
+                    "practitioner": f"Practitioner/{slot_doctor}",
+                }
+            ]
 
-    return service.run_turn(StubRouter(), StubScheduling(), "patient-1", [], message)  # type: ignore[arg-type]
+    result = service.run_turn(
+        StubRouter(),  # type: ignore[arg-type]
+        StubScheduling(),  # type: ignore[arg-type]
+        "patient-1",
+        [],
+        message,
+        prior_options=prior_options,
+    )
+    return result, seen_messages
 
 
-DOCTOR_TU = "11111111-1111-4111-8111-111111111111"
+def _run_searches(
+    message: str,
+    free: list[tuple[str, str | None]],
+    *searches: tuple[str, str | None, str],
+    fail_calls: set[int] | None = None,
+) -> Any:
+    return _run_searches_with_trace(message, free, *searches, fail_calls=fail_calls)[0]
 
 
 @pytest.mark.parametrize(
@@ -1761,3 +1805,201 @@ def test_a_failed_search_keeps_slots_of_the_same_scope() -> None:
         fail_calls={1},
     )
     assert [o.slot_id for o in result.options] == [SLOT_ID] and result.proposal is not None
+
+
+def _propose_tool_payload(seen_messages: list[list[ChatMessage]]) -> dict[str, Any]:
+    tool_msgs = [m for m in seen_messages[-1] if m.role == "tool" and m.tool_call_id == "prop_1"]
+    assert len(tool_msgs) == 1
+    payload: dict[str, Any] = json.loads(tool_msgs[0].content)
+    return payload
+
+
+@pytest.mark.parametrize("fail_calls", [None, {1}], ids=["empty", "failed"])
+@pytest.mark.parametrize(
+    ("message", "second"),
+    [
+        ("Đặt lịch với bác sĩ Tú khoa tim mạch ngày 25/12", ("cardiology", DOCTOR_TU, "all")),
+        ("Đặt lịch khám da liễu ngày 25/12", ("dermatology", None, "all")),
+    ],
+    ids=["doctor-scope", "specialty-scope"],
+)
+def test_discarded_turn_slot_is_rejected_by_propose_booking(
+    message: str, second: tuple[str, str | None, str], fail_calls: set[int] | None
+) -> None:
+    result, seen = _run_searches_with_trace(
+        message,
+        [("cardiology", None)],
+        ("cardiology", None, "all"),
+        second,
+        fail_calls=fail_calls,
+        propose_slot_id=SLOT_ID,
+    )
+    assert result.options == [] and result.proposal is None
+    assert not claims_card(result.reply)
+    assert "error" in _propose_tool_payload(seen)
+
+
+@pytest.mark.parametrize(
+    ("second", "fail_calls"),
+    [
+        (("dermatology", None, "all"), None),
+        (("dermatology", None, "all"), {1}),
+        (("cardiology", DOCTOR_TU, "all"), None),
+        (("cardiology", DOCTOR_TU, "all"), {1}),
+    ],
+    ids=["specialty-empty", "specialty-failed", "doctor-empty", "doctor-failed"],
+)
+def test_prior_turn_slot_stays_valid_after_scope_change_discards_turn_slots(
+    second: tuple[str, str | None, str], fail_calls: set[int] | None
+) -> None:
+    prior = [
+        {
+            "slotId": SLOT_ID_PRIOR,
+            "label": "Thứ Sáu, 25/12, 08:00 — BS. An",
+            "summary": "Đặt lịch khám Tim mạch · 08:00 ngày 25/12/2026 · BS. An",
+        }
+    ]
+    result, _ = _run_searches_with_trace(
+        "Đặt lịch khám ngày 25/12",
+        [("cardiology", None)],
+        ("cardiology", None, "all"),
+        second,
+        fail_calls=fail_calls,
+        propose_slot_id=SLOT_ID_PRIOR,
+        prior_options=prior,
+    )
+    assert result.proposal is not None
+    assert result.proposal.arguments["slotId"] == SLOT_ID_PRIOR
+
+
+@pytest.mark.parametrize("fail_calls", [None, {0}], ids=["empty", "failed"])
+def test_other_doctor_slot_after_missed_doctor_is_listed_never_auto_proposed(
+    fail_calls: set[int] | None,
+) -> None:
+    result = _run_searches(
+        "Đặt lịch với bác sĩ Tú khoa tim mạch ngày 25/12",
+        [("cardiology", None)],
+        ("cardiology", DOCTOR_TU, "all"),
+        ("cardiology", None, "all"),
+        fail_calls=fail_calls,
+    )
+    assert [o.slot_id for o in result.options] == [SLOT_ID]
+    assert "BS. An" in result.options[0].label
+    assert result.proposal is None
+    assert not claims_card(result.reply)
+
+
+@pytest.mark.parametrize(
+    ("searches", "fail_calls"),
+    [
+        ([("cardiology", DOCTOR_TU, "all"), ("cardiology", None, "all")], None),
+        ([("cardiology", DOCTOR_TU, "all"), ("cardiology", None, "all")], {0}),
+        ([("cardiology", None, "all"), ("cardiology", DOCTOR_TU, "all"), ("cardiology", None, "all")], None),
+        ([("cardiology", None, "all"), ("cardiology", DOCTOR_TU, "all"), ("cardiology", None, "all")], {1}),
+        ([("cardiology", DOCTOR_TU, "all"), ("cardiology", DOCTOR_AN, "all")], None),
+        ([("cardiology", DOCTOR_TU, "all"), ("cardiology", DOCTOR_AN, "all")], {0}),
+    ],
+    ids=[
+        "doctor-then-general-empty",
+        "doctor-then-general-failed",
+        "general-doctor-general-empty",
+        "general-doctor-general-failed",
+        "doctor-then-other-doctor-empty",
+        "doctor-then-other-doctor-failed",
+    ],
+)
+def test_other_doctor_slot_after_missed_doctor_refuses_propose_booking_same_turn(
+    searches: list[tuple[str, str | None, str]], fail_calls: set[int] | None
+) -> None:
+    result, seen = _run_searches_with_trace(
+        "Đặt lịch với bác sĩ Tú khoa tim mạch ngày 25/12",
+        [("cardiology", None), ("cardiology", DOCTOR_AN)],
+        *searches,
+        fail_calls=fail_calls,
+        propose_slot_id=SLOT_ID,
+    )
+    assert [o.slot_id for o in result.options] == [SLOT_ID]
+    assert "BS. An" in result.options[0].label
+    assert result.proposal is None
+    assert not claims_card(result.reply)
+    assert "error" in _propose_tool_payload(seen)
+
+
+def test_patient_can_choose_alternative_doctor_in_next_turn() -> None:
+    turn1 = _run_searches(
+        "Đặt lịch với bác sĩ Tú khoa tim mạch ngày 25/12",
+        [("cardiology", None)],
+        ("cardiology", DOCTOR_TU, "all"),
+        ("cardiology", None, "all"),
+    )
+    assert len(turn1.options) == 1 and turn1.proposal is None
+    alt = turn1.options[0]
+    assert "BS. An" in alt.label
+    prior = [{"slotId": alt.slot_id, "label": alt.label, "summary": alt.summary}]
+
+    # Clicking the alternative option in the next turn produces the booking proposal deterministically.
+    turn2_click, _ = _run_searches_with_trace(alt.label, [], prior_options=prior)
+    assert turn2_click.proposal is not None
+    assert turn2_click.proposal.arguments["slotId"] == alt.slot_id
+
+    # Asking the assistant to book the alternative in the next turn lets PROPOSE_BOOKING succeed.
+    turn2_propose, _ = _run_searches_with_trace(
+        "Đặt lịch với BS. An ngày 25/12 giúp mình",
+        [],
+        propose_slot_id=alt.slot_id,
+        prior_options=prior,
+    )
+    assert turn2_propose.proposal is not None
+    assert turn2_propose.proposal.arguments["slotId"] == alt.slot_id
+
+
+def test_general_search_with_one_slot_is_still_auto_proposed() -> None:
+    result = _run_searches(
+        "Đặt lịch khám tim mạch ngày 25/12",
+        [("cardiology", None)],
+        ("cardiology", None, "all"),
+    )
+    assert [o.slot_id for o in result.options] == [SLOT_ID]
+    assert "BS. An" in result.options[0].label
+    assert result.proposal is not None
+    assert result.proposal.arguments["slotId"] == SLOT_ID
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Lúc 8h 30, 26/12 có lịch không?", date(2026, 12, 26)),
+        ("Luc 8h 30, 26/12 co lich khong?", date(2026, 12, 26)),
+        ("Lúc 8 giờ 30, 26/12 có lịch không?", date(2026, 12, 26)),
+        ("Luc 8 gio 30, 26/12 co lich khong?", date(2026, 12, 26)),
+        ("Lúc 8 h 30, 26/12 có lịch không?", date(2026, 12, 26)),
+        ("Đặt lịch lúc 14h 30, 26/12", date(2026, 12, 26)),
+        # Counter-examples: record number or bare day after a word ending in 'h' stays None.
+        ("Mã hồ sơ 25, 26/12 tôi muốn khám", None),
+        ("Đặt lịch 25, 26/12", None),
+        ("Đặt lịch khám tim mạch 25, 26/12", None),
+    ],
+)
+def test_spaced_hour_minute_before_comma_locks_the_date(message: str, expected: date | None) -> None:
+    assert requested_date(message, date(2026, 12, 22)) == expected
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Đặt lịch khám cho bé 3 tháng 1\ntuần nay", None),
+        ("Dat lich kham cho be 3 thang 1\ntuan nay", None),
+        ("Đặt lịch khám cho bé 3 tháng 1 \n tuần nay", None),
+        ("Đặt lịch khám cho bé 3 tháng 1\r\ntuần nay", None),
+        ("Đặt lịch khám cho bé 3 tháng 1\ntuần tuổi", None),
+        ("Đặt lịch khám cho bé 3 tháng 1\nngày tuổi", None),
+        ("Đặt lịch khám cho bé 3 tháng 1\ntuổi", None),
+        # Counter-examples: accented "tuần này" after a line break stays a date.
+        ("Đặt lịch khám ngày 3 tháng 1\ntuần này", date(2027, 1, 3)),
+        ("Đặt lịch khám cho bé 3 tháng 1\ntuần này", date(2027, 1, 3)),
+        ("Đặt lịch khám ngày 3 tháng 1 \n tuần này", date(2027, 1, 3)),
+        ("Đặt lịch khám ngày 3 tháng 1\r\ntuần này", date(2027, 1, 3)),
+    ],
+)
+def test_multiline_duration_after_day_month_is_not_a_date(message: str, expected: date | None) -> None:
+    assert requested_date(message, date(2026, 12, 22)) == expected

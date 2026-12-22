@@ -25,6 +25,8 @@ def _fold(text: str) -> str:
 _HORIZ_SPACE_RE = re.compile(r"[^\S\n]+")
 _NEWLINE_RE = re.compile(r"\n+")
 
+_UNIT_SEP = r"(?: ?\n ?| )"
+
 # Explicit calendar dates in a patient message: 25/12[/2026], 25-12-2026, 2026-12-25, "25 tháng 12 [năm 2026]".
 # "3 tháng 1 tuần tuổi" is a baby's age, not 3 January.
 # A dash needs a year ("8-10 giờ" is a time range) and "24/7" alone is not a date.
@@ -33,7 +35,7 @@ _DATE_RE = re.compile(
     r"(?<![\d/-])(?:(?P<iso>\d{4}-\d{2}-\d{2})"
     r"|(?!24/7(?![/\d]))(?P<dmy>\d{1,2}/\d{1,2}(?:/\d{4})?|\d{1,2}-\d{1,2}-\d{4})"
     r"|(?P<d>\d{1,2}) thang (?P<m>\d{1,2})(?: nam (?P<y>\d{4}))?"
-    r"(?! (?:tuan(?! nay(?!\w))|ngay|tuoi)(?!\w)))(?![\d/-])"
+    rf"(?!{_UNIT_SEP}(?:tuan(?!{_UNIT_SEP}nay(?!\w))|ngay|tuoi)(?!\w)))(?![\d/-])"
     r"|(?<!\w)(?P<rel>(?:hom|sang|chieu|toi|trua) nay|day after tomorrow|tomorrow|today"
     r"|(?<=ngay )(?:kia|mot)|mai)(?!\w)"
 )
@@ -44,8 +46,8 @@ _PERSON_BEFORE_MAI_RE = re.compile(
 _ALLOWED_NAY_HEADS = frozenset({"hôm", "hom", "sáng", "sang", "chiều", "chieu", "tối", "toi", "trưa", "trua"})
 # "3 tháng 1 tuần nay" is a duration ("for a week now"), whereas "tuần này" means "this week".
 # Unaccented "tuan nay" is ambiguous, so require the grave accent on "này" to avoid locking a wrong date.
-_TUAN_NAY_AFTER_RE = re.compile(r" tuan nay(?!\w)")
-_TUAN_THIS_WEEK_AFTER_RE = re.compile(r" (?:tuần|tuan) này(?!\w)")
+_TUAN_NAY_AFTER_RE = re.compile(rf"{_UNIT_SEP}tuan{_UNIT_SEP}nay(?!\w)")
+_TUAN_THIS_WEEK_AFTER_RE = re.compile(rf"{_UNIT_SEP}(?:tuần|tuan){_UNIT_SEP}này(?!\w)")
 # A title or "cho" and the capitalised name after it are masked: "bác sĩ Tú" is not "từ", "chị Mai" is not tomorrow.
 _MASK = "¤"
 _NAME_TITLE_RE = re.compile(r"(?<!\w)(?:bác s[ĩỹ]|bac si|bs\.?|dr\.?|anh|chị|chi|chú|cô|ông|bà|bé|cho)(?= )")
@@ -55,8 +57,9 @@ _NOT_NAME_WORDS = frozenset(
     "ngay thu hom sang toi em con chau me bac anh chi hoi dat kham lich muon khoa cancel".split()
 )
 _CLAUSE_BREAK_RE = re.compile(r"[,.;!?\n？]|(?<!\w)nhung(?!\w)")
-# A bare day before a comma: "25, 26/12" names two days, but "thứ 6, 25/12" and "8 giờ 30, 25/12" name one.
+# A bare day before a comma: "25, 26/12" names two days, but "thứ 6, 25/12" and "8h 30, 25/12" name one.
 _BARE_DAY_BEFORE_RE = re.compile(r"(?<![\w/:.-])(?<!thang )(?<!thu )(?<!gio )\d{1,2} ?$")
+_HOUR_MIN_BEFORE_RE = re.compile(r"(?<!\w)\d{1,2} ?(?:h|gio) \d{1,2} ?$")
 _QUESTION_END_RE = re.compile(r"(?:^| )(?:duoc )?(?:khong|ko|hong|chua)(?: a)? ?$")
 
 # Booking, visit and slot words that govern the date after them ("đặt lịch khám ... ngày D").
@@ -187,8 +190,8 @@ def _is_valid_date_match(found: re.Match[str], collapsed: str, text: str, folded
     """Exclude false-positive date hits (e.g. 'tuần nay' duration, a person named Mai, 'mãi', 'này', 'một')."""
     rel = found["rel"]
     if rel is None:
-        if found["d"] is not None and _TUAN_NAY_AFTER_RE.match(folded[found.end() : found.end() + 12]):
-            return bool(_TUAN_THIS_WEEK_AFTER_RE.match(text[found.end() : found.end() + 12]))
+        if found["d"] is not None and _TUAN_NAY_AFTER_RE.match(folded, found.end()):
+            return bool(_TUAN_THIS_WEEK_AFTER_RE.match(text, found.end()))
         return True
     raw_low = text[found.start() : found.end()]
     if rel == "mai":
@@ -384,11 +387,13 @@ def _resolve(message: str, today: date) -> tuple[date | None, tuple[date, ...]]:
             continue
         if parsed is None:
             return nothing
+        before_comma = folded[max(0, start - 16) : start - 1] if prev_delim == "," else ""
         if (
             not (is_change and tied)
             and lead_in
             and prev_delim == ","
-            and _BARE_DAY_BEFORE_RE.search(folded[max(0, start - 16) : start - 1])
+            and _BARE_DAY_BEFORE_RE.search(before_comma)
+            and not _HOUR_MIN_BEFORE_RE.search(before_comma)
         ):
             return nothing
         if tied:

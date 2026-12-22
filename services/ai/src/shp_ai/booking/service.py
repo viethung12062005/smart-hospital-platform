@@ -551,6 +551,7 @@ def run_turn(
         return TurnResult("Mình chỉ hỗ trợ đặt lịch khám; bạn hỏi lại theo hướng đó giúp mình nhé.")
 
     today = hospital_now().date()
+    prior_slot_ids: set[str] = set()
     option_summaries: dict[str, str] = {}
     option_dates: dict[str, date] = {}
     for po in prior_options or []:
@@ -558,6 +559,7 @@ def run_turn(
         lbl = po.get("label", "")
         summ = po.get("summary", "") or (f"Đặt lịch khám · {lbl}" if lbl else "")
         if sid:
+            prior_slot_ids.add(sid)
             option_summaries[sid] = summ
             opt_day = _prior_option_date(summ, lbl, today)
             if opt_day is not None:
@@ -602,8 +604,26 @@ def run_turn(
     options: list[Option] = []
     attempts: list[RouterResult] = []
     options_scope: tuple[str, str | None] | None = None  # specialty and doctor of the slots in `options`
+    scope_slot_ids: set[str] = set()
+    discarded_slot_ids: set[str] = set()
+    turn_slot_practitioners: dict[str, str] = {}
+    missed_doctors: set[str] = set()
     empty_searches: list[_EmptySearch] = []
     search_failed = False
+
+    def discard_options() -> None:
+        nonlocal options, options_scope
+        for sid in scope_slot_ids:
+            if sid not in prior_slot_ids:
+                discarded_slot_ids.add(sid)
+                option_summaries.pop(sid, None)
+                option_dates.pop(sid, None)
+                turn_slot_practitioners.pop(sid, None)
+        scope_slot_ids.clear()
+        options, options_scope = [], None
+
+    def is_other_doctor_slot(slot_id: str) -> bool:
+        return bool(missed_doctors) and missed_doctors != {turn_slot_practitioners.get(slot_id)}
 
     def closing_reply(fallback: str) -> str:
         """Keep the reply consistent with what the searches of the turn actually found."""
@@ -639,6 +659,7 @@ def run_turn(
                 and not mentions_cancel(message)
                 and _BOOKING_INTENT_RE.search(message)
                 and (requested is None or option_dates.get(options[0].slot_id) == requested)
+                and not is_other_doctor_slot(options[0].slot_id)
             ):
                 top = options[0]
                 auto_proposal = PendingProposal(
@@ -708,7 +729,9 @@ def run_turn(
                 except ShpError as exc:
                     search_failed = True
                     if scope != options_scope:
-                        options, options_scope = [], None
+                        discard_options()
+                    if pid is not None:
+                        missed_doctors.add(pid)
                     messages.append(_tool_result_message(call.id, {"error": exc.info.code}))
                     continue
                 if requested is not None:
@@ -716,18 +739,29 @@ def run_turn(
                 picked = _filter_and_pick_slots(slots, args.get("shift", "all"), max_options=6)
                 found = [format_slot(s, doctor_names, args["specialty"]) for s in picked]
                 if found:
+                    if options_scope is not None and scope != options_scope:
+                        discard_options()
                     options, options_scope = found, scope
+                    for s, o in zip(picked, found, strict=True):
+                        scope_slot_ids.add(o.slot_id)
+                        discarded_slot_ids.discard(o.slot_id)
+                        option_summaries[o.slot_id] = o.summary
+                        if (dt := _slot_vn_datetime(s)) is not None:
+                            option_dates[o.slot_id] = dt.date()
+                        slot_pid = _extract_slot_practitioner_id(s) or pid
+                        if slot_pid:
+                            turn_slot_practitioners[o.slot_id] = slot_pid
+                        else:
+                            turn_slot_practitioners.pop(o.slot_id, None)
                 else:
                     # An empty shift keeps the slots of another shift, but not those of another doctor or specialty.
                     if scope != options_scope:
-                        options, options_scope = [], None
+                        discard_options()
+                    if pid is not None:
+                        missed_doctors.add(pid)
                     empty_searches.append(
                         _EmptySearch(args["specialty"], args["shift"], pid, doctor_names.get(pid) if pid else None)
                     )
-                for s, o in zip(picked, found, strict=True):
-                    option_summaries[o.slot_id] = o.summary
-                    if (dt := _slot_vn_datetime(s)) is not None:
-                        option_dates[o.slot_id] = dt.date()
                 messages.append(
                     _tool_result_message(
                         call.id,
@@ -767,20 +801,48 @@ def run_turn(
                     formatted_appts.append(item)
                 messages.append(_tool_result_message(call.id, {"appointments": formatted_appts}))
             elif call.name == PROPOSE_BOOKING:
-                if requested is not None and option_dates.get(args["slotId"]) != requested:
+                slot_id = args["slotId"]
+                if slot_id in discarded_slot_ids:
                     messages.append(
                         _tool_result_message(
                             call.id,
                             {
                                 "error": (
-                                    f"Slot {args['slotId']} is not on the requested date {requested.isoformat()}. "
+                                    f"Slot {slot_id} is no longer valid after the search scope changed. "
+                                    "Offer a valid slot from the current search."
+                                )
+                            },
+                        )
+                    )
+                    continue
+                if slot_id not in prior_slot_ids and is_other_doctor_slot(slot_id):
+                    messages.append(
+                        _tool_result_message(
+                            call.id,
+                            {
+                                "error": (
+                                    f"Slot {slot_id} belongs to another doctor than the one searched. "
+                                    "List alternatives with the doctor's name and let the patient choose "
+                                    "before proposing a booking."
+                                )
+                            },
+                        )
+                    )
+                    continue
+                if requested is not None and option_dates.get(slot_id) != requested:
+                    messages.append(
+                        _tool_result_message(
+                            call.id,
+                            {
+                                "error": (
+                                    f"Slot {slot_id} is not on the requested date {requested.isoformat()}. "
                                     f"Search slots on {requested.isoformat()} first."
                                 )
                             },
                         )
                     )
                     continue
-                chosen_summary = option_summaries.get(args["slotId"])
+                chosen_summary = option_summaries.get(slot_id)
                 summary = chosen_summary if chosen_summary else "Đặt lịch khám vào khung giờ đã chọn"
                 if args.get("comment"):
                     summary += f" — Ghi chú: {args['comment']}"
