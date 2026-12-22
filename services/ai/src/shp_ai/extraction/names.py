@@ -16,8 +16,8 @@ from bisect import bisect_left
 # Pure name-field labels never open clinical prose, so even a space-separated value (OCR dropped ':') is safe.
 _PURE_NAME_LABEL_SRC = (
     r"(?:"
-    r"ho\s+va\s+ten(?:\s+(?:benh\s+nhan|nguoi\s+benh|bn))?"
-    r"|ho\s+ten(?:\s+(?:benh\s+nhan|nguoi\s+benh|bn))?"
+    r"ho(?:\s+va)?\s+ten(?:\s+(?:benh\s+nhan|nguoi\s+benh|bn|bo|me|cha|chong|nguoi\s+nha))?"
+    r"(?:\s*\((?:viet\s+)?(?:chu\s+)?in\s+hoa\))?"
     r"|ten\s+(?:benh\s+nhan|nguoi\s+benh|bn)"
     r"|patient(?:'s)?\s+name"
     r"|full\s+name"
@@ -32,13 +32,13 @@ _ROLE_LABEL_SRC = (
     r"|nguoi\s+benh"
     r"|bn"
     r"|patient"
-    r"|(?:bac\s+si|bs\.?)(?:\s+(?:xet\s+nghiem|ke\s+don|dieu\s+tri|kham(?:\s+benh)?|chi\s+dinh|phu\s+trach|thuc\s+hien"
-    r"|doc\s+(?:ket\s+qua|phim)|chuyen|ket\s+luan|chan\s+doan|sieu\s+am|x\s*-?\s*quang|noi\s+soi|phau\s+thuat|gay\s+me"
+    r"|(?:bac\s+si|bs\.?)(?:\s+(?:xet\s+nghiem|ke\s+don|dieu\s+tri|kham(?:\s+benh)?|chi\s+dinh(?:\s+xet\s+nghiem)?|phu\s+trach|thuc\s+hien"
+    r"|lam\s+benh\s+an|chuyen\s+khoa|doc\s+(?:ket\s+qua|phim)|chuyen|ket\s+luan|chan\s+doan|sieu\s+am|x\s*-?\s*quang|noi\s+soi|phau\s+thuat|gay\s+me"
     r"|gia\s+dinh|truc))?"
     r"|dieu\s+duong(?:\s+(?:truong|phu\s+trach|tiep\s+nhan|cham\s+soc|thuc\s+hien))?"
-    r"|(?:ky|phau|thu)\s+thuat\s+vien|ktv|ho\s+sinh|nu\s+ho\s+sinh|duoc\s+si|y\s+si|y\s+ta"
-    r"|truong\s+(?:khoa|phong)(?:\s+(?:xet\s+nghiem|kham\s+benh))?|giam\s+doc"
-    r"|nguoi\s+(?:lap(?:\s+(?:phieu|bang))?|thuc\s+hien|lay\s+mau|nhan(?:\s+mau)?|giao|ky|giam\s+ho|dai\s+dien|lien\s+he"
+    r"|(?:ky|phau|thu)\s+thuat\s+vien|ktv(?:\s+xet\s+nghiem)?|thay\s+thuoc(?:\s+(?:kham\s+benh|dieu\s+tri))?|ho\s+sinh|nu\s+ho\s+sinh|duoc\s+si|y\s+si|y\s+ta"
+    r"|truong\s+(?:khoa|phong)(?:\s+(?:xet\s+nghiem|kham\s+benh))?|giam\s+doc(?:\s+benh\s+vien)?"
+    r"|nguoi\s+(?:lam\s+xet\s+nghiem|lap(?:\s+(?:phieu|bang))?|thuc\s+hien|lay\s+mau|nhan(?:\s+mau)?|giao|ky|giam\s+ho|dai\s+dien|lien\s+he"
     r"|bao\s+tin|cham\s+soc|cap\s+phat|kham)"
     r"|nurse|technician|pharmacist|radiologist|surgeon"
     r"|nguoi\s+nha(?:\s+(?:benh\s+nhan|nguoi\s+benh|bn))?"
@@ -64,7 +64,7 @@ _INLINE_FIELD_RE = re.compile(
     r"|sdt|dien\s+thoai|phone|dia\s+chi|address|khoa|phong|chan\s+doan|ngay|date|bhyt|cccd|cmnd|giuong|buong"
     r"|nghe\s+nghiep|dan\s+toc|quoc\s+tich|nhom\s+mau|can\s+nang|ma\s+(?:so|ho\s+so|benh\s+nhan)|ho\s+so"
     r"|ngay\s+(?:vao\s+vien|kham|nhap\s+vien)|email|ngay\s+thang\s+nam\s+sinh|sinh\s+(?:ngay|nam)"
-    r"|ma\s+(?:nguoi\s+benh|benh\s+an)"
+    r"|ma\s+(?:nguoi\s+benh|benh\s+an|y\s+te)|doi\s+tuong|vao\s+vien|luu\s+tru"
     r")\s*:",
     re.IGNORECASE,
 )
@@ -75,7 +75,11 @@ _BARE_FIELD_RE = re.compile(
     r"\s(?:(?:số|so)\s+)?(?:giới\s+tính|năm\s+sinh|ngày\s+sinh|mã\s+bn|mã\s+bệnh\s+nhân|địa\s+chỉ|chẩn\s+đoán|điện\s+thoại|sđt"
     r"|gioi\s+tinh|ngay\s+sinh|ma\s+bn|dia\s+chi|chan\s+doan|dien\s+thoai|sdt|ma\s+benh\s+nhan|bhyt|cccd|cmnd"
     r"|nghề\s+nghiệp|nghe\s+nghiep|dân\s+tộc|dan\s+toc|quốc\s+tịch|quoc\s+tich|nhóm\s+máu|nhom\s+mau"
-    r"|ngày\s+tháng\s+năm\s+sinh|mã\s+(?:người\s+bệnh|bệnh\s+án)|ngày\s+(?:vào|nhập)\s+viện"
+    r"|ngày\s+tháng\s+năm\s+sinh|mã\s+(?:người\s+bệnh|bệnh\s+án|y\s+tế)|ngày\s+(?:vào|nhập)\s+viện"
+    r"|ngay\s+thang\s+nam\s+sinh|ma\s+(?:nguoi\s+benh|benh\s+an|y\s+te)|ngay\s+(?:vao|nhap)\s+vien"
+    r"|đối\s+tượng|doi\s+tuong|giới(?=\s+n(?:am|ữ))|(?:cân\s+nặng|can\s+nang)(?=\s+\d)"
+    # "Nguyễn Sinh Nam 45 tuổi" is a name and an age.
+    r"|sinh\s+nam(?=\s+\d(?!\d*\s*tu[ổo]i))"
     r"|(?:tuổi|tuoi|nam\s+sinh|sinh\s+ngày|sinh\s+năm|sinh\s+ngay)(?=\s+\d)"
     # "Nguyễn Văn Phong 45 tuổi" is a name and an age, not a room.
     r"|(?:phòng|phong|giường|giuong|buồng|buong)(?=\s+\d(?!\d*\s*tu[ổo]i)))(?!\w)",
@@ -85,11 +89,11 @@ _BARE_FIELD_RE = re.compile(
 # "Nguyễn Văn An Khoa Tim mạch": a department after a whole name; "Nguyễn Đăng Khoa" and "Trần Khoa Nam" are names.
 # "Trần Minh Khoa chỉ định xét nghiệm" is a name before prose, so a department in lower case must be a known one.
 _DEPARTMENT_RE = re.compile(
-    r"^\w+(?:\s+\w+){1,4}?(\s+khoa)\s+(?!(?:khoa|nữ|nhập|vào|ra|xuất|chuyển|đến|nhap|vao|xuat|chuyen|den)\b)(\w+)",
+    r"^\w+(?:\s+\w+){1,4}?(\s+khoa)\s+(?!(?:nam\s+\d+|khoa|nữ|nhập|vào|ra|xuất|chuyển|đến|nhap|vao|xuat|chuyen|den)\b)(\w+)",
     re.IGNORECASE,
 )
 _DEPARTMENTS: frozenset[str] = frozenset(
-    "nội ngoại nhi sản phụ tim mắt răng tai da hô cấp hồi ung truyền xét dược "
+    "nội ngoại nhi sản phụ tim mắt răng tai da hô cấp hồi ung truyền xét dược thần "
     "noi ngoai san mat rang ho cap hoi truyen xet duoc".split()
 )
 # "Nguyễn Văn An Nam 45 tuổi": the sex after a whole name.
@@ -134,6 +138,10 @@ _CLINICAL_WORDS: frozenset[str] = frozenset(
         *"obstruction hemorrhage ischemia arrhythmia tachycardia bradycardia hypotension pregnancy".split(),
         *"pregnant dementia epilepsy migraine tuberculosis dengue malaria covid influenza".split(),
         *"anemia cancer injury appendicitis hepatitis gastritis bronchitis arthritis nausea vomiting stable".split(),
+        *"cirrhosis liver kidney stones pleural effusion allergic hernia herniation reflux apnea disorder".split(),
+        *"depressive depression anxiety bipolar varicose veins hemorrhoids gallbladder diabetic thyroid nodule".split(),
+        *"retention stenosis gout atopic bacterial viral peripheral fatty abscess colic aneurysm dissection".split(),
+        *"attack zona".split(),
         "glucose",
         "hba1c",
         "hemoglobin",
@@ -345,6 +353,9 @@ _LEADING_CLINICAL_TERMS: tuple[str, ...] = (
     "nữ",
     "cao tuổi",
     "ăn uống",
+    "ho (?:có đờm|nhiều|từng cơn|kéo dài)",
+    "tăng (?:sinh|áp|tiết)",
+    "thai (?:ngoài|chết|lưu)",
     "tăng (?:men|cân|đường|mỡ|kali|natri|bạch cầu|tiểu cầu|nhãn áp)",
     "chảy máu",
     "ngất",
@@ -464,6 +475,8 @@ _UNACCENTED_OPENER_RE = re.compile(
 # States of a patient in text typed without accents, at its start: "BENH NHAN: HON ME SAU".
 _UNACCENTED_STATE_RE = re.compile(
     r"(?:hon me|mat y thuc|lo mo|co giat|nguy kich|tu vong|dot quy|kho tho|met moi|chong mat|viem|ton thuong"
+    r"|ho (?:khan|co dom|dom|ra mau|nhieu|tung con|keo dai)|ha (?:duong huyet|than nhiet|canxi|natri|kali)"
+    r"|tang (?:sinh|ap|tiet)|thai (?:ngoai|chet)|dong (?:kinh|mau)|phi dai (?:lanh|tuyen|that|tam)|tu (?:mau|dich)"
     r"|lupus|polyp|tho (?:oxy|may)|tang (?:men|can|duong|mo|kali|bach cau)"
     r"|(?:tang|ha|cao) huyet ap|tinh tao|nhoi mau|ngung (?:tim|tho)|soc (?:phan ve|nhiem)|chay mau"
     r"|suy (?:tim|than|ho hap|gan)|dau (?:nguc|bung|dau)|tran (?:dich|khi)|dai thao duong|sot|khong|chua ghi nhan"
@@ -510,12 +523,17 @@ def _is_label(text: str) -> bool:
     return bool(_EXACT_LABEL_RE.match(_fold(text).strip()))
 
 
+# "APPENDICITIS", "PSORIASIS", "NEUROPATHY": the endings of English diagnoses.
+_CLINICAL_ENDINGS = ("itis", "osis", "iasis", "pathy", "plasia", "ectomy", "scopy", "rrhea", "rrhoea", "algia", "emia")
+
+
 def _is_clinical(words: list[str]) -> bool:
     """`words`: a candidate name in NFC."""
     text = " ".join(words).casefold()
     folded = _fold(text)
     return (
         not _CLINICAL_WORDS.isdisjoint(folded.split())
+        or any(len(word) >= 6 and word.endswith(_CLINICAL_ENDINGS) for word in folded.split())
         or _CLINICAL_TERM_RE.search(text) is not None
         or _FORM_HEADING_RE.fullmatch(folded) is not None
         or folded == text
@@ -808,10 +826,17 @@ def extract_labelled_names(text: str) -> tuple[str, ...]:
         cleaned = _clean_candidate(raw, name_label)
         if not cleaned:
             return False
-        key = cleaned.casefold()  # with accents: "Lê Hà" and "Lê Hạ" are two people
-        if key not in seen_folded:
-            seen_folded.add(key)
-            found.append(cleaned)
+        names = [cleaned]
+        shorter, _, last = cleaned.rpartition(" ")
+        # "Lê Hà Nam 45 tuổi": a person "Lê Hà Nam", or a man "Lê Hà". Mask both.
+        if last.casefold() == "nam" and " " in shorter and _SEX_RE.search(raw[:_MAX_VALUE_CHARS]):
+            if shorter.split()[-1].casefold() not in _MIDDLE_NAMES:
+                names.append(shorter)
+        for name in names:
+            key = name.casefold()  # with accents: "Lê Hà" and "Lê Hạ" are two people
+            if key not in seen_folded:
+                seen_folded.add(key)
+                found.append(name)
         return True
 
     lines = text.splitlines()

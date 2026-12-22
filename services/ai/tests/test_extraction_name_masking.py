@@ -640,6 +640,14 @@ _LAYOUTS = (
     "Họ tên: {n} Phòng 204",
     "Họ tên: {n} Phòng 204A",
     "Họ tên: {n} Sinh ngày: 12/03/1980",
+    "HO TEN: {n} Sinh nam 1980",
+    "HO TEN: {n} Ngay thang nam sinh 12/03/1980",
+    "HO TEN: {n} MA NGUOI BENH 123",
+    "HO TEN: {n} NGAY VAO VIEN 12/03/2026",
+    "Họ và tên (In hoa): {n}",
+    "Họ tên: {n} Đối tượng: BHYT",
+    "Họ tên: {n} Số vào viện: 2600123",
+    "Bác sĩ làm bệnh án: {n}",
     "Họ tên: {n} Ngày tháng năm sinh: 12/03/1980",
     "Họ tên: {n} sinh năm 1980",
     "Họ tên: {n} 45 tuổi",
@@ -715,6 +723,9 @@ def test_names_in_capitals_are_found(name: str) -> None:
         ("Họ tên: Nguyễn Văn Phong 45 tuổi", "Nguyễn Văn Phong"),
         ("Họ tên: Nguyễn Văn Nam 45 tuổi", "Nguyễn Văn Nam"),
         ("Họ tên: Nguyễn Thị Nữ 45 tuổi", "Nguyễn Thị Nữ"),
+        ("Họ tên: Nguyễn Văn Khoa Nam 45 tuổi", "Nguyễn Văn Khoa"),
+        ("Bệnh nhân: HA DUONG", "HA DUONG"),
+        ("Bệnh nhân: JOHN STONE", "JOHN STONE"),
         ("Họ tên: Nguyễn Văn An Nam 45 tuổi", "Nguyễn Văn An"),
         ("BS. Nguyễn Văn Khoa khám lại.", "Nguyễn Văn Khoa"),
         ("BS. Nguyễn Văn Khoa đã khám.", "Nguyễn Văn Khoa"),
@@ -729,7 +740,21 @@ def test_a_name_ends_before_the_next_words(text: str, name: str) -> None:
     assert extract_labelled_names(text) == (name,)
 
 
-@pytest.mark.parametrize("state", ["TON THUONG GAN CAP", "TĂNG MEN GAN", "PULMONARY EDEMA"])
+@pytest.mark.parametrize(
+    "state",
+    [
+        "TON THUONG GAN CAP",
+        "TĂNG MEN GAN",
+        "PULMONARY EDEMA",
+        "LIVER CIRRHOSIS",
+        "Kidney Stone",
+        "OTITIS MEDIA",
+        "HO CÓ ĐỜM",
+        "THAI NGOÀI TỬ CUNG",
+        "HA DUONG HUYET",
+        "DONG KINH TOAN THE",
+    ],
+)
 def test_clinical_states_in_capitals_are_no_names(state: str) -> None:
     assert extract_labelled_names(f"Bệnh nhân: {state}") == ()
 
@@ -738,3 +763,12 @@ def test_a_placeholder_escaped_in_json_is_not_given_out_as_a_token() -> None:
     redactor = Redactor({"PERSON": ["Nguyễn Văn An"]})
     redactor.reserve(r'{"q": "\u005bPERSON_1\u005d"}')
     assert redactor.redact("Nguyễn Văn An").text == "[PERSON_2]"
+
+
+def test_both_readings_of_a_final_nam_before_an_age_are_masked() -> None:
+    assert extract_labelled_names("Họ tên: Lê Hà Nam 45 tuổi") == ("Lê Hà Nam", "Lê Hà")
+
+
+@pytest.mark.parametrize("name", ["Võ Long", "Vo Ha", "VÕ VĂN AN"])
+def test_the_surname_vo_is_not_read_as_a_label(name: str) -> None:
+    assert extract_labelled_names(f"Họ tên {name}") == (name,)
