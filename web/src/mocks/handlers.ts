@@ -1855,7 +1855,17 @@ export const handlers = [
             (qs.getAll('date').length === 0 || inRange(a.start, qs.getAll('date'))),
         )
         .sort((x, y) => dayjs(x.start).valueOf() - dayjs(y.start).valueOf());
-      return HttpResponse.json(bundle(list));
+      const rawCount = Number(qs.get('_count') ?? '100');
+      const count = Number.isFinite(rawCount) && rawCount > 0 ? Math.min(Math.floor(rawCount), 100) : 100;
+      const offset = Math.max(0, Number(qs.get('_page_token') ?? '0') || 0);
+      const page = list.slice(offset, offset + count);
+      const res = bundle(page);
+      if (offset + count < list.length) {
+        const nextQs = new URLSearchParams(qs);
+        nextQs.set('_page_token', String(offset + count));
+        res.link = [{ relation: 'next', url: `/fhir/Appointment?${nextQs}` }];
+      }
+      return HttpResponse.json(res);
     }),
   ),
 
