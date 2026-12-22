@@ -26,7 +26,14 @@ _DATE_RE = re.compile(
     r"(?<![\d/-])(?:(?P<iso>\d{4}-\d{2}-\d{2})"
     r"|(?!24/7(?![/\d]))(?P<dmy>\d{1,2}/\d{1,2}(?:/\d{4})?|\d{1,2}-\d{1,2}-\d{4})"
     r"|(?P<d>\d{1,2}) thang (?P<m>\d{1,2})(?: nam (?P<y>\d{4}))?)(?![\d/-])"
+    r"|(?<!\w)(?P<rel>(?:hom|sang|chieu|toi|trua) nay|day after tomorrow|tomorrow|today"
+    r"|(?<=ngay )(?:kia|mot)|mai)(?!\w)"
 )
+_PERSON_BEFORE_MAI_RE = re.compile(
+    r"(?<!\w)(?:(?:bac si|bs\.?|dr\.?|ts\.?|pgs\.?|gs\.?|anh|chi|chu|co|ong|ba)(?: [a-z]+){0,3}"
+    r"|be|em|chau|con|me|bo|vo|chong|cho|voi|cua|giup|gium|dum|ho) $"
+)
+_ALLOWED_NAY_HEADS = frozenset({"hôm", "hom", "sáng", "sang", "chiều", "chieu", "tối", "toi", "trưa", "trua"})
 _CLAUSE_BREAK_RE = re.compile(r"[,.;!?\n？]|(?<!\w)nhung(?!\w)")
 _QUESTION_END_RE = re.compile(r"(?:^| )(?:duoc )?(?:khong|ko|hong|chua)(?: a)? ?$")
 
@@ -65,7 +72,7 @@ _ALT_OR_CORRECTION_RE = re.compile(
 _DOUBT_FOLDED_RE = re.compile(
     r"(?<!\w)(?:khong|ko|dung|chang|chua|cha|not|no|never|don't|dont|can't"
     r"|sau|truoc|hoac|or|tro (?:di|ve|len|lai)|do di|after|before|from|until|except"
-    r"|(?:tu|den|tru|ngoai) ngay(?= ?$)|ket qua|hom qua|da (?:kham|dat|di)|roi"
+    r"|(?:(?<!thu )tu|den|tru|ngoai)(?: ngay)?(?= ?$)|ket qua|hom qua|da (?:kham|dat|di)|roi"
     r"|sinh|born|birth\w*|dob)(?!\w)"
 )
 # Matched before folding. A literal "toi ngay" is unaccented and may mean "until", except after "cho", "con" or "giup".
@@ -80,7 +87,11 @@ _CANCEL_AFTER_HUY_RE = re.compile(
     r"^ (?:lich|hen|cuoc|kham|giup|gium|dum|ho|cho|ca|bo|di|nhe|nha|voi|a|ban|oi|cai|so|muc|dong|ma|no"
     r"|vua|moi|sap|hien|da|dang|cua)(?!\w)"
 )
-_CANCEL_BEFORE_HUY_RE = re.compile(r"(?<!\w)(?:toi|minh|em|chau|muon|can|xin|nho|vui long|lam on|giup|gium|dum|ho) $")
+_CANCEL_BEFORE_HUY_RE = re.compile(
+    r"(?<!\w)(?:toi|minh|em|chau|muon|can|xin|nho|vui long|lam on|giup|gium|dum|ho|thoi) $"
+)
+_CLAUSE_BEFORE_RE = re.compile(r"(?:^|[,.;!?\n？:-]|(?<!\w)nhung) ?$")
+_CLAUSE_AFTER_RE = re.compile(r"^ ?(?:$|[,.;!?\n？:-]|nhung(?!\w))")
 
 _CHANGE_RE = re.compile(
     r"(?<!\w)(?:đổi|dời|chuyển(?! khoa)|hoãn|reschedule|postpone|move|change"
@@ -105,13 +116,44 @@ def _has_cancel(collapsed: str, text: str, folded: str) -> bool:
     if has_cancel_intent(collapsed):
         return True
     for match in huy_matches:
+        if text[match.start() : match.end()] != "huy":
+            continue
         before = folded[max(0, match.start() - 16) : match.start()]
         if _TITLE_BEFORE_HUY_RE.search(before):
             continue
         after = folded[match.end() : match.end() + 16]
-        if _CANCEL_AFTER_HUY_RE.search(after) or _CANCEL_BEFORE_HUY_RE.search(before):
+        if (
+            _CANCEL_AFTER_HUY_RE.search(after)
+            or _CANCEL_BEFORE_HUY_RE.search(before)
+            or (_CLAUSE_BEFORE_RE.search(before) and _CLAUSE_AFTER_RE.search(after))
+        ):
             return True
     return False
+
+
+def _is_valid_date_match(found: re.Match[str], collapsed: str, text: str, folded: str) -> bool:
+    """Exclude false-positive relative date hits (e.g. a person named Mai, 'mãi', 'này', 'một')."""
+    rel = found["rel"]
+    if rel is None:
+        return True
+    raw_low = text[found.start() : found.end()]
+    if rel == "mai":
+        if raw_low != "mai":
+            return False
+        before = folded[max(0, found.start() - 40) : found.start()]
+        if _PERSON_BEFORE_MAI_RE.search(before):
+            return False
+        if collapsed[found.start()].isupper() and not before.endswith("ngay ") and not _CLAUSE_BEFORE_RE.search(before):
+            return False
+        return True
+    if rel.endswith(" nay"):
+        head_word, tail_word = raw_low.split(" ", 1)
+        return tail_word == "nay" and head_word in _ALLOWED_NAY_HEADS
+    if rel == "mot":
+        return raw_low in {"mốt", "mot"}
+    if rel == "kia":
+        return raw_low == "kia"
+    return True
 
 
 def _clauses_with_dates(
@@ -146,7 +188,7 @@ def requested_date(message: str, today: date) -> date | None:
     collapsed = _NEWLINE_RE.sub("\n", _HORIZ_SPACE_RE.sub(" ", unicodedata.normalize("NFC", message)))
     text = collapsed.lower()
     folded = _fold(text)
-    matches = list(_DATE_RE.finditer(folded))
+    matches = [m for m in _DATE_RE.finditer(folded) if _is_valid_date_match(m, collapsed, text, folded)]
     if not matches or _has_cancel(collapsed, text, folded):
         return None
 
@@ -205,6 +247,13 @@ def requested_date(message: str, today: date) -> date | None:
 
 
 def _to_date(found: re.Match[str], today: date) -> date | None:
+    rel = found["rel"]
+    if rel is not None:
+        if rel == "today" or rel.endswith(" nay"):
+            return today
+        if rel in ("mai", "tomorrow"):
+            return today + timedelta(days=1)
+        return today + timedelta(days=2)
     try:
         if found["iso"]:
             day, year_written = date.fromisoformat(found["iso"]), True

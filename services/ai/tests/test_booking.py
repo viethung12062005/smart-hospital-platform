@@ -900,17 +900,9 @@ def test_a_wanted_visit_day_is_still_read(message: str, expected: date) -> None:
     "message",
     [
         # Review of PR #1034: each of these locked the search to an unrelated day.
-        "Tôi uống 1/2 viên thuốc, đặt lịch mai",
         "Tim lich sau ngay 25/12",
-        "Không khám ngày 25/12, muốn khám ngày mai",
-        "Tôi sinh vào ngày 25/12, đặt khám ngày mai",
-        "Hôm 05/01 tôi đã khám, muốn đặt lịch ngày mai",
         "Huy giup toi cuoc hen ngay 25/12",
-        "Toi uong 1/2 vien thuoc, dat lich mai",
         "Tìm lịch sau ngày 25/12",
-        "Khong kham ngay 25/12, muon kham ngay mai",
-        "Toi sinh vao ngay 25/12, dat kham ngay mai",
-        "Hom 05/01 toi da kham, muon dat lich ngay mai",
         "Huỷ giúp tôi cuộc hẹn ngày 25/12",
         # No positive tie to a wanted visit, or negated, bounded or past within the clause.
         "Ngày 25/12 tôi bận",
@@ -927,6 +919,10 @@ def test_a_wanted_visit_day_is_still_read(message: str, expected: date) -> None:
         "Tôi có đặt lịch ngày 25/12",
         # Unaccented "toi ngay" can mean "until".
         "Dat lich toi ngay 25/12",
+        # A person named Mai or the adverb "mãi" is not tomorrow.
+        "Đặt lịch khám cho Mai",
+        "Đặt lịch khám bác sĩ Mai",
+        "Đặt lịch khám mãi không được",
     ],
 )
 def test_a_date_not_tied_to_the_wanted_visit_is_ignored(message: str) -> None:
@@ -946,6 +942,19 @@ def test_a_date_not_tied_to_the_wanted_visit_is_ignored(message: str) -> None:
         ("Dat lich cho toi ngay 25/12", date(2026, 12, 25)),
         ("Thứ năm ngày 25/12 có lịch khám không?", date(2026, 12, 25)),
         ("Đặt lịch khám thứ 6 ngày 25/12", date(2026, 12, 25)),
+        ("Bác sĩ Mai có lịch ngày 25/12 không?", date(2026, 12, 25)),
+        # Relative dates tied to a booking clause resolve over unrelated dates in other clauses.
+        ("Tôi uống 1/2 viên thuốc, đặt lịch mai", date(2026, 12, 23)),
+        ("Không khám ngày 25/12, muốn khám ngày mai", date(2026, 12, 23)),
+        ("Tôi sinh vào ngày 25/12, đặt khám ngày mai", date(2026, 12, 23)),
+        ("Hôm 05/01 tôi đã khám, muốn đặt lịch ngày mai", date(2026, 12, 23)),
+        ("Toi uong 1/2 vien thuoc, dat lich mai", date(2026, 12, 23)),
+        ("Khong kham ngay 25/12, muon kham ngay mai", date(2026, 12, 23)),
+        ("Toi sinh vao ngay 25/12, dat kham ngay mai", date(2026, 12, 23)),
+        ("Hom 05/01 toi da kham, muon dat lich ngay mai", date(2026, 12, 23)),
+        ("Hôm nay có lịch khám Tim mạch không?", date(2026, 12, 22)),
+        ("Đặt lịch khám ngày mốt", date(2026, 12, 24)),
+        ("Book an appointment for tomorrow", date(2026, 12, 23)),
     ],
 )
 def test_a_date_tied_to_the_wanted_visit_is_read(message: str, expected: date) -> None:
@@ -1005,7 +1014,8 @@ def test_an_empty_search_does_not_end_the_turn(api: Any, together: bool, shifts:
         message = "Ngày 10/12/2026 có lịch khám Tim mạch buổi sáng hoặc chiều không?"
         body = tc.post(CHAT, json={"message": message}, headers=bearer(**PATIENT)).json()
         assert [o["label"] for o in body["options"]] == ["Thứ Năm, 10/12, 14:00"]
-        assert body["reply"] == "Đây là kết quả."
+        assert "Thứ Năm, 10/12, 14:00" in body["reply"]
+        assert "không còn" not in body["reply"].lower()
 
 
 def test_a_booking_can_still_be_proposed_after_an_empty_search(api: Any) -> None:
@@ -1053,9 +1063,9 @@ def test_cancel_choices_survive_an_empty_search() -> None:
 
 def test_existing_appointment_date_is_not_locked_over_booking_request() -> None:
     today = date(2026, 12, 22)
-    # Clause 1 describes an existing appointment; must never lock 25 December.
-    assert requested_date("Ngày 25/12 có lịch khám của tôi, muốn đặt lịch ngày mai", today) is None
-    assert requested_date("Ngay 25/12 co lich kham cua toi, muon dat lich ngay mai", today) is None
+    # Clause 1 describes an existing appointment; clause 2 resolves tomorrow rather than locking 25 December.
+    assert requested_date("Ngày 25/12 có lịch khám của tôi, muốn đặt lịch ngày mai", today) == date(2026, 12, 23)
+    assert requested_date("Ngay 25/12 co lich kham cua toi, muon dat lich ngay mai", today) == date(2026, 12, 23)
     assert requested_date("Ngày 25/12 có lịch khám của tôi", today) is None
     assert requested_date("Ngày 25/12 có lịch khám của tôi không?", today) is None
 
@@ -1236,8 +1246,9 @@ def test_no_slot_reply_for_single_practitioner_names_practitioner_not_whole_spec
     [
         (lambda n: "dat lich 25/12" + " " * n + "x", 1_000, 10_000),
         (lambda n: "lich trong " * n + "x 25/12", 200, 2_000),
+        (lambda n: "dat lich 25/12 huy " + "co " * n + "x", 400, 4_000),
     ],
-    ids=["trailing-spaces", "repeated-trigger-filler"],
+    ids=["trailing-spaces", "repeated-trigger-filler", "repeated-co-cancel"],
 )
 def test_requested_date_scaling_is_linear(make_input: Any, n_small: int, n_large: int) -> None:
     today = date(2026, 12, 22)
@@ -1257,3 +1268,183 @@ def test_requested_date_scaling_is_linear(make_input: Any, n_small: int, n_large
     t_small = measure(small)
     t_large = measure(large)
     assert t_large / max(t_small, 1e-6) < 35.0
+
+
+def test_wrong_date_from_model_never_reaches_confirmation_card(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PR #1034 review finding 1: model supplying an existing-appointment date must not book that date."""
+    from shp_ai.booking import service
+    from shp_platform.llm.router import RouterResult
+
+    _pin_clock(monkeypatch, datetime(2026, 12, 22, 2, 0, tzinfo=UTC))  # 09:00 on 22/12/2026 VN
+    message = "Ngày 25/12 có lịch khám của tôi, muốn đặt lịch ngày mai"
+    assert requested_date(message, date(2026, 12, 22)) == date(2026, 12, 23)
+
+    slot_23 = "77777777-7777-4777-8777-777777777777"
+    slot_25 = "88888888-8888-4888-8888-888888888888"
+
+    def run_wrong_search(available: list[dict[str, Any]]) -> tuple[service.TurnResult, list[tuple[date, date]]]:
+        seen_ranges: list[tuple[date, date]] = []
+        replies = [
+            RouterResult(
+                answered=True,
+                text="",
+                tool_calls=_call(
+                    SEARCH_SLOTS,
+                    {"specialty": "cardiology", "from": "2026-12-25", "to": "2026-12-26", "shift": "morning"},
+                ),
+            ),
+            RouterResult(answered=True, text="Đã tìm thấy lịch khám."),
+        ]
+
+        class StubRouter:
+            def complete(self, *a: Any, **kw: Any) -> RouterResult:
+                return replies.pop(0)
+
+        class StubScheduling:
+            def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
+                return []
+
+            def search_slots(
+                self, specialty: str, start: date, end: date, practitioner_id: str | None = None
+            ) -> list[dict[str, Any]]:
+                seen_ranges.append((start, end))
+                return [s for s in available if start.isoformat() <= s["start"][:10] < end.isoformat()]
+
+        res = service.run_turn(
+            StubRouter(),  # type: ignore[arg-type]
+            StubScheduling(),  # type: ignore[arg-type]
+            "patient-1",
+            [],
+            message,
+        )
+        return res, seen_ranges
+
+    # When both 23/12 and 25/12 have slots, the wrong 25/12 range is rewritten to 23/12 and only 23/12 is proposed.
+    res_both, ranges_both = run_wrong_search(
+        [
+            {"id": slot_23, "start": "2026-12-23T01:00:00Z"},
+            {"id": slot_25, "start": "2026-12-25T01:00:00Z"},
+        ]
+    )
+    assert ranges_both == [(date(2026, 12, 23), date(2026, 12, 24))]
+    assert res_both.proposal is not None
+    assert res_both.proposal.arguments["slotId"] == slot_23
+    assert "23/12/2026" in res_both.proposal.summary and "25/12/2026" not in res_both.proposal.summary
+
+    # When only 25/12 has a slot (23/12 is full), no confirmation card is created for 25/12.
+    res_only_25, ranges_only_25 = run_wrong_search([{"id": slot_25, "start": "2026-12-25T01:00:00Z"}])
+    assert ranges_only_25 == [(date(2026, 12, 23), date(2026, 12, 24))]
+    assert res_only_25.proposal is None and res_only_25.options == []
+    assert "23/12/2026" in res_only_25.reply
+
+    # Even if the model tries propose_booking directly with a prior_options slot on 25/12, it is rejected.
+    direct_replies = [
+        RouterResult(answered=True, text="", tool_calls=_call(PROPOSE_BOOKING, {"slotId": slot_25})),
+        RouterResult(answered=True, text="Vui lòng chọn ngày phù hợp."),
+    ]
+
+    class DirectProposeRouter:
+        def complete(self, *a: Any, **kw: Any) -> RouterResult:
+            return direct_replies.pop(0)
+
+    class EmptyScheduling:
+        def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
+            return []
+
+        def search_slots(self, *a: Any) -> list[dict[str, Any]]:
+            return []
+
+    res_direct = service.run_turn(
+        DirectProposeRouter(),  # type: ignore[arg-type]
+        EmptyScheduling(),  # type: ignore[arg-type]
+        "patient-1",
+        [],
+        message,
+        prior_options=[
+            {
+                "slotId": slot_25,
+                "label": "Thứ Sáu, 25/12, 08:00",
+                "summary": "Đặt lịch khám Tim mạch · 08:00 ngày 25/12/2026",
+            }
+        ],
+    )
+    assert res_direct.proposal is None
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Đặt lịch 25/12, huy!",
+        "Dat lich 25/12, huy!",
+        "Đặt lịch 25/12, huy",
+        "Đặt lịch 25/12. huy.",
+        "Đặt lịch 25/12; huy",
+        "Đặt lịch 25/12\nhuy",
+        "Đặt lịch 25/12 nhưng huy",
+        "huy, đặt lịch 25/12",
+    ],
+)
+def test_standalone_unaccented_cancel_after_booking_clause_never_locks_date(message: str) -> None:
+    """PR #1034 review finding 2: standalone unaccented `huy` at a clause boundary must not lock a date."""
+    today = date(2026, 12, 22)
+    assert requested_date(message, today) is None
+    # Existing person-name handling stays intact.
+    assert requested_date("Bác sĩ Huy có lịch ngày 25/12 không?", today) == date(2026, 12, 25)
+    assert requested_date("Tôi tên Huy, đặt lịch khám ngày 25/12", today) == date(2026, 12, 25)
+    assert requested_date("Đặt lịch ngày 25/12, bác sĩ Huy", today) == date(2026, 12, 25)
+
+
+def test_retained_slot_reply_is_consistent_after_empty_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    """PR #1034 review finding 3: an empty later search must not leave a misleading 'no slots' reply."""
+    from shp_ai.booking import service
+    from shp_platform.llm.router import RouterResult
+
+    _pin_clock(monkeypatch, datetime(2026, 12, 22, 2, 0, tzinfo=UTC))
+    morning_slot = {"id": SLOT_ID, "start": "2026-12-25T01:00:00Z"}  # 08:00 VN on 25/12/2026
+    replies = [
+        RouterResult(
+            answered=True,
+            text="",
+            tool_calls=_call(
+                SEARCH_SLOTS,
+                {"specialty": "cardiology", "from": "2026-12-25", "to": "2026-12-26", "shift": "morning"},
+                "c1",
+            ),
+        ),
+        RouterResult(
+            answered=True,
+            text="",
+            tool_calls=_call(
+                SEARCH_SLOTS,
+                {"specialty": "cardiology", "from": "2026-12-25", "to": "2026-12-26", "shift": "afternoon"},
+                "c2",
+            ),
+        ),
+        RouterResult(answered=True, text="Không còn lịch."),
+    ]
+
+    class StubRouter:
+        def complete(self, *a: Any, **kw: Any) -> RouterResult:
+            return replies.pop(0)
+
+    class StubScheduling:
+        def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
+            return []
+
+        def search_slots(
+            self, specialty: str, start: date, end: date, practitioner_id: str | None = None
+        ) -> list[dict[str, Any]]:
+            return [morning_slot]
+
+    result = service.run_turn(
+        StubRouter(),  # type: ignore[arg-type]
+        StubScheduling(),  # type: ignore[arg-type]
+        "patient-1",
+        [],
+        "Ngày 25/12 có lịch khám Tim mạch không?",
+    )
+    assert [o.label for o in result.options] == ["Thứ Sáu, 25/12, 08:00"]
+    assert "08:00" in result.reply
+    assert "25/12/2026" in result.reply
+    assert "không còn lịch" not in result.reply.lower()
+    assert not claims_card(result.reply)

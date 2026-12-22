@@ -56,6 +56,8 @@ DEFAULT_REPLY_NO_CONVERGENCE = (
 
 _VN_WEEKDAYS = ("Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật")
 _DMY_RE = re.compile(r"^(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?$")
+_OPTION_SUMMARY_DATE_RE = re.compile(r"ngày (\d{2})/(\d{2})/(\d{4})")
+_OPTION_LABEL_DATE_RE = re.compile(r"(?<!\d)(\d{2})/(\d{2})(?!/\d)")
 # Explicit calendar dates in a patient message: 25/12[/2026], 25-12-2026, 2026-12-25, "25 tháng 12 [năm 2026]".
 _SHIFT_LABELS_VI = {"morning": " buổi sáng", "afternoon": " buổi chiều", "evening": " buổi tối"}
 _SHIFT_ORDER = ("morning", "afternoon", "evening")
@@ -344,9 +346,32 @@ def _no_slot_reply(day: date, searches: Sequence[_EmptySearch]) -> str:
     )
 
 
-def _slots_reply(day: date | None) -> str:
+def _slots_reply(day: date | None, options: Sequence[Option] = ()) -> str:
     when = f" ngày {day.strftime('%d/%m/%Y')}" if day else ""
+    if options:
+        labels = "; ".join(opt.label for opt in options[:3])
+        suffix = "..." if len(options) > 3 else ""
+        return f"Hiện vẫn còn khung giờ trống{when}: {labels}{suffix}. Bạn chọn một khung giờ bên dưới để đặt lịch nhé."
     return f"Đây là các khung giờ còn trống{when}. Bạn chọn một khung giờ bên dưới để đặt lịch nhé."
+
+
+def _prior_option_date(summary: str, label: str, today: date) -> date | None:
+    m = _OPTION_SUMMARY_DATE_RE.search(summary)
+    if m:
+        try:
+            return date(int(m.group(3)), int(m.group(2)), int(m.group(1)))
+        except ValueError:
+            return None
+    m2 = _OPTION_LABEL_DATE_RE.search(label)
+    if m2:
+        try:
+            candidate = date(today.year, int(m2.group(2)), int(m2.group(1)))
+            if candidate < today:
+                candidate = _replace_year_safe(candidate, today.year + 1)
+            return candidate
+        except ValueError:
+            return None
+    return None
 
 
 def _normalize_llm_tool_args(name: str, raw: dict[str, Any], user_message: str = "") -> dict[str, Any]:
@@ -520,13 +545,18 @@ def run_turn(
     if not inp.ok and not (inp.reason == "length" and is_short_list_pick):
         return TurnResult("Mình chỉ hỗ trợ đặt lịch khám; bạn hỏi lại theo hướng đó giúp mình nhé.")
 
+    today = hospital_now().date()
     option_summaries: dict[str, str] = {}
+    option_dates: dict[str, date] = {}
     for po in prior_options or []:
         sid = po.get("slotId", "")
         lbl = po.get("label", "")
         summ = po.get("summary", "") or (f"Đặt lịch khám · {lbl}" if lbl else "")
         if sid:
             option_summaries[sid] = summ
+            opt_day = _prior_option_date(summ, lbl, today)
+            if opt_day is not None:
+                option_dates[sid] = opt_day
         # Instant deterministic proposal when the patient clicks one of the offered slot buttons directly.
         if sid and lbl and message.strip() == lbl.strip():
             return TurnResult(
@@ -558,7 +588,7 @@ def run_turn(
     _, base_system = prompts.load(TASK)
     system = base_system + _build_calendar_context(prior_options)
     messages = [ChatMessage("system", system), *history, ChatMessage("user", message)]
-    requested = requested_date(message, hospital_now().date())
+    requested = requested_date(message, today)
     deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
     options: list[Option] = []
     attempts: list[RouterResult] = []
@@ -566,8 +596,14 @@ def run_turn(
     search_failed = False
 
     def closing_reply(fallback: str) -> str:
-        """Say the written day is full only if every search of the turn ran and none found a slot."""
-        if requested is None or options or search_failed or not empty_searches or has_cancel_intent(message):
+        """Keep the reply consistent with what the searches of the turn actually found."""
+        if has_cancel_intent(message):
+            return fallback
+        if options:
+            if empty_searches or search_failed:
+                return _slots_reply(requested, options)
+            return fallback
+        if requested is None or search_failed or not empty_searches:
             return fallback
         return _no_slot_reply(requested, empty_searches)
 
@@ -587,7 +623,11 @@ def run_turn(
         if not result.tool_calls:
             auto_proposal: PendingProposal | None = None
             next_cancel_choices: list[str] = []
-            if options and _BOOKING_INTENT_RE.search(message):
+            if (
+                options
+                and _BOOKING_INTENT_RE.search(message)
+                and (requested is None or option_dates.get(options[0].slot_id) == requested)
+            ):
                 top = options[0]
                 auto_proposal = PendingProposal(
                     "book_appointment",
@@ -605,7 +645,19 @@ def run_turn(
                 )
             if auto_proposal is None and claims_card(reply_text):
                 # Never claim a card that is not shown; slots that were found still answer the message.
-                reply_text = _slots_reply(requested) if options and not is_reschedule(message) else NO_CARD_REPLY
+                reply_text = (
+                    _slots_reply(requested, options) if options and not is_reschedule(message) else NO_CARD_REPLY
+                )
+            if (
+                auto_proposal is not None
+                and options
+                and (empty_searches or search_failed)
+                and not has_cancel_intent(message)
+            ):
+                reply_text = (
+                    "Đã tìm thấy khung giờ khám phù hợp. "
+                    "Vui lòng kiểm tra thông tin và bấm Xác nhận bên dưới (hiệu lực 5 phút):"
+                )
             if auto_proposal is None and not next_cancel_choices and not has_cancel_intent(message):
                 reply_text = closing_reply(reply_text)
             return TurnResult(
@@ -643,6 +695,8 @@ def run_turn(
                     search_failed = True
                     messages.append(_tool_result_message(call.id, {"error": exc.info.code}))
                     continue
+                if requested is not None:
+                    slots = [s for s in slots if (dt := _slot_vn_datetime(s)) is not None and dt.date() == requested]
                 picked = _filter_and_pick_slots(slots, args.get("shift", "all"), max_options=6)
                 found = [format_slot(s, doctor_names, args["specialty"]) for s in picked]
                 if found:
@@ -652,8 +706,10 @@ def run_turn(
                     empty_searches.append(
                         _EmptySearch(args["specialty"], args["shift"], pid, doctor_names.get(pid) if pid else None)
                     )
-                for o in found:
+                for s, o in zip(picked, found, strict=True):
                     option_summaries[o.slot_id] = o.summary
+                    if (dt := _slot_vn_datetime(s)) is not None:
+                        option_dates[o.slot_id] = dt.date()
                 messages.append(
                     _tool_result_message(
                         call.id,
@@ -693,6 +749,19 @@ def run_turn(
                     formatted_appts.append(item)
                 messages.append(_tool_result_message(call.id, {"appointments": formatted_appts}))
             elif call.name == PROPOSE_BOOKING:
+                if requested is not None and option_dates.get(args["slotId"]) != requested:
+                    messages.append(
+                        _tool_result_message(
+                            call.id,
+                            {
+                                "error": (
+                                    f"Slot {args['slotId']} is not on the requested date {requested.isoformat()}. "
+                                    f"Search slots on {requested.isoformat()} first."
+                                )
+                            },
+                        )
+                    )
+                    continue
                 chosen_summary = option_summaries.get(args["slotId"])
                 summary = chosen_summary if chosen_summary else "Đặt lịch khám vào khung giờ đã chọn"
                 if args.get("comment"):
