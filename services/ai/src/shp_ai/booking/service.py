@@ -12,7 +12,6 @@
 import json
 import re
 import time
-import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -29,6 +28,7 @@ from shp_ai.booking.cancel_guard import (
     names_foreign_appointment,
     parse_list_pick,
 )
+from shp_ai.booking.requested_date import requested_date
 from shp_ai.booking.scheduling import SchedulingClient
 from shp_ai.booking.tools import (
     HOSPITAL_ZONE,
@@ -57,33 +57,6 @@ DEFAULT_REPLY_NO_CONVERGENCE = (
 _VN_WEEKDAYS = ("Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật")
 _DMY_RE = re.compile(r"^(\d{1,2})[/-](\d{1,2})(?:[/-](\d{4}))?$")
 # Explicit calendar dates in a patient message: 25/12[/2026], 25-12-2026, 2026-12-25, "25 tháng 12 [năm 2026]".
-# A dash needs a year ("8-10 giờ" is a time range) and "24/7" is not a date.
-_MESSAGE_DATE_RE = re.compile(
-    r"(?<![\d/-])(?:(?P<iso>\d{4}-\d{2}-\d{2})"
-    r"|(?!24/7)(?P<dmy>\d{1,2}/\d{1,2}(?:/\d{4})?|\d{1,2}-\d{1,2}-\d{4})"
-    r"|(?P<d>\d{1,2})\s+tháng\s+(?P<m>\d{1,2})(?:\s+năm\s+(?P<y>\d{4}))?)(?![\d/-])",
-    re.IGNORECASE,
-)
-# Words that make a single date a bound or an exclusion rather than the day wanted.
-_DATE_QUALIFIER_RE = re.compile(
-    r"(?<!\w)(?:sau|trước|từ|đến|tới|trừ|ngoài|after|before|from|until|except)(?:\s+ngày)?\s*$",
-    re.IGNORECASE,
-)
-# A date of birth, not a visit day.
-_BIRTH_DATE_RE = re.compile(
-    r"(?<!\w)(?:sinh(?:\s+(?:ngày|ngay|vào))?|ngày\s+sinh(?:\s+của\s+\w+)?|born(?:\s+on)?|birthday|birth|dob)"
-    r"(?:\s+(?:là|is))?\s*:?\s*$",
-    re.IGNORECASE,
-)
-# In a change or cancel request a date names the old appointment, unless it follows "sang"/"to" and the like.
-_CHANGE_VERB_RE = re.compile(
-    r"(?<!\w)(?:đổi|dời|chuyển|hoãn|hủy|huỷ|doi|hoan|chuyen|huy\s+(?:lich|hen)|cancel|reschedule|postpone|move|change)"
-    r"(?!\w)",
-    re.IGNORECASE,
-)
-_NEW_DATE_RE = re.compile(r"(?<!\w)(?<!hôm )(?:sang|qua|thành|to)(?:\s+(?:ngày|ngay))?\s*$", re.IGNORECASE)
-# A date without a year that has passed means next year only this close to it; otherwise it is a past day.
-_NEXT_YEAR_HORIZON = timedelta(days=90)
 _SHIFT_LABELS_VI = {"morning": " buổi sáng", "afternoon": " buổi chiều", "evening": " buổi tối"}
 _BOOKING_INTENT_RE = re.compile(
     r"(đặt\s+lịch|đặt\s+khám|đặt\s+hẹn|muốn\s+đặt|book\s+appointment)",
@@ -315,29 +288,6 @@ def _coerce_date_str(val: Any, today: date) -> Any:
     return s
 
 
-def _requested_date(message: str, today: date) -> date | None:
-    """The one day the patient wants to visit, or None when the message does not clearly name one."""
-    text = unicodedata.normalize("NFC", message)
-    matches = list(_MESSAGE_DATE_RE.finditer(text))
-    if len(matches) != 1:
-        return None
-    found = matches[0]
-    before = text[: found.start()]
-    if _DATE_QUALIFIER_RE.search(before) or _BIRTH_DATE_RE.search(before):
-        return None
-    if _CHANGE_VERB_RE.search(text) and not _NEW_DATE_RE.search(before):
-        return None
-    value = found["iso"] or found["dmy"] or "/".join(x for x in (found["d"], found["m"], found["y"]) if x)
-    try:
-        day = date.fromisoformat(str(_coerce_date_str(value, today)))
-    except ValueError:
-        return None
-    rolled_over = day.year > today.year and str(day.year) not in value
-    if day < today or (rolled_over and day - today > _NEXT_YEAR_HORIZON):
-        return None
-    return day
-
-
 def _no_slot_reply(day: date, shift: str, specialty: str) -> str:
     return (
         f"Ngày {day.strftime('%d/%m/%Y')} không còn khung giờ khám {SPECIALTY_LABELS_VI[specialty]}"
@@ -356,7 +306,7 @@ def _normalize_llm_tool_args(name: str, raw: dict[str, Any], user_message: str =
     today = hospital_now().date()
     out = dict(raw)
     # The patient's own date wins over whatever range the model chose.
-    requested = _requested_date(user_message, today)
+    requested = requested_date(user_message, today)
     if requested is not None:
         out["from"] = requested.isoformat()
         out["to"] = (requested + timedelta(days=1)).isoformat()
@@ -381,7 +331,7 @@ def _normalize_llm_tool_args(name: str, raw: dict[str, Any], user_message: str =
                 out["to"] = end.isoformat()
             elif end <= start:
                 out["to"] = (start + timedelta(days=1)).isoformat()
-    except ValueError:
+    except (ValueError, OverflowError):
         pass
     return out
 
@@ -559,13 +509,27 @@ def run_turn(
     _, base_system = prompts.load(TASK)
     system = base_system + _build_calendar_context(prior_options)
     messages = [ChatMessage("system", system), *history, ChatMessage("user", message)]
-    requested = _requested_date(message, hospital_now().date())
+    requested = requested_date(message, hospital_now().date())
     deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
     options: list[Option] = []
     attempts: list[RouterResult] = []
+    empty_searches: list[tuple[str, str]] = []  # (specialty, shift)
+    search_failed = False
+
+    def closing_reply(fallback: str) -> str:
+        """Say the written day is full only if every search of the turn ran and none found a slot."""
+        if requested is None or options or search_failed or not empty_searches:
+            return fallback
+        specialty, shift = empty_searches[-1]
+        if len({s for _, s in empty_searches}) > 1:
+            shift = "all"
+        return _no_slot_reply(requested, shift, specialty)
+
     for round_no in range(1, MAX_ROUNDS + 1):
         if time.monotonic() >= deadline:
-            return TurnResult(DEFAULT_REPLY_NO_CONVERGENCE, options, rounds_used=round_no - 1, attempts=attempts)
+            return TurnResult(
+                closing_reply(DEFAULT_REPLY_NO_CONVERGENCE), options, rounds_used=round_no - 1, attempts=attempts
+            )
         result = router.complete(TASK, messages, tools=TOOL_SCHEMAS)
         attempts.append(result)
         if not result.answered:
@@ -592,6 +556,8 @@ def run_turn(
             if auto_proposal is None and claims_card(reply_text):
                 # Never claim a card that is not shown; slots that were found still answer the message.
                 reply_text = _slots_reply(requested) if options and not is_reschedule(message) else NO_CARD_REPLY
+            if auto_proposal is None and not next_cancel_choices and not has_cancel_intent(message):
+                reply_text = closing_reply(reply_text)
             return TurnResult(
                 reply_text,
                 options,
@@ -624,14 +590,16 @@ def run_turn(
                         args.get("practitionerId"),
                     )
                 except ShpError as exc:
+                    search_failed = True
                     messages.append(_tool_result_message(call.id, {"error": exc.info.code}))
                     continue
                 picked = _filter_and_pick_slots(slots, args.get("shift", "all"), max_options=6)
-                options = [format_slot(s, doctor_names, args["specialty"]) for s in picked]
-                if requested is not None and not options:
-                    reply_text = _no_slot_reply(requested, args["shift"], args["specialty"])
-                    return TurnResult(reply_text, rounds_used=round_no, attempts=attempts)
-                for o in options:
+                found = [format_slot(s, doctor_names, args["specialty"]) for s in picked]
+                if found:
+                    options = found  # an empty search does not drop the slots an earlier one found
+                else:
+                    empty_searches.append((args["specialty"], args["shift"]))
+                for o in found:
                     option_summaries[o.slot_id] = o.summary
                 messages.append(
                     _tool_result_message(
@@ -639,7 +607,7 @@ def run_turn(
                         {
                             "totalMatchingFreeSlots": len(slots),
                             "doctorsInSpecialty": doctors[:12],
-                            "slots": [{"slotId": o.slot_id, "when": o.label} for o in options],
+                            "slots": [{"slotId": o.slot_id, "when": o.label} for o in found],
                         },
                     )
                 )
@@ -708,4 +676,4 @@ def run_turn(
                     attempts,
                     cancel_choices=next_cancel_choices,
                 )
-    return TurnResult(DEFAULT_REPLY_NO_CONVERGENCE, options, rounds_used=MAX_ROUNDS, attempts=attempts)
+    return TurnResult(closing_reply(DEFAULT_REPLY_NO_CONVERGENCE), options, rounds_used=MAX_ROUNDS, attempts=attempts)

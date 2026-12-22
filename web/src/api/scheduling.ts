@@ -31,19 +31,17 @@ async function collectBundlePages<T extends Resource>(
   const out: T[] = [];
   const seenTokens = new Set<string>();
   let token: string | undefined;
-  let more = false;
   for (let page = 0; page < maxPages; page++) {
     const qs = new URLSearchParams(baseParams);
     if (token) qs.set('_page_token', token);
     const { data } = await apiRequest<Bundle>(`${basePath}?${qs}`);
     out.push(...bundleEntries<T>(data));
     token = nextPageToken(data);
-    more = !!token && !seenTokens.has(token);
-    if (!token || !more) break;
+    if (!token || seenTokens.has(token)) break;
     seenTokens.add(token);
   }
-  // `more` is still set only when the page cap ended the loop while the server had another page.
-  return { items: out, truncated: more };
+  // A token left over (page cap, or a cursor that repeats) means the server still had a next link.
+  return { items: out, truncated: !!token };
 }
 
 /**
