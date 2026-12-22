@@ -5,9 +5,8 @@ locally from form/table labels in the OCR text and handed to `shp_platform.pii.R
 known_pii=...)`) to mask the labelled value and every further occurrence of the same full name.
 
 Known limits, sent unmasked: a name without a label in the OCR text; a part of a name ("chị Hoà", or a single word
-after a label); a name whose words are two or more spaces apart right after its label (read as table columns); a
-relative or other person mentioned only in free text; a value in lower case after a role label ("Bệnh nhân: nguyễn
-văn an"), which cannot be told from prose.
+after a label); a relative or other person mentioned only in free text; a value in lower case after a role label that
+does not open with a common surname, which cannot be told from prose.
 """
 
 import re
@@ -270,6 +269,43 @@ _LEADING_CLINICAL_TERMS: tuple[str, ...] = (
     "lý do",
     "lí do",
     "khám",
+    # States of a patient, often in capitals: "Bệnh nhân: HÔN MÊ".
+    "hôn mê",
+    "lơ mơ",
+    "tỉnh",
+    "nguy kịch",
+    "tử vong",
+    "ngừng tim",
+    "ngưng tim",
+    "ngừng thở",
+    "ngưng thở",
+    "thở",
+    "co giật",
+    "đột quỵ",
+    "nhồi máu",
+    "chấn thương",
+    "tai nạn",
+    "gãy",
+    "ung thư",
+    "nôn",
+    "buồn nôn",
+    "chóng mặt",
+    "mệt",
+    "tiêu chảy",
+    "ho khan",
+    "ho ra",
+    "ho đờm",
+    "ngộ độc",
+    "mang thai",
+    "phẫu thuật",
+    "ổn định",
+    "vào viện",
+    "ra viện",
+    "sinh hiệu",
+    "lâm sàng",
+    "đang",
+    "đã",
+    "có",
 )
 
 # Headings typed without accents, compared with the whole value: "Le Dieu Tri" may be a person, "Khoa dieu tri" is not.
@@ -324,6 +360,16 @@ _PLAIN_SURNAMES: frozenset[str] = frozenset(
     "nguyen tran le pham hoang huynh vu vo dang bui ngo dinh trinh doan phan duong truong ly dao mai luong phung "
     "vuong chau".split()
 )
+
+# Further surnames that are also ordinary words ("Tăng", "Từ", "Cao"): they count only when every word is capitalised.
+_RARER_SURNAMES: frozenset[str] = frozenset(
+    "lâm lam tạ ta tô to hà ha cao lưu luu tăng tang kiều kieu triệu trieu tống tong từ tu chu nghiêm nghiem mạc mac "
+    "thạch thach kim ninh khuất khuat lục luc doãn doan phí phi đàm dam cù cu giang thân than quách quach thái thai la "
+    "hồ ho đồng dong tôn ton hứa hua".split()
+)
+_MIDDLE_NAMES: frozenset[str] = frozenset(("văn", "thị", "van", "thi"))
+# Surnames that are ordinary words in lower case: "mai ra viện", "đinh nội tủy", "dương vật".
+_WORDLIKE_SURNAMES: frozenset[str] = frozenset("mai đinh dinh dương duong".split())
 
 # Clinical text typed without accents that opens with the letters of a surname: "Dang tho oxy" is "Đang thở oxy".
 _UNACCENTED_OPENER_RE = re.compile(
@@ -383,8 +429,24 @@ def _is_clinical(words: list[str]) -> bool:
     )
 
 
+_SPACED_NAME_RE = re.compile(r"([^\W\d_]+(?: [^\W\d_]+)?) {2,}([^\W\d_]+(?: [^\W\d_]+){0,3})(?=$|[|\t,;(]| {2})")
+
+
+def _spaced_name(text: str) -> str:
+    """A name that OCR broke after its first or middle word ("Nguyễn  Văn An", "Nguyễn Văn  An"), or ""."""
+    m = _SPACED_NAME_RE.match(text)
+    if m is None:
+        return ""
+    head = m.group(1).casefold().split()
+    broken = head[0] in _ACCENTED_SURNAMES | _PLAIN_SURNAMES and (len(head) == 1 or head[1] in _MIDDLE_NAMES)
+    tail = m.group(2).split()
+    return m.group() if broken and not _is_clinical(tail) and not _is_label(m.group(2)) else ""
+
+
 def _cut_fields(text: str) -> str:
     """`text` up to the next column, inline metadata label ("Tuổi: 45") or doctor ("BS. ...")."""
+    if spaced := _spaced_name(text):
+        return spaced
     s = re.split(r"\||\t| {2,}|,|;|\s+[–—-]\s+|\s+(?i:bs)\.\s", text, maxsplit=1)[0].strip()
     folded_s, idx_map = _fold_with_map(s)
     inline_m = _INLINE_FIELD_RE.search(folded_s)
@@ -400,6 +462,19 @@ def _starts_with_surname(words: list[str]) -> bool:
     return text.isascii() and surname in _PLAIN_SURNAMES and _UNACCENTED_OPENER_RE.match(text) is None
 
 
+def _is_table_name(words: list[str]) -> bool:
+    return _starts_with_surname(words) or (
+        words[0].casefold() in _RARER_SURNAMES and all(word[0].isupper() for word in words)
+    )
+
+
+def _is_lower_case_name(words: list[str]) -> bool:
+    """ "nguyễn văn an" after "Bệnh nhân:"; "mai ra viện" is prose."""
+    if not 2 <= len(words) <= 5 or not all(word.islower() for word in words):
+        return False
+    return _starts_with_surname(words) and (words[0] not in _WORDLIKE_SURNAMES or words[1] in _MIDDLE_NAMES)
+
+
 def _cut_prose(value: str) -> str:
     """The name at the start of a value that may be prose: "Nguyễn Văn An nhập viện" -> "Nguyễn Văn An", or ""."""
     sentence = re.split(r"(?<=\w\w)\.\s|:", value, maxsplit=1)[0]
@@ -413,7 +488,8 @@ def _cut_prose(value: str) -> str:
     if count >= 2:
         return sentence[:end]
     # "Nguyễn văn an" is a name, "Viêm phổi cộng đồng" is not.
-    return sentence if count and _starts_with_surname([w.group() for w in words]) else ""
+    texts = [w.group() for w in words]
+    return sentence if (count and _starts_with_surname(texts)) or _is_lower_case_name(texts) else ""
 
 
 def _clean_candidate(raw: str, name_label: bool) -> str | None:
@@ -501,13 +577,29 @@ def _next_data_line(lines: list[str], start_idx: int) -> str | None:
 
 def _next_line_value(lines: list[str], start_idx: int) -> str:
     """The next data line, or "" when it is another "label: value" field."""
-    value = _cut_fields(unicodedata.normalize("NFC", _next_data_line(lines, start_idx) or "").strip())
+    line = (_next_data_line(lines, start_idx) or "").strip()[: 2 * _MAX_VALUE_CHARS]
+    value = _cut_fields(unicodedata.normalize("NFC", line))
     return "" if ":" in value else value
 
 
 def _is_header_row(lines: list[str], idx: int) -> bool:
     following = next((lines[j].strip() for j in range(idx + 1, len(lines)) if lines[j].strip()), "")
     return "-" in following and _TABLE_SEP_RE.match(following) is not None
+
+
+def _further_rows(lines: list[str], header_idx: int, delim: str, width: int) -> list[list[str]]:
+    """The rows of a list after its first one, up to a blank line, another width or another label."""
+    rows: list[list[str]] = []
+    for line in lines[header_idx + 1 :]:
+        if not line.strip():
+            break
+        if _TABLE_SEP_RE.match(line):
+            continue
+        cells = _split_with_delim(unicodedata.normalize("NFC", line), delim)
+        if len(cells) != width or any(_is_label(cell) for cell in cells):
+            break
+        rows.append(cells)
+    return rows[1:]
 
 
 def _table_values(
@@ -520,8 +612,8 @@ def _table_values(
         return (beside, beneath)
     # "Pham vi" is a rare name, and a common heading.
     heading = is_header and _fold(first) == "pham vi"
-    first_is_name = not heading and _starts_with_surname(_WORD_RE.findall(first))
-    second_is_name = _starts_with_surname(_WORD_RE.findall(second))
+    first_is_name = not heading and _is_table_name(_WORD_RE.findall(first))
+    second_is_name = _is_table_name(_WORD_RE.findall(second))
     if first_is_name != second_is_name:
         return (beside,) if first_is_name else (beneath,)
     if first_is_name:  # one of them may be a heading such as "Phạm vi tham chiếu"
@@ -545,7 +637,7 @@ def extract_labelled_names(text: str) -> tuple[str, ...]:
         cleaned = _clean_candidate(raw, name_label)
         if not cleaned:
             return False
-        key = _fold(cleaned)
+        key = cleaned.casefold()  # with accents: "Lê Hà" and "Lê Hạ" are two people
         if key not in seen_folded:
             seen_folded.add(key)
             found.append(cleaned)
@@ -563,6 +655,7 @@ def extract_labelled_names(text: str) -> tuple[str, ...]:
         if cols is not None:
             delim, cells = cols
             below: list[str] = []
+            further: list[list[str]] | None = None
             is_header = has_row_value = False
             if any(_is_label(cell) for cell in cells):
                 nxt = _next_data_line(lines, idx + 1)
@@ -584,6 +677,19 @@ def extract_labelled_names(text: str) -> tuple[str, ...]:
                     is_header=is_header,
                 ):
                     _add(value, name_label)
+                # A list has one name in each row under its header.
+                in_row = _clean_candidate(beside, name_label)
+                first_row = _clean_candidate(beneath, name_label)
+                if first_row is None or (in_row and _is_table_name(_WORD_RE.findall(in_row))):
+                    continue
+                if not is_header and not _is_table_name(_WORD_RE.findall(first_row)):
+                    continue
+                if further is None:
+                    further = _further_rows(lines, idx, delim, len(cells))
+                for row in further:
+                    name = _clean_candidate(row[col_idx], name_label)
+                    if name and (is_header or _is_table_name(_WORD_RE.findall(name))):
+                        _add(name, name_label)
 
         # 2. Colon-delimited `Label: Value` (same line, or next non-empty line if value is blank).
         folded_line, idx_map = _fold_with_map(line)

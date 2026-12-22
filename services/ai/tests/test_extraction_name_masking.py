@@ -484,6 +484,43 @@ def test_names_and_clinical_text_on_the_same_line(text: str, expected: tuple[str
 
 
 @pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        (
+            "| Họ tên | Lâm Văn Minh | Chẩn đoán | Viêm phổi |\n| Amlodipine Besylate | 5 mg | Đường dùng | Uống |",
+            ("Lâm Văn Minh",),
+        ),
+        (
+            "| Họ tên | Tuổi |\n|---|---|\n| Nguyễn Văn An | 45 |\n| Trần Thị Bình | 48 |\n| John Smith | 50 |",
+            ("Nguyễn Văn An", "Trần Thị Bình", "John Smith"),
+        ),
+        ("| Họ tên | Tuổi |\n| Nguyễn Văn An | 45 |\n| Trần Thị Bình | 48 |", ("Nguyễn Văn An", "Trần Thị Bình")),
+        ("| Họ tên | Nguyễn Văn An |\n|---|---|\n| Tuổi | 45 |\n| Amlodipine Besylate | 5 mg |", ("Nguyễn Văn An",)),
+        ("Bệnh nhân: nguyễn văn an", ("nguyễn văn an",)),
+        ("BS. nguyễn văn an", ("nguyễn văn an",)),
+        ("Họ tên: Nguyễn  Văn An", ("Nguyễn  Văn An",)),
+        ("Họ tên: Nguyễn Văn  An", ("Nguyễn Văn  An",)),
+        ("Họ tên: Nguyễn Văn An  Nam", ("Nguyễn Văn An",)),
+        ("Họ tên: Lê Hà\nBS. Lê Hạ", ("Lê Hà", "Lê Hạ")),
+    ],
+)
+def test_common_layouts_of_a_labelled_name_are_found(text: str, names: tuple[str, ...]) -> None:
+    assert extract_labelled_names(text) == names
+
+
+@pytest.mark.parametrize("state", ["HÔN MÊ", "CO GIẬT", "Tỉnh Táo", "mai ra viện", "đinh nội tủy", "ho khan"])
+def test_the_state_of_a_patient_is_not_a_name(state: str) -> None:
+    assert extract_labelled_names(f"Bệnh nhân: {state}") == ()
+
+
+def test_a_long_run_of_blanks_after_a_label_is_read_in_linear_time() -> None:
+    start = time.perf_counter()
+    extract_labelled_names("Họ tên:\nNguyễn" + "\u00a0" * 200_000 + "Văn An")
+    extract_labelled_names("Họ tên: Nguyễn" + " " * 200_000 + "Văn An")
+    assert time.perf_counter() - start < 2
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "| Họ tên | Khoa yêu cầu | CD34 | CD117 |\n| Lâm Văn Minh | Nội | Dương tính | Âm tính |",
