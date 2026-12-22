@@ -25,7 +25,7 @@ import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
 import { formatBirthDate, formatName } from '@/api/fhir';
 import { appointmentSpecialty, bookAppointment, cancelAppointment, searchDoctors, searchSlots } from '@/api/scheduling';
 import { CANCEL_REASONS, SPECIALTIES, specialtyName } from '@/api/terminology';
-import { vnDateTime, vnDay, vnTime, vnToday } from '@/api/vnTime';
+import { vnDateTime, vnDay, vnDayStart, vnTime, vnToday } from '@/api/vnTime';
 import { EmptyState, Loading, ProblemAlert } from '@/components/ui';
 import { resolveParticipantName, usePatientNames, usePractitionerNames } from '@/hooks/useDirectoryNames';
 import { type ConflictReload, isRefreshedAfterConflict } from '@/pages/patient/appointmentConflict';
@@ -60,6 +60,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
     return vnToday().add(1, 'day').toDate();
   });
   const [slot, setSlot] = useState<Slot | undefined>();
+  const [slotExpired, setSlotExpired] = useState(false);
   const initialSlotId = searchParams.get('slot');
   const [comment, setComment] = useState('');
   // The key is bound to the payload, so a retry of the same payload reuses it.
@@ -87,25 +88,31 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
     queryKey: ['slots', 'front-desk', specialty, practitioner, day?.format('YYYY-MM-DD')],
     queryFn: async () => {
       const dayText = day!.format('YYYY-MM-DD');
-      // Today: search from now, so slots that already started (the server refuses them with 409) are not offered.
-      const isToday = dayText === today.format('YYYY-MM-DD');
+      const nextDayText = day!.add(1, 'day').format('YYYY-MM-DD');
+      const vnTodayText = vnToday().format('YYYY-MM-DD');
       const now = dayjs();
+      // Past clinic day (or modal kept open across Vietnam midnight): return empty without requesting an invalid range.
+      if (dayText < vnTodayText || !now.isBefore(vnDayStart(nextDayText))) {
+        return [];
+      }
+      // Today: search from now, so slots that already started (the server refuses them with 409) are not offered.
+      const isToday = dayText === vnTodayText;
       return searchSlots({
         specialty: specialty ?? undefined,
         practitioner: practitioner ?? undefined,
         from: isToday ? now.toISOString() : dayText,
-        to: day!.add(1, 'day').format('YYYY-MM-DD'),
+        to: nextDayText,
         status: 'free',
       });
     },
     enabled: !!specialty && !!practitioner && !!day,
   });
 
-  const isToday = day?.format('YYYY-MM-DD') === today.format('YYYY-MM-DD');
   const now = dayjs();
-  const availableSlots = (slots.data ?? []).filter((s) => !isToday || dayjs(s.start).isAfter(now));
+  const availableSlots = (slots.data ?? []).filter((s) => Boolean(s.start) && dayjs(s.start).isAfter(now));
   const selectedSlot = slot ?? (initialSlotId ? availableSlots.find((s) => s.id === initialSlotId) : undefined);
-  const activeSlot = selectedSlot && (!isToday || dayjs(selectedSlot.start).isAfter(now)) ? selectedSlot : undefined;
+  const activeSlot =
+    selectedSlot && Boolean(selectedSlot.start) && dayjs(selectedSlot.start).isAfter(now) ? selectedSlot : undefined;
 
   const book = useMutation({
     mutationFn: () => {
@@ -143,6 +150,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
     // Inputs are locked while a request is active: its outcome must stay visible and its key intact.
     if (book.isPending) return;
     next();
+    setSlotExpired(false);
     book.reset();
   }
 
@@ -154,7 +162,14 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
 
   function handleConfirm(): void {
     if (submitting.current || book.isPending || !selectedPatient?.id || !activeSlot?.id) return;
-    if (isToday && !dayjs(activeSlot.start).isAfter(dayjs())) return;
+    if (!activeSlot.start || !dayjs(activeSlot.start).isAfter(dayjs())) {
+      setSlot(undefined);
+      setSlotExpired(true);
+      idemKey.current = undefined;
+      void slots.refetch();
+      return;
+    }
+    setSlotExpired(false);
     submitting.current = true;
     book.mutate();
   }
@@ -345,6 +360,12 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
         />
 
         <ProblemAlert error={book.error} />
+
+        {slotExpired && (
+          <Alert color="orange" variant="light">
+            {t('book.slotExpired')}
+          </Alert>
+        )}
 
         {bookApiError?.code === 'slot-unavailable' && suggestedOptions.length > 0 && (
           <Alert color="orange" title={t('book.suggested')}>

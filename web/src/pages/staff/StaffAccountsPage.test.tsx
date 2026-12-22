@@ -95,8 +95,30 @@ describe('StaffAccountsPage (/staff-accounts)', () => {
     ).toBe(true);
   });
 
-  it('names the locked account by username when the lock response omits it (F3)', async () => {
+  it('names the locked account by its display name when the API returns username null and the lock response omits it (F3)', async () => {
+    const nowIso = new Date().toISOString();
     server.use(
+      http.get('/api/v1/admin/users', () =>
+        HttpResponse.json({
+          items: [
+            {
+              subject: 'mock-nurse',
+              fhirUser: 'Practitioner/pr-101',
+              roles: ['nurse'],
+              disabled: false,
+              version: 1,
+              username: null,
+              email: 'dd.thuha@shp.local',
+              displayName: 'ĐD. Trần Thu Hà',
+              totpConfigured: true,
+              requireTotp: true,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+          ],
+          nextPageToken: null,
+        }),
+      ),
       http.put('/api/v1/admin/users/:subject', ({ params }) =>
         HttpResponse.json(
           { subject: String(params['subject']), roles: ['nurse'], disabled: true, version: 2 },
@@ -108,7 +130,7 @@ describe('StaffAccountsPage (/staff-accounts)', () => {
     renderApp('/staff-accounts', 'admin');
     const row = (await screen.findByText('ĐD. Trần Thu Hà')).closest('tr')!;
     await user.click(within(row).getByRole('button', { name: 'Khóa' }));
-    expect(await screen.findByText('Đã khóa tài khoản dd.thuha.')).toBeInTheDocument();
+    expect(await screen.findByText('Đã khóa tài khoản ĐD. Trần Thu Hà.')).toBeInTheDocument();
   });
 
   it.each<Role>(['patient', 'doctor', 'nurse', 'dpo'])('forbids %s role from /staff-accounts', async (role) => {
