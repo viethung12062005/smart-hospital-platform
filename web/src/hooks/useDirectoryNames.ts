@@ -29,18 +29,45 @@ function toPatientSummary(p: Patient): PatientSummaryProfile | undefined {
   return { id: p.id, name, mrn, gender, birthDate, age, phone };
 }
 
+// Each missing name is one gateway request (limit: 600/min, burst 120). Name lookups share one token
+// bucket that stays well below it, so a long list fills in gradually and leaves room for other calls.
+const LOOKUP_BURST = 60;
+const LOOKUPS_PER_SECOND = 5;
+let lookupTokens = LOOKUP_BURST;
+let lookupRefilledAt = performance.now();
+
+async function waitForLookupSlot(signal: AbortSignal): Promise<void> {
+  for (;;) {
+    signal.throwIfAborted();
+    const now = performance.now();
+    lookupTokens = Math.min(LOOKUP_BURST, lookupTokens + ((now - lookupRefilledAt) / 1000) * LOOKUPS_PER_SECOND);
+    lookupRefilledAt = now;
+    if (lookupTokens >= 1) {
+      lookupTokens -= 1;
+      return;
+    }
+    const waitMs = ((1 - lookupTokens) / LOOKUPS_PER_SECOND) * 1000;
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
+}
+
+export interface PractitionerDirectoryState {
+  readonly names: ReadonlyMap<string, string>;
+  readonly isLoading: boolean;
+}
+
 /**
- * Fetches practitioner directory once (cached 5 min) so Appointment rows without `actor.display`
- * still display real doctor names instead of blank cells.
+ * Fetches practitioner directory once (cached 5 min) and exposes its loading state so callers
+ * can show a loading placeholder instead of an opaque fallback while names are still in flight.
  */
-export function usePractitionerNames(enabled = true): ReadonlyMap<string, string> {
+export function usePractitionerDirectory(enabled = true): PractitionerDirectoryState {
   const query = useQuery({
     queryKey: ['practitioners'],
     queryFn: searchPractitioners,
     enabled,
     staleTime: 5 * 60_000,
   });
-  return useMemo(() => {
+  const names = useMemo(() => {
     const map = new Map<string, string>();
     for (const p of query.data ?? []) {
       if (p.id) {
@@ -50,6 +77,15 @@ export function usePractitionerNames(enabled = true): ReadonlyMap<string, string
     }
     return map;
   }, [query.data]);
+  return { names, isLoading: enabled && query.isPending };
+}
+
+/**
+ * Fetches practitioner directory once (cached 5 min) so Appointment rows without `actor.display`
+ * still display real doctor names instead of blank cells.
+ */
+export function usePractitionerNames(enabled = true): ReadonlyMap<string, string> {
+  return usePractitionerDirectory(enabled).names;
 }
 
 /**
@@ -65,13 +101,16 @@ export function usePatientProfilesById(
     for (const id of patientIds) {
       if (id) unique.add(id);
     }
-    return [...unique].slice(0, 20);
+    return [...unique];
   }, [patientIds, enabled]);
 
   const queries = useQueries({
     queries: ids.map((id) => ({
       queryKey: ['patient-name', id],
-      queryFn: () => getPatient(id),
+      queryFn: async ({ signal }: { signal: AbortSignal }) => {
+        await waitForLookupSlot(signal);
+        return getPatient(id);
+      },
       staleTime: 5 * 60_000,
       retry: false,
     })),
@@ -117,7 +156,7 @@ export function usePatientNames(appointments: readonly Appointment[], enabled = 
       const id = refId(participantRef(a, 'Patient'));
       if (id) unique.add(id);
     }
-    return [...unique].slice(0, 20);
+    return [...unique];
   }, [appointments, enabled]);
 
   return usePatientNamesById(ids, enabled);

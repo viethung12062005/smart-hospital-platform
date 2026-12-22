@@ -35,6 +35,7 @@ import {
 } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useState, type FormEvent } from 'react';
+import { useTranslation } from 'react-i18next';
 import { etagOf } from '@/api/client';
 import {
   createPractitioner,
@@ -190,6 +191,7 @@ async function fetchAllAdminUsers(): Promise<AdminUserAccount[]> {
  * lists linked accounts, locks/unlocks accounts, and resets TOTP QR setup on demand.
  */
 export function StaffAccountsPage() {
+  const { t } = useTranslation();
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('staff');
@@ -379,9 +381,10 @@ export function StaffAccountsPage() {
             />
             <TextInput
               size="xs"
-              w={250}
+              w={270}
+              aria-label={t('staffAccounts.searchLabel')}
               leftSection={<IconSearch size={14} />}
-              placeholder="Tìm tên, mã NV, username..."
+              placeholder={t('staffAccounts.searchPlaceholder')}
               value={keyword}
               onChange={(e) => setKeyword(e.currentTarget.value)}
             />
