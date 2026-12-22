@@ -183,8 +183,8 @@ def _check_pandas_categorical(raw: str, categorical_count: int) -> None:
         raise InvalidModelTextError("parameters: invalid pandas_categorical")
     try:
         parsed: Any = json.loads(raw, parse_constant=_reject_json_constant)
-    except (json.JSONDecodeError, ValueError) as exc:
-        raise InvalidModelTextError("parameters: invalid pandas_categorical") from exc
+    except ValueError:
+        raise InvalidModelTextError("parameters: invalid pandas_categorical") from None
     if not isinstance(parsed, list) or len(parsed) != categorical_count:
         raise InvalidModelTextError("parameters: invalid pandas_categorical")
     for categories in parsed:
@@ -197,8 +197,8 @@ def _check_pandas_categorical(raw: str, categorical_count: int) -> None:
             raise InvalidModelTextError("parameters: invalid pandas_categorical")
         try:
             pd.CategoricalDtype(categories)
-        except (TypeError, ValueError) as exc:
-            raise InvalidModelTextError("parameters: invalid pandas_categorical") from exc
+        except (TypeError, ValueError):
+            raise InvalidModelTextError("parameters: invalid pandas_categorical") from None
 
 
 def _check_parameters(tail: str, categorical_count: int) -> None:

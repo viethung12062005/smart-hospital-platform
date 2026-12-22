@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import sys
+import traceback
 from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
@@ -427,3 +428,10 @@ def test_holder_keeps_the_running_model_when_a_new_one_is_crafted(
     assert running is not None and running[0].version == good
     np.testing.assert_array_equal(running[0].predict_frame(frame.iloc[:2]), booster.predict(frame.iloc[:2][FEATURES]))
     assert expected_message in caplog.text
+
+
+def test_traceback_does_not_repeat_model_content(text: str) -> None:
+    lists = json.dumps([["\ud800"]] * len(CATEGORICAL)).replace("\\", r"\\")
+    with pytest.raises(InvalidModelTextError) as caught:
+        validate_model_text(_pandas_categorical(lists)(text), FEATURES)
+    assert "ud800" not in "".join(traceback.format_exception(caught.value))
