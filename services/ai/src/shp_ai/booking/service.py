@@ -25,6 +25,7 @@ from shp_ai.booking.cancel_guard import (
     identify_cancel_target,
     is_question_or_negation,
     is_reschedule,
+    names_foreign_appointment,
     parse_list_pick,
 )
 from shp_ai.booking.scheduling import SchedulingClient
@@ -414,6 +415,10 @@ def _resolve_cancel_outcome(
     except ShpError:
         return None, NO_CARD_REPLY, []
     upcoming = _upcoming_appointments(appts, hospital_now())
+    own_ids = [str(a["id"]) for a in appts if a.get("id")]
+    if names_foreign_appointment(message, own_ids):
+        reply = "Mình không tìm thấy lịch hẹn được yêu cầu trong danh sách của bạn. "
+        return None, reply + _format_cancel_list_reply(upcoming, scheduling), [str(a["id"]) for a in upcoming]
     target = identify_cancel_target(
         message,
         upcoming,

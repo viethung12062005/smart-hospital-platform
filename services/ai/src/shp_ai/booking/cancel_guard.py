@@ -114,6 +114,27 @@ _CARD_CLAIM_PATTERNS = (
     re.compile(r"\b(?:click|press|tap|hit|select|use)\s+(?:the\s+)?confirm(?:\s+button)?\b", re.IGNORECASE),
     re.compile(r"\bconfirm[^.\n]{0,40}\bbelow\b", re.IGNORECASE),
 )
+_COMPLETION_CLAIM_PATTERNS = (
+    # Claims that a cancellation was performed or prepared without a card.
+    # Active first-person/assistant completion ("mình đã hủy", "đã tiến hành hủy"); bare "đã hủy" is not enough.
+    re.compile(r"\bda\s+(?:chuan\s+bi|tien\s+hanh|thuc\s+hien)\s+huy\b", re.IGNORECASE),
+    re.compile(r"\b(?:minh|toi|em|chung\s+toi|he\s+thong|tro\s+ly)\s+da\s+huy\b", re.IGNORECASE),
+    re.compile(r"(?<![^.!?\n])\s*\bda\s+huy\b", re.IGNORECASE),
+    # Passive completion ("lịch ... đã được hủy", "đã bị hủy").
+    re.compile(
+        r"\b(?:lich|cuoc\s+hen)\b(?:[^.!?\n]|\b(?:bs|ts|ths|dr|gs|pgs)\.){0,60}?\bda\s+(?:duoc|bi)\s+huy\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bhuy\s+(?:lich|hen)[^.!?\n]{0,80}\b(?:thanh\s+cong|xong|hoan\s+tat)\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:i(?:'ve|\s+have)?|we(?:'ve|\s+have)?|(?:has|have)\s+been|was|successfully)"
+        r"\s+(?:successfully\s+)?cancel(?:l)?ed\b|\bcancel(?:l)?ed\s+successfully\b",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(?:prepared|created|completed|processed)\b[^.!?\n]{0,60}\bcancellation\b", re.IGNORECASE),
+    re.compile(r"\bcancellation\s+(?:(?:has\s+been|is|was)\s+)?(?:prepared|ready|completed)\b", re.IGNORECASE),
+)
+_CONDITIONAL_RE = re.compile(r"\b(?:neu|if|when|unless|truoc\s+khi|before)\b", re.IGNORECASE)
 _NON_CARD_THE_ACCENTED_RE = re.compile(r"(?<!\w)(?:thể|thế)(?!\w)", re.IGNORECASE)
 
 _CANCEL_CORE_PHRASES: frozenset[tuple[str, ...]] = frozenset(
@@ -181,7 +202,6 @@ _PLAIN_CANCEL_PHRASES: frozenset[tuple[str, ...]] = _CANCEL_CORE_PHRASES | froze
         ("nho",),
         ("nho", "ban"),
         ("ban",),
-        ("bot",),
         ("oi",),
         ("nhe",),
         ("nha",),
@@ -198,7 +218,12 @@ _PLAIN_CANCEL_PHRASES: frozenset[tuple[str, ...]] = _CANCEL_CORE_PHRASES | froze
         ("need", "to"),
         ("help", "me"),
         ("please", "help", "me"),
-        ("my",),
+        ("my", "appointment"),
+        ("my", "booking"),
+        ("my", "upcoming"),
+        ("my", "scheduled"),
+        ("my", "current"),
+        ("my", "existing"),
         ("the",),
         ("an",),
         ("it",),
@@ -306,7 +331,7 @@ _VN_ACCENTED_WORDS: dict[str, str] = {
     word: normalize_text(word)
     for word in (
         "hủy huỷ lịch khám bệnh hẹn cuộc sắp tới hiện tại đã đặt đang có tôi mình cháu muốn cần của giúp giùm dùm hộ "
-        "làm ơn lòng nhờ bạn bớt ơi nhé đi ạ với vừa mới rồi tạo cái lúc nãy số mục chọn dòng"
+        "làm ơn lòng nhờ bạn ơi nhé đi ạ với vừa mới rồi tạo cái lúc nãy số mục chọn dòng"
     ).split()
 }
 # Words whose correct spelling has no diacritics (Vietnamese and English), valid inside an accented message.
@@ -457,10 +482,17 @@ def claims_card(text: str) -> bool:
     """True when a reply claims a confirmation/cancel/booking card is shown or asks the user to click Confirm."""
     cleaned = _NON_CARD_THE_ACCENTED_RE.sub(" ", unicodedata.normalize("NFC", text))
     norm = normalize_text(cleaned)
-    for pattern in _CARD_CLAIM_PATTERNS:
-        for match in pattern.finditer(norm):
-            prefix = norm[max(0, match.start() - 40) : match.start()]
-            if not _NEGATED_CLAIM_PREFIX_RE.search(prefix):
+    for patterns, conditional_ok in ((_CARD_CLAIM_PATTERNS, False), (_COMPLETION_CLAIM_PATTERNS, True)):
+        for pattern in patterns:
+            for match in pattern.finditer(norm):
+                start = match.start() + (len(match.group(0)) - len(match.group(0).lstrip()))
+                sentence_start = max(norm.rfind(c, 0, start) for c in ".!?\n") + 1
+                prefix = norm[max(sentence_start, start - 40) : start]
+                if _NEGATED_CLAIM_PREFIX_RE.search(prefix):
+                    continue
+                # Conditional/policy sentences ("Nếu lịch đã được hủy trước 24h...") are not completion claims.
+                if conditional_ok and _CONDITIONAL_RE.search(norm[sentence_start : match.end()]):
+                    continue
                 return True
     return False
 
@@ -532,6 +564,12 @@ def is_plain_just_booked_cancel(message: str) -> bool:
     )
 
 
+def names_foreign_appointment(message: str, own_ids: Sequence[str]) -> bool:
+    """Detect an explicitly named UUID absent from the patient's appointment list."""
+    own = {aid.lower() for aid in own_ids}
+    return any(aid.lower() not in own for aid in _UUID_RE.findall(message))
+
+
 def extract_own_appointment_id(
     message: str,
     own_ids: Sequence[str],
@@ -576,6 +614,12 @@ def parse_list_pick(message: str, prior_choices: Sequence[str]) -> tuple[str, in
         return ("id", picked_id)
 
     low = _lower(message)
+    # A quantity before an appointment noun is not a numbered-list selection.
+    if re.search(
+        r"(?<![#\w])\d+\s+(?:cai\s+|muc\s+)?(?:lich|cuoc\s+hen|appointments?|bookings?)\b|(?<![#\w])\d+\s+(?:cai|muc|dong|so|items?|rows?|lines?|entry|entries|options?|choices?|numbers?)\b",
+        normalize_text(low),
+    ):
+        return None
     if _FORBIDDEN_ACCENTED_RE.search(low):
         return None
 
