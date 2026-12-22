@@ -98,7 +98,11 @@ public final class EventConsumers {
     try {
       String body = new String(message.getPayload(), StandardCharsets.UTF_8);
       JsonNode node = CloudEvents.JSON.readTree(body);
-      if (node != null && node.isObject() && node.hasNonNull("id") && node.hasNonNull("type")) {
+      if (node != null
+          && node.isObject()
+          && node.hasNonNull("specversion")
+          && node.hasNonNull("id")
+          && node.hasNonNull("type")) {
         return CloudEvents.parse(body);
       }
       // Messages published with content type application/cloudevents+json (older Python

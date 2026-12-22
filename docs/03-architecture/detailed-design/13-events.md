@@ -24,7 +24,7 @@
 | Binder | Both binders are available in the library, selected by `SHP_MESSAGING_BINDER`: `rabbit` (default, local) or `servicebus` (uat/prod, sign in with Workload Identity, no connection string; `SHP_SERVICEBUS_NAMESPACE` is the namespace name, not the host). Service Bus consumer defaults: entity type topic, `session-enabled`, `requeue-rejected` ([ADR-0019](../adr/0019-service-bus-binder-wiring.md)) |
 | Receiving | A service declares a `Consumer<Message<byte[]>>` bean built with `EventConsumers.idempotent(consumer, types, inbox, handler)`: parse + validate the schema, skip unregistered `type`s, process inside `inbox.handleOnce` (duplicate → skip). Binding `<name>-in-0`, destination `shp-events`, `group` = service name (RabbitMQ: queue `shp-events.<service>`; Service Bus: subscription with the same name, `session-enabled`) |
 | Retry/DLQ | Handler throws an exception → no ack. Service Bus: no in-process retry (`max-attempts` follows the binder: rabbit 5, servicebus 1); the broker redelivers up to `max_delivery_count = 5` then dead-letters. RabbitMQ: 5 in-process attempts (backoff 1 → 10 seconds, local does not need to wait 15 minutes) then moves to `shp-events.<service>.dlq` |
-| Schema-invalid event | Treated as a permanent failure: throws `PoisonEventException`, enters the DLQ after 5 attempts as above; the log contains only `id`, `type`, and the failing field name (does not log `data`) |
+| Schema-invalid event | Treated as a permanent failure: throws `PoisonEventException`, not retried (`retryable-exceptions` in `messaging.properties`), one attempt then the DLQ (other errors keep 5 attempts); the log contains only `id`, `type`, and the failing field name (does not log `data`) |
 
 ### Sample envelope
 ```json

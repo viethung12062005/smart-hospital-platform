@@ -28,6 +28,7 @@ import org.springframework.context.annotation.Import;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.support.MessageBuilder;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Consumer behaviour through the real Spring Cloud Function / Stream path (test binder, no broker):
@@ -48,6 +49,7 @@ import tools.jackson.databind.JsonNode;
 class ConsumerContentTypeTest {
   static final String BOOKED = "shp.scheduling.appointment-booked.v1";
   static final String CLOUDEVENTS_JSON = "application/cloudevents+json";
+  static final String TRACE_PARENT = "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01";
 
   @Autowired InputDestination input;
   @Autowired Recorder recorder;
@@ -60,6 +62,20 @@ class ConsumerContentTypeTest {
                     "../../../contracts/events/scheduling/appointment-booked.v1.example.json")));
     return CloudEvents.create(
         "scheduling", BOOKED, "Appointment/" + java.util.UUID.randomUUID(), data);
+  }
+
+  static CloudEvent withTraceParent(CloudEvent evt) {
+    return new CloudEvent(
+        evt.specVersion(),
+        evt.id(),
+        evt.source(),
+        evt.type(),
+        evt.subject(),
+        evt.time(),
+        evt.dataContentType(),
+        evt.dataSchema(),
+        TRACE_PARENT,
+        evt.data());
   }
 
   private void send(CloudEvent event, String contentType) {
@@ -80,10 +96,55 @@ class ConsumerContentTypeTest {
 
   @Test
   void cloudEventsJsonEnvelopeFromOlderPythonPublishersIsHandled() throws Exception {
-    CloudEvent evt = booked();
+    CloudEvent evt = withTraceParent(booked());
     send(evt, CLOUDEVENTS_JSON);
     await().atMost(Duration.ofSeconds(10)).until(() -> recorder.handled.contains(evt.id()));
-    assertThat(recorder.seen.get(0).specVersion()).isEqualTo(evt.specVersion());
+    CloudEvent received = recorder.byId(evt.id());
+    assertThat(received.specVersion()).isEqualTo(evt.specVersion());
+    assertThat(received.id()).isEqualTo(evt.id());
+    assertThat(received.source()).isEqualTo(evt.source());
+    assertThat(received.type()).isEqualTo(evt.type());
+    assertThat(received.subject()).isEqualTo(evt.subject());
+    assertThat(received.time()).isEqualTo(evt.time());
+    assertThat(received.dataContentType()).isEqualTo(evt.dataContentType());
+    assertThat(received.dataSchema()).isEqualTo(evt.dataSchema());
+    assertThat(received.traceParent()).isEqualTo(TRACE_PARENT);
+    assertThat(received.data()).isEqualTo(evt.data());
+  }
+
+  @Test
+  void cloudEventsJsonWithIdAndTypeInsideDataPayloadIsRebuiltFromHeaders() throws Exception {
+    CloudEvent base = withTraceParent(booked());
+    ObjectNode data = (ObjectNode) base.data().deepCopy();
+    data.put("id", "payload-inner-id");
+    data.put("type", "payload.inner.type");
+    CloudEvent evt =
+        new CloudEvent(
+            base.specVersion(),
+            base.id(),
+            base.source(),
+            base.type(),
+            base.subject(),
+            base.time(),
+            base.dataContentType(),
+            base.dataSchema(),
+            base.traceParent(),
+            data);
+    send(evt, CLOUDEVENTS_JSON);
+    await().atMost(Duration.ofSeconds(10)).until(() -> recorder.handled.contains(evt.id()));
+    CloudEvent received = recorder.byId(evt.id());
+    assertThat(received.specVersion()).isEqualTo(evt.specVersion());
+    assertThat(received.id()).isEqualTo(evt.id());
+    assertThat(received.source()).isEqualTo(evt.source());
+    assertThat(received.type()).isEqualTo(evt.type());
+    assertThat(received.subject()).isEqualTo(evt.subject());
+    assertThat(received.time()).isEqualTo(evt.time());
+    assertThat(received.dataContentType()).isEqualTo(evt.dataContentType());
+    assertThat(received.dataSchema()).isEqualTo(evt.dataSchema());
+    assertThat(received.traceParent()).isEqualTo(TRACE_PARENT);
+    assertThat(received.data()).isEqualTo(data);
+    assertThat(received.data().get("id").asString()).isEqualTo("payload-inner-id");
+    assertThat(received.data().get("type").asString()).isEqualTo("payload.inner.type");
   }
 
   @Test
@@ -140,6 +201,10 @@ class ConsumerContentTypeTest {
     final Map<String, AtomicInteger> attempts = new ConcurrentHashMap<>();
 
     volatile String failing;
+
+    CloudEvent byId(String id) {
+      return seen.stream().filter(e -> id.equals(e.id())).findFirst().orElseThrow();
+    }
 
     void handle(CloudEvent evt) {
       attempts.computeIfAbsent(evt.id(), k -> new AtomicInteger()).incrementAndGet();

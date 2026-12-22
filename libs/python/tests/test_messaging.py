@@ -4,7 +4,7 @@ import time
 import uuid
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pymongo.client_session import ClientSession
@@ -205,9 +205,12 @@ def test_publisher_declares_application_json_not_cloudevents_json() -> None:
         def __init__(self, **kwargs: Any) -> None:
             self.__dict__.update(kwargs)
 
+    class FakePika:
+        BasicProperties = FakeProps
+
     rabbit = RabbitBus.__new__(RabbitBus)
     rabbit._channel = FakeChannel()
-    rabbit._pika = type("P", (), {"BasicProperties": FakeProps})
+    cast(Any, rabbit)._pika = FakePika
     event = {"id": "e1", "type": "shp.ml.no-show-scored.v1", "data": {}}
     rabbit._do_publish(event)
 
