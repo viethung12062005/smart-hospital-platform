@@ -925,3 +925,38 @@ def test_quantity_is_not_an_appointment_list_index(message: str) -> None:
 def test_non_identifying_wording_does_not_select_single_booking(message: str) -> None:
     result = _run_cancel_turn(message, [APPT_1])
     assert result.proposal is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Nếu bạn đồng ý, hãy bấm Xác nhận bên dưới.",
+        "Nếu bạn muốn hủy, mình đã chuẩn bị thẻ hủy bên dưới.",
+        "If you want to proceed, I have prepared a confirmation card below.",
+        "Sau khi kiểm tra, mình đã tạo thẻ xác nhận hủy lịch bên dưới.",
+        "Trước khi bấm Xác nhận bên dưới, vui lòng kiểm tra lại thông tin.",
+        "Sau khi kiểm tra, mình đã hủy lịch của bạn.",
+        "Bạn không mất phí. Đã hủy lịch của bạn.",
+        "Lịch khám với BS. Lê Minh Quân đã được hủy.",
+    ],
+)
+def test_claims_card_explicit_and_sentence_boundary_regressions(text: str) -> None:
+    assert claims_card(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Nếu lịch đã được hủy trước 24h thì không mất phí.",
+        "Nếu bạn muốn, mình đã hủy lịch cho bạn.",
+        "Unless the appointment was cancelled earlier, a fee applies.",
+    ],
+)
+def test_claims_card_conditional_completion_not_claim(text: str) -> None:
+    assert not claims_card(text)
+
+
+@pytest.mark.parametrize("message", ["Hủy 2 dòng", "Hủy 2 số", "Hủy 2 items", "Hủy 2 rows"])
+def test_quantity_with_other_list_nouns_is_not_index(message: str) -> None:
+    result = _run_cancel_turn(message, [APPT_1, APPT_2], prior_cancel_choices=[APPT_1_ID, APPT_2_ID])
+    assert result.proposal is None
