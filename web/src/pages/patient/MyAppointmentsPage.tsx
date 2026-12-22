@@ -14,13 +14,15 @@ import {
   appointmentSpecialty,
   cancelAppointment,
   getAppointment,
+  participantName,
   participantRef,
   searchAppointments,
 } from '@/api/scheduling';
+import { refId } from '@/api/fhir';
 import { CANCEL_REASONS, specialtyName } from '@/api/terminology';
 import { vnDateTime } from '@/api/vnTime';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
-import { resolveParticipantName, usePractitionerNames } from '@/hooks/useDirectoryNames';
+import { usePractitionerDirectory } from '@/hooks/useDirectoryNames';
 import { useDisplayUserName } from '@/hooks/useDisplayUserName';
 import { isRefreshedAfterConflict, useConflictReload } from './appointmentConflict';
 import { ConflictReloadAlert } from './ConflictReloadAlert';
@@ -39,7 +41,7 @@ export function MyAppointmentsPage() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  const practitionerNames = usePractitionerNames();
+  const practitionerDirectory = usePractitionerDirectory();
   const displayUserName = useDisplayUserName();
   const [tab, setTab] = useState<string | null>('upcoming');
   const [viewingId, setViewingId] = useState<string | undefined>();
@@ -208,6 +210,26 @@ export function MyAppointmentsPage() {
   const rows = tab === 'upcoming' ? upcoming : past;
   const showPatientColumn = hasLinkedProfiles && activeProfileFilter !== me.data?.fhirUser;
 
+  function renderDoctorName(appt: Appointment) {
+    const inline = participantName(appt, 'Practitioner');
+    if (inline) return inline;
+    const id = refId(participantRef(appt, 'Practitioner'));
+    const resolved = id ? practitionerDirectory.names.get(id) : undefined;
+    if (resolved) return resolved;
+    if (practitionerDirectory.isLoading) {
+      return (
+        <Text span size="sm" c="dimmed" aria-busy="true">
+          {t('appt.loadingDoctor')}
+        </Text>
+      );
+    }
+    return (
+      <Text span size="sm" c="dimmed">
+        {t('appt.unknownDoctor')}
+      </Text>
+    );
+  }
+
   function renderPatientBadge(appt: Appointment) {
     const pRef = participantRef(appt, 'Patient');
     const info = pRef ? profileLabels.get(pRef) : undefined;
@@ -337,7 +359,7 @@ export function MyAppointmentsPage() {
                       <td className="strong">{vnDateTime(a.start)}</td>
                       {showPatientColumn && <td>{renderPatientBadge(a)}</td>}
                       <td>
-                        {resolveParticipantName(a, 'Practitioner', practitionerNames)}
+                        {renderDoctorName(a)}
                         {appointmentComment(a) && <span className="sub">{appointmentComment(a)}</span>}
                       </td>
                       <td>{specialtyName(appointmentSpecialty(a))}</td>
@@ -404,7 +426,7 @@ export function MyAppointmentsPage() {
                   </>
                 )}
                 <dt>{t('appt.doctor')}</dt>
-                <dd>{resolveParticipantName(detail.data, 'Practitioner', practitionerNames)}</dd>
+                <dd>{renderDoctorName(detail.data)}</dd>
                 <dt>{t('appt.specialty')}</dt>
                 <dd>{specialtyName(appointmentSpecialty(detail.data))}</dd>
                 <dt>{t('appt.status')}</dt>
@@ -433,7 +455,11 @@ export function MyAppointmentsPage() {
                           ?.valueReference?.reference?.replace('Appointment/', '');
                         const prev = prevId ? (appts.data ?? []).find((x) => x.id === prevId) : undefined;
                         if (prev) {
-                          return `${vnDateTime(prev.start)} · ${resolveParticipantName(prev, 'Practitioner', practitionerNames)}`;
+                          return (
+                            <>
+                              {vnDateTime(prev.start)} · {renderDoctorName(prev)}
+                            </>
+                          );
                         }
                         return prevId ? `Mã lịch cũ #${prevId.slice(-6)}` : '—';
                       })()}
@@ -477,7 +503,7 @@ export function MyAppointmentsPage() {
           <>
             <Text fw={600}>{vnDateTime(cancelTarget.start)}</Text>
             <Text size="sm" c="dimmed" mb="md">
-              {resolveParticipantName(cancelTarget, 'Practitioner', practitionerNames)}
+              {renderDoctorName(cancelTarget)}
             </Text>
             <Select
               label={t('appt.cancelReason')}

@@ -1,7 +1,7 @@
 import { Alert, Button, Group, SegmentedControl, Select, Stack, Text } from '@mantine/core';
 import type { Encounter } from '@medplum/fhirtypes';
 import { IconInfoCircle } from '@tabler/icons-react';
-import { useQueries, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
@@ -13,7 +13,7 @@ import { vnToday } from '@/api/vnTime';
 import { useAuth } from '@/auth/useAuth';
 import { PatientBanner } from '@/components/PatientSummary';
 import { BackBar, Card, EmptyState, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
-import { usePractitionerNames } from '@/hooks/useDirectoryNames';
+import { resolvePractitionerLabel, usePatientNamesById, usePractitionerDirectory } from '@/hooks/useDirectoryNames';
 
 async function loadClinicEncounters(selectedPatient: string | null, status: string): Promise<Encounter[]> {
   const statusFilter = status === 'all' ? undefined : status;
@@ -68,7 +68,7 @@ export function EncountersPage() {
 
   const selectedPatientQuery = useQuery({
     queryKey: ['patient-name', selectedPatient],
-    queryFn: () => getPatient(selectedPatient!),
+    queryFn: ({ signal }) => getPatient(selectedPatient!, { signal }),
     enabled: !!selectedPatient,
     staleTime: 5 * 60_000,
     retry: false,
@@ -103,7 +103,7 @@ export function EncountersPage() {
     return all.filter((e) => e.participant?.some((p) => p.individual?.reference === myPractitionerRef));
   }, [encounters.data, isDoctorOnly, myPractitionerRef]);
 
-  const practitionerNames = usePractitionerNames(!isDoctorOnly);
+  const practitionerDirectory = usePractitionerDirectory(!isDoctorOnly);
   const missingPatientIds = useMemo(() => {
     const ids = new Set<string>();
     for (const e of visibleEncounters) {
@@ -114,30 +114,16 @@ export function EncountersPage() {
     return [...ids].slice(0, 30);
   }, [visibleEncounters]);
 
-  const patientLookups = useQueries({
-    queries: missingPatientIds.map((id) => ({
-      queryKey: ['patient-name', id],
-      queryFn: () => getPatient(id),
-      staleTime: 5 * 60_000,
-      retry: false,
-    })),
-  });
+  const directoryPatientNames = usePatientNamesById(missingPatientIds);
 
   const patientNames = useMemo(() => {
-    const map = new Map<string, string>();
-    missingPatientIds.forEach((id, idx) => {
-      const p = patientLookups[idx]?.data;
-      if (p) {
-        const name = formatName(p.name);
-        if (name) map.set(id, name);
-      }
-    });
+    const map = new Map(directoryPatientNames);
     if (selectedPatient && selectedPatientQuery.data) {
       const name = formatName(selectedPatientQuery.data.name);
       if (name) map.set(selectedPatient, name);
     }
     return map;
-  }, [missingPatientIds, patientLookups, selectedPatient, selectedPatientQuery.data]);
+  }, [directoryPatientNames, selectedPatient, selectedPatientQuery.data]);
 
   const patientOptions = useMemo(() => {
     const opts = (patientMatches.data ?? [])
@@ -284,9 +270,12 @@ export function EncountersPage() {
                   const pid = refId(e.subject);
                   const patName = e.subject?.display || (pid ? (patientNames.get(pid) ?? `BN #${pid.slice(-6)}`) : '');
                   const docId = refId(e.participant?.[0]?.individual);
-                  const docName =
-                    e.participant?.[0]?.individual?.display ||
-                    (docId ? (practitionerNames.get(docId) ?? `BS #${docId.slice(-6)}`) : '');
+                  const docName = resolvePractitionerLabel(
+                    e.participant?.[0]?.individual?.display,
+                    docId,
+                    practitionerDirectory,
+                    { loading: t('appt.loadingDoctor'), unknown: t('appt.unknownDoctor') },
+                  );
                   const specCode = e.serviceType?.coding?.[0]?.code;
                   const isActive = e.status === 'arrived' || e.status === 'in-progress';
                   // IMPORTANT: Keep row action link labels free of digits (\d) so `getByRole('link', { name: /\d/ })` uniquely matches the date link.

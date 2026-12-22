@@ -2,10 +2,10 @@
 name: svc-ai
 on:
   pull_request:
-    paths: ["services/ai/**", ".github/workflows/svc-ai.yml"]
+    paths: ["services/ai/**", "contracts/**", "libs/python/**", ".github/workflows/svc-ai.yml"]
   push:
     branches: [main]
-    paths: ["services/ai/**", ".github/workflows/svc-ai.yml"]
+    paths: ["services/ai/**", "contracts/**", "libs/python/**", ".github/workflows/svc-ai.yml"]
 permissions:
   contents: read
 jobs:
