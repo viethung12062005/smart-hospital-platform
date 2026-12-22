@@ -70,7 +70,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
   const patients = useQuery({
     queryKey: ['front-desk-patients', submittedQuery],
     queryFn: () => searchPatients(submittedQuery),
-    enabled: submittedQuery.length > 0,
+    enabled: submittedQuery.length >= 3,
   });
 
   const doctors = useQuery({
@@ -156,7 +156,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
 
   function runSearch(): void {
     const q = queryInput.trim();
-    if (!q) return;
+    if (q.length < 3) return;
     setSubmittedQuery(q);
   }
 

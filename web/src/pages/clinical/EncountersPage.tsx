@@ -88,7 +88,7 @@ export function EncountersPage() {
   const patientMatches = useQuery({
     queryKey: ['encounter-patient-picker', patientQuery],
     queryFn: () => searchPatients(patientQuery.trim()),
-    enabled: patientQuery.trim().length >= 2,
+    enabled: patientQuery.trim().length >= 3,
   });
 
   const encounters = useQuery({
@@ -189,7 +189,7 @@ export function EncountersPage() {
               placeholder="Lọc theo tên / SĐT / mã BN..."
               searchable
               clearable
-              nothingFoundMessage={patientQuery.trim().length < 2 ? undefined : t('common.noData')}
+              nothingFoundMessage={patientQuery.trim().length < 3 ? undefined : t('common.noData')}
               searchValue={patientQuery}
               onSearchChange={setPatientQuery}
               value={selectedPatient}

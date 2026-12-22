@@ -314,6 +314,25 @@ describe('Front desk operations (WEB-08)', () => {
     expect(screen.queryByRole('dialog', { name: 'Bổ sung số CCCD' })).not.toBeInTheDocument();
   });
 
+  it('does not search patients by name with fewer than 3 characters (AC-SP.1)', async () => {
+    const user = userEvent.setup();
+    let searches = 0;
+    server.use(
+      http.post('/fhir/Patient/_search', () => {
+        searches += 1;
+        return undefined;
+      }),
+    );
+
+    renderApp('/queue', 'nurse');
+    await user.click(await screen.findByRole('button', { name: 'Đặt lịch hộ' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Đặt lịch khám hộ bệnh nhân' });
+
+    await user.type(within(dialog).getByLabelText('Tìm bệnh nhân'), 'Bi');
+    await user.click(within(dialog).getByRole('button', { name: 'Tìm kiếm' }));
+    expect(searches).toBe(0);
+  });
+
   it('books an appointment on behalf of a patient with channel=staff and handles slot suggestions', async () => {
     const user = userEvent.setup();
     let seenBody: Parameters | undefined;

@@ -2029,6 +2029,8 @@ export const handlers = [
       const name = form.get('name');
       const phone = form.get('phone');
       const mrn = form.get('identifier')?.split('|')[1];
+      // AC-SP.1: like the real API, a name search needs at least 3 characters.
+      if (name && !phone && !mrn && name.trim().length < 3) return problemJson(request, 400, 'validation-failed');
       const list = db.patients.filter((p) => {
         if (name) return strip(`${p.name?.[0]?.family} ${p.name?.[0]?.given?.join(' ')}`).includes(strip(name));
         if (phone) return p.telecom?.some((t) => t.value === phone);
