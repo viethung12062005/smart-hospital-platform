@@ -14,11 +14,13 @@ import org.shp.events.audit.AuditActions;
 import org.shp.events.audit.AuditRecord;
 import org.shp.events.audit.AuditRecordBuilder;
 import org.shp.events.audit.AuditSink;
+import org.shp.web.auth.IdentityResolver;
 import org.shp.web.errors.ErrorCatalog;
 import org.shp.web.errors.ErrorInfo;
 import org.shp.web.errors.ShpException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -78,6 +80,7 @@ public class RecordClaims {
   private final IdentityLinkRepository links;
   private final AuditSink audit;
   private final Clock clock;
+  private final IdentityResolver identityResolver;
 
   public RecordClaims(
       MongoTemplate mongo,
@@ -86,12 +89,25 @@ public class RecordClaims {
       IdentityLinkRepository links,
       AuditSink audit,
       Clock clock) {
+    this(mongo, attempts, otp, links, audit, clock, null);
+  }
+
+  @Autowired
+  public RecordClaims(
+      MongoTemplate mongo,
+      LinkAttempts attempts,
+      OtpClient otp,
+      IdentityLinkRepository links,
+      AuditSink audit,
+      Clock clock,
+      IdentityResolver identityResolver) {
     this.mongo = mongo;
     this.attempts = attempts;
     this.otp = otp;
     this.links = links;
     this.audit = audit;
     this.clock = clock;
+    this.identityResolver = identityResolver;
   }
 
   /**
@@ -151,9 +167,12 @@ public class RecordClaims {
     String challengeId = null;
     // exactly one candidate, and the number in it (the one matched) has codes left
     if (candidates.size() == 1 && attempts.codesSentTo(phoneHash, WINDOW) < MAX_CODES_PER_NUMBER) {
+      Document matchedDoc = candidates.getFirst();
+      String storedEmail = AdultRelativeLinks.extractStoredEmail(matchedDoc);
+      String otpTarget = storedEmail != null ? storedEmail : phone;
       try {
-        challengeId = otp.send(PURPOSE, phone, "vi");
-        patientId = candidates.getFirst().getString("_id");
+        challengeId = otp.send(PURPOSE, otpTarget, "vi");
+        patientId = matchedDoc.getString("_id");
       } catch (RuntimeException e) {
         // the answer stays the same; the person can ask again or go to the counter
         LOG.warn("No code sent for a record claim: {}", e.getClass().getSimpleName());
@@ -207,6 +226,9 @@ public class RecordClaims {
       audit.emit(
           record(subject, AuditActions.DENIED, patientId, "claim-record: linked to another"));
       throw new RuleException(RECORD_ALREADY_LINKED, "Please go to the counter.");
+    }
+    if (identityResolver != null) {
+      identityResolver.evict(subject);
     }
     audit.emit(record(subject, AuditActions.SUCCESS, patientId, "claim-record: code verified"));
     return patientId;

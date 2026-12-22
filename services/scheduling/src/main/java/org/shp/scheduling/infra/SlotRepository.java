@@ -217,4 +217,55 @@ public class SlotRepository {
                 rs.getTimestamp("end_at").toInstant()))
         .optional();
   }
+
+  /** Return all slots for a schedule within {@code [rangeStart, rangeEnd)}, ordered by start. */
+  @Transactional(readOnly = true)
+  public List<SlotRecord> findByScheduleAndRange(
+      UUID scheduleId, Instant rangeStart, Instant rangeEnd) {
+    Objects.requireNonNull(scheduleId, "scheduleId must not be null");
+    Objects.requireNonNull(rangeStart, "rangeStart must not be null");
+    Objects.requireNonNull(rangeEnd, "rangeEnd must not be null");
+    return jdbc.sql(
+            """
+            SELECT id, version_id, last_updated, schedule_id, practitioner_id,
+                   specialty, status, start_at, end_at, content
+            FROM scheduling.slot
+            WHERE schedule_id = ? AND start_at >= ? AND start_at < ?
+            ORDER BY start_at ASC, id ASC
+            """)
+        .params(scheduleId, Timestamp.from(rangeStart), Timestamp.from(rangeEnd))
+        .query(SLOT_MAPPER)
+        .list();
+  }
+
+  /**
+   * Count doctor self-blocked quick slots ({@code busy-unavailable} excluding formal approved leave
+   * comments starting with {@code approvedLeavePrefix}) within a calendar-day window.
+   */
+  @Transactional(readOnly = true)
+  public int countDoctorQuickBlockedInWindow(
+      UUID practitionerId, Instant dayStart, Instant dayEnd, String approvedLeavePrefix) {
+    Objects.requireNonNull(practitionerId, "practitionerId must not be null");
+    Objects.requireNonNull(dayStart, "dayStart must not be null");
+    Objects.requireNonNull(dayEnd, "dayEnd must not be null");
+    Integer count =
+        jdbc.sql(
+                """
+                SELECT COUNT(*)
+                FROM scheduling.slot
+                WHERE practitioner_id = ?
+                  AND status = 'busy-unavailable'
+                  AND start_at >= ?
+                  AND start_at < ?
+                  AND COALESCE(content->>'comment', '') NOT LIKE ?
+                """)
+            .params(
+                practitionerId,
+                Timestamp.from(dayStart),
+                Timestamp.from(dayEnd),
+                approvedLeavePrefix + "%")
+            .query(Integer.class)
+            .single();
+    return count != null ? count : 0;
+  }
 }

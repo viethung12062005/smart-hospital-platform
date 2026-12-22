@@ -72,7 +72,7 @@ export function FindDoctorPage() {
                         </span>
                       </div>
                     </Group>
-                    {canBook && (
+                    {canBook ? (
                       <Button
                         component={Link}
                         to={`/book?specialty=${sp}&practitioner=${practitioner.id}`}
@@ -81,6 +81,16 @@ export function FindDoctorPage() {
                         variant="light"
                       >
                         {t('doctor.book')}
+                      </Button>
+                    ) : (
+                      <Button
+                        component={Link}
+                        to={`/schedule?practitioner=${encodeURIComponent(practitioner.id ?? '')}`}
+                        fullWidth
+                        mt="md"
+                        variant="light"
+                      >
+                        {t('nav.schedule')}
                       </Button>
                     )}
                   </Card>

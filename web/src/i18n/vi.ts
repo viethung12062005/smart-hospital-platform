@@ -153,6 +153,7 @@ export const vi = {
   nav: {
     extractions: 'Đánh giá trích xuất',
     groupAudit: 'Kiểm tra và giám sát',
+    staffAccounts: 'Quản lý nhân sự',
     audit: 'Nhật ký kiểm tra',
     groupMain: 'Tổng quan',
     groupRecord: 'Hồ sơ',
@@ -214,6 +215,15 @@ export const vi = {
     replaced: 'Đã thay tệp "{{title}}" (phiên bản {{version}}), cần duyệt lại',
     removed: 'Đã gỡ "{{title}}"',
     indexError: 'Lập chỉ mục lỗi: {{error}}',
+    view: 'Xem',
+    viewDoc: 'Xem toàn bộ tài liệu {{title}}',
+    citedBadge: 'Phần được trích dẫn',
+    fullDocument: 'Toàn văn tài liệu',
+    pageLabel: 'Trang {{page}}',
+    noContent: 'Tài liệu không có nội dung văn bản.',
+    retiredTitle: 'Tài liệu đã hết hiệu lực',
+    retiredWarning:
+      'Tài liệu này đã bị gỡ bỏ và không còn được áp dụng trong thực hành lâm sàng. Vui lòng tham khảo phiên bản mới nhất.',
   },
   usage: {
     title: 'Chi phí và mức dùng AI',
@@ -306,6 +316,8 @@ export const vi = {
     date: 'Ngày khám',
     slots: 'Giờ còn trống',
     noSlots: 'Không còn giờ trống trong ngày này. Hãy chọn ngày khác.',
+    slotExpired:
+      'Giờ khám đã chọn vừa qua thời điểm bắt đầu. Danh sách giờ trống đã được tải lại, vui lòng chọn giờ khác.',
     pickSlot: 'Chọn một giờ khám để tiếp tục.',
     comment: 'Lý do khám (không bắt buộc)',
     commentHint: 'Tối đa 500 ký tự. Không ghi số giấy tờ hay thông tin của người khác.',
@@ -374,6 +386,8 @@ export const vi = {
     refreshing: 'Đang tải thông tin mới nhất của lịch hẹn…',
     rescheduleHint:
       'Đổi lịch sẽ tự động hủy lịch cũ và đặt giờ mới trong cùng một thao tác; nếu giờ mới không còn trống, lịch cũ vẫn giữ nguyên.',
+    loadingDoctor: 'Đang tải tên bác sĩ…',
+    unknownDoctor: 'Chưa cập nhật bác sĩ',
   },
   relatives: {
     title: 'Hồ sơ người thân',
@@ -431,6 +445,10 @@ export const vi = {
     sub: 'Check-in được từ 60 phút trước đến 30 phút sau giờ hẹn.',
     checkIn: 'Check-in',
     checkedIn: 'Đã check-in {{name}}',
+    viewPatient: 'Xem hồ sơ',
+    startEncounter: 'Khám bệnh',
+    openQueue: 'Mở hàng đợi',
+    slotReasonNote: 'Lý do khám',
     time: 'Giờ',
     date: 'Ngày',
     today: 'Hôm nay',
@@ -446,6 +464,20 @@ export const vi = {
     checkInWindowTitle: 'Chưa thể check-in ngoài khung giờ quy định',
     checkInWindowBody:
       'Lịch hẹn của {{name}} lúc {{time}} đang nằm ngoài khung giờ check-in (từ 60 phút trước đến 30 phút sau giờ hẹn).',
+    filterDoctor: 'Lọc theo bác sĩ',
+    allDoctors: 'Tất cả bác sĩ',
+    searchPatientPlaceholder: 'Tìm tên, SĐT hoặc mã BN…',
+    searchPatientNamePlaceholder: 'Tìm theo tên bệnh nhân…',
+    searchMinChars: 'Nhập ít nhất 2 ký tự để tìm bệnh nhân trên máy chủ.',
+    moreResults: 'Đang hiển thị {{count}} lịch hẹn — còn thêm kết quả.',
+    loadMore: 'Xem thêm',
+    pickPatientHint: 'Tìm thấy {{count}} bệnh nhân khớp. Chọn một bệnh nhân để xem chính xác lịch hẹn:',
+    tooManyPatientsHint: 'Có {{count}} bệnh nhân khớp. Hãy chọn một bệnh nhân bên dưới, hoặc tìm bằng SĐT hay mã BN.',
+    clearPatientFilter: 'Xóa lọc bệnh nhân',
+  },
+  staffAccounts: {
+    searchLabel: 'Tìm kiếm tài khoản nhân sự',
+    searchPlaceholder: 'Tìm tên, mã NV, chuyên khoa hoặc mã định danh…',
   },
   schedule: {
     title: 'Lịch bác sĩ',
@@ -557,6 +589,7 @@ export const vi = {
     vitals: 'Sinh hiệu gần nhất',
     none: 'Không có',
     startSearch: 'Nhập từ khóa để tìm bệnh nhân.',
+    recentPatients: 'Bệnh nhân gần đây',
     noCareTitle: 'Bạn không điều trị bệnh nhân này',
     noCareHint:
       'Bạn chưa có quan hệ điều trị với bệnh nhân này nên không mở được hồ sơ. Trong tình huống cấp cứu, hãy dùng truy cập khẩn cấp (break-glass): hồ sơ mở ở chế độ chỉ đọc trong 60 phút và DPO được thông báo.',
@@ -592,8 +625,8 @@ export const vi = {
     deskDuplicateBody:
       'Đã có hồ sơ trùng số điện thoại và ngày sinh nên chưa tạo hồ sơ mới. Hãy tìm bệnh nhân trước. Nếu đã kiểm tra trực tiếp (ví dụ giấy tờ tùy thân) và đây là người khác, bạn có thể vẫn tạo hồ sơ kèm lý do; thao tác này được ghi nhật ký kiểm toán.',
     overrideReason: 'Lý do vẫn tạo hồ sơ',
-    overrideReasonHint: '10 đến 200 ký tự, gõ không dấu.',
-    overrideReasonLength: 'Lý do cần từ 10 đến 200 ký tự.',
+    overrideReasonHint: '10 đến 180 ký tự, gõ không dấu.',
+    overrideReasonLength: 'Lý do cần từ 10 đến 180 ký tự.',
     overrideReasonAscii: 'Hãy gõ lý do không dấu (chỉ chữ cái Latin, số và dấu câu).',
     createAnyway: 'Vẫn tạo hồ sơ',
     openRecord: 'Mở hồ sơ',

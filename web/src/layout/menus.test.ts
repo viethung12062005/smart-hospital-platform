@@ -18,7 +18,7 @@ describe('menu by role', () => {
     ]);
   });
 
-  it('a doctor sees the queue, schedule, patients, encounters and the assistant', () => {
+  it('a doctor sees the queue, schedule, patients, encounters and the assistant (not KB governance)', () => {
     expect(hrefs(['doctor'])).toEqual([
       '/',
       '/queue',
@@ -27,8 +27,8 @@ describe('menu by role', () => {
       '/encounters',
       '/staff/extractions',
       '/assistant',
-      '/knowledge',
     ]);
+    expect(hrefs(['doctor'])).not.toContain('/knowledge');
   });
 
   it('a nurse sees front-desk registration', () => {
@@ -36,8 +36,8 @@ describe('menu by role', () => {
     expect(hrefs(['patient'])).not.toContain('/registration');
   });
 
-  it('an administrator sees the schedule, knowledge base, AI cost and audit', () => {
-    expect(hrefs(['admin'])).toEqual(['/', '/schedule', '/knowledge', '/ai-usage', '/audit']);
+  it('an administrator sees the schedule, knowledge base, AI cost, staff accounts and audit', () => {
+    expect(hrefs(['admin'])).toEqual(['/', '/schedule', '/knowledge', '/ai-usage', '/staff-accounts', '/audit']);
   });
 
   it('the DPO sees the home page and audit management', () => {

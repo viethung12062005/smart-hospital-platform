@@ -41,7 +41,7 @@ export function CccdSupplementModal(props: CccdSupplementModalProps) {
   const revealGeneration = useRef(0);
 
   const record = useQuery({
-    queryKey: ['patient', patientId],
+    queryKey: ['patient-versioned', patientId],
     queryFn: () => getPatientWithVersion(patientId),
   });
 
@@ -72,7 +72,11 @@ export function CccdSupplementModal(props: CccdSupplementModalProps) {
     onSuccess: (saved) => {
       const m = cccdValueOf(saved.patient) ?? maskCccd(number);
       notifications.show({ color: 'teal', message: t('cccd.saved', { masked: m }) });
-      queryClient.setQueryData(['patient', patientId], saved);
+      queryClient.setQueryData(['patient-versioned', patientId], saved);
+      queryClient.setQueryData(['patient', patientId], saved.patient);
+      void queryClient.invalidateQueries({ queryKey: ['patient-versioned', patientId] });
+      void queryClient.invalidateQueries({ queryKey: ['patient', patientId] });
+      void queryClient.invalidateQueries({ queryKey: ['patient-name', patientId] });
       setNumber('');
       setConsent(false);
       setReason('');
@@ -83,6 +87,7 @@ export function CccdSupplementModal(props: CccdSupplementModalProps) {
     },
     onError: (e) => {
       if (e instanceof ApiError && e.status === 412) {
+        void queryClient.invalidateQueries({ queryKey: ['patient-versioned', patientId] });
         void queryClient.invalidateQueries({ queryKey: ['patient', patientId] });
       }
     },

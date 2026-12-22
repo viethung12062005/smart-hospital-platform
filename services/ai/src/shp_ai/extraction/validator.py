@@ -31,8 +31,8 @@ LAB_RANGES: dict[str, dict[str, tuple[float, float]]] = {
     "glucose": {"mmol/L": (0.5, 60.0), "mg/dL": (10.0, 1100.0)},
     "hba1c": {"%": (2.0, 25.0), "mmol/mol": (10.0, 240.0)},
     "hemoglobin": {"g/dL": (2.0, 25.0), "g/L": (20.0, 250.0)},
-    "systolic_bp": {"mmHg": (40.0, 300.0)},
-    "diastolic_bp": {"mmHg": (20.0, 200.0)},
+    "systolic_bp": {"mmHg": (50.0, 260.0)},
+    "diastolic_bp": {"mmHg": (30.0, 160.0)},
     "creatinine": {"mg/dL": (0.1, 30.0), "umol/L": (10.0, 2650.0)},
     "cholesterol": {"mmol/L": (1.0, 25.0), "mg/dL": (40.0, 1000.0)},
     "wbc": {"10^9/L": (0.1, 300.0), "K/uL": (0.1, 300.0)},
@@ -201,9 +201,13 @@ def _validate_lab_field(name: str, value: Any, unit: str | None) -> tuple[Any, s
         if not m:
             return value, norm_unit or "mmHg", "blood_pressure must be formatted as systolic/diastolic"
         sys_val, dia_val = float(m.group(1)), float(m.group(2))
-        if not (40.0 <= sys_val <= 300.0 and 20.0 <= dia_val <= 200.0 and sys_val > dia_val):
+        if not (50.0 <= sys_val <= 260.0 and 30.0 <= dia_val <= 160.0 and sys_val > dia_val):
             return value, norm_unit or "mmHg", f"blood_pressure {value} out of plausible range"
         return f"{int(round(sys_val))}/{int(round(dia_val))}", "mmHg", None
+
+    if name in ("wbc", "platelets") and norm_unit == "g/L":
+        # Vietnamese lab reports write "G/L" (giga per liter) which equals 10^9/L.
+        norm_unit = "10^9/L"
 
     if name not in LAB_RANGES:
         num = _parse_number(value)
@@ -246,10 +250,12 @@ def _validate_prescription_field(name: str, value: Any, unit: str | None) -> tup
             if not m:
                 return value, unit, "dosage must include a positive numeric amount and unit"
             amt = float(m.group(1).replace(",", "."))
-            dose_unit = m.group(2).lower()
+            dose_unit_raw = m.group(2)
+            dose_unit = dose_unit_raw.lower()
             if amt <= 0 or amt > 100_000 or dose_unit not in _DOSE_UNITS:
                 return value, unit, f"dosage {text!r} outside plausible range or unknown unit"
-            return text, unit.strip() if isinstance(unit, str) and unit.strip() else None, None
+            norm_unit = unit.strip() if isinstance(unit, str) and unit.strip() else dose_unit_raw
+            return amt, norm_unit, None
         return value, unit, "dosage must be a positive dose string or number with unit"
 
     if name == "frequency":
@@ -349,6 +355,53 @@ def _normalized_value_key(f: ExtractedField) -> tuple[str, str | None]:
     return json.dumps(val, sort_keys=True, default=str), f.unit
 
 
+def _merge_blood_pressure_fields(raw_fields: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Combine a systolic_bp + diastolic_bp pair into a single canonical blood_pressure field when both appear."""
+    names = [str(item.get("name") or "").strip().lower() for item in raw_fields if isinstance(item, dict)]
+    if "blood_pressure" in names or "systolic_bp" not in names or "diastolic_bp" not in names:
+        return raw_fields
+
+    sys_indices = [
+        idx
+        for idx, item in enumerate(raw_fields)
+        if isinstance(item, dict) and str(item.get("name") or "").strip().lower() == "systolic_bp"
+    ]
+    dia_indices = [
+        idx
+        for idx, item in enumerate(raw_fields)
+        if isinstance(item, dict) and str(item.get("name") or "").strip().lower() == "diastolic_bp"
+    ]
+    if len(sys_indices) != 1 or len(dia_indices) != 1:
+        return raw_fields
+
+    sys_item = raw_fields[sys_indices[0]]
+    dia_item = raw_fields[dia_indices[0]]
+    sys_val = _parse_number(sys_item.get("value"))
+    dia_val = _parse_number(dia_item.get("value"))
+    sys_conf = _parse_confidence(sys_item.get("confidence"))
+    dia_conf = _parse_confidence(dia_item.get("confidence"))
+    if sys_val is None or dia_val is None or sys_conf is None or dia_conf is None:
+        return raw_fields
+
+    merged: dict[str, Any] = {
+        "name": "blood_pressure",
+        "value": f"{int(round(sys_val))}/{int(round(dia_val))}",
+        "unit": "mmHg",
+        "confidence": min(sys_conf, dia_conf),
+        "page": _parse_page(sys_item.get("page")),
+        "bbox": sys_item.get("bbox"),
+    }
+    first_idx = min(sys_indices[0], dia_indices[0])
+    drop = {sys_indices[0], dia_indices[0]}
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw_fields):
+        if idx == first_idx:
+            out.append(merged)
+        if idx not in drop:
+            out.append(item)
+    return out
+
+
 def validate_extraction(doc_type: str, raw_fields: list[dict[str, Any]]) -> ValidationResult:
     """Validate all extracted fields, compute `overallConfidence = min(required)`, and set `suggestedAccept`."""
     canonical_type = normalize_doc_type(doc_type)
@@ -356,7 +409,8 @@ def validate_extraction(doc_type: str, raw_fields: list[dict[str, Any]]) -> Vali
         raise ValueError(f"unsupported docType: {doc_type}")
 
     category = DOC_TYPE_TO_CATEGORY[canonical_type]
-    validated = [validate_field(canonical_type, item) for item in raw_fields if isinstance(item, dict)]
+    normalized_raw = _merge_blood_pressure_fields(raw_fields) if canonical_type == DOC_TYPE_LAB_RESULT else raw_fields
+    validated = [validate_field(canonical_type, item) for item in normalized_raw if isinstance(item, dict)]
     errors = [f.validation_error for f in validated if not f.valid and f.validation_error]
 
     by_name: dict[str, list[ExtractedField]] = {}

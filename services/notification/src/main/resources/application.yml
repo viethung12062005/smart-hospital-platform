@@ -45,6 +45,7 @@ shp:
       monthly-budget: ${SHP_OTP_SMS_MONTHLY_BUDGET:0}
     email:
       mode: ${SHP_OTP_EMAIL_MODE:fake}
+      from: ${SHP_OTP_EMAIL_FROM:${SHP_NOTIFICATION_CHANNEL_EMAIL_FROM:}}
 
 server:
   port: 8080

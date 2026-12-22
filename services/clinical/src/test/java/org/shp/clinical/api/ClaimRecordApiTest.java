@@ -129,6 +129,11 @@ class ClaimRecordApiTest extends ClinicalApiTestBase {
   @Test
   void theRightCodeLinksTheAccountToTheMatchingRecord() throws Exception {
     long before = mongo.count(new Query(), "patients");
+    // Warm IdentityResolver miss-cache before claiming
+    var beforeMe = call("GET", "/api/v1/me", token(account, "patient"), null);
+    assertThat(beforeMe.statusCode()).isEqualTo(200);
+    assertThat(beforeMe.body()).contains("\"fhirUser\":null");
+
     var res = claim(account, body("1980-02-02", "0901 000 061"));
     assertThat(res.statusCode()).as(res.body()).isEqualTo(200);
     assertThat(res.body()).contains("claim-sent").doesNotContain(an);
@@ -137,6 +142,10 @@ class ClaimRecordApiTest extends ClinicalApiTestBase {
     var ok = verify(account, CODE);
     assertThat(ok.statusCode()).as(ok.body()).isEqualTo(200);
     assertThat(ok.body()).contains(an);
+    // IdentityResolver cache was evicted so /api/v1/me returns the claimed Patient immediately
+    var afterMe = call("GET", "/api/v1/me", token(account, "patient"), null);
+    assertThat(afterMe.statusCode()).isEqualTo(200);
+    assertThat(afterMe.body()).contains("Patient/" + an).contains("Nguyễn Văn An");
     assertThat(linkOf(account).getString("fhirUser")).isEqualTo("Patient/" + an);
     assertThat(mongo.count(new Query(), "patients")).isEqualTo(before);
     assertThat(auditRecords())

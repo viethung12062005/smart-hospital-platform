@@ -44,22 +44,57 @@ public final class IdentityResolver {
   }
 
   public Optional<IdentityLink> resolve(String subject) {
+    return resolve(subject, false);
+  }
+
+  /**
+   * Look up the identity link for {@code subject}. When {@code requireLinked} is {@code true} and
+   * the cached entry is unlinked ({@code link.isEmpty()} or {@code fhirUserId == null}), evicts the
+   * cached entry and re-resolves from {@link IdentityLinkClient} so a newly registered account sees
+   * its link immediately across services without waiting for {@link #MISS_TTL}.
+   */
+  public Optional<IdentityLink> resolve(String subject, boolean requireLinked) {
     if (subject == null || subject.isEmpty()) {
       throw new IllegalArgumentException("subject is required");
     }
     Instant now = clock.instant();
     Entry hit = cache.get(subject);
     if (hit != null && hit.expires().isAfter(now)) {
-      return hit.link().map(l -> l.activeAt(now));
+      boolean hasLinkedUser =
+          hit.link().map(l -> l.fhirUserId() != null && !l.fhirUserId().isBlank()).orElse(false);
+      if (hasLinkedUser || !requireLinked) {
+        return hit.link().map(l -> l.activeAt(now));
+      }
+      cache.remove(subject, hit);
     }
+    return fetchAndCache(subject, now, hit);
+  }
+
+  /**
+   * Evicts any cached entry for {@code subject} and resolves fresh from {@link IdentityLinkClient},
+   * preserving {@link #STALE_MAX} fallback if the identity service is temporarily unreachable.
+   */
+  public Optional<IdentityLink> refresh(String subject) {
+    if (subject == null || subject.isEmpty()) {
+      throw new IllegalArgumentException("subject is required");
+    }
+    Instant now = clock.instant();
+    Entry previous = cache.remove(subject);
+    return fetchAndCache(subject, now, previous);
+  }
+
+  private Optional<IdentityLink> fetchAndCache(String subject, Instant now, Entry previous) {
     Optional<IdentityLink> link;
     try {
       link = client.find(subject);
     } catch (RuntimeException e) {
-      if (hit != null && hit.link().isPresent() && hit.fetched().plus(STALE_MAX).isAfter(now)) {
+      if (previous != null
+          && previous.link().isPresent()
+          && previous.fetched().plus(STALE_MAX).isAfter(now)) {
         // No subject or identifier in the log: the cause is enough to diagnose the outage.
         log.warn("Identity service unavailable, serving a cached link: {}", e.toString());
-        return hit.link()
+        return previous
+            .link()
             .map(l -> new IdentityLink(l.fhirUserType(), l.fhirUserId(), l.disabled()));
       }
       log.warn("Identity service unavailable and no cached link: {}", e.toString());
@@ -68,8 +103,10 @@ public final class IdentityResolver {
     if (cache.size() >= MAX_ENTRIES) {
       cache.clear(); // simple and safe: only costs a few extra lookups
     }
-    cache.put(subject, new Entry(link, now, now.plus(link.isPresent() ? LINK_TTL : MISS_TTL)));
-    return link;
+    boolean linked =
+        link.map(l -> l.fhirUserId() != null && !l.fhirUserId().isBlank()).orElse(false);
+    cache.put(subject, new Entry(link, now, now.plus(linked ? LINK_TTL : MISS_TTL)));
+    return link.map(l -> l.activeAt(now));
   }
 
   public void evict(String subject) {

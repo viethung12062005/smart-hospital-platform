@@ -33,7 +33,9 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       mode,
       refresh,
       signIn: (returnTo) => session.signIn(returnTo),
+      signUp: (returnTo) => session.signUp(returnTo),
       signInAs: (role) => setUser(session.signInMock(role)),
+      signInNewPatientMock: () => setUser(session.signInMockNewPatient()),
       signOut: async () => {
         await session.signOut();
         setUser(undefined);

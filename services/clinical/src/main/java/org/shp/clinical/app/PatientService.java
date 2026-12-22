@@ -207,7 +207,10 @@ public class PatientService {
       boolean created = "create".equals(h.operation());
       var entry = bundle.addEntry();
       entry.setFullUrl("Patient/" + id + "/_history/" + h.versionId());
-      entry.setResource(FhirJson.parse(h.resource().toJson(), Patient.class));
+      Patient snapshot = FhirJson.parse(h.resource().toJson(), Patient.class);
+      // CLN-30 defense-in-depth: never expose any raw CCCD from legacy history snapshots.
+      snapshot.getIdentifier().removeIf(i -> NationalIdRules.SYSTEM.equals(i.getSystem()));
+      entry.setResource(snapshot);
       entry
           .getRequest()
           .setMethod(created ? HTTPVerb.POST : HTTPVerb.PUT)

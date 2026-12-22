@@ -34,6 +34,41 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+::selection {
+  background: var(--shp-mint);
+  color: var(--shp-teal-d);
+}
+
+/* Prevent raw browser #0000EE blue and #551A8B visited-purple on clinical content links without touching AppShell nav. */
+main a:not([class*='mantine-']),
+main a:not([class*='mantine-']):visited,
+.shp-page a:not([class*='mantine-']),
+.shp-page a:not([class*='mantine-']):visited,
+.shp-link,
+.shp-link:visited {
+  color: var(--shp-teal-d);
+  font-weight: 600;
+  text-decoration: none;
+  transition: color 120ms ease;
+}
+main a:not([class*='mantine-']):hover,
+.shp-page a:not([class*='mantine-']):hover,
+.shp-link:hover {
+  color: var(--shp-teal);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+main a:not([class*='mantine-']):focus-visible,
+.shp-page a:not([class*='mantine-']):focus-visible,
+.shp-link:focus-visible {
+  outline: 2px solid var(--shp-teal);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.mantine-Anchor-root:visited {
+  color: var(--shp-teal-d);
+}
+
 /* ---------- page ---------- */
 .shp-page {
   padding: 20px 22px 60px;
@@ -352,7 +387,7 @@ button.shp-kpi:hover {
 /* ---------- week grid (doctor schedule) ---------- */
 .shp-week {
   display: grid;
-  grid-template-columns: 64px repeat(7, minmax(0, 1fr));
+  grid-template-columns: 72px repeat(7, minmax(112px, 1fr));
   font-size: 12px;
 }
 .shp-week .h {
@@ -361,19 +396,33 @@ button.shp-kpi:hover {
   padding: 8px 6px;
   font-weight: 500;
   text-align: center;
+  border-left: 1px solid rgba(255, 255, 255, 0.16);
+}
+.shp-week .band {
+  grid-column: 1 / -1;
+  background: var(--shp-bg);
+  color: var(--shp-teal-d);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--shp-hair);
 }
 .shp-week .t {
   color: var(--shp-muted);
-  padding: 6px;
+  padding: 7px 8px;
   border-bottom: 1px solid var(--shp-hair);
   text-align: right;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
+  background: #fafbfc;
 }
 .shp-week .c {
   border-bottom: 1px solid var(--shp-hair);
   border-left: 1px solid var(--shp-hair);
-  padding: 3px;
-  min-height: 30px;
+  padding: 4px;
+  min-height: 36px;
 }
 
 .shp-empty {
@@ -381,11 +430,74 @@ button.shp-kpi:hover {
   padding: 46px 20px;
   color: var(--shp-muted);
 }
+.shp-empty--compact {
+  padding: 18px 12px;
+}
 .shp-empty .big {
   font-size: 15px;
   font-weight: 600;
   color: var(--shp-ink);
   margin-bottom: 5px;
+}
+
+/* ---------- clean list inside clinical cards ---------- */
+.shp-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.shp-list li {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--shp-hair);
+}
+.shp-list li:first-child {
+  padding-top: 2px;
+}
+.shp-list li:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+/* Subtle read-only input surface tint so clinicians distinguish locked vs editable fields immediately. */
+.shp-page input[readonly]:not([role='combobox']):not([data-dates-input]),
+.shp-page textarea[readonly] {
+  background-color: var(--shp-bg);
+  color: var(--shp-ink);
+}
+
+/* ---------- contextual back navigation bar ---------- */
+.shp-backbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 10px;
+  flex-wrap: wrap;
+}
+.shp-backlink,
+.shp-backlink:visited {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--shp-teal-d);
+  text-decoration: none;
+  padding: 4px 8px;
+  margin-left: -8px;
+  border-radius: 6px;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.shp-backlink:hover {
+  background-color: var(--shp-teal-soft);
+  color: var(--shp-teal-d);
+  text-decoration: none;
+}
+.shp-backlink:focus-visible {
+  outline: 2px solid var(--shp-teal);
+  outline-offset: 2px;
 }
 
 /* Mantine's default dimmed text is #868e96 (3.3:1): replace it with a color that meets WCAG AA. */

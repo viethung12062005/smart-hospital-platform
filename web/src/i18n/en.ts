@@ -154,6 +154,7 @@ export const en: Messages = {
   nav: {
     extractions: 'Extraction review',
     groupAudit: 'Audit and oversight',
+    staffAccounts: 'Staff Accounts',
     audit: 'Audit management',
     groupMain: 'Overview',
     groupRecord: 'Records',
@@ -214,6 +215,15 @@ export const en: Messages = {
     replaced: 'Replaced the file of "{{title}}" (version {{version}}), approval needed again',
     removed: 'Removed "{{title}}"',
     indexError: 'Indexing failed: {{error}}',
+    view: 'View',
+    viewDoc: 'View full document {{title}}',
+    citedBadge: 'Cited passage',
+    fullDocument: 'Full document',
+    pageLabel: 'Page {{page}}',
+    noContent: 'No readable text content found in this document.',
+    retiredTitle: 'Document retired',
+    retiredWarning:
+      'This document has been retired and is no longer in effect. Please consult the latest approved protocol.',
   },
   usage: {
     title: 'AI usage and cost',
@@ -306,6 +316,8 @@ export const en: Messages = {
     date: 'Date',
     slots: 'Open slots',
     noSlots: 'No open slots on this day. Try another date.',
+    slotExpired:
+      'The selected slot has just passed its start time. Open slots have been refreshed; please pick another time.',
     pickSlot: 'Pick a time slot to continue.',
     comment: 'Reason for visit (optional)',
     commentHint: 'Up to 500 characters. Do not include ID numbers or details about other people.',
@@ -376,6 +388,8 @@ export const en: Messages = {
     refreshing: 'Loading the latest version of this appointment…',
     rescheduleHint:
       'Rescheduling cancels your old appointment and books the new slot atomically; if the new slot is unavailable, your old appointment stays unchanged.',
+    loadingDoctor: 'Loading doctor…',
+    unknownDoctor: 'Doctor unavailable',
   },
   relatives: {
     title: "Relatives' records",
@@ -432,6 +446,10 @@ export const en: Messages = {
     sub: 'Check-in opens 60 minutes before and closes 30 minutes after the appointment time.',
     checkIn: 'Check in',
     checkedIn: 'Checked in {{name}}',
+    viewPatient: 'View record',
+    startEncounter: 'Examine',
+    openQueue: 'Open queue',
+    slotReasonNote: 'Visit reason',
     time: 'Time',
     date: 'Date',
     today: 'Today',
@@ -447,6 +465,20 @@ export const en: Messages = {
     checkInWindowTitle: 'Cannot check in outside the check-in window',
     checkInWindowBody:
       'The appointment for {{name}} at {{time}} is outside the check-in window (60 minutes before to 30 minutes after the scheduled time).',
+    filterDoctor: 'Filter by doctor',
+    allDoctors: 'All doctors',
+    searchPatientPlaceholder: 'Search name, phone or MRN…',
+    searchPatientNamePlaceholder: 'Search by patient name…',
+    searchMinChars: 'Enter at least 2 characters to search patients on the server.',
+    moreResults: 'Showing {{count}} appointments — more results available.',
+    loadMore: 'Load more',
+    pickPatientHint: 'Found {{count}} matching patients. Select a patient to narrow the queue:',
+    tooManyPatientsHint: 'Found {{count}} matching patients. Pick a patient below, or search by phone or MRN.',
+    clearPatientFilter: 'Clear patient filter',
+  },
+  staffAccounts: {
+    searchLabel: 'Search staff accounts',
+    searchPlaceholder: 'Search by name, staff code, specialty, or subject ID…',
   },
   schedule: {
     title: 'Doctor schedule',
@@ -558,6 +590,7 @@ export const en: Messages = {
     vitals: 'Latest vital signs',
     none: 'None',
     startSearch: 'Type to search for a patient.',
+    recentPatients: 'Recent patients',
     noCareTitle: 'You are not treating this patient',
     noCareHint:
       'You have no care relationship with this patient, so the record is closed. In an emergency, use break-glass access: it opens the record read-only for 60 minutes and the DPO is notified.',
@@ -593,8 +626,8 @@ export const en: Messages = {
     deskDuplicateBody:
       'A record with this phone number and date of birth already exists, so no new record was created. Search for the patient first. If you have checked in person (for example an identity document) that this is a different person, you can create the record anyway with a reason; the override is audited.',
     overrideReason: 'Reason for creating anyway',
-    overrideReasonHint: '10 to 200 characters, without diacritics.',
-    overrideReasonLength: 'The reason must be 10 to 200 characters long.',
+    overrideReasonHint: '10 to 180 characters, without diacritics.',
+    overrideReasonLength: 'The reason must be 10 to 180 characters long.',
     overrideReasonAscii: 'Type the reason without diacritics (Latin letters, digits and punctuation only).',
     createAnyway: 'Create anyway',
     openRecord: 'Open the record',

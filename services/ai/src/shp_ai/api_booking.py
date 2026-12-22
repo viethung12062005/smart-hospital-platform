@@ -32,6 +32,17 @@ def ensure_indexes(db: Any) -> None:
     pending.ensure_indexes(db)
 
 
+def _resolve_patient_id(d: Deps, p: Principal) -> str:
+    """Resolve FHIR Patient UUID from identity directory when available; fall back to token subject in unit tests."""
+    try:
+        fu = d.directory.fhir_user(p)
+        if isinstance(fu, str) and fu.startswith("Patient/"):
+            return fu.split("/", 1)[1]
+    except ShpError:
+        pass
+    return p.subject
+
+
 def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> None:
     r = APIRouter(prefix="/api/v1/ai/booking")
     patient = auth.require_roles("patient")
@@ -40,15 +51,42 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
     def chat(request: Request, body: ChatBody, p: Annotated[Principal, Depends(patient)]) -> dict[str, Any]:
         d = deps()
         cid = conv.open_conversation(d.db, p.subject, body.conversationId, KIND)
+        convo_doc = d.db.conversations.find_one({"_id": cid}) or {}
+        raw_prior = convo_doc.get("lastOptions")
+        prior_options: list[dict[str, str]] = (
+            [x for x in raw_prior if isinstance(x, dict)] if isinstance(raw_prior, list) else []
+        )
+        raw_booked = convo_doc.get("lastBookedAppointmentId")
+        last_booked_appointment_id = raw_booked.strip() if isinstance(raw_booked, str) and raw_booked.strip() else None
+        raw_choices = convo_doc.get("cancelChoices")
+        prior_cancel_choices: list[str] = (
+            [x for x in raw_choices if isinstance(x, str) and x] if isinstance(raw_choices, list) else []
+        )
         history = [
             ChatMessage(m["role"], m["content"])
             for m in d.db.messages.find({"conversationId": cid, "role": {"$in": ["user", "assistant"]}}).sort(
                 "createdAt", 1
             )
         ]
-        scheduling = SchedulingClient(d.settings.scheduling_url, lambda: p.token, d.extras.get("scheduling_http"))
+        patient_id = _resolve_patient_id(d, p)
+        scheduling = SchedulingClient(
+            d.settings.scheduling_url,
+            lambda: p.token,
+            d.extras.get("scheduling_http"),
+            clinical_url=d.settings.clinical_url,
+            clinical_http=d.extras.get("clinical_http"),
+        )
         try:
-            turn = run_turn(d.router, scheduling, p.subject, history, body.message)
+            turn = run_turn(
+                d.router,
+                scheduling,
+                patient_id,
+                history,
+                body.message,
+                prior_options=prior_options,
+                last_booked_appointment_id=last_booked_appointment_id,
+                prior_cancel_choices=prior_cancel_choices,
+            )
         except BookingUnavailableError:
             record_audit(
                 d,
@@ -68,6 +106,26 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             )
         conv.add_message(d.db, cid, "user", body.message)
         conv.add_message(d.db, cid, "assistant", turn.reply)
+        convo_set: dict[str, Any] = {}
+        convo_unset: dict[str, str] = {}
+        if turn.options:
+            convo_set["lastOptions"] = [
+                {"slotId": o.slot_id, "label": o.label, "summary": o.summary} for o in turn.options
+            ]
+        if turn.cancel_choices:
+            convo_set["cancelChoices"] = turn.cancel_choices
+        elif prior_cancel_choices:
+            convo_unset["cancelChoices"] = ""
+        if turn.proposal is not None and turn.proposal.tool == pending.BOOK:
+            # A newer, still unconfirmed booking makes "the one just booked" ambiguous.
+            convo_unset["lastBookedAppointmentId"] = ""
+        if convo_set or convo_unset:
+            update: dict[str, Any] = {}
+            if convo_set:
+                update["$set"] = convo_set
+            if convo_unset:
+                update["$unset"] = convo_unset
+            d.db.conversations.update_one({"_id": cid}, update)
         action_payload = None
         if turn.proposal is not None:
             action = pending.create(d.db, cid, turn.proposal.tool, turn.proposal.arguments)
@@ -103,14 +161,22 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         if action is None or action["conversationId"] not in own_convo_ids:
             raise ShpError("forbidden" if action else "not-found")
         action = pending.get_for_confirm(d.db, action_id, action["conversationId"])
-        scheduling = SchedulingClient(d.settings.scheduling_url, lambda: p.token, d.extras.get("scheduling_http"))
+        patient_id = _resolve_patient_id(d, p)
+        scheduling = SchedulingClient(
+            d.settings.scheduling_url,
+            lambda: p.token,
+            d.extras.get("scheduling_http"),
+            clinical_url=d.settings.clinical_url,
+            clinical_http=d.extras.get("clinical_http"),
+        )
         try:
             if action["tool"] == pending.BOOK:
+                target_patient = action["arguments"].get("patientId") or patient_id
                 result = scheduling.book(
-                    action["arguments"]["slotId"], p.subject, action["arguments"].get("comment"), idempotency_key
+                    action["arguments"]["slotId"], target_patient, action["arguments"].get("comment"), idempotency_key
                 )
             else:
-                etag = request.headers.get("if-match", "*")
+                etag = request.headers.get("if-match")
                 result = scheduling.cancel(action["arguments"]["appointmentId"], etag, idempotency_key)
         except SlotConflictError as exc:
             record_audit(d, p, request, action="update", resource=f"PendingAction/{action_id}", outcome="denied")
@@ -122,6 +188,20 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             record_audit(d, p, request, action="update", resource=f"PendingAction/{action_id}", outcome="error")
             raise
         pending.mark_confirmed(d.db, action_id)
+        if action["tool"] == pending.BOOK:
+            booked_id = str(result.get("id") or "").strip() if isinstance(result, dict) else ""
+            if booked_id:
+                d.db.conversations.update_one(
+                    {"_id": action["conversationId"]},
+                    {"$set": {"lastBookedAppointmentId": booked_id}},
+                )
+        else:
+            cancelled_id = str(action["arguments"].get("appointmentId") or "").strip()
+            if cancelled_id:
+                d.db.conversations.update_one(
+                    {"_id": action["conversationId"], "lastBookedAppointmentId": cancelled_id},
+                    {"$unset": {"lastBookedAppointmentId": ""}},
+                )
         record_audit(d, p, request, action="update", resource=f"PendingAction/{action_id}")
         return {"status": "done", "result": result}
 

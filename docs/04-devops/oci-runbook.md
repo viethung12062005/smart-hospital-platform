@@ -154,3 +154,76 @@ Run after seeding synthetic data (section 2, step 4) from a workstation or CI ru
 - Disk below 80%: `df -h /srv/shp /`, see [oci-disk-budget.md](oci-disk-budget.md).
 - The last `audit-immutable-verify` Job completed: `kubectl -n data get cronjob audit-immutable-verify` and `kubectl -n data get jobs`.
 - Every alert has a runbook: the `obs-runbooks` workflow (daily) is green.
+
+## 8. GitHub Actions OCI Lifecycle Workflows (`CIT-18`)
+
+All VM operations can be triggered from GitHub Actions without opening port 22 to the internet. Runners dispatch
+compressed commands over HTTPS via **OCI Instance Agent Run Command** (`tools/ops/oci-run-cmd.sh` ->
+`tools/ops/oci-vm-lifecycle.sh`), serialized by concurrency group `oci-vm-ops` (`cancel-in-progress: false`) and gated to
+the repository owner.
+
+### 8.1 Workflows
+
+| Workflow | File | Purpose | Key inputs |
+|---|---|---|---|
+| `oci-deploy` | `.github/workflows/oci-deploy.yml` | Bootstrap VM, trigger Argo CD deploy/rollout, or sync latest `linux/arm64` GHCR digests into `shp-gitops` via PR | `action` (`bootstrap`, `deploy`, `sync-images-from-main`), `target_app`, `gitops_ref`, `dry_run` |
+| `oci-ops` | `.github/workflows/oci-ops.yml` | Day-2 VM & cluster operations with Markdown output in `$GITHUB_STEP_SUMMARY` | `action` (`status`, `start`, `stop-apps`, `stop-cluster`, `logs`, `backup-now`, `smoke-test`), `namespace`, `service`, `tail_lines`, `skip_backup`, `dry_run` |
+| `oci-cleanup` | `.github/workflows/oci-cleanup.yml` | Safe prune or guarded teardown (never touches `/opt/shp/_learnguard_archive` or `/opt/shp/backups`) | `scope` (`docker-prune`, `apps-only`, `cluster-keep-data`, `cluster-purge-all`), `confirm` (`CLEANUP-SHP-OCI` or `DESTROY-SHP-OCI`), `dry_run` (default `true`) |
+
+### 8.2 GitHub Environment `oci`, Secrets & Variables
+
+Configure everything in one command from a workstation with `~/.oci/config` and `gh auth login`:
+
+```bash
+tools/ops/setup-github-oci-cicd.sh --instance-ocid "<ocid1.instance...>" --public-host "<host>" --dry-run
+tools/ops/setup-github-oci-cicd.sh --instance-ocid "<ocid1.instance...>" --public-host "<host>"
+```
+
+Required configuration:
+
+- **GitHub Environment:** `oci`
+- **Environment `oci` Variables:** `OCI_TENANCY_OCID`, `OCI_COMPARTMENT_OCID`, `OCI_REGION`, `OCI_INSTANCE_OCID`, `GITOPS_APP_ID` (optional, for `sync-images-from-main`; placed in Environment `oci` by default)
+- **Environment `oci` Secrets:** `OCI_USER_OCID`, `OCI_FINGERPRINT`, `OCI_PRIVATE_KEY`, `GITOPS_APP_PRIVATE_KEY` (optional, for `sync-images-from-main`; placed in Environment `oci` by default)
+- **Repository Variables:** `SHP_PUBLIC_HOST` (also enables `external-probe.yml`)
+
+`OCI_*` secrets must be stored only in the protected `oci` environment (`main` branch only). `setup-github-oci-cicd.sh` places `GITOPS_APP_ID` and `GITOPS_APP_PRIVATE_KEY` in Environment `oci` by default; pass `--gitops-repo-level` to also place them at repository level if `svc-*.yml` `promote-oci` requires repository-level access.
+
+### 8.3 Interactive SSH & Port-Forwarding via OCI Bastion (`CIT-19`)
+
+When interactive debugging or local port-forwarding is needed from an operator workstation (with `~/.oci/config` and an SSH key pair), use `tools/ops/oci-bastion-ssh.sh`. It automatically reuses an existing `ACTIVE` `PORT_FORWARDING` session targeting `<target-private-ip>:22` (if remaining TTL >= `--min-remaining`, default 300s) or creates a new session (default TTL 10800s), and auto-reads Bastion/Instance OCIDs and region from `../oci-vm-handover/OCI_VM_HANDOVER.md` when present (overridable via flags or `OCI_*` env vars):
+
+```bash
+# Interactive SSH shell (auto-reuses or creates Bastion session)
+tools/ops/oci-bastion-ssh.sh
+
+# One-shot remote command execution (returns the remote command's exit code)
+tools/ops/oci-bastion-ssh.sh -- 'kubectl get nodes && df -h /srv/shp'
+
+# Local port-forwarding (repeatable -L, e.g. k3d API or Grafana)
+tools/ops/oci-bastion-ssh.sh -L 8443:127.0.0.1:6443
+
+# Print session OCID and copy-pasteable SSH command without connecting (or preview with --dry-run)
+tools/ops/oci-bastion-ssh.sh --session-only
+tools/ops/oci-bastion-ssh.sh --dry-run
+```
+
+### 8.4 Idempotent OCI Vault Secret Bootstrap (`CIT-19`)
+
+Before the first Argo CD sync, populate all 48 OCI Vault secrets referenced by `shp-gitops/envs/oci/secrets.yaml` using `tools/ops/bootstrap-oci-vault-secrets.sh`. By default, re-runs skip existing `ACTIVE` Vault secrets when all related parent and derived secrets already exist so completed bootstraps never overwrite running database credentials; if a partial retry would create derived secrets (`*-mongodb-uri`, `*-rabbitmq-url`, `keycloak-audit-rabbitmq-url`, `azurite-audit-connection-string`, `keycloak-smtp-password`) while their parent password/key secret already exists in Vault, the script refuses loudly to prevent URI/password desync unless `--rotate` is explicitly passed (or the missing derived secret is created using the existing parent value). Secret values are streamed via stdin into `umask 077` temporary JSON files (`file://...`) removed on `EXIT`, so they never appear in `ps` output or terminal logs:
+
+```bash
+# Preview the 48-secret CREATE / SKIP plan (never writes or prints secret values)
+tools/ops/bootstrap-oci-vault-secrets.sh --vault-ocid "<ocid1.vault...>" --allow-placeholder-external --dry-run
+
+# Day-0 bootstrap with real external credentials exported in the shell
+# (SMTP_RELAY_USERNAME, SMTP_RELAY_PASSWORD, S3_ACCESS_KEY, S3_SECRET_KEY, DEEPSEEK_API_KEY, GEMINI_API_KEY)
+tools/ops/bootstrap-oci-vault-secrets.sh --vault-ocid "<ocid1.vault...>"
+
+# Initial bring-up with placeholder external SMTP/S3/LLM values (prints a warning listing secrets to replace)
+tools/ops/bootstrap-oci-vault-secrets.sh --vault-ocid "<ocid1.vault...>" --allow-placeholder-external
+```
+
+Key behaviors:
+- Auto-discovers the first `ENABLED` Vault master key if `--key-ocid` is omitted and defaults `--compartment-ocid` to `tenancy` in `~/.oci/config`.
+- Generates an `age` backup keypair at `~/.config/shp/backup-age.key` (`0600`, never overwritten if present) when `age-keygen` is installed, or accepts `BACKUP_AGE_PUBLIC_KEY=age1...`.
+- Offline verification: `tools/ops/bootstrap-oci-vault-secrets.sh --self-test` (also executed in `.github/workflows/oci-deploy.yml` `lint-and-test`).

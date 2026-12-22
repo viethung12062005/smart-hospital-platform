@@ -11,6 +11,7 @@ import org.shp.notification.app.OtpChannel;
 import org.shp.notification.app.OtpDeliveryMetrics;
 import org.shp.notification.infra.FakeOtpChannel;
 import org.shp.notification.infra.SmsOtpChannel;
+import org.shp.notification.infra.SmtpEmailOtpChannel;
 import org.shp.notification.infra.ZaloOtpChannel;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -18,6 +19,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.mail.javamail.JavaMailSender;
 
 @Configuration(proxyBeanMethods = false)
 public class OtpChannelConfig {
@@ -107,6 +109,21 @@ public class OtpChannelConfig {
   }
 
   @Bean
+  @ConditionalOnProperty(name = "shp.otp.email.mode", havingValue = "real")
+  OtpChannel smtpEmailOtpChannel(
+      ObjectProvider<JavaMailSender> mailSender,
+      @Value("${shp.otp.email.from:${shp.notification.channel.email.from:}}") String from) {
+    JavaMailSender sender = mailSender.getIfAvailable();
+    if (sender == null) {
+      throw new IllegalStateException("shp.otp.email.mode=real needs a JavaMailSender bean");
+    }
+    if (from == null || from.isBlank()) {
+      throw new IllegalStateException("shp.otp.email.from is required in real email OTP mode");
+    }
+    return new SmtpEmailOtpChannel(sender, from);
+  }
+
+  @Bean
   OtpDeliveryMetrics otpDeliveryMetrics(
       MeterRegistry registry,
       @Value("${shp.otp.zalo.mode:fake}") String zaloMode,
@@ -115,16 +132,14 @@ public class OtpChannelConfig {
       @Value("${shp.otp.sms.unit-cost:0}") double unitCost,
       @Value("${shp.otp.sms.monthly-budget:0}") double monthlyBudget) {
 
-    if (!Set.of("fake", "real").contains(zaloMode) || !Set.of("fake", "real").contains(smsMode)) {
+    if (!Set.of("fake", "real").contains(zaloMode)
+        || !Set.of("fake", "real").contains(smsMode)
+        || !Set.of("fake", "real").contains(emailMode)) {
       throw new IllegalStateException("Invalid OTP provider mode");
     }
 
     if (!zaloMode.equals(smsMode)) {
       throw new IllegalStateException("Zalo and SMS OTP modes must match");
-    }
-
-    if (!"fake".equals(emailMode)) {
-      throw new IllegalStateException("Only fake email OTP mode is currently supported");
     }
 
     return new OtpDeliveryMetrics(registry, unitCost, monthlyBudget);

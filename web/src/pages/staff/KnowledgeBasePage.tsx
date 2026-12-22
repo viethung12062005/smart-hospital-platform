@@ -1,10 +1,11 @@
 import { Alert, Button, Checkbox, FileInput, Group, Modal, Select, Stack, Text, TextInput } from '@mantine/core';
 import { notifications } from '@mantine/notifications';
-import { IconFileUpload, IconUpload } from '@tabler/icons-react';
+import { IconEye, IconFileUpload, IconUpload } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useSearchParams } from 'react-router-dom';
 import {
   approveKbDocument,
   KB_ACCEPT,
@@ -20,6 +21,7 @@ import { ApiError } from '@/api/client';
 import { SPECIALTIES, specialtyName } from '@/api/terminology';
 import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, KpiTile, Loading, PageHeader, ProblemAlert } from '@/components/ui';
+import { KbDocumentModal } from './KbDocumentModal';
 
 const STATUSES: readonly KbStatus[] = ['draft', 'approved', 'indexed', 'retired'];
 const CHIP: Record<KbStatus, string> = { draft: 'info', approved: 'violet', indexed: 'ok', retired: 'muted' };
@@ -50,16 +52,22 @@ function fileProblem(file: File | null, t: (k: string) => string): string | unde
 }
 
 /**
- * Knowledge base management (US-052, AI9). Admins upload, replace and remove documents; admins and doctors (for their own
- * department, enforced by the service) approve a draft, which then goes to indexing.
+ * Knowledge base governance (US-052, AI9, KB-MANAGE-ADM). Hospital governance (admin) uploads, approves, versions
+ * and retires official clinical protocols; approved protocols are disseminated to doctors and nurses through the
+ * RAG protocol assistant (/assistant).
  */
 export function KnowledgeBasePage() {
   const { t } = useTranslation();
   const { user } = useAuth();
+  const [searchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const isAdmin = !!user?.roles.includes('admin');
-  const [filter, setFilter] = useState<KbStatus | undefined>();
+  const [filter, setFilter] = useState<KbStatus | undefined>(() => {
+    const raw = searchParams.get('status');
+    return raw && (STATUSES as readonly string[]).includes(raw) ? (raw as KbStatus) : undefined;
+  });
   const [uploading, setUploading] = useState(false);
+  const [viewing, setViewing] = useState<KbDocument | undefined>();
   const [replacing, setReplacing] = useState<KbDocument | undefined>();
   const [removing, setRemoving] = useState<KbDocument | undefined>();
 
@@ -164,7 +172,16 @@ export function KnowledgeBasePage() {
                   <td>{d.updatedAt ? dayjs(d.updatedAt).format('DD/MM/YYYY HH:mm') : '-'}</td>
                   <td className="tight">
                     <Group gap={4} wrap="nowrap">
-                      {d.status === 'draft' && (
+                      <Button
+                        size="xs"
+                        variant="light"
+                        leftSection={<IconEye size={14} />}
+                        aria-label={t('kb.viewDoc', { title: d.title })}
+                        onClick={() => setViewing(d)}
+                      >
+                        {t('kb.view')}
+                      </Button>
+                      {isAdmin && d.status === 'draft' && (
                         <Button
                           size="xs"
                           loading={approve.isPending && approve.variables?.id === d.id}
@@ -172,6 +189,17 @@ export function KnowledgeBasePage() {
                           onClick={() => approve.mutate(d)}
                         >
                           {t('kb.approve')}
+                        </Button>
+                      )}
+                      {isAdmin && d.status === 'approved' && Boolean(d.indexError) && (
+                        <Button
+                          size="xs"
+                          variant="default"
+                          loading={approve.isPending && approve.variables?.id === d.id}
+                          aria-label={`Thử lại chỉ mục ${d.title}`}
+                          onClick={() => approve.mutate(d)}
+                        >
+                          Thử lại chỉ mục
                         </Button>
                       )}
                       {isAdmin && d.status !== 'retired' && (
@@ -204,6 +232,7 @@ export function KnowledgeBasePage() {
         )}
       </Card>
 
+      <KbDocumentModal documentId={viewing?.id} fallbackTitle={viewing?.title} onClose={() => setViewing(undefined)} />
       <UploadModal
         opened={uploading}
         onClose={() => setUploading(false)}

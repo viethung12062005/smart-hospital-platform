@@ -6,6 +6,7 @@ import type {
   Observation,
   Patient,
   Practitioner,
+  PractitionerRole,
 } from '@medplum/fhirtypes';
 import { apiRequest, bundleEntries, etagOf } from './client';
 import { cccdValueOf, withCccdIdentifier } from './nationalId';
@@ -28,6 +29,7 @@ export interface ManagedProfile {
   readonly displayName: string | null;
   readonly relationship: ProfileRelationship;
   readonly scope: ProfileScope;
+  readonly status?: 'active' | 'pending' | 'revoked';
   readonly expiresAt: string | null;
 }
 
@@ -42,12 +44,14 @@ export interface CreateDependentInput {
 export interface RequestRelativeLinkInput {
   readonly name: string;
   readonly birthDate: string;
-  readonly phone: string;
+  readonly phone?: string;
+  readonly email?: string;
   readonly scope: 'booking' | 'records';
 }
 
 export interface Me {
   readonly sub: string;
+  readonly subject?: string;
   readonly roles: string[];
   /** For example Patient/p-001 or Practitioner/pr-001. */
   readonly fhirUser?: string;
@@ -103,8 +107,14 @@ export async function listBreakGlassSessions(): Promise<LiveBreakGlassSession[]>
   return data.items;
 }
 
-export async function getPatient(id: string): Promise<Patient> {
-  const { data } = await apiRequest<Patient>(`/fhir/Patient/${id}`);
+export async function getPatient(
+  id: string,
+  options?: { readonly signal?: AbortSignal; readonly retry429?: boolean },
+): Promise<Patient> {
+  const { data } = await apiRequest<Patient>(`/fhir/Patient/${id}`, {
+    signal: options?.signal,
+    retry429: options?.retry429,
+  });
   return data;
 }
 
@@ -150,6 +160,15 @@ export async function registerSelf(input: RegistrationInput, idempotencyKey: str
   return data;
 }
 
+/** Normalize Vietnamese local mobile/landline numbers (0xxxxxxxxx) to strict E.164 (+84xxxxxxxxx) for FHIR Patient.telecom. */
+export function toE164Phone(raw: string): string {
+  const cleaned = raw.trim().replace(/[\s()-]+/g, '');
+  if (/^0\d{8,10}$/.test(cleaned)) {
+    return `+84${cleaned.slice(1)}`;
+  }
+  return cleaned;
+}
+
 /**
  * C3: a nurse creates a record for a patient who has no account (same duplicate check as C1). With `overrideReason`
  * the request is sent with `?forceCreate=true` and `X-Duplicate-Override-Reason`, after the nurse has verified in
@@ -160,18 +179,33 @@ export async function createPatientAtDesk(
   idempotencyKey: string,
   overrideReason?: string,
 ): Promise<Patient> {
+  const family = input.family.trim();
+  const given = input.given.trim().split(/\s+/).filter(Boolean);
+  const fullText = [family, ...given].filter(Boolean).join(' ');
+  const email = input.email?.trim();
+  const city = input.city?.trim();
+  const district = input.district?.trim();
   const patient: Patient = {
     resourceType: 'Patient',
     active: true,
-    name: [{ family: input.family.trim(), given: input.given.trim().split(/\s+/).filter(Boolean) }],
+    name: [{ use: 'official', text: fullText, family, given }],
     gender: input.gender,
     birthDate: input.birthDate,
     telecom: [
-      { system: 'phone', value: input.phone.trim() },
-      ...(input.email?.trim() ? [{ system: 'email' as const, value: input.email.trim() }] : []),
+      { system: 'phone', value: toE164Phone(input.phone) },
+      ...(email ? [{ system: 'email' as const, value: email }] : []),
     ],
-    address: [{ city: input.city?.trim() || undefined, district: input.district?.trim() || undefined }],
-    communication: [{ language: { coding: [{ code: input.language }] }, preferred: true }],
+    ...(city || district
+      ? {
+          address: [
+            {
+              ...(city ? { city } : {}),
+              ...(district ? { district } : {}),
+            },
+          ],
+        }
+      : {}),
+    communication: [{ language: { coding: [{ system: 'urn:ietf:bcp:47', code: input.language }] } }],
   };
   const { data } = await apiRequest<Patient>(overrideReason ? '/fhir/Patient?forceCreate=true' : '/fhir/Patient', {
     method: 'POST',
@@ -187,9 +221,31 @@ export async function updatePatient(
   patient: Patient,
   etag: string | undefined,
 ): Promise<{ patient: Patient; etag?: string }> {
+  const normalizedAddresses = (patient.address ?? [])
+    .map((a) => ({
+      ...(a.text?.trim() ? { text: a.text.trim() } : {}),
+      ...(a.city?.trim() ? { city: a.city.trim() } : {}),
+      ...(a.district?.trim() ? { district: a.district.trim() } : {}),
+    }))
+    .filter((a) => Object.keys(a).length > 0);
+  const normalized: Patient = {
+    ...patient,
+    ...(patient.telecom
+      ? {
+          telecom: patient.telecom.map((t) =>
+            t.system === 'phone' && t.value ? { ...t, value: toE164Phone(t.value) } : t,
+          ),
+        }
+      : {}),
+    ...(patient.address !== undefined
+      ? normalizedAddresses.length > 0
+        ? { address: normalizedAddresses }
+        : { address: undefined }
+      : {}),
+  };
   const { data, etag: saved } = await apiRequest<Patient>(`/fhir/Patient/${patient.id}`, {
     method: 'PUT',
-    body: patient,
+    body: normalized,
     ifMatch: etag,
   });
   return { patient: data, etag: saved ?? etagOf(data) };
@@ -210,9 +266,126 @@ export async function savePatientNationalId(
   return updatePatient(withCccdIdentifier(patient, input), etag);
 }
 
+function nextPageTokenOf(bundle: Bundle | undefined): string | undefined {
+  const url = bundle?.link?.find((l) => l.relation === 'next')?.url;
+  if (!url) return undefined;
+  const query = url.includes('?') ? url.slice(url.indexOf('?') + 1) : url;
+  return new URLSearchParams(query).get('_page_token') ?? undefined;
+}
+
+/** C9: directory of active practitioners, paginated at _count=100 (07 §4 max). */
 export async function searchPractitioners(): Promise<Practitioner[]> {
-  const { data } = await apiRequest<Bundle>('/fhir/Practitioner?_count=200');
-  return bundleEntries<Practitioner>(data);
+  const out: Practitioner[] = [];
+  let token: string | undefined;
+  for (let page = 0; page < 5; page++) {
+    const qs = new URLSearchParams({ _count: '100' });
+    if (token) qs.set('_page_token', token);
+    const { data } = await apiRequest<Bundle>(`/fhir/Practitioner?${qs}`);
+    out.push(...bundleEntries<Practitioner>(data));
+    token = nextPageTokenOf(data);
+    if (!token) break;
+  }
+  return out;
+}
+
+/** C9: directory of active practitioner roles (specialties), paginated at _count=100. */
+export async function searchPractitionerRoles(): Promise<PractitionerRole[]> {
+  const out: PractitionerRole[] = [];
+  let token: string | undefined;
+  for (let page = 0; page < 5; page++) {
+    const qs = new URLSearchParams({ _count: '100' });
+    if (token) qs.set('_page_token', token);
+    const { data } = await apiRequest<Bundle>(`/fhir/PractitionerRole?${qs}`);
+    out.push(...bundleEntries<PractitionerRole>(data).filter((r) => r.resourceType === 'PractitionerRole'));
+    token = nextPageTokenOf(data);
+    if (!token) break;
+  }
+  return out;
+}
+
+// ---------- C10, C21: Admin Staff & Account Management ----------
+
+export interface AdminUserAccount {
+  readonly subject: string;
+  readonly fhirUser: string;
+  readonly roles: readonly string[];
+  readonly disabled: boolean;
+  readonly version: number;
+  readonly createdAt?: string;
+  readonly updatedAt?: string;
+  readonly username?: string | null;
+  readonly email?: string | null;
+  readonly displayName?: string | null;
+  readonly totpConfigured?: boolean;
+  readonly requireTotp?: boolean;
+  readonly totpRequired?: boolean | null;
+}
+
+export interface AdminUserPage {
+  readonly items: AdminUserAccount[];
+  readonly nextPageToken?: string | null;
+}
+
+export interface ProvisionStaffAccountInput {
+  readonly fhirUser: string;
+  readonly roles: ('doctor' | 'nurse')[];
+  readonly username: string;
+  readonly email: string;
+  readonly password: string;
+  readonly firstName: string;
+  readonly lastName: string;
+  readonly requireTotp?: boolean;
+}
+
+/** C21: list linked accounts (Admin only). */
+export async function listAdminUsers(count?: number, pageToken?: string): Promise<AdminUserPage> {
+  const qs = new URLSearchParams();
+  if (count !== undefined) qs.set('_count', String(count));
+  if (pageToken) qs.set('_page_token', pageToken);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  const { data } = await apiRequest<AdminUserPage>(`/api/v1/admin/users${suffix}`);
+  return data;
+}
+
+/** C10: create a FHIR Practitioner resource (Admin only). */
+export async function createPractitioner(practitioner: Practitioner): Promise<Practitioner> {
+  const { data } = await apiRequest<Practitioner>('/fhir/Practitioner', {
+    method: 'POST',
+    body: practitioner,
+  });
+  return data;
+}
+
+/** C10: create a FHIR PractitionerRole resource (Admin only). */
+export async function createPractitionerRole(role: PractitionerRole): Promise<PractitionerRole> {
+  const { data } = await apiRequest<PractitionerRole>('/fhir/PractitionerRole', {
+    method: 'POST',
+    body: role,
+  });
+  return data;
+}
+
+/** C21: provision a new Keycloak staff account + link it to a Practitioner (Admin only). */
+export async function provisionStaffAccount(input: ProvisionStaffAccountInput): Promise<AdminUserAccount> {
+  const { data } = await apiRequest<AdminUserAccount>('/api/v1/admin/users', {
+    method: 'POST',
+    body: input,
+  });
+  return data;
+}
+
+/** C21: lock/unlock an account or reset TOTP MFA so next login prompts QR setup (Admin only, If-Match = W/"version"). */
+export async function updateAdminUser(
+  subject: string,
+  body: { readonly disabled?: boolean; readonly resetTotp?: boolean },
+  etag: string,
+): Promise<AdminUserAccount> {
+  const { data } = await apiRequest<AdminUserAccount>(`/api/v1/admin/users/${encodeURIComponent(subject)}`, {
+    method: 'PUT',
+    body,
+    ifMatch: etag,
+  });
+  return data;
 }
 
 /**
@@ -234,12 +407,18 @@ function newestFirst<T>(items: T[], timeOf: (item: T) => string | undefined): T[
 const encounterTime = (e: Encounter) => e.period?.start;
 const observationTime = (o: Observation) => o.effectiveDateTime ?? o.effectivePeriod?.start ?? o.issued;
 
+/**
+ * C12: Encounter search requires `patient` and only accepts `patient` + `_count` (1..100);
+ * status filtering is applied client-side so the server never returns 400 unsupported-parameter.
+ */
 export async function searchEncounters(q: { patient?: string; status?: string }): Promise<Encounter[]> {
-  const qs = new URLSearchParams({ _count: '100' });
-  if (q.patient) qs.set('patient', q.patient);
-  if (q.status) qs.set('status', q.status);
+  if (!q.patient) return [];
+  const patientRef = q.patient.startsWith('Patient/') ? q.patient : `Patient/${q.patient}`;
+  const qs = new URLSearchParams({ patient: patientRef, _count: '100' });
   const { data } = await apiRequest<Bundle>(`/fhir/Encounter?${qs}`);
-  return newestFirst(bundleEntries<Encounter>(data), encounterTime);
+  const items = bundleEntries<Encounter>(data);
+  const filtered = q.status ? items.filter((e) => e.status === q.status) : items;
+  return newestFirst(filtered, encounterTime);
 }
 
 export interface PatientSummary {
@@ -388,8 +567,10 @@ export async function createCondition(c: Condition): Promise<Condition> {
 
 /** C17: a wrong diagnosis is never deleted; it is marked entered-in-error (If-Match = the shown version). */
 export async function markConditionEnteredInError(c: Condition): Promise<Condition> {
+  const rawClinicalCode = c.clinicalStatus?.coding?.[0]?.code === 'resolved' ? 'resolved' : 'active';
   const body: Condition = {
     ...c,
+    clinicalStatus: { coding: [{ system: CONDITION_CLINICAL, code: rawClinicalCode }] },
     verificationStatus: { coding: [{ system: CONDITION_VERIFICATION, code: 'entered-in-error' }] },
   };
   const { data } = await apiRequest<Condition>(`/fhir/Condition/${c.id}`, {
@@ -449,6 +630,39 @@ export function isVisitDiagnosis(c: Condition, encounterId: string): boolean {
   );
 }
 
+/**
+ * Resolve the Encounter created for a specific checked-in or fulfilled Appointment (`Appointment/{id}`).
+ * Matches `e.appointment[].reference` first (production `EncounterIntake`), then falls back to same-day + practitioner
+ * for legacy or mock encounters without `e.appointment`.
+ */
+export function resolveAppointmentEncounter(
+  appointmentId: string | undefined,
+  appointmentStart: string | undefined,
+  practitionerRef: string | undefined,
+  encounters: readonly Encounter[],
+): Encounter | undefined {
+  if (appointmentId) {
+    const exact = encounters.find((e) => e.appointment?.some((r) => r.reference === `Appointment/${appointmentId}`));
+    if (exact) return exact;
+  }
+  if (!appointmentStart) return undefined;
+  const apptDay = new Date(Date.parse(appointmentStart) + 7 * 3600_000).toISOString().slice(0, 10);
+  const sameDay = encounters.filter((e) => {
+    if (!e.period?.start || e.status === 'cancelled') return false;
+    const encDay = new Date(Date.parse(e.period.start) + 7 * 3600_000).toISOString().slice(0, 10);
+    if (encDay !== apptDay) return false;
+    if (practitionerRef && e.participant?.length) {
+      return e.participant.some((p) => p.individual?.reference === practitionerRef);
+    }
+    return true;
+  });
+  return (
+    sameDay.find((e) => e.status === 'in-progress') ??
+    sameDay.find((e) => e.status === 'arrived') ??
+    sameDay.find((e) => e.status === 'finished')
+  );
+}
+
 // ---------- C22 - C26 (WEB-35) ----------
 
 /** C22: list self and managed child/relative profiles. */
@@ -474,14 +688,18 @@ export async function createDependentProfile(input: CreateDependentInput): Promi
   return data;
 }
 
-/** C24: request an OTP link to an adult relative's record. Response is non-enumerating. */
+/** C24: request an OTP link to an adult relative's record (sends structured Name + phone/email). */
 export async function requestRelativeLink(input: RequestRelativeLinkInput): Promise<{ requestId: string }> {
+  const parts = input.name.trim().split(/\s+/).filter(Boolean);
+  const family = parts[0] ?? '';
+  const given = parts.slice(1);
   const { data } = await apiRequest<{ requestId: string }>('/api/v1/me/profile-links', {
     method: 'POST',
     body: {
-      name: input.name.trim(),
+      name: { family, given },
       birthDate: input.birthDate,
-      phone: input.phone.trim(),
+      ...(input.phone?.trim() ? { phone: input.phone.trim() } : {}),
+      ...(input.email?.trim() ? { email: input.email.trim().toLowerCase() } : {}),
       scope: input.scope,
     },
   });

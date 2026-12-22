@@ -10,6 +10,7 @@ import { useLocation } from 'react-router-dom';
 import { useAuth } from '@/auth/useAuth';
 import { BookingChatbotWidget } from '@/components/BookingChatbotWidget';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
+import { StaffAssistantWidget } from '@/components/StaffAssistantWidget';
 import classes from './AppShell.module.css';
 import { Header } from './Header';
 import { menusFor } from './menus';
@@ -57,6 +58,9 @@ export function AppShell({ children }: { readonly children: ReactNode }) {
         <ErrorBoundary key={location.pathname}>{children}</ErrorBoundary>
       </MantineAppShell.Main>
       {user?.roles.includes('patient') && <BookingChatbotWidget />}
+      {(user?.roles.includes('doctor') || user?.roles.includes('nurse')) &&
+        !user?.roles.includes('patient') &&
+        location.pathname !== '/assistant' && <StaffAssistantWidget />}
     </MantineAppShell>
   );
 }

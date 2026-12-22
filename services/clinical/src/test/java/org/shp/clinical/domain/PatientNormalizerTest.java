@@ -34,6 +34,18 @@ class PatientNormalizerTest {
   }
 
   @Test
+  void stripsParenthesizedSyntheticNoiseAndPunctuation() {
+    assertThat(PatientNormalizer.nameTokens("Nguyen Van A (test)"))
+        .containsExactly("nguyen", "van", "a");
+    assertThat(PatientNormalizer.nameTokens("Nguyễn Văn An (TEST)"))
+        .containsExactly("nguyen", "van", "an");
+    assertThat(PatientNormalizer.nameTokens("Tran-Thi, Binh. (demo)"))
+        .containsExactly("tran", "thi", "binh");
+    assertThat(PatientNormalizer.nameTokens("(Le) Minh-Chau"))
+        .containsExactly("le", "minh", "chau");
+  }
+
+  @Test
   void blankNameHasNoTokens() {
     assertThat(PatientNormalizer.nameTokens(null)).isEqualTo(List.of());
     assertThat(PatientNormalizer.nameTokens("   ")).isEmpty();

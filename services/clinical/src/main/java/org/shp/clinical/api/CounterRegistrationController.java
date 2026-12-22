@@ -2,8 +2,11 @@ package org.shp.clinical.api;
 
 import jakarta.servlet.http.HttpServletRequest;
 import java.net.URI;
+import org.hl7.fhir.r4.model.Patient;
 import org.shp.authz.Principal;
 import org.shp.clinical.app.CounterRegistrationService;
+import org.shp.clinical.app.NationalIdRules;
+import org.shp.clinical.infra.NationalIdVault;
 import org.shp.clinical.infra.PatientRepository;
 import org.shp.data.mongo.MongoResourceStore.Entry;
 import org.shp.fhir.FhirJson;
@@ -59,10 +62,15 @@ public class CounterRegistrationController {
             forceCreate,
             reason,
             new CounterRegistrationService.Nurse(p.subject(), p.fhirUserId()));
+    Patient out = PatientRepository.toFhir(created);
+    String last4 = created.search().getString("nationalIdLast4");
+    if (last4 != null) {
+      out.addIdentifier().setSystem(NationalIdRules.SYSTEM).setValue(NationalIdVault.mask(last4));
+    }
     return ResponseEntity.status(HttpStatus.CREATED)
         .contentType(FHIR)
         .header(HttpHeaders.ETAG, ETags.format(created.versionId()))
         .location(URI.create("/fhir/Patient/" + created.id() + "/_history/" + created.versionId()))
-        .body(FhirJson.serialize(PatientRepository.toFhir(created)));
+        .body(FhirJson.serialize(out));
   }
 }

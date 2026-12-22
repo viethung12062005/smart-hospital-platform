@@ -1,4 +1,4 @@
-import { Button, Group, MultiSelect, Stack, Text, TextInput } from '@mantine/core';
+import { Badge, Button, Group, Modal, MultiSelect, Stack, Text, TextInput } from '@mantine/core';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -12,6 +12,8 @@ import {
   type AuditPurpose,
   type AuditQuery,
 } from '@/api/audit';
+
+type AuditRow = Awaited<ReturnType<typeof searchAuditEvents>>['items'][number];
 import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, Loading, ProblemAlert } from '@/components/ui';
 import { AUDIT_QUERY_MAX_DAYS, auditPermissions, auditRangeProblem, validAuditPatientId } from './auditValidation';
@@ -36,11 +38,25 @@ function toInstant(value: string): string {
   return Number.isFinite(date.getTime()) ? date.toISOString() : '';
 }
 
+function toEndInstant(value: string, fromInstant?: string, maxDays?: number): string {
+  if (!value) return '';
+  const date = new Date(`${value}:59.999+07:00`);
+  if (!Number.isFinite(date.getTime())) return '';
+  if (fromInstant && maxDays) {
+    const startMs = Date.parse(fromInstant);
+    const maxEndMs = startMs + maxDays * 86_400_000;
+    if (Number.isFinite(startMs) && date.getTime() > maxEndMs && date.getTime() - 59_999 <= maxEndMs) {
+      return new Date(maxEndMs).toISOString();
+    }
+  }
+  return date.toISOString();
+}
+
 function defaultRange() {
   const now = Date.now();
 
   return {
-    from: vietnamDateTime(new Date(now - 30 * 86_400_000).toISOString()),
+    from: vietnamDateTime(new Date(now - 7 * 86_400_000).toISOString()),
     to: vietnamDateTime(new Date(now).toISOString()),
   };
 }
@@ -60,9 +76,10 @@ export function AuditQueryPanel() {
   const [submitted, setSubmitted] = useState<AuditQuery>();
   const [attempted, setAttempted] = useState(false);
   const [searchVersion, setSearchVersion] = useState(0);
+  const [selectedRecord, setSelectedRecord] = useState<AuditRow>();
 
   const from = toInstant(range.from);
-  const to = toInstant(range.to);
+  const to = toEndInstant(range.to, from, AUDIT_QUERY_MAX_DAYS);
 
   const rangeProblem = auditRangeProblem(from, to, AUDIT_QUERY_MAX_DAYS);
 
@@ -276,7 +293,7 @@ export function AuditQueryPanel() {
 
                 <tbody>
                   {records.map((record) => (
-                    <tr key={record.eventId}>
+                    <tr key={record.eventId} onClick={() => setSelectedRecord(record)} style={{ cursor: 'pointer' }}>
                       <td>{vietnamDateTime(record.occurredAt).replace('T', ' ')}</td>
 
                       <td>
@@ -342,6 +359,93 @@ export function AuditQueryPanel() {
           </>
         )}
       </Card>
+
+      <Modal
+        opened={Boolean(selectedRecord)}
+        onClose={() => setSelectedRecord(undefined)}
+        title="Chi tiết sự kiện kiểm toán"
+        size="lg"
+      >
+        {selectedRecord && (
+          <Stack gap="xs">
+            <Group justify="space-between">
+              <Text size="xs" c="dimmed">
+                Thời gian (VN)
+              </Text>
+              <Text size="sm" fw={500}>
+                {vietnamDateTime(selectedRecord.occurredAt).replace('T', ' ')}
+              </Text>
+            </Group>
+            <Group justify="space-between">
+              <Text size="xs" c="dimmed">
+                Mã sự kiện
+              </Text>
+              <Text size="xs" ff="monospace">
+                {selectedRecord.eventId}
+              </Text>
+            </Group>
+            <Group justify="space-between">
+              <Text size="xs" c="dimmed">
+                Người thực hiện
+              </Text>
+              <Text size="sm">
+                {selectedRecord.actor.subject} (
+                {t(`role.${selectedRecord.actor.role}`, { defaultValue: selectedRecord.actor.role })})
+              </Text>
+            </Group>
+            {selectedRecord.actor.fhirUser && (
+              <Group justify="space-between">
+                <Text size="xs" c="dimmed">
+                  FHIR User
+                </Text>
+                <Text size="sm">{selectedRecord.actor.fhirUser}</Text>
+              </Group>
+            )}
+            <Group justify="space-between">
+              <Text size="xs" c="dimmed">
+                Dịch vụ / Hành động
+              </Text>
+              <Text size="sm">
+                {selectedRecord.service} ·{' '}
+                {t(`audit.actions.${selectedRecord.action}`, { defaultValue: selectedRecord.action })}
+              </Text>
+            </Group>
+            <Group justify="space-between">
+              <Text size="xs" c="dimmed">
+                Tài nguyên
+              </Text>
+              <Text size="sm" ff="monospace">
+                {selectedRecord.resource}
+              </Text>
+            </Group>
+            <Group justify="space-between">
+              <Text size="xs" c="dimmed">
+                Kết quả / Mục đích
+              </Text>
+              <Group gap="xs">
+                <Badge color={selectedRecord.outcome === 'success' ? 'teal' : 'red'}>
+                  {t(`audit.outcomes.${selectedRecord.outcome}`, { defaultValue: selectedRecord.outcome })}
+                </Badge>
+                {selectedRecord.purposeOfUse && (
+                  <Badge variant="light">
+                    {t(`audit.purposes.${selectedRecord.purposeOfUse}`, {
+                      defaultValue: selectedRecord.purposeOfUse,
+                    })}
+                  </Badge>
+                )}
+              </Group>
+            </Group>
+            {permissions.canSeeReason && selectedRecord.reason && (
+              <div>
+                <Text size="xs" c="dimmed" mb={2}>
+                  Lý do truy cập (Break-Glass / Ghi chú)
+                </Text>
+                <Text size="sm">{selectedRecord.reason}</Text>
+              </div>
+            )}
+          </Stack>
+        )}
+      </Modal>
     </Stack>
   );
 }

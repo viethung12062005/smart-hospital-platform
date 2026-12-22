@@ -49,6 +49,26 @@ class HttpOtpClientTest {
   }
 
   @Test
+  void sendSelectsEmailChannelHintWhenDestinationIsAnEmailAddress() {
+    server
+        .expect(requestTo("http://notification/internal/v1/otp/send"))
+        .andExpect(method(HttpMethod.POST))
+        .andExpect(
+            content()
+                .json(
+                    """
+                    { "purpose": "link-relative", "channelHint": "email",
+                      "destination": "relative@example.org", "locale": "vi" }
+                    """))
+        .andRespond(
+            withSuccess(
+                "{\"challengeId\":\"ch-email-1\",\"channel\":\"email\"}",
+                MediaType.APPLICATION_JSON));
+    assertThat(client.send("link-relative", "relative@example.org", "vi")).isEqualTo("ch-email-1");
+    server.verify();
+  }
+
+  @Test
   void sendRefusedWith429IsRateLimited() {
     server
         .expect(requestTo("http://notification/internal/v1/otp/send"))
