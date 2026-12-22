@@ -42,6 +42,7 @@ from shp_ai.booking.tools import (
     hospital_now,
     validate_args,
 )
+from shp_ai.name_lookup import NameLookup
 from shp_platform.errors import ShpError
 from shp_platform.llm import ChatMessage, Router
 from shp_platform.llm.router import RouterResult
@@ -50,6 +51,7 @@ LOG = logging.getLogger("shp.ai.booking")
 TASK = "booking-agent"
 MAX_ROUNDS = 6
 TOTAL_TIMEOUT_SECONDS = 10.0
+NAME_TIMEOUT_SECONDS = 3.0  # part of the total
 DEFAULT_REPLY_NO_CONVERGENCE = (
     "Mình chưa chắc ý bạn, bạn có thể nói rõ chuyên khoa và thời gian muốn khám không? "
     "Hoặc vào trang đặt lịch để chọn trực tiếp."
@@ -442,8 +444,13 @@ def run_turn(
     *,
     last_booked_appointment_id: str | None = None,
     prior_cancel_choices: Sequence[str] | None = None,
-    names: Callable[[], Sequence[str]] | None = None,
+    names: Callable[[], NameLookup] | None = None,
+    deadline: float | None = None,
 ) -> TurnResult:
+    """`names` starts the lookup of the names to mask; it is called only when a model is about to be called.
+    `deadline` (`time.monotonic()`): set by a caller that already spent part of the total time."""
+    if deadline is None:
+        deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
     active_cancel_choices = list(prior_cancel_choices or ())
     is_short_list_pick = (
         bool(active_cancel_choices)
@@ -494,9 +501,10 @@ def run_turn(
     messages = [ChatMessage("system", system), *history, ChatMessage("user", message)]
     if names is not None and router.budget_exhausted():  # no model will be called: do not wait for the names
         raise BookingUnavailableError
-    deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
+    known_pii: dict[str, Sequence[str]] = {}
     try:
-        known_pii = {"PERSON": names()} if names is not None else {}
+        if names is not None:
+            known_pii["PERSON"] = names()(max(0.0, min(NAME_TIMEOUT_SECONDS, deadline - time.monotonic())))
     except ShpError as exc:
         LOG.warning("name lookup failed, no model called: %s", exc.info.code)
         raise BookingUnavailableError from None

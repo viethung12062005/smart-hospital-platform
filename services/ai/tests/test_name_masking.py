@@ -8,6 +8,7 @@ import threading
 import time
 import unicodedata
 from collections.abc import Iterator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from typing import Any
 
@@ -15,6 +16,7 @@ import httpx
 import pytest
 
 from shp_ai import name_lookup
+from shp_ai.booking import service as booking_service
 from shp_ai.booking.tools import PROPOSE_BOOKING
 from shp_ai.directory import ClinicalDirectory, StaticDirectory
 from shp_ai.extraction.extractor import extract_document
@@ -154,6 +156,53 @@ def test_booking_with_failed_name_lookup_offers_the_form(api: Any) -> None:
         r = tc.post(CHAT, json={"message": f"Tôi là {PATIENT_NAME}"}, headers=bearer(**PATIENT))
         assert r.status_code == 503 and r.json()["fallback"]["type"] == "booking-form"
         assert ds.received == []
+
+
+def test_booking_waits_a_limited_time_for_the_name(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(booking_service, "NAME_TIMEOUT_SECONDS", 0.2)
+    ds = FakeProvider("deepseek")
+    with slow_directory() as slow:
+        tc, _ = api(providers=fake_providers(deepseek=ds), directory=slow, scheduling_http=scheduling_mock())
+        with tc:
+            started = time.monotonic()
+            r = tc.post(CHAT, json={"message": f"Tôi là {PATIENT_NAME}"}, headers=bearer(**PATIENT))
+            assert time.monotonic() - started < 2
+            assert r.status_code == 503 and r.json()["fallback"]["type"] == "booking-form"
+        assert slow.calls == 1 and ds.received == []
+
+
+def test_booking_counts_the_identity_lookup_in_its_time_limit(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    class SlowIdentity(NamedDirectory):
+        def fhir_user(self, principal: Principal) -> str | None:
+            time.sleep(0.3)
+            return "Patient/p1"
+
+        def names(self, principal: Principal) -> tuple[str, ...]:
+            time.sleep(0.3)
+            return super().names(principal)
+
+    monkeypatch.setattr(booking_service, "TOTAL_TIMEOUT_SECONDS", 0.4)
+    ds = FakeProvider("deepseek")
+    tc, _ = api(providers=fake_providers(deepseek=ds), directory=SlowIdentity(), scheduling_http=scheduling_mock())
+    with tc:
+        r = tc.post(CHAT, json={"message": f"Tôi là {PATIENT_NAME}"}, headers=bearer(**PATIENT))
+        assert r.status_code == 503 and ds.received == []
+
+
+def test_booking_does_not_repeat_an_identity_call_that_just_failed(api: Any) -> None:
+    calls: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req.url.path)
+        return httpx.Response(500)
+
+    broken = ClinicalDirectory("http://clinical", Tokens(), httpx.Client(transport=httpx.MockTransport(handler)))
+    ds = FakeProvider("deepseek")
+    tc, _ = api(providers=fake_providers(deepseek=ds), directory=broken, scheduling_http=scheduling_mock())
+    with tc:
+        r = tc.post(CHAT, json={"message": f"Tôi là {PATIENT_NAME}"}, headers=bearer(**PATIENT))
+        assert r.status_code == 503 and r.json()["fallback"]["type"] == "booking-form"
+    assert len(calls) == 1 and ds.received == []
 
 
 # ---- the lookup itself --------------------------------------------------------------------------------------------
@@ -492,7 +541,7 @@ def test_booking_turns_without_a_model_look_up_no_name(api: Any) -> None:
 
 
 def test_a_queued_lookup_can_be_cancelled(monkeypatch: pytest.MonkeyPatch) -> None:
-    with slow_directory() as slow, name_lookup.ThreadPoolExecutor(max_workers=1) as pool:
+    with slow_directory() as slow, ThreadPoolExecutor(max_workers=1) as pool:
         monkeypatch.setattr(name_lookup, "_POOL", pool)
         running = name_lookup.start(slow, USER)
         waiting = name_lookup.start(slow, USER)
@@ -507,7 +556,12 @@ def test_a_queued_lookup_can_be_cancelled(monkeypatch: pytest.MonkeyPatch) -> No
 def test_the_endpoint_cancels_the_lookup_it_no_longer_needs(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     cancelled: list[int] = []
     original = name_lookup.NameLookup.cancel
-    monkeypatch.setattr(name_lookup.NameLookup, "cancel", lambda self: (cancelled.append(1), original(self))[1])
+
+    def cancel(self: name_lookup.NameLookup) -> None:
+        cancelled.append(1)
+        original(self)
+
+    monkeypatch.setattr(name_lookup.NameLookup, "cancel", cancel)
     with slow_directory() as slow:
         tc, _ = api(directory=slow)
         with tc:
@@ -548,4 +602,24 @@ def test_directory_reports_an_os_error_as_an_unavailable_dependency() -> None:
 
     with pytest.raises(ShpError) as exc:
         ClinicalDirectory("http://clinical", BrokenTokens()).names(USER)
+    assert exc.value.info.code == "dependency-unavailable"
+
+
+@pytest.mark.parametrize("first", [httpx.Response(404), httpx.Response(200, json={"fhirUser": None})])
+def test_names_ignore_a_cached_missing_identity(first: httpx.Response) -> None:
+    identity = [first, httpx.Response(200, json={"fhirUser": "Patient/p1"})]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        return identity.pop(0) if "/identity/" in req.url.path else httpx.Response(200, json=RECORD)
+
+    d = ClinicalDirectory("http://clinical", Tokens(), httpx.Client(transport=httpx.MockTransport(handler)))
+    assert d.fhir_user(USER) is None
+    assert PATIENT_NAME in d.names(USER)
+    assert d.fhir_user(USER) == "Patient/p1" and identity == []
+
+
+def test_a_lookup_that_takes_too_long_is_an_unavailable_dependency() -> None:
+    with slow_directory() as slow:
+        with pytest.raises(ShpError) as exc:
+            name_lookup.start(slow, USER)(timeout=0.05)
     assert exc.value.info.code == "dependency-unavailable"

@@ -4,6 +4,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import copy_context
 
 from shp_ai.directory import Directory
+from shp_platform.errors import ShpError
 from shp_platform.security import Principal
 
 _POOL = ThreadPoolExecutor(max_workers=32, thread_name_prefix="names")
@@ -13,14 +14,18 @@ QUESTION_WITHHELD = "[Câu hỏi không được lưu vì chưa tra cứu đư�
 
 
 class NameLookup:
-    """A running lookup. Calling it waits for the names, or raises the lookup's `ShpError`: the caller must then not
-    call an LLM provider."""
+    """A running lookup. Calling it waits for the names (at most `timeout` seconds), or raises a `ShpError` when the
+    lookup failed or took too long: the caller must then not call an LLM provider."""
 
     def __init__(self, future: Future[tuple[str, ...]]) -> None:
         self._future = future
 
-    def __call__(self) -> tuple[str, ...]:
-        return self._future.result()
+    def __call__(self, timeout: float | None = None) -> tuple[str, ...]:
+        try:
+            return self._future.result(timeout)
+        except TimeoutError:
+            self.cancel()
+            raise ShpError("dependency-unavailable") from None
 
     def ready(self) -> tuple[str, ...] | None:
         """The names without waiting; None while the lookup runs, and when it failed or was cancelled."""

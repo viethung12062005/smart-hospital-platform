@@ -1,18 +1,20 @@
 """AI7 `POST /api/v1/ai/booking/chat`, AI8 `POST /api/v1/ai/booking/actions/{actionId}/confirm` (12 §5, US-062)."""
 
+import time
 from collections.abc import Callable
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, FastAPI, Header, Request
 from pydantic import BaseModel, Field
 
-from shp_ai import main, usage
+from shp_ai import main, name_lookup, usage
 from shp_ai.assistant import conversations as conv
-from shp_ai.booking import pending
+from shp_ai.booking import pending, service
 from shp_ai.booking.scheduling import SchedulingClient, SlotConflictError
 from shp_ai.booking.service import TASK, BookingUnavailableError, format_slot, run_turn
 from shp_ai.deps import Deps, record_audit
 from shp_ai.llm_config import cost_usd
+from shp_ai.name_lookup import NameLookup
 from shp_platform.errors import ShpError
 from shp_platform.llm import ChatMessage
 from shp_platform.security import Authenticator, Principal
@@ -32,15 +34,16 @@ def ensure_indexes(db: Any) -> None:
     pending.ensure_indexes(db)
 
 
-def _resolve_patient_id(d: Deps, p: Principal) -> str:
-    """Resolve FHIR Patient UUID from identity directory when available; fall back to token subject in unit tests."""
+def _resolve_patient_id(d: Deps, p: Principal) -> tuple[str, bool]:
+    """Resolve FHIR Patient UUID from identity directory when available; fall back to token subject in unit tests.
+    The flag is False when the identity lookup failed."""
     try:
         fu = d.directory.fhir_user(p)
         if isinstance(fu, str) and fu.startswith("Patient/"):
-            return fu.split("/", 1)[1]
+            return fu.split("/", 1)[1], True
     except ShpError:
-        pass
-    return p.subject
+        return p.subject, False
+    return p.subject, True
 
 
 def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> None:
@@ -68,7 +71,14 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 "createdAt", 1
             )
         ]
-        patient_id = _resolve_patient_id(d, p)
+        deadline = time.monotonic() + service.TOTAL_TIMEOUT_SECONDS
+        patient_id, identity_known = _resolve_patient_id(d, p)
+
+        def start_names() -> NameLookup:
+            if not identity_known:  # the name lookup starts with the identity call that just failed
+                raise ShpError("dependency-unavailable")
+            return name_lookup.start(d.directory, p)
+
         scheduling = SchedulingClient(
             d.settings.scheduling_url,
             lambda: p.token,
@@ -86,7 +96,8 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 prior_options=prior_options,
                 last_booked_appointment_id=last_booked_appointment_id,
                 prior_cancel_choices=prior_cancel_choices,
-                names=lambda: d.directory.names(p),  # only looked up when a model is about to be called
+                names=start_names,
+                deadline=deadline,
             )
         except BookingUnavailableError:
             record_audit(
@@ -162,7 +173,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         if action is None or action["conversationId"] not in own_convo_ids:
             raise ShpError("forbidden" if action else "not-found")
         action = pending.get_for_confirm(d.db, action_id, action["conversationId"])
-        patient_id = _resolve_patient_id(d, p)
+        patient_id, _ = _resolve_patient_id(d, p)
         scheduling = SchedulingClient(
             d.settings.scheduling_url,
             lambda: p.token,

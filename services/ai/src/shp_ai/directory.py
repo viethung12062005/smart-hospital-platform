@@ -95,8 +95,12 @@ class ClinicalDirectory:
 
     def names(self, principal: Principal) -> tuple[str, ...]:
         """The caller's names; empty only when the account is linked to no record or the record holds no name."""
+        path = f"/internal/v1/identity/{principal.subject}"
         try:
-            ident = self._get(f"/internal/v1/identity/{principal.subject}")
+            known = self._cache.get(path)
+            if known and not (known[1] and known[1].get("fhirUser")):
+                self._cache.pop(path, None)  # the account may be linked by now; "no name" must be current
+            ident = self._get(path)
             ref = ident.get("fhirUser") if ident else None
             if not ref:
                 return ()

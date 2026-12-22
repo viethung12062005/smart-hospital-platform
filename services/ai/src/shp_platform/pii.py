@@ -4,7 +4,8 @@ Replace sensitive values with fake tokens ([PHONE_1], [PERSON_1] ...) and keep a
 Matched by pattern: email, Vietnamese phone numbers, CCCD/CMND, health-insurance card numbers, UUIDs (record ids),
 dates.
 Names and addresses cannot be matched by pattern, so the caller MUST pass the known values from the record (`known`).
-Names nobody passed (a relative mentioned in free text) are therefore not found.
+Known limits, sent unmasked: names nobody passed (a relative or another person mentioned in free text, a name typed by
+a doctor, an unlabelled name in OCR text) and a part of a passed name ("chị Hoà" for "Nguyễn Thị Hoà").
 The reverse map lives only in request memory; it is not logged or stored in a DB.
 """
 
@@ -165,7 +166,8 @@ def _name(value: str) -> _Name | None:
             f"[{_LETTERS[c]}][{_MARKS}]*" if c in _LETTERS else re.escape(c) + f"[{_MARKS}]*" for c in _fold(syllable)
         )
 
-    between = _SEPARATOR + ("{0,3}" if len(syllables) >= 3 else "{1,3}")
+    few = "{0,3}" if len(syllables) >= 3 else "{1,3}"
+    between = rf"(?:{_SEPARATOR}{few}|\s{{4,40}})"  # OCR and line wraps leave wide gaps
     body = between.join(letters(s) for s in syllables)
     # a whole name only: not inside a longer word
     pattern = rf"(?<![^\W_])(?<![{_MARKS}]){body}(?![^\W_]|[{_MARKS}]){tail}"

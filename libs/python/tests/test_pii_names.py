@@ -29,6 +29,7 @@ def router(fake: FakeProvider) -> Router:
         "nguyen thi hoa",
         "Nguyễn Thi Hoà",  # accents partly typed
         "Nguyễn  Thị\nHoà",
+        "Nguyễn \t   Thị\n\n      Hoà",  # wide gaps from OCR or a line wrap
         "Nguyen-Thi-Hoa",
         "nguyenthihoa",
         unicodedata.normalize("NFD", "Nguyễn Thị Hoà"),
@@ -248,3 +249,9 @@ def test_result_restores_a_whole_json_text() -> None:
     assert json.loads(res.restore(res.tool_calls[0].arguments, json_text=True)) == {
         "comment": "Nguyễn Thị\nHoà đau ngực"
     }
+
+
+def test_wide_gaps_are_allowed_in_a_name_of_two_syllables() -> None:
+    r = redact("Bệnh nhân Đỗ      Bình, đau ngực", {"PERSON": ["Đỗ Bình"]})
+    assert r.text == "Bệnh nhân [PERSON_1], đau ngực"
+    assert r.restore(r.text) == "Bệnh nhân Đỗ      Bình, đau ngực"

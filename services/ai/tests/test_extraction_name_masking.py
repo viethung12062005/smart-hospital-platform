@@ -284,3 +284,77 @@ def test_masking_error_fails_closed_without_calling_provider(monkeypatch: pytest
     saved = get_job(deps.db, job_id)
     assert saved is not None and saved["attempts"] == 1
     assert ds.received == [] and gm.received == []
+
+
+NAMES_LIKE_CLINICAL_WORDS = [
+    "Đoàn Văn Hậu",
+    "Nguyễn Chí Sơn",
+    "Trần Thành Nhân",
+    "Nguyễn Thị Nhàn",
+    "Triệu Thị Mai",
+    "Nguyễn Đức Chung",
+    "Lê Văn Khải",
+    "Trần Kim Tuyến",
+    "Lê Văn Chuyên",
+    "Nguyễn Bích Thuộc",
+    "Trần Văn Khám",
+    "Lê Văn Tuổi",
+    "Nguyễn Trọng Chấn",
+    "Lý Đoan Trang",
+    "Nguyễn Tâm Tình",
+    "Anh Thư",
+    "Nguyễn Trung Tâm",
+    "Lê Diệu Trí",
+]
+
+
+def _unaccented(text: str) -> str:
+    decomposed = unicodedata.normalize("NFD", text.replace("Đ", "D").replace("đ", "d"))
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
+@pytest.mark.parametrize("name", NAMES_LIKE_CLINICAL_WORDS)
+def test_a_labelled_name_that_resembles_a_clinical_word_is_masked(name: str) -> None:
+    for written in (name, name.upper(), _unaccented(name), _unaccented(name).upper()):
+        for ocr_text in (
+            f"Họ tên: {written}\nGlucose: 6.8 mmol/L",
+            f"Bệnh nhân: {written}\nGlucose: 6.8 mmol/L",
+            f"| Họ tên | {written} | Tuổi | 45 |\nGlucose: 6.8 mmol/L",
+            f"HO TEN | NGAY SINH | GIOI TINH\n{written} | 1980 | Nam\nGlucose: 6.8 mmol/L",
+        ):
+            ds = FakeProvider("deepseek", reply=_lab_reply)
+            extract_document(_extraction_router(ds), ocr_text, source_doc_type=DOC_TYPE_LAB_RESULT)
+            captured = _sent(ds)
+            assert written not in captured, ocr_text
+            assert "[PERSON_1]" in captured and "Glucose: 6.8 mmol/L" in captured
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "Triệu chứng",
+        "TRIỆU CHỨNG",
+        "Chỉ số",
+        "CHỈ SỐ",
+        "Chi so",
+        "Ngay sinh",
+        "Kết quả xét nghiệm",
+        "Khoa Điều Trị",
+        "Trung tâm Y tế",
+        "Tăng huyết áp",
+        "Không sốt",
+        "Dương tính",
+        "Glucose máu",
+        "Chest pain",
+        "Aspirin 81 mg",
+    ],
+)
+def test_a_clinical_term_after_a_label_is_not_a_name(value: str) -> None:
+    for label in ("Bệnh nhân", "Họ tên"):
+        assert extract_labelled_names(f"{label}: {value}") == ()
+        assert extract_labelled_names(f"| {label} | {value} |") == ()
+
+
+def test_lower_case_prose_after_a_role_label_is_not_a_name() -> None:
+    assert extract_labelled_names("Bệnh nhân: tỉnh táo, tiếp xúc tốt") == ()
+    assert extract_labelled_names("Người nhà: chăm sóc tại giường") == ()

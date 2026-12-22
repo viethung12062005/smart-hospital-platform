@@ -3,6 +3,11 @@
 The extraction worker holds only service tokens and must not gain a new clinical read permission, so names are found
 locally from form/table labels in the OCR text and handed to `shp_platform.pii.Redactor` (via `Router.complete(...,
 known_pii=...)`) to mask the labelled value and every further occurrence of the same full name.
+
+Known limits, sent unmasked: a name without a label in the OCR text; a part of a name ("chị Hoà", or a single word
+after a label); a name whose words are two or more spaces apart right after its label (read as table columns); a
+relative or other person mentioned only in free text; a value in lower case after a role label ("Bệnh nhân: nguyễn
+văn an"), which cannot be told from prose.
 """
 
 import re
@@ -41,6 +46,7 @@ _BILINGUAL_SUFFIX_SRC = r"(?:\s*/\s*(?:full\s+name|patient(?:'s)?\s+name|patient
 _ANY_LABEL_SRC = rf"(?:{_PURE_NAME_LABEL_SRC}|{_ROLE_LABEL_SRC}){_BILINGUAL_SUFFIX_SRC}"
 
 _EXACT_LABEL_RE = re.compile(rf"^{_ANY_LABEL_SRC}\s*:?$", re.IGNORECASE)
+_PURE_NAME_LABEL_RE = re.compile(_PURE_NAME_LABEL_SRC, re.IGNORECASE)
 _COLON_LABEL_RE = re.compile(rf"(?<![a-z0-9]){_ANY_LABEL_SRC}\s*:", re.IGNORECASE)
 _PURE_SPACE_LABEL_RE = re.compile(rf"(?<![a-z0-9]){_PURE_NAME_LABEL_SRC}{_BILINGUAL_SUFFIX_SRC}\s+", re.IGNORECASE)
 _BS_DOT_RE = re.compile(r"(?<![a-z0-9])bs\.\s+", re.IGNORECASE)
@@ -60,12 +66,14 @@ _LEADING_TITLE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_ANH_NAME_RE = re.compile(r"anh\s+\w", re.IGNORECASE)
+
 _DISALLOWED_CHARS_RE = re.compile(r"[0-9%/^=<>+μµ°*@#]")
 _WORD_RE = re.compile(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*")
 _TABLE_SEP_RE = re.compile(r"^[\s|:\-]+$")
 
-# Folded single words that never appear in a real/synthetic person name and signal clinical/unit/prose text.
-_BLOCKED_WORDS: frozenset[str] = frozenset(
+# Words of laboratory reports and English clinical prose that are no part of a person name, compared without accents.
+_CLINICAL_WORDS: frozenset[str] = frozenset(
     {
         "glucose",
         "hba1c",
@@ -107,8 +115,6 @@ _BLOCKED_WORDS: frozenset[str] = frozenset(
         "mg",
         "dl",
         "ml",
-        "tuoi",
-        "gioi",
         "male",
         "female",
         "normal",
@@ -146,75 +152,113 @@ _BLOCKED_WORDS: frozenset[str] = frozenset(
         "patient",
         "doctor",
         "physician",
-        "benh",
-        "nhan",
-        "khai",
-        "sot",
-        "trieu",
-        "chung",
-        "thuoc",
-        "chan",
-        "doan",
-        "huyet",
-        "chuyen",
-        "tuyen",
-        "kham",
     }
 )
 
-_BLOCKED_PHRASES: tuple[str, ...] = (
-    "xet nghiem",
-    "ket qua",
-    "dieu tri",
-    "don thuoc",
-    "benh vien",
-    "phong kham",
-    "trung tam",
-    "y te",
-    "tang huyet",
-    "dai thao",
-    "tim mach",
-    "ho hap",
-    "noi khoa",
-    "ngoai khoa",
-    "cap cuu",
-    "binh thuong",
-    "bat thuong",
-    "am tinh",
-    "duong tinh",
-    "nam sinh",
-    "ngay sinh",
-    "gioi tinh",
-    "so luong",
-    "tieu cau",
-    "bach cau",
-    "hong cau",
-    "chi so",
-    "don vi",
-    "lieu dung",
-    "so lan",
-    "thoi gian",
-    "chuyen khoa",
-    "ly do",
-    "muc do",
-    "tien su",
-    "dau nguc",
-    "kho tho",
-    "nhap vien",
-    "xuat vien",
-    "ngoai tru",
-    "noi tru",
-    "tai kham",
-    "theo doi",
-    "kiem soat",
-    "sinh hoa",
-    "huyet hoc",
-    "nuoc tieu",
+# A labelled value is masked unless it is clearly something else: a name that is not found is sent to the provider.
+# Vietnamese terms are therefore compared as whole words with their accents ("Triệu Thị Mai", "Nguyễn Chí Sơn" and
+# "Trần Kim Tuyến" are names; "triệu chứng", "chỉ số" and "chuyển tuyến" are not).
+_CLINICAL_TERMS: tuple[str, ...] = (
+    "sốt",
+    "bệnh",
+    "thuốc",
+    "huyết",
+    "chẩn",
+    "đoán",
+    "đau",
+    "khó",
+    "không",
+    "chưa",
+    "bị",
+    "triệu chứng",
+    "chuyển tuyến",
+    "chuyển viện",
+    "chuyển khoa",
+    "chỉ định",
+    "xét nghiệm",
+    "kết quả",
+    "điều trị",
+    "phòng khám",
+    "y tế",
+    "đái tháo",
+    "tim mạch",
+    "hô hấp",
+    "nội khoa",
+    "ngoại khoa",
+    "cấp cứu",
+    "bất thường",
+    "năm sinh",
+    "ngày sinh",
+    "giới tính",
+    "số lượng",
+    "tiểu cầu",
+    "hồng cầu",
+    "chỉ số",
+    "liều dùng",
+    "số lần",
+    "thời gian",
+    "chuyên khoa",
+    "mức độ",
+    "tiền sử",
+    "nhập viện",
+    "xuất viện",
+    "ngoại trú",
+    "nội trú",
+    "tái khám",
+    "theo dõi",
+    "kiểm soát",
+    "nước tiểu",
+    "địa chỉ",
+    "điện thoại",
+    "nghề nghiệp",
+    "mã số",
+    "ghi chú",
     "lab result",
     "test result",
     "test name",
     "blood test",
     "lab test",
+)
+
+# These can also end a name ("Nguyễn Trung Tâm", "Lê Dương Tính"), so they count only at the start of the value.
+_LEADING_CLINICAL_TERMS: tuple[str, ...] = (
+    "trung tâm",
+    "bình thường",
+    "âm tính",
+    "dương tính",
+    "bạch cầu",
+    "sinh hóa",
+    "sinh hoá",
+    "đơn vị",
+    "lý do",
+    "lí do",
+    "khám",
+)
+
+# Headings typed without accents, compared with the whole value: "Le Dieu Tri" may be a person, "Khoa dieu tri" is not.
+_UNACCENTED_HEADINGS: frozenset[str] = frozenset(
+    {
+        "ngay sinh",
+        "nam sinh",
+        "gioi tinh",
+        "dia chi",
+        "dien thoai",
+        "nghe nghiep",
+        "ma so",
+        "ghi chu",
+        "ket qua",
+        "chi so",
+        "don vi",
+        "so luong",
+        "xet nghiem",
+        "chan doan",
+        "chuyen khoa",
+        "khoa dieu tri",
+    }
+)
+
+_CLINICAL_TERM_RE = re.compile(
+    rf"(?<!\w)(?:{'|'.join(_CLINICAL_TERMS)})(?!\w)|^(?:{'|'.join(_LEADING_CLINICAL_TERMS)})(?!\w)"
 )
 
 
@@ -237,11 +281,29 @@ def _fold_with_map(text: str) -> tuple[str, list[int]]:
     return "".join(folded_chars), index_map
 
 
+def _is_name_label(label: str) -> bool:
+    return bool(_PURE_NAME_LABEL_RE.match(_fold(label).strip()))
+
+
 def _is_label(text: str) -> bool:
     return bool(_EXACT_LABEL_RE.match(_fold(text).strip()))
 
 
-def _clean_candidate(raw: str) -> str | None:
+def _is_clinical(words: list[str]) -> bool:
+    """`words`: a candidate name in NFC."""
+    text = " ".join(words).casefold()
+    folded = _fold(text)
+    return (
+        not _CLINICAL_WORDS.isdisjoint(folded.split())
+        or _CLINICAL_TERM_RE.search(text) is not None
+        or folded == text
+        and text in _UNACCENTED_HEADINGS
+    )
+
+
+def _clean_candidate(raw: str, name_label: bool) -> str | None:
+    """The person name in a labelled value, or None. `name_label`: the label asks for a name ("Họ tên"), not only for
+    a person ("Bệnh nhân"), so a value typed in lower case is a name too."""
     s = unicodedata.normalize("NFC", raw).strip()
     if not s:
         return None
@@ -269,7 +331,9 @@ def _clean_candidate(raw: str) -> str | None:
 
     # Strip leading medical titles / honorifics and outer punctuation.
     s = s.strip(":-–—|.,;_ \t")
-    s = _LEADING_TITLE_RE.sub("", s).strip(":-–—|.,;_ \t")
+    untitled = _LEADING_TITLE_RE.sub("", s).strip(":-–—|.,;_ \t")
+    if not (_ANH_NAME_RE.match(s) and len(_WORD_RE.findall(untitled)) < 2):  # "Anh Thư" is a whole name
+        s = untitled
     if not s or _DISALLOWED_CHARS_RE.search(s):
         return None
 
@@ -279,16 +343,9 @@ def _clean_candidate(raw: str) -> str | None:
     words = _WORD_RE.findall(s)
     if not (2 <= len(words) <= 6):
         return None
-    # Reject if non-word punctuation dominates or unexpected tokens exist.
-    rebuilt = " ".join(words)
     if sum(len(w) for w in words) < 3:
         return None
-
-    folded_core = _fold(rebuilt)
-    folded_words = folded_core.split()
-    if any(w in _BLOCKED_WORDS for w in folded_words):
-        return None
-    if any(phrase in folded_core for phrase in _BLOCKED_PHRASES):
+    if _is_clinical(words) or (s.islower() and not name_label):
         return None
 
     return f"{s} {suffix}".strip() if suffix else s
@@ -341,8 +398,8 @@ def extract_labelled_names(text: str) -> tuple[str, ...]:
     found: list[str] = []
     seen_folded: set[str] = set()
 
-    def _add(raw: str) -> bool:
-        cleaned = _clean_candidate(raw)
+    def _add(raw: str, name_label: bool) -> bool:
+        cleaned = _clean_candidate(raw, name_label)
         if not cleaned:
             return False
         key = _fold(cleaned)
@@ -367,13 +424,13 @@ def extract_labelled_names(text: str) -> tuple[str, ...]:
                     continue
                 matched_inline = False
                 if col_idx + 1 < len(cells) and not _is_label(cells[col_idx + 1]):
-                    matched_inline = _add(cells[col_idx + 1])
+                    matched_inline = _add(cells[col_idx + 1], _is_name_label(cell))
                 if not matched_inline:
                     nxt = _next_data_line(lines, idx + 1)
                     if nxt is not None:
                         next_cells = _split_with_delim(unicodedata.normalize("NFC", nxt), delim)
                         if col_idx < len(next_cells):
-                            _add(next_cells[col_idx])
+                            _add(next_cells[col_idx], _is_name_label(cell))
 
         # 2. Colon-delimited `Label: Value` (same line, or next non-empty line if value is blank).
         folded_line, idx_map = _fold_with_map(line)
@@ -384,24 +441,24 @@ def extract_labelled_names(text: str) -> tuple[str, ...]:
                 end_orig = idx_map[colon_matches[m_idx + 1].start()] if m_idx + 1 < len(colon_matches) else len(line)
                 remainder = line[start_orig:end_orig].strip()
                 if remainder:
-                    _add(remainder)
+                    _add(remainder, _is_name_label(m.group()))
                 elif m_idx == len(colon_matches) - 1:
                     nxt = _next_data_line(lines, idx + 1)
                     if nxt is not None and ":" not in nxt:
-                        _add(nxt)
+                        _add(nxt, _is_name_label(m.group()))
             continue
 
         # 3. Standalone label line without colon -> value on next non-empty line.
         if _is_label(stripped):
             nxt = _next_data_line(lines, idx + 1)
             if nxt is not None and ":" not in nxt:
-                _add(nxt)
+                _add(nxt, _is_name_label(stripped))
             continue
 
         # 4. Inline "BS. Name" or pure name-field label where OCR dropped the colon.
         for m in _BS_DOT_RE.finditer(folded_line):
-            _add(line[idx_map[m.end()] :])
+            _add(line[idx_map[m.end()] :], False)
         for m in _PURE_SPACE_LABEL_RE.finditer(folded_line):
-            _add(line[idx_map[m.end()] :])
+            _add(line[idx_map[m.end()] :], True)
 
     return tuple(found)
