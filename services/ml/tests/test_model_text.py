@@ -3,8 +3,11 @@
 import hashlib
 import json
 import re
+import sys
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -18,7 +21,7 @@ from shp_ml.features import CATEGORICAL, FEATURES, training_frame
 from shp_ml.model import NoShowModel
 from shp_ml.model_text import InvalidModelTextError, validate_model_text
 from shp_ml.pipeline import PARAM_GRID, _params
-from shp_ml.registry import FileRegistry
+from shp_ml.registry import FileRegistry, MlflowRegistry
 from shp_ml.serving import ModelHolder
 
 
@@ -165,6 +168,19 @@ CRAFTED: dict[str, tuple[Callable[[str], str], str]] = {
     "space after the end": (_tail_end("end of parameters "), "parameters: malformed line"),
     "cut inside the parameters": (lambda t: t[: t.index("[verbosity: ")], "parameters: no end"),
     "text after pandas_categorical": (lambda t: t + "parameters:\n[\n", "parameters: unexpected line"),
+    "extra newline after pandas_categorical": (lambda t: t + "\n", "parameters: unexpected line"),
+    "many blank lines after pandas_categorical": (lambda t: t + "\n" * 20, "parameters: unexpected line"),
+    "missing newline after pandas_categorical": (lambda t: t.rstrip("\n"), "parameters: unexpected line"),
+    "trailing space on pandas_categorical line": (lambda t: t[:-1] + " \n", "invalid pandas_categorical"),
+    "trailing tab on pandas_categorical line": (lambda t: t[:-1] + "\t\n", "invalid pandas_categorical"),
+    "leading space on pandas_categorical value": (
+        lambda t: t.replace("pandas_categorical:", "pandas_categorical: ", 1),
+        "invalid pandas_categorical",
+    ),
+    "spaces after pandas_categorical line": (lambda t: t + " \n", "parameters: unexpected line"),
+    "spaces without newline after pandas_categorical": (lambda t: t + "   ", "parameters: unexpected line"),
+    "crlf on pandas_categorical line": (lambda t: t[:-1] + "\r\n", "parameters: unexpected characters"),
+    "crlf after pandas_categorical line": (lambda t: t + "\r\n", "parameters: unexpected characters"),
     "pandas_categorical number": (_pandas_categorical("123"), "invalid pandas_categorical"),
     "pandas_categorical short list": (_pandas_categorical('[["a"]]'), "invalid pandas_categorical"),
     "pandas_categorical invalid json": (_pandas_categorical("{bad"), "invalid pandas_categorical"),
@@ -219,6 +235,101 @@ def test_real_model_is_accepted_and_scores_the_same(frame: pd.DataFrame, booster
     model = NoShowModel.from_text(text, "1", 0.5)
     np.testing.assert_array_equal(model.predict_frame(frame), booster.predict(frame[FEATURES]))
     validate_model_text(model.to_text(), FEATURES)  # a loaded model written again is still accepted
+
+
+def test_real_model_round_trips_preserve_categories_and_predictions(
+    tmp_path: Path, frame: pd.DataFrame, booster: lgb.Booster, text: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expected_predictions = booster.predict(frame[FEATURES])
+    expected_categories = booster.pandas_categorical
+    assert expected_categories is not None
+
+    # Direct model_to_string()
+    validate_model_text(text, FEATURES)
+    assert lgb.basic._load_pandas_categorical(model_str=text) == expected_categories
+    direct = NoShowModel.from_text(text, "1", 0.5)
+    assert direct.booster.pandas_categorical == expected_categories
+    np.testing.assert_array_equal(direct.predict_frame(frame), expected_predictions)
+
+    # Plain file write and read back
+    model_file = tmp_path / "direct.txt"
+    model_file.write_text(text, encoding="utf-8", newline="\n")
+    file_text = model_file.read_text(encoding="utf-8")
+    validate_model_text(file_text, FEATURES)
+    assert lgb.basic._load_pandas_categorical(file_name=model_file) == expected_categories
+    assert lgb.basic._load_pandas_categorical(model_str=file_text) == expected_categories
+    from_file = NoShowModel.from_text(file_text, "1", 0.5)
+    assert from_file.booster.pandas_categorical == expected_categories
+    np.testing.assert_array_equal(from_file.predict_frame(frame), expected_predictions)
+
+    # FileRegistry round trip
+    file_reg = FileRegistry(tmp_path / "file-registry")
+    file_version = file_reg.register(text, {"threshold": 0.5}, "card")
+    from_file_reg, _ = file_reg.load(file_version)
+    assert from_file_reg.booster.pandas_categorical == expected_categories
+    np.testing.assert_array_equal(from_file_reg.predict_frame(frame), expected_predictions)
+
+    # MlflowRegistry round trip (local artifact storage emulation matching log_text/load_text)
+    mlflow_root = tmp_path / "mlflow-artifacts"
+    runs_dir = mlflow_root / "run-1"
+
+    def _artifact_path(uri: str) -> Path:
+        prefix = "runs:/run-1/"
+        assert uri.startswith(prefix)
+        return runs_dir / uri.removeprefix(prefix)
+
+    def _log_text(content: str, artifact_file: str) -> None:
+        dest = runs_dir / artifact_file
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(content, encoding="utf-8")
+
+    def _log_dict(payload: dict[str, Any], artifact_file: str) -> None:
+        _log_text(json.dumps(payload), artifact_file)
+
+    class _FakeMlflowClient:
+        def get_model_version(self, name: str, version: str) -> Any:
+            return SimpleNamespace(name=name, version=version, run_id="run-1")
+
+    fake_mlflow = SimpleNamespace(
+        set_tracking_uri=lambda _uri: None,
+        set_experiment=lambda _exp: None,
+        MlflowClient=_FakeMlflowClient,
+        start_run=lambda run_id=None: nullcontext(SimpleNamespace(info=SimpleNamespace(run_id=run_id or "run-1"))),
+        log_text=_log_text,
+        log_dict=_log_dict,
+        register_model=lambda _uri, _name: SimpleNamespace(version="1"),
+        artifacts=SimpleNamespace(
+            load_text=lambda uri: _artifact_path(uri).read_text(encoding="utf-8"),
+            load_dict=lambda uri: json.loads(_artifact_path(uri).read_text(encoding="utf-8")),
+        ),
+    )
+    monkeypatch.setitem(sys.modules, "mlflow", fake_mlflow)
+    mlflow_reg = MlflowRegistry("http://example.invalid")
+    mlflow_version = mlflow_reg.register(text, {"threshold": 0.5}, "card")
+    from_mlflow_reg, _ = mlflow_reg.load(mlflow_version)
+    assert from_mlflow_reg.booster.pandas_categorical == expected_categories
+    np.testing.assert_array_equal(from_mlflow_reg.predict_frame(frame), expected_predictions)
+
+
+def test_long_pandas_categorical_line_matches_lightgbm_loader(tmp_path: Path, text: str) -> None:
+    long_categories: list[list[Any]] = [
+        [f"cat-{i:04d}" for i in range(1000)],
+        ["1", "2"],
+        ["cardiology", "dermatology"],
+        ["web", "staff"],
+        ["0-9", "10-19"],
+    ]
+    payload = json.dumps(long_categories)
+    assert len(payload) > 10_000
+    long_text = _pandas_categorical(payload)(text)
+
+    validate_model_text(long_text, FEATURES)
+    assert lgb.basic._load_pandas_categorical(model_str=long_text) == long_categories
+    long_file = tmp_path / "long_model.txt"
+    long_file.write_text(long_text, encoding="utf-8", newline="\n")
+    assert lgb.basic._load_pandas_categorical(file_name=long_file) == long_categories
+    loaded = NoShowModel.from_text(long_text, "1", 0.5)
+    assert loaded.booster.pandas_categorical == long_categories
 
 
 def test_single_leaf_and_numeric_only_trees_are_accepted(frame: pd.DataFrame) -> None:
@@ -295,6 +406,7 @@ def test_linear_model_from_lightgbm_is_rejected(frame: pd.DataFrame) -> None:
         "pandas_categorical duplicate int and float",
         "pandas_categorical empty column",
         "missing pandas_categorical",
+        "many blank lines after pandas_categorical",
     ],
 )
 def test_holder_keeps_the_running_model_when_a_new_one_is_crafted(

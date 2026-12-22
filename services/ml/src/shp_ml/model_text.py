@@ -179,6 +179,8 @@ def _is_scalar(value: Any) -> bool:
 
 
 def _check_pandas_categorical(raw: str, categorical_count: int) -> None:
+    if not raw.startswith("[") or not raw.endswith("]"):
+        raise InvalidModelTextError("parameters: invalid pandas_categorical")
     try:
         parsed: Any = json.loads(raw, parse_constant=_reject_json_constant)
     except (json.JSONDecodeError, ValueError) as exc:
@@ -204,11 +206,19 @@ def _check_parameters(tail: str, categorical_count: int) -> None:
 
     LightGBM reads every line between "parameters:" and "end of parameters" without checking it, and crashes on one that
     is not `[name: value]`. Any other line is refused too, so the section cannot start where this check does not look.
+    Only the single trailing newline written by Booster.model_to_string() is allowed after `pandas_categorical:`, so
+    LightGBM's metadata loader (which reads from the end of the text) always parses the exact same category lists.
     """
     if "\r" in tail:
         raise InvalidModelTextError("parameters: unexpected characters")
+    lines = tail.split("\n")
     state = "before"
-    for line in tail.split("\n"):
+    for index, line in enumerate(lines):
+        if state == "last":
+            if index != len(lines) - 1 or line != "":
+                raise InvalidModelTextError("parameters: unexpected line")
+            state = "done"
+            continue
         if not line:
             continue
         if state == "inside":
@@ -225,7 +235,9 @@ def _check_parameters(tail: str, categorical_count: int) -> None:
             raise InvalidModelTextError("parameters: unexpected line")
     if state == "inside":
         raise InvalidModelTextError("parameters: no end")
-    if state != "last":
+    if state == "last":
+        raise InvalidModelTextError("parameters: unexpected line")
+    if state != "done":
         raise InvalidModelTextError("parameters: missing pandas_categorical")
 
 
