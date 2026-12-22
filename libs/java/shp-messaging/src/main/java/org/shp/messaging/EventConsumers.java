@@ -8,7 +8,9 @@ import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
 import org.shp.events.EventSchemas;
 import org.springframework.messaging.Message;
+import org.springframework.messaging.MessageHeaders;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Build consumers for Spring Cloud Stream per 13-events §1.1: parse + validate the schema, skip
@@ -49,7 +51,7 @@ public final class EventConsumers {
       Consumer<CloudEvent> handler) {
     Set<String> accepted = Set.copyOf(types);
     return message -> {
-      CloudEvent event = parse(message.getPayload());
+      CloudEvent event = parse(message);
       if (event.id() == null || event.type() == null) {
         throw new PoisonEventException(event.id(), event.type(), List.of("envelope"));
       }
@@ -92,12 +94,63 @@ public final class EventConsumers {
     return versionNode.longValue();
   }
 
-  private static CloudEvent parse(byte[] payload) {
+  private static CloudEvent parse(Message<byte[]> message) {
     try {
-      return CloudEvents.parse(new String(payload, StandardCharsets.UTF_8));
+      String body = new String(message.getPayload(), StandardCharsets.UTF_8);
+      JsonNode node = CloudEvents.JSON.readTree(body);
+      if (node != null && node.isObject() && node.hasNonNull("id") && node.hasNonNull("type")) {
+        return CloudEvents.parse(body);
+      }
+      // Messages published with content type application/cloudevents+json (older Python
+      // publishers): Spring Cloud Function has already moved the envelope attributes into
+      // ce_* headers and left only the data as payload. Rebuild the envelope from them.
+      ObjectNode rebuilt = rebuildEnvelope(message.getHeaders(), node);
+      if (rebuilt != null) {
+        return CloudEvents.parse(CloudEvents.JSON.writeValueAsString(rebuilt));
+      }
+      return CloudEvents.parse(body);
     } catch (RuntimeException e) {
       throw new PoisonEventException(e);
     }
+  }
+
+  private static final List<String> ENVELOPE_ATTRIBUTES =
+      List.of(
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "subject",
+          "time",
+          "datacontenttype",
+          "dataschema",
+          "traceparent");
+
+  private static ObjectNode rebuildEnvelope(MessageHeaders headers, JsonNode data) {
+    ObjectNode envelope = CloudEvents.JSON.createObjectNode();
+    for (String attribute : ENVELOPE_ATTRIBUTES) {
+      Object value = firstHeader(headers, attribute);
+      if (value != null) {
+        envelope.put(attribute, value.toString());
+      }
+    }
+    if (!envelope.hasNonNull("id") || !envelope.hasNonNull("type")) {
+      return null;
+    }
+    if (data != null) {
+      envelope.set("data", data);
+    }
+    return envelope;
+  }
+
+  private static Object firstHeader(MessageHeaders headers, String attribute) {
+    for (String prefix : List.of("ce_", "ce-")) {
+      Object value = headers.get(prefix + attribute);
+      if (value != null) {
+        return value;
+      }
+    }
+    return null;
   }
 
   /** "data /patientId: ..." → "data /patientId": drop the message part that may contain values. */

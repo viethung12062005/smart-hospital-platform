@@ -189,3 +189,28 @@ def test_rabbit_roundtrip_retry_and_dead_letter(rabbit_url: str) -> None:
         time.sleep(0.2)
     assert dead is not None and json.loads(dead)["id"] == poison["id"]
     bus.close()
+
+
+def test_publisher_declares_application_json_not_cloudevents_json() -> None:
+    """Java consumers reject application/cloudevents+json: Spring Cloud Function unwraps the envelope."""
+    from shp_platform import bus
+
+    published: list[Any] = []
+
+    class FakeChannel:
+        def basic_publish(self, exchange: str, key: str, body: bytes, props: Any, mandatory: bool = False) -> None:
+            published.append((exchange, key, body, props))
+
+    class FakeProps:
+        def __init__(self, **kwargs: Any) -> None:
+            self.__dict__.update(kwargs)
+
+    rabbit = RabbitBus.__new__(RabbitBus)
+    rabbit._channel = FakeChannel()
+    rabbit._pika = type("P", (), {"BasicProperties": FakeProps})
+    event = {"id": "e1", "type": "shp.ml.no-show-scored.v1", "data": {}}
+    rabbit._do_publish(event)
+
+    assert bus.CONTENT_TYPE == "application/json"
+    assert published[0][3].content_type == "application/json"
+    assert json.loads(published[0][2])["id"] == "e1"
