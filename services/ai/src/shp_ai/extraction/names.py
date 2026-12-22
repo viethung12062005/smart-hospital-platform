@@ -12,6 +12,7 @@ văn an"), which cannot be told from prose.
 
 import re
 import unicodedata
+from itertools import takewhile, zip_longest
 
 # Pure name-field labels never open clinical prose, so even a space-separated value (OCR dropped ':') is safe.
 _PURE_NAME_LABEL_SRC = (
@@ -69,6 +70,7 @@ _LEADING_TITLE_RE = re.compile(
 _ANH_NAME_RE = re.compile(r"anh\s+\w", re.IGNORECASE)
 
 _DISALLOWED_CHARS_RE = re.compile(r"[0-9%/^=<>+μµ°*@#]")
+_MAX_VALUE_CHARS = 160
 _WORD_RE = re.compile(r"[^\W\d_]+(?:[-'’][^\W\d_]+)*")
 _TABLE_SEP_RE = re.compile(r"^[\s|:\-]+$")
 
@@ -257,6 +259,11 @@ _UNACCENTED_HEADINGS: frozenset[str] = frozenset(
     }
 )
 
+# Common surnames that do not also open a clinical sentence ("Cao huyết áp", "Hồ sơ").
+_SURNAMES: frozenset[str] = frozenset(
+    "nguyễn trần lê phạm hoàng huỳnh vũ võ đặng bùi đỗ ngô đinh trịnh đoàn nguyen tran pham huynh trinh".split()
+)
+
 _CLINICAL_TERM_RE = re.compile(
     rf"(?<!\w)(?:{'|'.join(_CLINICAL_TERMS)})(?!\w)|^(?:{'|'.join(_LEADING_CLINICAL_TERMS)})(?!\w)"
 )
@@ -301,6 +308,25 @@ def _is_clinical(words: list[str]) -> bool:
     )
 
 
+def _cut_fields(text: str) -> str:
+    """`text` up to the next column, inline metadata label ("Tuổi: 45") or doctor ("BS. ...")."""
+    s = re.split(r"\||\t| {2,}|,|;|\s+[–—-]\s+|\s+(?i:bs)\.\s", text, maxsplit=1)[0].strip()
+    folded_s, idx_map = _fold_with_map(s)
+    inline_m = _INLINE_FIELD_RE.search(folded_s)
+    return s[: idx_map[inline_m.start()]].strip() if inline_m else s
+
+
+def _cut_prose(value: str) -> str:
+    """The name at the start of a value that may be prose: "Nguyễn Văn An nhập viện" -> "Nguyễn Văn An", or ""."""
+    sentence = re.split(r"(?<=\w\w)\.\s", value, maxsplit=1)[0]
+    words = list(_WORD_RE.finditer(sentence))
+    capitalised = list(takewhile(lambda w: w.group()[0].isupper(), words))
+    if len(capitalised) >= 2:
+        return sentence[: capitalised[-1].end()]
+    # "Nguyễn văn an" is a name, "Viêm phổi cộng đồng" is not.
+    return sentence if capitalised and words[0].group().casefold() in _SURNAMES else ""
+
+
 def _clean_candidate(raw: str, name_label: bool) -> str | None:
     """The person name in a labelled value, or None. `name_label`: the label asks for a name ("Họ tên"), not only for
     a person ("Bệnh nhân"), so a value typed in lower case is a name too."""
@@ -308,14 +334,7 @@ def _clean_candidate(raw: str, name_label: bool) -> str | None:
     if not s:
         return None
 
-    # Cut at column / inline-field boundaries.
-    s = re.split(r"\||\t| {2,}|,|;|\s+[–—-]\s+", s, maxsplit=1)[0].strip()
-
-    # Cut before an inline metadata label such as "Tuổi: 45" even if separated by a single space.
-    folded_s, idx_map = _fold_with_map(s)
-    inline_m = _INLINE_FIELD_RE.search(folded_s)
-    if inline_m:
-        s = s[: idx_map[inline_m.start()]].strip()
+    s = _cut_fields(s)
 
     # Preserve a trailing synthetic marker like "(giả lập)" or "(test)"; drop any other parenthetical.
     suffix = ""
@@ -339,13 +358,15 @@ def _clean_candidate(raw: str, name_label: bool) -> str | None:
 
     if _is_label(s):
         return None
+    if not name_label:
+        s = _cut_prose(s)
 
     words = _WORD_RE.findall(s)
     if not (2 <= len(words) <= 6):
         return None
     if sum(len(w) for w in words) < 3:
         return None
-    if _is_clinical(words) or (s.islower() and not name_label):
+    if _is_clinical(words):
         return None
 
     return f"{s} {suffix}".strip() if suffix else s
@@ -390,6 +411,17 @@ def _next_data_line(lines: list[str], start_idx: int) -> str | None:
     return None
 
 
+def _next_line_value(lines: list[str], start_idx: int) -> str:
+    """The next data line, or "" when it is another "label: value" field."""
+    value = _cut_fields(unicodedata.normalize("NFC", _next_data_line(lines, start_idx) or "").strip())
+    return "" if ":" in value else value
+
+
+def _is_header_row(lines: list[str], idx: int) -> bool:
+    following = next((line.strip() for line in lines[idx + 1 :] if line.strip()), "")
+    return "-" in following and _TABLE_SEP_RE.match(following) is not None
+
+
 def extract_labelled_names(text: str) -> tuple[str, ...]:
     """Return deduplicated full person names found after form/table labels in `text`."""
     if not text:
@@ -423,13 +455,14 @@ def extract_labelled_names(text: str) -> tuple[str, ...]:
                 if not _is_label(cell):
                     continue
                 matched_inline = False
-                if col_idx + 1 < len(cells) and not _is_label(cells[col_idx + 1]):
+                if not _is_header_row(lines, idx) and col_idx + 1 < len(cells) and not _is_label(cells[col_idx + 1]):
                     matched_inline = _add(cells[col_idx + 1], _is_name_label(cell))
-                if not matched_inline:
+                # Without a separator row, "Họ và tên | Quê quán | Dân tộc" may still be a header: read both cells.
+                if not matched_inline or (len(cells) >= 3 and _is_name_label(cell)):
                     nxt = _next_data_line(lines, idx + 1)
                     if nxt is not None:
                         next_cells = _split_with_delim(unicodedata.normalize("NFC", nxt), delim)
-                        if col_idx < len(next_cells):
+                        if col_idx < len(next_cells) and (not matched_inline or len(next_cells) == len(cells)):
                             _add(next_cells[col_idx], _is_name_label(cell))
 
         # 2. Colon-delimited `Label: Value` (same line, or next non-empty line if value is blank).
@@ -443,22 +476,21 @@ def extract_labelled_names(text: str) -> tuple[str, ...]:
                 if remainder:
                     _add(remainder, _is_name_label(m.group()))
                 elif m_idx == len(colon_matches) - 1:
-                    nxt = _next_data_line(lines, idx + 1)
-                    if nxt is not None and ":" not in nxt:
-                        _add(nxt, _is_name_label(m.group()))
-            continue
+                    _add(_next_line_value(lines, idx + 1), _is_name_label(m.group()))
 
         # 3. Standalone label line without colon -> value on next non-empty line.
-        if _is_label(stripped):
-            nxt = _next_data_line(lines, idx + 1)
-            if nxt is not None and ":" not in nxt:
-                _add(nxt, _is_name_label(stripped))
+        elif _is_label(stripped):
+            _add(_next_line_value(lines, idx + 1), _is_name_label(stripped))
             continue
 
         # 4. Inline "BS. Name" or pure name-field label where OCR dropped the colon.
-        for m in _BS_DOT_RE.finditer(folded_line):
-            _add(line[idx_map[m.end()] :], False)
-        for m in _PURE_SPACE_LABEL_RE.finditer(folded_line):
-            _add(line[idx_map[m.end()] :], True)
+        for pattern, name_label in ((_BS_DOT_RE, False), (_PURE_SPACE_LABEL_RE, True)):
+            if name_label and colon_matches:
+                continue
+            matches = list(pattern.finditer(folded_line))
+            for m, following in zip_longest(matches, matches[1:]):
+                start = idx_map[m.end()]
+                end = idx_map[following.start()] if following else len(line)
+                _add(line[start : min(end, start + _MAX_VALUE_CHARS)], name_label)
 
     return tuple(found)

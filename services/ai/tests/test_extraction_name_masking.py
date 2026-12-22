@@ -3,6 +3,7 @@ and fail closed if masking raises an error."""
 
 import json
 import re
+import time
 import unicodedata
 import uuid
 from collections.abc import Sequence
@@ -358,3 +359,51 @@ def test_a_clinical_term_after_a_label_is_not_a_name(value: str) -> None:
 def test_lower_case_prose_after_a_role_label_is_not_a_name() -> None:
     assert extract_labelled_names("Bệnh nhân: tỉnh táo, tiếp xúc tốt") == ()
     assert extract_labelled_names("Người nhà: chăm sóc tại giường") == ()
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Clinical text after a role label stays readable.
+        ("Bệnh nhân: Viêm phổi cộng đồng", ()),
+        ("Bệnh nhân: Dị ứng Penicillin", ()),
+        ("Bệnh nhân: Tỉnh táo, tiếp xúc tốt", ()),
+        ("Patient: Acute myocardial infarction", ()),
+        # A name followed by prose.
+        ("BS. Nguyễn Văn Hùng kê đơn Amlodipine 5mg mỗi sáng.", ("Nguyễn Văn Hùng",)),
+        ("Bệnh nhân: Nguyễn Văn An nhập viện vì đau ngực trái.", ("Nguyễn Văn An",)),
+        ("BS. Trần Thị Bình đã khám và chỉ định siêu âm tim.", ("Trần Thị Bình",)),
+        ("Patient: John Smith presents with chest pain.", ("John Smith",)),
+        ("Bệnh nhân: Nguyễn Văn An. Khám lại sau 7 ngày", ("Nguyễn Văn An",)),
+        ("Bệnh nhân: Nguyễn văn an", ("Nguyễn văn an",)),
+        ("Bệnh nhân: DOAN VAN HAU", ("DOAN VAN HAU",)),
+        # Header rows of tables, with and without a separator row.
+        ("| Họ và tên | Quê quán | Dân tộc |\n|---|---|---|\n| ĐOÀN VĂN HẬU | Hà Nội | Kinh |", ("ĐOÀN VĂN HẬU",)),
+        (
+            "| Patient Name | Medical Record | Ward |\n|---|---|---|\n| DOAN VAN HAU | MRN-123 | Cardiology |",
+            ("DOAN VAN HAU",),
+        ),
+        # Two people on one line.
+        ("Bệnh nhân: Nguyễn Văn An - BS. Trần Thị Bình", ("Nguyễn Văn An", "Trần Thị Bình")),
+        ("Bệnh nhân: Nguyễn Văn An BS. Trần Thị Bình", ("Nguyễn Văn An", "Trần Thị Bình")),
+        ("Ngày: 01/01/2026 | Bệnh nhân: Nguyễn Văn An | BS. Trần Thị Bình", ("Nguyễn Văn An", "Trần Thị Bình")),
+        # A value on the next line that shares the line with another field, or is another field.
+        ("Họ và tên:\nNguyễn Văn An   Tuổi: 45", ("Nguyễn Văn An",)),
+        ("Họ và tên\nNguyễn Văn An Tuổi: 45", ("Nguyễn Văn An",)),
+        ("Họ và tên:\nQuê quán: Hà Nội", ()),
+    ],
+)
+def test_names_and_clinical_text_on_the_same_line(text: str, expected: tuple[str, ...]) -> None:
+    assert extract_labelled_names(text) == expected
+
+
+def test_a_header_row_without_a_separator_does_not_hide_the_name() -> None:
+    text = "| Họ và tên | Quê quán | Dân tộc |\n| ĐOÀN VĂN HẬU | Hà Nội | Kinh |"
+    assert "ĐOÀN VĂN HẬU" in extract_labelled_names(text)
+
+
+@pytest.mark.parametrize("text", ["BS. " * 4000 + "x", "Họ và tên " * 2000 + "x"])
+def test_repeated_labels_take_linear_time(text: str) -> None:
+    start = time.monotonic()
+    extract_labelled_names(text)
+    assert time.monotonic() - start < 1
