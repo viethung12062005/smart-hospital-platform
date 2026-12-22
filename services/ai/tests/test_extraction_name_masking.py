@@ -27,6 +27,7 @@ from shp_ai.extraction import (
 from shp_ai.extraction.names import extract_labelled_names
 from shp_ai.llm_config import DEFAULT, build_router
 from shp_platform.llm import ChatMessage, FakeProvider, Router
+from shp_platform.pii import Redactor
 
 from .conftest import fake_providers
 from .test_extraction_pipeline import _uploaded_event
@@ -637,6 +638,12 @@ _LAYOUTS = (
     "Họ tên: {n} / Nam / 45 tuổi",
     "Họ tên: {n} BHYT DN4791234567890",
     "Họ tên: {n} Phòng 204",
+    "Họ tên: {n} Phòng 204A",
+    "Họ tên: {n} Sinh ngày: 12/03/1980",
+    "Họ tên: {n} Ngày tháng năm sinh: 12/03/1980",
+    "Họ tên: {n} sinh năm 1980",
+    "Họ tên: {n} 45 tuổi",
+    "Họ tên: {n} Nữ 45 tuổi",
     "Họ tên: {n} CCCD 001080012345",
     "HO TEN: {n} SDT 0912345678",
     "HO TEN: {n} MA BENH NHAN BN001",
@@ -700,3 +707,34 @@ def test_capitals_alone_do_not_make_a_name(state: str) -> None:
 @pytest.mark.parametrize("name", ["JOHN SMITH", "JOHN PAUL SMITH", "DO VAN AN", "DO HANH", "ANH THƯ"])
 def test_names_in_capitals_are_found(name: str) -> None:
     assert extract_labelled_names(f"Bệnh nhân: {name}") == (name,)
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("Họ tên: Nguyễn Văn Phong 45 tuổi", "Nguyễn Văn Phong"),
+        ("Họ tên: Nguyễn Văn Nam 45 tuổi", "Nguyễn Văn Nam"),
+        ("Họ tên: Nguyễn Thị Nữ 45 tuổi", "Nguyễn Thị Nữ"),
+        ("Họ tên: Nguyễn Văn An Nam 45 tuổi", "Nguyễn Văn An"),
+        ("BS. Nguyễn Văn Khoa khám lại.", "Nguyễn Văn Khoa"),
+        ("BS. Nguyễn Văn Khoa đã khám.", "Nguyễn Văn Khoa"),
+        ("Bệnh nhân: Nguyễn Văn Được nhập viện", "Nguyễn Văn Được"),
+        ("BỆNH NHÂN: Nguyễn Văn An NHẬP VIỆN VÌ ĐAU NGỰC.", "Nguyễn Văn An"),
+        ("BỆNH NHÂN: NGUYỄN VĂN AN NHẬP VIỆN VÌ ĐAU NGỰC.", "NGUYỄN VĂN AN"),
+        ("BỆNH NHÂN: Nguyễn Văn An VIÊM PHỔI", "Nguyễn Văn An"),
+        ("BỆNH NHÂN: Lý Bảo Khoa NHẬP VIỆN VÌ ĐAU NGỰC.", "Lý Bảo Khoa"),
+    ],
+)
+def test_a_name_ends_before_the_next_words(text: str, name: str) -> None:
+    assert extract_labelled_names(text) == (name,)
+
+
+@pytest.mark.parametrize("state", ["TON THUONG GAN CAP", "TĂNG MEN GAN", "PULMONARY EDEMA"])
+def test_clinical_states_in_capitals_are_no_names(state: str) -> None:
+    assert extract_labelled_names(f"Bệnh nhân: {state}") == ()
+
+
+def test_a_placeholder_escaped_in_json_is_not_given_out_as_a_token() -> None:
+    redactor = Redactor({"PERSON": ["Nguyễn Văn An"]})
+    redactor.reserve(r'{"q": "\u005bPERSON_1\u005d"}')
+    assert redactor.redact("Nguyễn Văn An").text == "[PERSON_2]"

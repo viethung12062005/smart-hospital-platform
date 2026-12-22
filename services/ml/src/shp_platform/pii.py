@@ -176,6 +176,7 @@ def _name(value: str) -> _Name | None:
 
 _ID = dict(_PATTERNS)["ID"]
 _PLACEHOLDER = re.compile(r"\[\w+_\d+\]")
+_JSON_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
 
 
 class Redactor:
@@ -204,8 +205,11 @@ class Redactor:
         self._reserved: set[str] = set()
 
     def reserve(self, text: str) -> None:
-        """Never use the placeholders written in `text` as tokens."""
+        """Never use the placeholders written in `text` as tokens, nor those that appear when its JSON is decoded."""
         self._reserved.update(_PLACEHOLDER.findall(text))
+        if "\\u" in text:
+            decoded = _JSON_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), text)
+            self._reserved.update(_PLACEHOLDER.findall(decoded))
 
     def _token(self, kind: str, value: str) -> str:
         key = (kind, value)

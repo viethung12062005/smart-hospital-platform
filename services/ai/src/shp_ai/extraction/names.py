@@ -63,7 +63,8 @@ _INLINE_FIELD_RE = re.compile(
     r"tuoi|gioi(?:\s+tinh)?|nam\s+sinh|ngay\s+sinh|ma\s+bn|mrn|dob|age|sex|gender"
     r"|sdt|dien\s+thoai|phone|dia\s+chi|address|khoa|phong|chan\s+doan|ngay|date|bhyt|cccd|cmnd|giuong|buong"
     r"|nghe\s+nghiep|dan\s+toc|quoc\s+tich|nhom\s+mau|can\s+nang|ma\s+(?:so|ho\s+so|benh\s+nhan)|ho\s+so"
-    r"|ngay\s+(?:vao\s+vien|kham|nhap\s+vien)|email"
+    r"|ngay\s+(?:vao\s+vien|kham|nhap\s+vien)|email|ngay\s+thang\s+nam\s+sinh|sinh\s+(?:ngay|nam)"
+    r"|ma\s+(?:nguoi\s+benh|benh\s+an)"
     r")\s*:",
     re.IGNORECASE,
 )
@@ -74,15 +75,32 @@ _BARE_FIELD_RE = re.compile(
     r"\s(?:(?:số|so)\s+)?(?:giới\s+tính|năm\s+sinh|ngày\s+sinh|mã\s+bn|mã\s+bệnh\s+nhân|địa\s+chỉ|chẩn\s+đoán|điện\s+thoại|sđt"
     r"|gioi\s+tinh|ngay\s+sinh|ma\s+bn|dia\s+chi|chan\s+doan|dien\s+thoai|sdt|ma\s+benh\s+nhan|bhyt|cccd|cmnd"
     r"|nghề\s+nghiệp|nghe\s+nghiep|dân\s+tộc|dan\s+toc|quốc\s+tịch|quoc\s+tich|nhóm\s+máu|nhom\s+mau"
-    r"|(?:tuổi|tuoi|nam\s+sinh|phòng|phong|giường|giuong|buồng|buong)(?=\s+\d))(?!\w)",
+    r"|ngày\s+tháng\s+năm\s+sinh|mã\s+(?:người\s+bệnh|bệnh\s+án)|ngày\s+(?:vào|nhập)\s+viện"
+    r"|(?:tuổi|tuoi|nam\s+sinh|sinh\s+ngày|sinh\s+năm|sinh\s+ngay)(?=\s+\d)"
+    # "Nguyễn Văn Phong 45 tuổi" is a name and an age, not a room.
+    r"|(?:phòng|phong|giường|giuong|buồng|buong)(?=\s+\d(?!\d*\s*tu[ổo]i)))(?!\w)",
     re.IGNORECASE,
 )
 
 # "Nguyễn Văn An Khoa Tim mạch": a department after a whole name; "Nguyễn Đăng Khoa" and "Trần Khoa Nam" are names.
 # "Trần Minh Khoa chỉ định xét nghiệm" is a name before prose, so a department in lower case must be a known one.
-_DEPARTMENT_RE = re.compile(r"^\w+(?:\s+\w+){1,4}?(\s+khoa)\s+(?!khoa\b)(\w+)", re.IGNORECASE)
+_DEPARTMENT_RE = re.compile(
+    r"^\w+(?:\s+\w+){1,4}?(\s+khoa)\s+(?!(?:khoa|nữ|nhập|vào|ra|xuất|chuyển|đến|nhap|vao|xuat|chuyen|den)\b)(\w+)",
+    re.IGNORECASE,
+)
 _DEPARTMENTS: frozenset[str] = frozenset(
-    "noi ngoai nhi san phu tim mat rang tai da than ho cap hoi ung truyen xet kham duoc co".split()
+    "nội ngoại nhi sản phụ tim mắt răng tai da hô cấp hồi ung truyền xét dược "
+    "noi ngoai san mat rang ho cap hoi truyen xet duoc".split()
+)
+# "Nguyễn Văn An Nam 45 tuổi": the sex after a whole name.
+_SEX_RE = re.compile(r"\s(nam|nữ|nu)(?=\s+\d+\s*tu[ổo]i)", re.IGNORECASE)
+# The verb after a name, for text whose case does not show where the name ends. "Được" and "Hiện" can be names.
+_CLAUSE_RE = re.compile(
+    r"\s(?:(?:nhập|vào|ra|xuất|chuyển|đến)\s+(?:viện|khoa|tuyến|khám)|tái\s+khám|khám\s+lại|chỉ\s+định|điều\s+trị"
+    r"|tử\s+vong|bị|có|đang|đã"
+    r"|(?:nhap|vao|ra|xuat|chuyen|den)\s+(?:vien|khoa|tuyen|kham)|tai\s+kham|kham\s+lai|chi\s+dinh|dieu\s+tri"
+    r"|tu\s+vong)(?!\w)",
+    re.IGNORECASE,
 )
 
 # The usual field headings of a form, compared without accents with the whole cell.
@@ -111,6 +129,10 @@ _CLINICAL_WORDS: frozenset[str] = frozenset(
     {
         *"acute chronic syndrome disease failure infection breath hypertension diabetes pneumonia fibrillation".split(),
         *"embolism thrombosis shock seizure seizures fracture bleeding pain fever cough stroke sepsis asthma".split(),
+        *"edema pulmonary renal cardiac hepatic coronary cerebral respiratory abdominal severe mild moderate".split(),
+        *"infarction ulcer tumor tumour carcinoma dyspnea headache dizziness diarrhea dehydration obesity".split(),
+        *"obstruction hemorrhage ischemia arrhythmia tachycardia bradycardia hypotension pregnancy".split(),
+        *"pregnant dementia epilepsy migraine tuberculosis dengue malaria covid influenza".split(),
         *"anemia cancer injury appendicitis hepatitis gastritis bronchitis arthritis nausea vomiting stable".split(),
         "glucose",
         "hba1c",
@@ -323,6 +345,7 @@ _LEADING_CLINICAL_TERMS: tuple[str, ...] = (
     "nữ",
     "cao tuổi",
     "ăn uống",
+    "tăng (?:men|cân|đường|mỡ|kali|natri|bạch cầu|tiểu cầu|nhãn áp)",
     "chảy máu",
     "ngất",
     "mất",
@@ -440,8 +463,9 @@ _UNACCENTED_OPENER_RE = re.compile(
 )
 # States of a patient in text typed without accents, at its start: "BENH NHAN: HON ME SAU".
 _UNACCENTED_STATE_RE = re.compile(
-    r"(?:hon me|mat y thuc|lo mo|co giat|nguy kich|tu vong|dot quy|kho tho|met moi|chong mat|viem (?:phoi|gan|da|ruot"
-    r"|phe quan|tuy|hong)|(?:tang|ha|cao) huyet ap|tinh tao|nhoi mau|ngung (?:tim|tho)|soc (?:phan ve|nhiem)|chay mau"
+    r"(?:hon me|mat y thuc|lo mo|co giat|nguy kich|tu vong|dot quy|kho tho|met moi|chong mat|viem|ton thuong"
+    r"|lupus|polyp|tho (?:oxy|may)|tang (?:men|can|duong|mo|kali|bach cau)"
+    r"|(?:tang|ha|cao) huyet ap|tinh tao|nhoi mau|ngung (?:tim|tho)|soc (?:phan ve|nhiem)|chay mau"
     r"|suy (?:tim|than|ho hap|gan)|dau (?:nguc|bung|dau)|tran (?:dich|khi)|dai thao duong|sot|khong|chua ghi nhan"
     r"|gay (?:xuong|co)|chan thuong|tieu chay|xuat huyet|di ung|buon non|ngo doc|roi loan|thoai hoa|thieu mau|loet"
     r"|trao nguoc|soi (?:than|mat)|phu (?:chan|hai|phoi|toan)|vang da|liet|sut can|mat ngu"
@@ -529,9 +553,15 @@ def _cut_fields(text: str) -> str:
         s = s[: bare_m.start()].strip()
     department_m = _DEPARTMENT_RE.match(s)
     if department_m and (
-        _fold(department_m.group(2)) in _DEPARTMENTS or department_m.group(2)[0].isupper() and not s.isupper()
+        department_m.group(2).casefold() in _DEPARTMENTS or department_m.group(2)[0].isupper() and not s.isupper()
     ):
         s = s[: department_m.start(1)].strip()
+    if sex_m := _SEX_RE.search(s):
+        before = s[: sex_m.start()].casefold().split()
+        # "Nguyễn Văn Nam 45 tuổi" and "Nguyễn Thị Nữ 45 tuổi" are whole names; "Lê Hà Nam" may be one.
+        shortest, middle_names = (2, _MIDDLE_NAMES) if sex_m.group(1).casefold() == "nữ" else (3, _COMMON_MIDDLE_NAMES)
+        if len(before) >= shortest and before[-1] not in middle_names:
+            s = s[: sex_m.start()].strip()
     return _spaced_name(s) or re.split(r"\t| {2,}", s, maxsplit=1)[0].strip()
 
 
@@ -584,10 +614,15 @@ def _without_prose(sentence: str, words: list[re.Match[str]]) -> str:
 def _cut_prose(value: str) -> str:
     """The name at the start of a value that may be prose: "Nguyễn Văn An nhập viện" -> "Nguyễn Văn An", or ""."""
     sentence = re.split(r"(?<=\w\w)\.\s|:", value, maxsplit=1)[0]
+    clause_m = _CLAUSE_RE.search(sentence)
+    if clause_m and len(_WORD_RE.findall(sentence[: clause_m.start()])) >= 2:
+        sentence = sentence[: clause_m.start()]
     words = list(_WORD_RE.finditer(sentence))
     end = 0
     count = 0
     for word in words:
+        if count >= 2 and len(word.group()) > 1 and word.group().isupper() and not words[1].group().isupper():
+            break  # "Nguyễn Văn An VIÊM PHỔI"
         if not word.group()[0].isupper() or _DIGIT_NEXT_RE.match(sentence, word.end()):  # "B12", "COVID-19"
             break
         end, count = word.end(), count + 1
