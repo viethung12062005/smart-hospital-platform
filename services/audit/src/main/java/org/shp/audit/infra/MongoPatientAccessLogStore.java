@@ -41,9 +41,7 @@ public class MongoPatientAccessLogStore {
   }
 
   public void ensureCollections() {
-    if (!mongo.collectionExists(COLLECTION)) {
-      mongo.createCollection(COLLECTION);
-    }
+    createIfMissing(COLLECTION);
     mongo
         .indexOps(COLLECTION)
         .createIndex(
@@ -59,13 +57,33 @@ public class MongoPatientAccessLogStore {
                 .on("occurredAt", Sort.Direction.ASC)
                 .expire(RETENTION)
                 .named("ix_patient_access_log_ttl"));
-    if (!mongo.collectionExists(PENDING_COLLECTION)) {
-      mongo.createCollection(PENDING_COLLECTION);
-    }
+    createIfMissing(PENDING_COLLECTION);
     mongo
         .indexOps(PENDING_COLLECTION)
         .createIndex(
             new Index().on("dueAt", Sort.Direction.ASC).named("ix_patient_access_log_pending_due"));
+    // An entry that can never be projected must not outlive the log itself.
+    mongo
+        .indexOps(PENDING_COLLECTION)
+        .createIndex(
+            new Index()
+                .on("occurredAt", Sort.Direction.ASC)
+                .expire(RETENTION)
+                .named("ix_patient_access_log_pending_ttl"));
+  }
+
+  /** Another replica that starts at the same time can create the collection first. */
+  private void createIfMissing(String collection) {
+    if (mongo.collectionExists(collection)) {
+      return;
+    }
+    try {
+      mongo.createCollection(collection);
+    } catch (RuntimeException e) {
+      if (!mongo.collectionExists(collection)) {
+        throw e;
+      }
+    }
   }
 
   /**

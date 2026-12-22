@@ -23,6 +23,7 @@ import org.shp.events.CloudEvent;
 import org.shp.web.errors.ShpException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.event.Level;
 import org.springframework.stereotype.Service;
 import tools.jackson.databind.JsonNode;
 
@@ -49,6 +50,9 @@ public class PatientAccessLogService {
 
   /** Head start of the direct projection, and the first retry delay (doubled per attempt). */
   static final Duration REPAIR_DELAY = Duration.ofSeconds(10);
+
+  /** Failed repairs of one entry after which each further failure is logged at ERROR. */
+  static final int REPAIR_ALERT_ATTEMPTS = 10;
 
   private static final Duration MAX_REPAIR_DELAY = Duration.ofMinutes(5);
   private static final Logger log = LoggerFactory.getLogger(PatientAccessLogService.class);
@@ -121,12 +125,22 @@ public class PatientAccessLogService {
         store.removePending(eventId);
         repaired++;
       } catch (RuntimeException e) {
-        log.warn("Patient access log repair failed for event {}: {}", eventId, e.toString());
+        logRepairFailure(eventId, pending.attempts() + 1, e);
         store.postponePending(eventId, clock.instant().plus(retryDelay(pending.attempts())));
         break;
       }
     }
     return repaired;
+  }
+
+  /** Names the error type only: a MongoDB error message can contain the document. */
+  private static void logRepairFailure(String eventId, int attempts, RuntimeException e) {
+    log.atLevel(attempts > REPAIR_ALERT_ATTEMPTS ? Level.ERROR : Level.WARN)
+        .log(
+            "Patient access log repair failed for event {} (attempt {}): {}",
+            eventId,
+            attempts,
+            e.getClass().getSimpleName());
   }
 
   private static Duration retryDelay(int attempts) {

@@ -1,6 +1,7 @@
 package org.shp.audit.app;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.mock;
 
 import com.mongodb.client.MongoClient;
@@ -125,6 +126,23 @@ class PatientAccessLogRepairTest {
   }
 
   @Test
+  void aRolledBackIntakeLeavesNothingPending() {
+    CloudEvent event = event("ev-1", "doctor");
+    Runnable failAfterIntake =
+        () -> {
+          intake.onRecorded(event);
+          throw new IllegalStateException("simulated failure before the commit");
+        };
+
+    assertThatThrownBy(() -> intake.handleOnce(inbox::handleOnce, "audit", event, failAfterIntake))
+        .isInstanceOf(IllegalStateException.class);
+
+    assertThat(pending()).isZero();
+    assertThat(spool.count(INSTANCE)).isZero();
+    assertThat(projected()).isZero();
+  }
+
+  @Test
   void aRecordSpooledBeforeTheRepairExistedIsNeverRetried() {
     spool.add("ev-old", INSTANCE, "{\"eventId\":\"ev-old\"}");
     assertThat(service(LATER).repairDue()).isZero();
@@ -164,7 +182,7 @@ class PatientAccessLogRepairTest {
 
   private boolean receive(String eventId, String role) {
     CloudEvent event = event(eventId, role);
-    return intake.handleOnce(inbox, "audit", event, () -> intake.onRecorded(event));
+    return intake.handleOnce(inbox::handleOnce, "audit", event, () -> intake.onRecorded(event));
   }
 
   private PatientAccessLogService service(Instant now) {

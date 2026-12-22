@@ -132,7 +132,7 @@ Permission: `PatientAccessLog:read` (`P`, `PATRQT`). Parameters: `limit` (1–10
 - Writes a `read` audit record (`resource = PatientAccessLog` plus query parameter names, `patientId` = the caller's own patient id, `purposeOfUse = PATRQT`). Target latency ≤ 1 minute from access event (AC-AL.1).
 
 ### A8 `GET /internal/v1/patients/{id}/access-log` (internal, called by `svc-clinical` for data export)
-Parameters: `limit` (1–100, default 20), `cursor`. Requires a service token with role `internal.audit` and an allowed caller `azp` (`svc-clinical`; `identity/realm/services.json`), issued for `svc-audit` only (a token that carries `shp-api` is refused). Every call, allowed or denied, writes a `read` audit record (actor role `system`, `HOPERAT`, `resource = PatientAccessLog/<id>`). Never routed through the gateway. Returns the same `{ "items", "nextCursor" }` shape and redaction rules as A7 for the requested patient id.
+Parameters: `limit` (1–100, default 20), `cursor`. Requires a service token with role `internal.audit` and an allowed caller `azp` (`svc-clinical`; `identity/realm/services.json`), issued for `svc-audit` only (a token with any additional audience, `shp-api` or another service, is refused). Every call, allowed or denied, writes a `read` audit record (actor role `system`, `HOPERAT`, `resource = PatientAccessLog/<id>`). Never routed through the gateway. Returns the same `{ "items", "nextCursor" }` shape and redaction rules as A7 for the requested patient id.
 
 ## 3. ML (`/api/v1/ml` + internal)
 
