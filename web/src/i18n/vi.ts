@@ -388,6 +388,8 @@ export const vi = {
     refreshing: 'Đang tải thông tin mới nhất của lịch hẹn…',
     rescheduleHint:
       'Đổi lịch sẽ tự động hủy lịch cũ và đặt giờ mới trong cùng một thao tác; nếu giờ mới không còn trống, lịch cũ vẫn giữ nguyên.',
+    loadingDoctor: 'Đang tải tên bác sĩ…',
+    unknownDoctor: 'Chưa cập nhật bác sĩ',
   },
   relatives: {
     title: 'Hồ sơ người thân',
@@ -464,6 +466,20 @@ export const vi = {
     checkInWindowTitle: 'Chưa thể check-in ngoài khung giờ quy định',
     checkInWindowBody:
       'Lịch hẹn của {{name}} lúc {{time}} đang nằm ngoài khung giờ check-in (từ 60 phút trước đến 30 phút sau giờ hẹn).',
+    filterDoctor: 'Lọc theo bác sĩ',
+    allDoctors: 'Tất cả bác sĩ',
+    searchPatientPlaceholder: 'Tìm tên, SĐT hoặc mã BN…',
+    searchPatientNamePlaceholder: 'Tìm theo tên bệnh nhân…',
+    searchMinChars: 'Nhập ít nhất 2 ký tự để tìm bệnh nhân trên máy chủ.',
+    moreResults: 'Đang hiển thị {{count}} lịch hẹn — còn thêm kết quả.',
+    loadMore: 'Xem thêm',
+    pickPatientHint: 'Tìm thấy {{count}} bệnh nhân khớp. Chọn một bệnh nhân để xem chính xác lịch hẹn:',
+    tooManyPatientsHint: 'Có {{count}} bệnh nhân khớp. Hãy chọn một bệnh nhân bên dưới, hoặc tìm bằng SĐT hay mã BN.',
+    clearPatientFilter: 'Xóa lọc bệnh nhân',
+  },
+  staffAccounts: {
+    searchLabel: 'Tìm kiếm tài khoản nhân sự',
+    searchPlaceholder: 'Tìm tên, mã NV, chuyên khoa hoặc mã định danh…',
   },
   schedule: {
     title: 'Lịch bác sĩ',

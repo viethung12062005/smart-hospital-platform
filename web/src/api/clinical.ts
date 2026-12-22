@@ -107,8 +107,14 @@ export async function listBreakGlassSessions(): Promise<LiveBreakGlassSession[]>
   return data.items;
 }
 
-export async function getPatient(id: string): Promise<Patient> {
-  const { data } = await apiRequest<Patient>(`/fhir/Patient/${id}`);
+export async function getPatient(
+  id: string,
+  options?: { readonly signal?: AbortSignal; readonly retry429?: boolean },
+): Promise<Patient> {
+  const { data } = await apiRequest<Patient>(`/fhir/Patient/${id}`, {
+    signal: options?.signal,
+    retry429: options?.retry429,
+  });
   return data;
 }
 
