@@ -149,7 +149,8 @@ public class PatientAccessLogBackfill {
                   .set("lastRunInserted", inserted));
       return new Result(owned ? Status.COMPLETED : Status.BUSY, blobs, inserted);
     } catch (RuntimeException e) {
-      log.warn("Patient access log backfill interrupted, will resume: {}", e.getClass().getSimpleName());
+      log.warn(
+          "Patient access log backfill interrupted, will resume: {}", e.getClass().getSimpleName());
       release();
       return new Result(Status.FAILED, blobs, inserted);
     }
@@ -202,7 +203,8 @@ public class PatientAccessLogBackfill {
               .unset("leaseUntil"),
           STATE_COLLECTION);
     } catch (RuntimeException e) {
-      log.warn("Backfill lease not released, it expires by itself: {}", e.getClass().getSimpleName());
+      log.warn(
+          "Backfill lease not released, it expires by itself: {}", e.getClass().getSimpleName());
     }
   }
 
