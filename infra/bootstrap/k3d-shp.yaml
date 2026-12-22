@@ -39,5 +39,5 @@ options:
         nodeFilters: [server:*]
   runtime:
     labels:
-      - label: app=shp
+      - label: shp.io/app=shp
         nodeFilters: [all]

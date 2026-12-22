@@ -251,6 +251,9 @@ class DocumentUploadApiTest {
     assertThat(r.statusCode()).isEqualTo(201);
     var j = json(r);
     assertThat(j.get("upload").get("method").asString()).isEqualTo("PUT");
+    var headers = j.get("upload").get("headers");
+    assertThat(headers.get("Content-Type").asString()).isEqualTo("application/pdf");
+    assertThat(headers.has("x-ms-blob-type")).isFalse();
     var doc =
         mongo.findById(
             j.get("documentId").asString(), org.bson.Document.class, "document_references");

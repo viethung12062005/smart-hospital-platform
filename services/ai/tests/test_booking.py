@@ -8,7 +8,15 @@ from typing import Any
 import httpx
 import pytest
 
-from shp_ai.booking.tools import LIST_MY_APPOINTMENTS, PROPOSE_BOOKING, PROPOSE_CANCEL, SEARCH_SLOTS
+from shp_ai.booking.cancel_guard import claims_card, identify_cancel_target
+from shp_ai.booking.service import NO_CARD_REPLY, _upcoming_appointments
+from shp_ai.booking.tools import (
+    LIST_MY_APPOINTMENTS,
+    PROPOSE_BOOKING,
+    PROPOSE_CANCEL,
+    SEARCH_SLOTS,
+    hospital_now,
+)
 from shp_platform.llm import ChatMessage, FakeProvider, ToolCall
 
 from .conftest import PATIENT, bearer, fake_providers
@@ -48,7 +56,12 @@ def _call(name: str, args: dict[str, Any], call_id: str = "call_1") -> tuple[Too
     return (ToolCall(call_id, name, json.dumps(args)),)
 
 
-def scheduling_mock(book_status: int = 201, cancel_status: int = 200) -> httpx.Client:
+def scheduling_mock(
+    book_status: int = 201,
+    cancel_status: int = 200,
+    cancel_code: str | None = None,
+    booked_ago: timedelta = timedelta(minutes=1),
+) -> httpx.Client:
     def handler(req: httpx.Request) -> httpx.Response:
         assert req.headers["authorization"].startswith("Bearer ")
         if req.url.path == "/fhir/Slot":
@@ -56,7 +69,21 @@ def scheduling_mock(book_status: int = 201, cancel_status: int = 200) -> httpx.C
             return httpx.Response(200, json={"entry": [{"resource": {"id": SLOT_ID, "start": start}}]})
         if req.url.path == "/fhir/Appointment" and req.method == "GET":
             start = (datetime.now(UTC) + timedelta(days=1)).isoformat().replace("+00:00", "Z")
-            return httpx.Response(200, json={"entry": [{"resource": {"id": APPOINTMENT_ID, "start": start}}]})
+            created = (hospital_now() - booked_ago).isoformat()
+            resource = {"id": APPOINTMENT_ID, "start": start, "created": created}
+            return httpx.Response(200, json={"entry": [{"resource": resource}]})
+        if req.url.path == f"/fhir/Appointment/{APPOINTMENT_ID}" and req.method == "GET":
+            start = (datetime.now(UTC) + timedelta(days=1)).isoformat().replace("+00:00", "Z")
+            return httpx.Response(
+                200,
+                headers={"ETag": 'W/"1"'},
+                json={
+                    "resourceType": "Appointment",
+                    "id": APPOINTMENT_ID,
+                    "meta": {"versionId": "1"},
+                    "start": start,
+                },
+            )
         if req.url.path == "/fhir/Appointment/$book":
             if book_status == 409:
                 return httpx.Response(
@@ -79,9 +106,12 @@ def scheduling_mock(book_status: int = 201, cancel_status: int = 200) -> httpx.C
                     },
                 )
             return httpx.Response(
-                book_status, json={"resourceType": "Appointment", "id": "new-appt", "status": "booked"}
+                book_status, json={"resourceType": "Appointment", "id": APPOINTMENT_ID, "status": "booked"}
             )
         if req.url.path == f"/fhir/Appointment/{APPOINTMENT_ID}/$cancel":
+            assert req.headers.get("if-match") == 'W/"1"'
+            if cancel_code:
+                return httpx.Response(cancel_status, json={"code": cancel_code})
             return httpx.Response(cancel_status, json={"resourceType": "Appointment", "status": "cancelled"})
         raise AssertionError(f"unexpected call {req.method} {req.url.path}")
 
@@ -205,6 +235,208 @@ def test_list_then_propose_cancel(api: Any) -> None:
         confirm = f"/api/v1/ai/booking/actions/{body['pendingAction']['actionId']}/confirm"
         r2 = tc.post(confirm, headers={**bearer(**PATIENT), "Idempotency-Key": "k", "If-Match": "*"})
         assert r2.status_code == 200 and r2.json()["status"] == "done"
+
+
+def _text_only_cancel_claim_model() -> Any:
+    """Searches once, then only ever answers in text; for a cancel message it falsely claims a card was prepared."""
+
+    def reply(msgs: Sequence[ChatMessage]) -> tuple[ToolCall, ...] | None:
+        last_user = [m for m in msgs if m.role == "user"][-1].content
+        if "tìm" in last_user and not [m for m in msgs if m.role == "tool"]:
+            end = TODAY + timedelta(days=7)
+            return _call(SEARCH_SLOTS, {"specialty": "cardiology", "from": TODAY.isoformat(), "to": end.isoformat()})
+        return None
+
+    def text(msgs: Sequence[ChatMessage]) -> str:
+        last_user = [m for m in msgs if m.role == "user"][-1].content
+        if "Hủy" in last_user:
+            return "Mình đã tạo thẻ xác nhận hủy lịch bên dưới, bạn bấm Xác nhận nhé."
+        return "Bạn chọn giờ nào nhé."
+
+    return FakeProvider("deepseek", tool_reply=reply, reply=text)
+
+
+def test_book_then_cancel_just_booked_creates_card_with_text_only_model(api: Any) -> None:
+    tc, deps = api(
+        providers=fake_providers(deepseek=_text_only_cancel_claim_model()), scheduling_http=scheduling_mock()
+    )
+    with tc:
+        h = bearer(**PATIENT)
+        r1 = tc.post(CHAT, json={"message": "tìm lịch tim mạch tuần sau"}, headers=h).json()
+        cid = r1["conversationId"]
+        label = r1["options"][0]["label"]
+        r2 = tc.post(CHAT, json={"message": label, "conversationId": cid}, headers=h).json()  # slot click
+        assert r2["pendingAction"] is not None
+        confirm_url = f"/api/v1/ai/booking/actions/{r2['pendingAction']['actionId']}/confirm"
+        r_confirm = tc.post(confirm_url, headers={**h, "Idempotency-Key": "confirm-book-1"})
+        assert r_confirm.status_code == 200 and r_confirm.json()["status"] == "done"
+        r3 = tc.post(CHAT, json={"message": "Hủy lịch khám vừa đặt giúp tôi", "conversationId": cid}, headers=h)
+        body = r3.json()
+        assert r3.status_code == 200 and body["pendingAction"] is not None
+        doc = deps.db.pending_actions.find_one({"_id": body["pendingAction"]["actionId"]})
+        assert doc["tool"] == "cancel_appointment" and doc["arguments"]["appointmentId"] == APPOINTMENT_ID
+        assert doc["confirmedAt"] is None  # AC-14.1: nothing cancelled before confirmation
+
+
+def test_old_appointment_is_not_offered_as_the_just_booked_one(api: Any) -> None:
+    http = scheduling_mock(booked_ago=timedelta(days=2))
+    tc, _ = api(providers=fake_providers(deepseek=_text_only_cancel_claim_model()), scheduling_http=http)
+    with tc:
+        r = tc.post(CHAT, json={"message": "Hủy lịch khám vừa đặt giúp tôi"}, headers=bearer(**PATIENT))
+        body = r.json()
+        assert body["pendingAction"] is None
+        assert not claims_card(body["reply"])
+        assert "1." in body["reply"]
+
+
+def test_reply_never_claims_a_card_without_pending_action(api: Any) -> None:
+    tc, _ = api(providers=fake_providers(deepseek=_text_only_cancel_claim_model()), scheduling_http=scheduling_mock())
+    with tc:
+        # a reschedule request has no deterministic card, so the false claim must be replaced
+        r = tc.post(CHAT, json={"message": "Hủy hoặc đổi lịch giúp tôi"}, headers=bearer(**PATIENT))
+        body = r.json()
+        assert body["pendingAction"] is None and body["reply"] == NO_CARD_REPLY and not claims_card(body["reply"])
+
+
+def _appt(appt_id: str, start_in: timedelta, booked_ago: timedelta) -> dict[str, Any]:
+    now = hospital_now()
+    return {"id": appt_id, "start": (now + start_in).isoformat(), "created": (now - booked_ago).isoformat()}
+
+
+def test_cancel_target_is_only_picked_when_unambiguous() -> None:
+    now = hospital_now()
+    day, old, fresh = timedelta(days=1), timedelta(days=2), timedelta(minutes=1)
+    older = _appt("older", day, old)
+    newer = _appt("newer", 2 * day, fresh)
+    upcoming_two = _upcoming_appointments([older, newer], now)
+    upcoming_one = _upcoming_appointments([older], now)
+    just_booked = "Hủy lịch khám vừa đặt giúp tôi"
+    # (b) Only when the booking was confirmed in THIS conversation (stored id).
+    assert identify_cancel_target(just_booked, upcoming_two, last_booked_appointment_id="newer") == newer
+    assert identify_cancel_target(just_booked, upcoming_two, last_booked_appointment_id=None) is None
+    assert identify_cancel_target(just_booked, upcoming_one, last_booked_appointment_id=None) is None
+    # (a) Plain cancel only when there is exactly one upcoming booking.
+    assert identify_cancel_target("hủy lịch giúp tôi", upcoming_two) is None
+    assert identify_cancel_target("hủy lịch giúp tôi", upcoming_one) == older
+    # Past appointments are excluded before identification.
+    assert identify_cancel_target("hủy lịch giúp tôi", _upcoming_appointments([_appt("past", -day, old)], now)) is None
+
+
+OWN_ID = "55555555-5555-4555-8555-555555555555"
+FOREIGN_ID = "66666666-6666-4666-8666-666666666666"
+# 08:30 on Wednesday 23 December in the hospital's zone.
+OWN_APPOINTMENT = {
+    "id": OWN_ID,
+    "start": "2026-12-23T01:30:00Z",
+    "specialty": [{"coding": [{"code": "cardiology"}]}],
+    "participant": [{"actor": {"reference": "Practitioner/doc-1", "display": "BS. Lê Minh Quân"}}],
+}
+
+
+def _cancel_turn(
+    message: str,
+    proposed_id: str | None,
+    *,
+    last_booked_appointment_id: str | None = None,
+    prior_cancel_choices: Sequence[str] | None = None,
+) -> Any:
+    """One turn for a patient with exactly one booking; `proposed_id`: the model calls propose_cancel with it."""
+    from shp_ai.booking import service
+    from shp_platform.llm.router import RouterResult
+
+    calls = _call(PROPOSE_CANCEL, {"appointmentId": proposed_id}) if proposed_id else ()
+
+    class StubRouter:
+        def complete(self, *a: Any, **kw: Any) -> RouterResult:
+            return RouterResult(answered=True, text="Đã tạo thẻ hủy bên dưới.", tool_calls=calls)
+
+    class StubScheduling:
+        def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
+            return [OWN_APPOINTMENT]
+
+    return service.run_turn(
+        StubRouter(),  # type: ignore[arg-type]
+        StubScheduling(),  # type: ignore[arg-type]
+        "patient-1",
+        [],
+        message,
+        last_booked_appointment_id=last_booked_appointment_id,
+        prior_cancel_choices=prior_cancel_choices,
+    )
+
+
+@pytest.mark.parametrize("proposed_id", [OWN_ID, FOREIGN_ID, None], ids=["model-own", "model-foreign", "rule"])
+@pytest.mark.parametrize(
+    "message",
+    [
+        f"Hủy giúp tôi lịch hẹn có mã {FOREIGN_ID}",
+        "Hủy lịch hẹn mã AP-999 giúp tôi",
+        "Hủy lịch ngày 24/12 giúp tôi",
+        "Hủy lịch ngay 24",
+        "Hủy lịch ngày mai",
+        "Cancel tomorrow's appointment",
+        "Hủy lịch thứ năm",
+        "Cancel Thursday appointment",
+        "Hủy lịch lúc 14h",
+        "Hủy lịch 14h00p",
+        "Cancel my 2pm appointment",
+        "Hủy lịch 8h chiều",
+        "Hủy lịch 1h trưa",
+        "Hủy lịch với bác sĩ Trần Văn Nam",
+        "Hủy lịch với bác sĩ trần văn nam",
+        "Hủy lịch khám da liễu",
+        "Cancel dermatology appointment",
+    ],
+)
+def test_no_cancel_card_when_the_message_names_something_else(message: str, proposed_id: str | None) -> None:
+    result = _cancel_turn(message, proposed_id)
+    assert result.proposal is None
+    assert not claims_card(result.reply)
+    assert "1." in result.reply
+    assert "08:30" in result.reply and "23/12/2026" in result.reply and "BS. Lê Minh Quân" in result.reply
+    assert result.cancel_choices == [OWN_ID]
+
+
+@pytest.mark.parametrize("proposed_id", [OWN_ID, None], ids=["model", "rule"])
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Hủy lịch giúp tôi",
+        "Huy lich giup toi",
+        "Cancel my appointment",
+        f"Hủy lịch hẹn có mã {OWN_ID}",
+        f"Cancel appointment {OWN_ID}",
+    ],
+)
+def test_cancel_card_names_date_time_and_doctor(message: str, proposed_id: str | None) -> None:
+    result = _cancel_turn(message, proposed_id)
+    assert result.proposal is not None and result.proposal.arguments["appointmentId"] == OWN_ID
+    assert "08:30 ngày 23/12/2026" in result.proposal.summary and "BS. Lê Minh Quân" in result.proposal.summary
+
+
+@pytest.mark.parametrize("proposed_id", [OWN_ID, None], ids=["model", "rule"])
+def test_an_older_appointment_is_never_the_just_booked_one(proposed_id: str | None) -> None:
+    # No booking was confirmed in this conversation: must reply with numbered list, no card.
+    result = _cancel_turn("Hủy lịch vừa đặt giúp tôi", proposed_id)
+    assert result.proposal is None and not claims_card(result.reply)
+    assert "1." in result.reply and "BS. Lê Minh Quân" in result.reply
+
+
+def test_model_cannot_propose_an_appointment_that_is_not_the_callers() -> None:
+    result = _cancel_turn("Hủy lịch giúp tôi", FOREIGN_ID)
+    assert result.proposal is None and not claims_card(result.reply)
+    assert "1." in result.reply and "08:30" in result.reply and "BS. Lê Minh Quân" in result.reply
+
+
+def test_cancel_too_late_is_a_422_business_error_not_a_500(api: Any) -> None:
+    # S14 answers 422 `cancellation-too-late` (BR-02) inside 2 hours; the AI error catalog must know the code.
+    http = scheduling_mock(cancel_status=422, cancel_code="cancellation-too-late")
+    tc, deps = api(providers=fake_providers(deepseek=book_model("list_then_cancel")), scheduling_http=http)
+    with tc:
+        r = tc.post(CHAT, json={"message": "hủy lịch sắp tới của mình"}, headers=bearer(**PATIENT))
+        confirm = f"/api/v1/ai/booking/actions/{r.json()['pendingAction']['actionId']}/confirm"
+        r2 = tc.post(confirm, headers={**bearer(**PATIENT), "Idempotency-Key": "k"})
+        assert r2.status_code == 422 and r2.json()["code"] == "cancellation-too-late"
 
 
 def test_bot_has_no_clinical_tool_and_rejects_unknown_tool(api: Any) -> None:
@@ -339,3 +571,196 @@ def test_the_deadline_stops_the_loop_at_ten_seconds(monkeypatch: pytest.MonkeyPa
     )
     assert result.reply == booking_service.DEFAULT_REPLY_NO_CONVERGENCE
     assert result.rounds_used == 0 and result.options == []
+
+
+def test_calendar_context_date_coercion_vn_timezone_and_doctor_lookup() -> None:
+    from shp_ai.booking.scheduling import SchedulingClient
+    from shp_ai.booking.service import (
+        _build_calendar_context,
+        _normalize_llm_tool_args,
+        format_slot,
+    )
+    from shp_ai.booking.tools import LIST_DOCTORS, validate_args
+
+    cal = _build_calendar_context()
+    assert "07/12/2026" in cal and "2026-12-07" in cal and "<current_calendar>" in cal
+
+    # Coerces DD/MM/YYYY and expands single-day from==to to exclusive next day
+    norm = _normalize_llm_tool_args(
+        SEARCH_SLOTS, {"specialty": "cardiology", "from": "10/12/2026", "to": "10/12/2026", "shift": "morning"}
+    )
+    validated = validate_args(SEARCH_SLOTS, norm)
+    assert validated["from"] == "2026-12-10"
+    assert validated["to"] == "2026-12-11"
+    assert validated["shift"] == "morning"
+    assert validate_args(LIST_DOCTORS, {"specialty": "cardiology"}) == {"specialty": "cardiology"}
+
+    # Auto-upgrades hallucinated 2025 year to hospital today.year (2026) when user did not write "2025"
+    norm_2025 = _normalize_llm_tool_args(
+        SEARCH_SLOTS,
+        {"specialty": "cardiology", "from": "2025-12-23", "to": "2025-12-24"},
+        user_message="Ngày 23/12 có lịch khám tim mạch không",
+    )
+    assert norm_2025["from"] == "2026-12-23"
+    assert norm_2025["to"] == "2026-12-24"
+
+    # Preserves explicit past year when user intentionally typed "2025"
+    norm_explicit_past = _normalize_llm_tool_args(
+        SEARCH_SLOTS,
+        {"specialty": "cardiology", "from": "2025-12-23", "to": "2025-12-24"},
+        user_message="Ngày 23/12/2025 có lịch khám tim mạch không",
+    )
+    assert norm_explicit_past["from"] == "2025-12-23"
+
+    # Formats UTC 01:30Z as 08:30 Vietnam time (+07:00) with doctor display name and runbook summary
+    slot = {
+        "id": SLOT_ID,
+        "start": "2026-12-11T01:30:00Z",
+        "extension": [
+            {
+                "url": "https://shp.example.org/fhir/StructureDefinition/practitioner",
+                "valueReference": {"reference": "Practitioner/doc-1"},
+            }
+        ],
+    }
+    opt = format_slot(slot, {"doc-1": "BS. Lê Minh Quân"}, "cardiology")
+    assert opt.label == "Thứ Sáu, 11/12, 08:30 — BS. Lê Minh Quân"
+    assert opt.summary == "Đặt lịch khám Tim mạch · 08:30 ngày 11/12/2026 · BS. Lê Minh Quân"
+
+    # SchedulingClient.list_doctors joins PractitionerRole + Practitioner by specialty
+    def clinical_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/fhir/PractitionerRole":
+            return httpx.Response(
+                200,
+                json={
+                    "entry": [
+                        {
+                            "resource": {
+                                "resourceType": "PractitionerRole",
+                                "active": True,
+                                "practitioner": {"reference": "Practitioner/doc-1"},
+                                "specialty": [{"coding": [{"code": "cardiology"}]}],
+                            }
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "entry": [
+                    {
+                        "resource": {
+                            "resourceType": "Practitioner",
+                            "id": "doc-1",
+                            "name": [{"family": "Lê", "given": ["Minh Quân"]}],
+                        }
+                    }
+                ]
+            },
+        )
+
+    client = SchedulingClient(
+        "http://scheduling.test",
+        lambda: "tok",
+        http=scheduling_mock(),
+        clinical_url="http://clinical.test",
+        clinical_http=httpx.Client(transport=httpx.MockTransport(clinical_handler)),
+    )
+    assert client.list_doctors("cardiology") == [{"practitionerId": "doc-1", "name": "BS. Lê Minh Quân"}]
+
+
+def test_booking_intent_auto_attaches_5min_proposal_and_slot_click_switches_option(api: Any) -> None:
+    slot_2 = "55555555-5555-4555-8555-555555555555"
+
+    def two_slot_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/fhir/Slot":
+            return httpx.Response(
+                200,
+                json={
+                    "entry": [
+                        {"resource": {"id": SLOT_ID, "start": "2026-12-10T01:30:00Z"}},
+                        {"resource": {"id": slot_2, "start": "2026-12-10T02:30:00Z"}},
+                    ]
+                },
+            )
+        raise AssertionError(f"unexpected {req.url.path}")
+
+    tc, deps = api(
+        providers=fake_providers(deepseek=book_model("search")),
+        scheduling_http=httpx.Client(transport=httpx.MockTransport(two_slot_handler)),
+    )
+    with tc:
+        # Turn 1: explicit booking intent ("Tôi muốn đặt lịch...") returns BOTH options and 5-min pendingAction
+        r1 = tc.post(
+            CHAT,
+            json={"message": "Tôi muốn đặt lịch khám Tim mạch vào sáng thứ Năm"},
+            headers=bearer(**PATIENT),
+        )
+        b1 = r1.json()
+        assert r1.status_code == 200
+        assert len(b1["options"]) == 2
+        assert b1["pendingAction"] is not None
+        assert "08:30 ngày 10/12/2026" in b1["pendingAction"]["summary"]
+
+        # Turn 2: clicking the second option button switches pendingAction deterministically with 0 extra LLM calls
+        r2 = tc.post(
+            CHAT,
+            json={"conversationId": b1["conversationId"], "message": b1["options"][1]["label"]},
+            headers=bearer(**PATIENT),
+        )
+        b2 = r2.json()
+        assert r2.status_code == 200
+        assert b2["pendingAction"] is not None
+        assert "09:30 ngày 10/12/2026" in b2["pendingAction"]["summary"]
+        doc = deps.db.pending_actions.find_one({"_id": b2["pendingAction"]["actionId"]})
+        assert doc["arguments"]["slotId"] == slot_2
+
+
+def test_evening_shift_filters_only_evening_slots() -> None:
+    from shp_ai.booking.service import _filter_and_pick_slots
+    from shp_ai.booking.tools import SEARCH_SLOTS, validate_args
+
+    validated = validate_args(
+        SEARCH_SLOTS,
+        {"specialty": "cardiology", "from": "2026-12-10", "to": "2026-12-11", "shift": "evening"},
+    )
+    assert validated["shift"] == "evening"
+
+    slots = [
+        {"id": "s-morn", "start": "2026-12-10T01:30:00Z"},  # 08:30 VN
+        {"id": "s-aft", "start": "2026-12-10T07:00:00Z"},  # 14:00 VN
+        {"id": "s-eve1", "start": "2026-12-10T11:30:00Z"},  # 18:30 VN
+        {"id": "s-eve2", "start": "2026-12-10T13:00:00Z"},  # 20:00 VN
+    ]
+    assert [s["id"] for s in _filter_and_pick_slots(slots, "morning")] == ["s-morn"]
+    assert [s["id"] for s in _filter_and_pick_slots(slots, "afternoon")] == ["s-aft"]
+    assert [s["id"] for s in _filter_and_pick_slots(slots, "evening")] == ["s-eve1", "s-eve2"]
+
+
+def test_scheduling_client_search_slots_follows_next_page_token() -> None:
+    from shp_ai.booking.scheduling import SchedulingClient
+
+    def paged_handler(req: httpx.Request) -> httpx.Response:
+        tok = req.url.params.get("_page_token")
+        if not tok:
+            return httpx.Response(
+                200,
+                json={
+                    "entry": [{"resource": {"id": "s-page-1", "start": "2026-12-10T01:30:00Z"}}],
+                    "link": [{"relation": "next", "url": "http://scheduling.test/fhir/Slot?_page_token=p2"}],
+                },
+            )
+        assert tok == "p2"
+        return httpx.Response(
+            200,
+            json={"entry": [{"resource": {"id": "s-page-2", "start": "2026-12-10T11:30:00Z"}}], "link": []},
+        )
+
+    client = SchedulingClient(
+        "http://scheduling.test",
+        lambda: "tok",
+        http=httpx.Client(transport=httpx.MockTransport(paged_handler)),
+    )
+    found = client.search_slots("cardiology", date(2026, 12, 10), date(2026, 12, 11))
+    assert [s["id"] for s in found] == ["s-page-1", "s-page-2"]

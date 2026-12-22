@@ -24,6 +24,8 @@ export class ApiError extends Error {
   readonly suggestedSlots: string[];
   /** 409 slot-unavailable: full S11 suggested slot details (reference, practitioner, start, end). */
   readonly suggestedSlotDetails: readonly SuggestedSlot[];
+  /** 429 Too Many Requests: parsed Retry-After header in milliseconds, when present. */
+  readonly retryAfterMs?: number;
 
   constructor(
     status: number,
@@ -32,6 +34,7 @@ export class ApiError extends Error {
     traceId?: string,
     suggestedSlots: string[] = [],
     suggestedSlotDetails: readonly SuggestedSlot[] = [],
+    retryAfterMs?: number,
   ) {
     super(message);
     this.name = 'ApiError';
@@ -40,6 +43,7 @@ export class ApiError extends Error {
     this.traceId = traceId;
     this.suggestedSlots = suggestedSlots;
     this.suggestedSlotDetails = suggestedSlotDetails;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -63,6 +67,8 @@ export interface RequestOptions {
   /** Extra request headers named by an endpoint, for example X-Duplicate-Override-Reason (C3). */
   readonly headers?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
+  /** Set to false to disable built-in 429 retries (for callers that manage rate limiting themselves). */
+  readonly retry429?: boolean;
 }
 
 export interface ApiResponse<T> {
@@ -90,16 +96,64 @@ export function etagOf(resource: Resource | undefined): string | undefined {
   return v ? `W/"${v}"` : undefined;
 }
 
+function parseRawRetryAfterMs(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.round(seconds * 1000);
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, dateMs - Date.now());
+  }
+  return undefined;
+}
+
+function parseRetryAfterMs(header: string | null): number {
+  const raw = parseRawRetryAfterMs(header);
+  if (raw === undefined) return 600;
+  return Math.min(1500, Math.max(400, raw));
+}
+
+function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('The operation was aborted.', 'AbortError'));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('The operation was aborted.', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<ApiResponse<T>> {
-  const first = await send(path, options, await accessToken());
+  const method = options.method ?? 'GET';
+  const canRetry429 = options.retry429 !== false && (method === 'GET' || Boolean(options.idempotencyKey));
+  let res = await send(path, options, await accessToken());
   // WEB-02: an expired session is renewed once and the request replayed (same Idempotency-Key, so a replayed
   // $book cannot create a second appointment). If the session cannot be renewed, the user signs in again.
-  if (first.status === 401 && !options.signal?.aborted) {
+  if (res.status === 401 && !options.signal?.aborted) {
     const renewed = await renewAccessToken();
-    if (renewed) return finish<T>(await send(path, options, renewed));
-    await onSessionExpired();
+    if (renewed) {
+      res = await send(path, options, renewed);
+    } else {
+      await onSessionExpired();
+      return finish<T>(res);
+    }
   }
-  return finish<T>(first);
+  for (let attempt = 0; attempt < 2 && res.status === 429 && canRetry429 && !options.signal?.aborted; attempt++) {
+    const delayMs = parseRetryAfterMs(res.headers.get('Retry-After'));
+    await sleepWithAbort(delayMs, options.signal);
+    res = await send(path, options, await accessToken());
+  }
+  return finish<T>(res);
 }
 
 async function send(path: string, options: RequestOptions, token: string | undefined): Promise<Response> {
@@ -151,6 +205,7 @@ function safeJson(text: string): unknown {
 
 function toApiError(res: Response, body: unknown): ApiError {
   const traceId = res.headers.get('X-Request-Id') ?? undefined;
+  const retryAfterMs = res.status === 429 ? parseRawRetryAfterMs(res.headers.get('Retry-After')) : undefined;
   if (isOperationOutcome(body)) {
     const issue = body.issue?.[0];
     const code = issue?.details?.coding?.[0]?.code ?? issue?.code ?? 'exception';
@@ -178,13 +233,14 @@ function toApiError(res: Response, body: unknown): ApiError {
       traceId,
       suggestedDetails.map((s) => s.reference),
       suggestedDetails,
+      retryAfterMs,
     );
   }
   if (body && typeof body === 'object' && 'code' in body) {
     const p = body as { code: string; detail?: string; title?: string };
-    return new ApiError(res.status, p.code, p.detail ?? p.title ?? res.statusText, traceId);
+    return new ApiError(res.status, p.code, p.detail ?? p.title ?? res.statusText, traceId, [], [], retryAfterMs);
   }
-  return new ApiError(res.status, `http-${res.status}`, res.statusText, traceId);
+  return new ApiError(res.status, `http-${res.status}`, res.statusText, traceId, [], [], retryAfterMs);
 }
 
 function isOperationOutcome(body: unknown): body is OperationOutcome {

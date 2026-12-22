@@ -5,14 +5,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.net.http.HttpResponse;
 import java.util.List;
 import org.bson.Document;
+import org.hl7.fhir.r4.model.BooleanType;
 import org.hl7.fhir.r4.model.ContactPoint.ContactPointSystem;
 import org.hl7.fhir.r4.model.DateType;
 import org.hl7.fhir.r4.model.Enumerations.AdministrativeGender;
+import org.hl7.fhir.r4.model.Extension;
 import org.hl7.fhir.r4.model.HumanName.NameUse;
+import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.Patient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.shp.clinical.ClinicalApiTestBase;
+import org.shp.clinical.app.NationalIdRules;
 import org.shp.fhir.FhirJson;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -181,5 +185,43 @@ class CounterRegistrationApiTest extends ClinicalApiTestBase {
     assertThat(create(token(nurse, "nurse"), FhirJson.serialize(sent), "").statusCode())
         .isEqualTo(400);
     assertThat(mongo.exists(Query.query(Criteria.where("_id").exists(true)), "patients")).isFalse();
+  }
+
+  /** CLN-30 / SEC-PII-01: CCCD sent on counter registration is encrypted and returned masked. */
+  @Test
+  void counterRegistrationEncryptsAndMasksCccd() throws Exception {
+    // Female born 1988: digit 4 = 1 (female, 1900s), digits 5-6 = 88.
+    String rawCccd = "001188013456";
+    Patient sent = FhirJson.parse(body("Le", "Thi Hoa", PHONE, BIRTH), Patient.class);
+    Identifier cccd = new Identifier().setSystem(NationalIdRules.SYSTEM).setValue(rawCccd);
+    cccd.addExtension(new Extension(NationalIdRules.CONSENT, new BooleanType(true)));
+    sent.addIdentifier(cccd);
+
+    var res = create(token(nurse, "nurse"), FhirJson.serialize(sent), "");
+    assertThat(res.statusCode()).isEqualTo(201);
+    assertThat(res.body()).doesNotContain(rawCccd).contains("********3456");
+
+    String id = FhirJson.parse(res.body(), Patient.class).getIdElement().getIdPart();
+    Document stored = mongo.findById(id, Document.class, "patients");
+    assertThat(stored).isNotNull();
+    assertThat(stored.toJson()).doesNotContain(rawCccd);
+    Document search = stored.get("search", Document.class);
+    assertThat(search.getString("nationalIdLast4")).isEqualTo("3456");
+    assertThat(search.getString("nationalIdEnc")).isNotBlank();
+    assertThat(search.getString("nationalIdHash")).isNotBlank();
+
+    var read = call("GET", "/fhir/Patient/" + id, token(nurse, "nurse"), null);
+    assertThat(read.statusCode()).isEqualTo(200);
+    assertThat(read.body()).doesNotContain(rawCccd).contains("********3456");
+  }
+
+  @Test
+  void counterRegistrationWithCccdRequiresConsent() throws Exception {
+    Patient sent = FhirJson.parse(body("Le", "Thi Hoa", PHONE, BIRTH), Patient.class);
+    sent.addIdentifier().setSystem(NationalIdRules.SYSTEM).setValue("001188013456");
+
+    var res = create(token(nurse, "nurse"), FhirJson.serialize(sent), "");
+    assertThat(res.statusCode()).isEqualTo(400);
+    assertThat(patients()).isZero();
   }
 }

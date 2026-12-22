@@ -5,6 +5,7 @@ Source of truth: identity/realm/base.json (everything every environment shares) 
 
   local -> dev/chart/shp-local-deps/files/realm-shp.json      (kind cluster; the dev-only client shp-test lives only here)
   prod  -> identity/realm/dist/realm-shp-prod.json            (uat and prod; copied into shp-gitops, see below)
+  oci   -> identity/realm/dist/realm-shp-oci.json             (single-VM k3d on OCI; client-secret ${SHP_OIDC_SECRET_*} placeholders)
 
 Overlay merge rules: objects merge recursively; `clients` merge by `clientId` (a client that only the overlay names is
 added); every other list is replaced. Environment-specific values that must not be in git are `${VARIABLE}`
@@ -29,6 +30,7 @@ SRC = ROOT / "identity" / "realm"
 TARGETS = {
     "local": ROOT / "dev" / "chart" / "shp-local-deps" / "files" / "realm-shp.json",
     "prod": SRC / "dist" / "realm-shp-prod.json",
+    "oci": SRC / "dist" / "realm-shp-oci.json",
 }
 GITOPS_COPY = Path("platform") / "charts" / "shp-keycloak" / "files" / "realm-shp.json"
 # The password blacklist (policy passwordBlacklist) is a plain file Keycloak reads from its data directory.
@@ -184,7 +186,7 @@ def service_accounts(realm: dict[str, Any]) -> None:
     def client(
         client_id: str, name: str, scopes: list[str], *, exchange: bool = False
     ) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "clientId": client_id,
             "name": name,
             "enabled": True,
@@ -213,6 +215,11 @@ def service_accounts(realm: dict[str, Any]) -> None:
                 }
             ],
         }
+        secret_prefix = auth.get("secretEnvPrefix")
+        if auth["type"] == "client-secret" and secret_prefix:
+            upper_snake = re.sub(r"[^A-Za-z0-9]+", "_", client_id).upper()
+            out["secret"] = f"${{{secret_prefix}{upper_snake}}}"
+        return out
 
     exchange_callers = [
         (name, svc["exchange"]) for name, svc in services.items() if svc.get("exchange")
@@ -386,7 +393,7 @@ def main() -> int:
     bad = 0
     for env, target in TARGETS.items():
         want = render(env)
-        if env == "prod":
+        if env != "local":
             hits = forbidden(want)
             if hits:
                 print(f"{env}: realm contains dev-only content: {hits}")

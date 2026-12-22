@@ -500,7 +500,11 @@ class DocumentDownloadReleaseErrorApiTest {
     assertThat(read("patient", "pat-a", RELEASED_A).statusCode()).isEqualTo(200);
     var beforeTimeline = internalTimeline(PATIENT_A);
     assertThat(beforeTimeline.statusCode()).isEqualTo(200);
-    assertThat(beforeTimeline.body()).contains(RELEASED_A);
+    assertThat(beforeTimeline.body())
+        .contains(RELEASED_A)
+        .contains(UNRELEASED_A)
+        .contains(UNRELEASED_2)
+        .doesNotContain(PENDING_A);
 
     care();
     assertThat(error("doctor", "doc", RELEASED_A, ERROR_BODY).statusCode()).isEqualTo(200);
@@ -508,7 +512,11 @@ class DocumentDownloadReleaseErrorApiTest {
     assertThat(read("patient", "pat-a", RELEASED_A).statusCode()).isEqualTo(404);
     var afterTimeline = internalTimeline(PATIENT_A);
     assertThat(afterTimeline.statusCode()).isEqualTo(200);
-    assertThat(afterTimeline.body()).doesNotContain(RELEASED_A);
-    assertThat(json(afterTimeline).get("items")).isEmpty();
+    assertThat(afterTimeline.body())
+        .doesNotContain(RELEASED_A)
+        .doesNotContain(PENDING_A)
+        .contains(UNRELEASED_A)
+        .contains(UNRELEASED_2);
+    assertThat(json(afterTimeline).get("items")).hasSize(2);
   }
 }

@@ -6,7 +6,9 @@ export interface AuthState {
   readonly loading: boolean;
   readonly mode: 'oidc' | 'mock';
   readonly signIn: (returnTo?: string) => Promise<void>;
+  readonly signUp: (returnTo?: string) => Promise<void>;
   readonly signInAs: (role: Role) => void;
+  readonly signInNewPatientMock: () => void;
   readonly signOut: () => Promise<void>;
   readonly refresh: () => Promise<void>;
 }

@@ -1,6 +1,8 @@
 import { ActionIcon, Alert, Button, Group, Loader, Stack, Text, TextInput } from '@mantine/core';
 import {
   IconAlertTriangle,
+  IconArrowsMaximize,
+  IconArrowsMinimize,
   IconCalendarEvent,
   IconCheck,
   IconCircleCheck,
@@ -10,7 +12,16 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import {
@@ -26,6 +37,25 @@ import styles from './BookingChatbotWidget.module.css';
 
 const MAX_MESSAGE_LENGTH = 1000;
 const DEFAULT_FALLBACK_URL = '/booking';
+
+const BOOKING_STARTER_PROMPTS = [
+  'Tôi muốn đặt lịch khám Tim mạch vào sáng thứ Năm',
+  'Khám Tim mạch sáng thứ Sáu tuần sau có những bác sĩ nào?',
+  'Ngày 23/12/2026 có lịch khám Tim mạch không?',
+] as const;
+
+/** Render bold `**...**` spans cleanly inside assistant replies without stripping plain text matching. */
+function renderFormattedBubble(text: string): ReactNode {
+  const parts = text.split(/(\*\*[^*]+\*\*)/g);
+  if (parts.length === 1) return text;
+  return parts.map((part, idx) =>
+    part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
+      <strong key={idx}>{part.slice(2, -2)}</strong>
+    ) : (
+      <Fragment key={idx}>{part}</Fragment>
+    ),
+  );
+}
 
 function sanitizeFallbackUrl(url: string | undefined): string {
   if (typeof url === 'string' && url.startsWith('/') && !url.startsWith('//')) {
@@ -58,6 +88,7 @@ export function BookingChatbotWidget({ defaultOpen = false }: BookingChatbotWidg
   const queryClient = useQueryClient();
   const panelId = useId();
   const [open, setOpen] = useState(defaultOpen);
+  const [expanded, setExpanded] = useState(false);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<readonly ChatMessageItem[]>([]);
   const [pendingAction, setPendingAction] = useState<BookingPendingAction | null>(null);
@@ -222,9 +253,12 @@ export function BookingChatbotWidget({ defaultOpen = false }: BookingChatbotWidg
       if (err instanceof ApiError && err.status === 409) {
         const conflictOptions = err instanceof AiProblem ? (err.options ?? []) : [];
         handleConflict(conflictOptions);
-      } else if (err instanceof ApiError && (err.status === 422 || err.code === 'confirmation-expired')) {
+      } else if (err instanceof ApiError && err.code === 'confirmation-expired') {
         setPendingAction(null);
         setExpiredNotice(true);
+      } else if (err instanceof ApiError && err.status === 422) {
+        setPendingAction(null);
+        setErrorMessage(err.message);
       } else if (err instanceof ApiError) {
         setErrorMessage(err.message);
       } else if (err instanceof NetworkError) {
@@ -245,7 +279,7 @@ export function BookingChatbotWidget({ defaultOpen = false }: BookingChatbotWidg
       {open ? (
         <section
           id={panelId}
-          className={styles.panel}
+          className={`${styles.panel} ${expanded ? styles.panelExpanded : ''}`}
           role="region"
           aria-label={t('bookingBot.title')}
           onKeyDown={handleKeyDown}
@@ -256,6 +290,15 @@ export function BookingChatbotWidget({ defaultOpen = false }: BookingChatbotWidg
               <div className={styles.headerSub}>{t('bookingBot.subtitle')}</div>
             </div>
             <div className={styles.headerActions}>
+              <ActionIcon
+                variant="subtle"
+                color="white"
+                aria-label={expanded ? 'Thu gọn khung chat' : 'Mở rộng khung chat'}
+                title={expanded ? 'Thu gọn khung chat' : 'Mở rộng khung chat'}
+                onClick={() => setExpanded((v) => !v)}
+              >
+                {expanded ? <IconArrowsMinimize size={16} /> : <IconArrowsMaximize size={16} />}
+              </ActionIcon>
               <ActionIcon
                 variant="subtle"
                 color="white"
@@ -285,17 +328,32 @@ export function BookingChatbotWidget({ defaultOpen = false }: BookingChatbotWidg
             aria-relevant="additions text"
             aria-label={t('bookingBot.messagesLabel')}
           >
-            {messages.length === 0 && <div className={styles.welcome}>{t('bookingBot.welcome')}</div>}
+            {messages.length === 0 && (
+              <div className={styles.welcome}>
+                <div>{t('bookingBot.welcome')}</div>
+                <div className={styles.starters}>
+                  <Text size="xs" fw={600} c="dimmed">
+                    Gợi ý hỏi nhanh:
+                  </Text>
+                  {BOOKING_STARTER_PROMPTS.map((prompt) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      className={styles.starterBtn}
+                      disabled={busy}
+                      onClick={() => void sendMessage(prompt)}
+                    >
+                      {prompt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {messages.map((m) => (
               <div key={m.id} className={`${styles.msg} ${m.role === 'user' ? styles.msgUser : styles.msgAssistant}`}>
                 {m.confirmedSummary ? (
-                  <Alert
-                    color="teal"
-                    icon={<IconCircleCheck size={16} />}
-                    title={t('bookingBot.confirmedTitle')}
-                    w="100%"
-                  >
+                  <Alert icon={<IconCircleCheck size={16} />} title={t('bookingBot.confirmedTitle')} w="100%">
                     <Stack gap="xs">
                       <Text size="xs">{m.content}</Text>
                       <Button
@@ -311,7 +369,7 @@ export function BookingChatbotWidget({ defaultOpen = false }: BookingChatbotWidg
                   </Alert>
                 ) : (
                   <div className={`${styles.bubble} ${m.role === 'user' ? styles.bubbleUser : styles.bubbleAssistant}`}>
-                    {m.content}
+                    {m.role === 'assistant' ? renderFormattedBubble(m.content) : m.content}
                   </div>
                 )}
 
@@ -423,8 +481,9 @@ export function BookingChatbotWidget({ defaultOpen = false }: BookingChatbotWidg
       ) : (
         <Button
           ref={launcherRef}
+          size="md"
           className={styles.launcher}
-          leftSection={<IconMessageChatbot size={18} />}
+          leftSection={<IconMessageChatbot size={20} />}
           aria-expanded={false}
           aria-controls={panelId}
           aria-label={t('bookingBot.open')}

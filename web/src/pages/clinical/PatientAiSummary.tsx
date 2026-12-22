@@ -1,4 +1,4 @@
-import { Alert, Anchor, Button, Group, Modal, Stack, Text } from '@mantine/core';
+import { Alert, Anchor, Badge, Box, Button, Divider, Group, Modal, Stack, Text } from '@mantine/core';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -10,11 +10,31 @@ import { getPatientSummary, searchEncounters } from '@/api/clinical';
 
 import { isClientError, newIdempotencyKey } from '@/api/client';
 
-import { parseSummarySource, readSummarySource, type SummarySource } from '@/api/summarySources';
+import {
+  parseSummarySource,
+  readSummarySource,
+  type SummarySource,
+  type SummarySourceRecord,
+} from '@/api/summarySources';
 
-import { conceptText, formatDateTime } from '@/api/fhir';
+import { conceptText, formatDateTime, refId } from '@/api/fhir';
+import { conditionCodeDisplay } from '@/api/terminology';
 
 import { Card, EmptyState, Loading, ProblemAlert } from '@/components/ui';
+import { formatObservationLabel, formatObservationReading } from './vitals';
+
+function friendlySourceLabel(source: SummarySource): string {
+  switch (source.type) {
+    case 'Condition':
+      return 'Xem chẩn đoán gốc';
+    case 'Encounter':
+      return 'Mở phiếu khám';
+    case 'Observation':
+      return 'Xem chỉ số gốc';
+    case 'AllergyIntolerance':
+      return 'Xem dị ứng gốc';
+  }
+}
 
 export function PatientAiSummary({ patientId }: { readonly patientId: string }) {
   const { t } = useTranslation();
@@ -148,8 +168,14 @@ export function PatientAiSummary({ patientId }: { readonly patientId: string }) 
                             if (!source) return null;
 
                             return source.type === 'Encounter' ? (
-                              <Anchor key={ref} component={Link} to={`/encounters/${source.id}`} size="xs">
-                                {ref}
+                              <Anchor
+                                key={ref}
+                                component={Link}
+                                to={`/encounters/${source.id}`}
+                                size="xs"
+                                aria-label={ref}
+                              >
+                                {friendlySourceLabel(source)}
                               </Anchor>
                             ) : (
                               <Anchor
@@ -157,9 +183,10 @@ export function PatientAiSummary({ patientId }: { readonly patientId: string }) 
                                 component="button"
                                 type="button"
                                 size="xs"
+                                aria-label={ref}
                                 onClick={() => setSelected(source)}
                               >
-                                {ref}
+                                {friendlySourceLabel(source)}
                               </Anchor>
                             );
                           })}
@@ -199,21 +226,34 @@ async function loadStructuredFallback(patientId: string): Promise<PatientAiSumma
     ...(time ? { time } : {}),
   });
 
+  const seenConditions = new Set<string>();
+  const dedupedConditions = records.conditions.filter((c) => {
+    if (!c.id) return false;
+    const label = conceptText(c.code).trim().toLowerCase();
+    if (!label || seenConditions.has(label)) return false;
+    seenConditions.add(label);
+    return true;
+  });
+
   return {
     generatedAt: new Date().toISOString(),
     label: '',
     mode: 'structured-timeline',
     sections: {
-      chronicConditions: records.conditions
-        .filter((c) => c.id)
-        .map((c) => item(conceptText(c.code), `Condition/${c.id}`, c.recordedDate)),
+      chronicConditions: dedupedConditions.map((c) => item(conceptText(c.code), `Condition/${c.id}`, c.recordedDate)),
       allergies: records.allergies
         .filter((a) => a.id)
         .map((a) => item(conceptText(a.code), `AllergyIntolerance/${a.id}`, a.recordedDate)),
       recentVisits: encounters
         .filter((e) => e.id)
         .slice(0, 5)
-        .map((e) => item(conceptText(e.type?.[0]), `Encounter/${e.id}`, e.period?.start)),
+        .map((e) =>
+          item(
+            conceptText(e.reasonCode?.[0]) || conceptText(e.type?.[0]) || 'Khám lâm sàng ngoại trú',
+            `Encounter/${e.id}`,
+            e.period?.start,
+          ),
+        ),
       abnormalResults: records.vitals
         .filter((o) => o.id && (o.interpretation?.length ?? 0) > 0)
         .map((o) => item(conceptText(o.code), `Observation/${o.id}`, o.effectiveDateTime ?? o.issued)),
@@ -260,6 +300,61 @@ function CitedText({
   );
 }
 
+const CONDITION_STATUS_VI: Record<string, { label: string; tone: string }> = {
+  active: { label: 'Đang tiến triển / Đang theo dõi', tone: 'warn' },
+  recurrence: { label: 'Tái phát', tone: 'danger' },
+  relapse: { label: 'Tái phát', tone: 'danger' },
+  inactive: { label: 'Tạm ngưng theo dõi', tone: 'muted' },
+  remission: { label: 'Thuyên giảm', tone: 'ok' },
+  resolved: { label: 'Đã khỏi / Đã ổn định', tone: 'ok' },
+};
+
+const VERIFICATION_STATUS_VI: Record<string, string> = {
+  confirmed: 'Chẩn đoán xác định',
+  provisional: 'Chẩn đoán sơ bộ',
+  differential: 'Chẩn đoán phân biệt',
+  unconfirmed: 'Chưa xác nhận',
+  refuted: 'Đã loại trừ',
+  'entered-in-error': 'Ghi nhầm',
+};
+
+const CONDITION_CATEGORY_VI: Record<string, string> = {
+  'encounter-diagnosis': 'Chẩn đoán trong lần khám',
+  'problem-list-item': 'Bệnh nền / Bệnh mạn tính',
+};
+
+const ALLERGY_CRITICALITY_VI: Record<string, { label: string; tone: string }> = {
+  high: { label: 'Nguy cơ cao (Cần đặc biệt lưu ý)', tone: 'danger' },
+  low: { label: 'Nguy cơ thấp', tone: 'info' },
+  'unable-to-assess': { label: 'Chưa đánh giá được mức độ', tone: 'muted' },
+};
+
+const INTERPRETATION_VI: Record<string, { label: string; tone: string }> = {
+  H: { label: 'Cao hơn ngưỡng tham chiếu', tone: 'warn' },
+  HH: { label: 'Cao nguy kịch', tone: 'danger' },
+  L: { label: 'Thấp hơn ngưỡng tham chiếu', tone: 'warn' },
+  LL: { label: 'Thấp nguy kịch', tone: 'danger' },
+  N: { label: 'Trong giới hạn bình thường', tone: 'ok' },
+  A: { label: 'Bất thường', tone: 'warn' },
+};
+
+function sourceKindMeta(type: SummarySource['type']): { label: string; color: string; codeSystemLabel: string } {
+  switch (type) {
+    case 'Condition':
+      return { label: 'Chẩn đoán lâm sàng', color: 'teal', codeSystemLabel: 'Mã ICD-10' };
+    case 'AllergyIntolerance':
+      return { label: 'Tiền sử dị ứng', color: 'red', codeSystemLabel: 'Mã dị nguyên' };
+    case 'Observation':
+      return { label: 'Chỉ số sinh hiệu / Xét nghiệm', color: 'blue', codeSystemLabel: 'Mã LOINC' };
+    case 'Encounter':
+      return { label: 'Lần khám', color: 'teal', codeSystemLabel: 'Mã' };
+  }
+}
+
+function extractPrimaryCode(record: SummarySourceRecord): string | undefined {
+  return record.code?.coding?.[0]?.code;
+}
+
 function SourceDialog({
   patientId,
   source,
@@ -269,7 +364,7 @@ function SourceDialog({
   readonly source: SummarySource;
   readonly onClose: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   const record = useQuery({
     queryKey: ['ai-summary-source', patientId, source.type, source.id],
@@ -282,49 +377,238 @@ function SourceDialog({
   });
 
   const data = record.data;
+  const meta = sourceKindMeta(source.type);
+  const codeValue = data ? extractPrimaryCode(data) : undefined;
+  const encounterId =
+    data && (data.resourceType === 'Condition' || data.resourceType === 'Observation')
+      ? refId(data.encounter?.reference)
+      : undefined;
+  const recordTitle =
+    data?.resourceType === 'Condition'
+      ? conditionCodeDisplay(data.code, i18n.language)
+      : data?.resourceType === 'Observation'
+        ? formatObservationLabel(data, t)
+        : data
+          ? conceptText(data.code)
+          : '';
 
   return (
-    <Modal opened onClose={onClose} title={t('aiSummary.sourceTitle')}>
-      <Stack gap="sm">
-        <Text size="xs" c="dimmed">
-          {source.type}/{source.id}
-        </Text>
-
+    <Modal opened onClose={onClose} title={t('aiSummary.sourceTitle')} size="lg" centered>
+      <Stack gap="md">
         {record.isLoading && <Loading />}
 
         <ProblemAlert error={record.error} />
 
         {data && !record.error && (
           <>
-            <Text fw={600}>{conceptText(data.code)}</Text>
+            <Box
+              p="md"
+              style={{
+                backgroundColor: 'var(--shp-bg)',
+                border: '1px solid var(--shp-hair)',
+                borderRadius: '8px',
+              }}
+            >
+              <Group justify="space-between" gap="xs" mb={6} wrap="wrap">
+                <Badge color={meta.color} variant="light">
+                  {meta.label}
+                </Badge>
+                {codeValue && (
+                  <Badge color="gray" variant="outline">
+                    {meta.codeSystemLabel}: {codeValue}
+                  </Badge>
+                )}
+              </Group>
+              <Text fw={700} size="lg">
+                {recordTitle || 'Bản ghi lâm sàng'}
+              </Text>
+            </Box>
 
-            {data.resourceType === 'Condition' && <Text size="sm">{conceptText(data.clinicalStatus)}</Text>}
+            {data.resourceType === 'Condition' && (
+              <dl className="shp-kv">
+                <dt>Tình trạng lâm sàng</dt>
+                <dd>
+                  {(() => {
+                    const raw = data.clinicalStatus?.coding?.[0]?.code ?? conceptText(data.clinicalStatus);
+                    const mapped = raw ? CONDITION_STATUS_VI[raw.toLowerCase()] : undefined;
+                    return mapped ? (
+                      <span className={`shp-chip shp-chip--${mapped.tone}`}>
+                        <span className="dot" />
+                        {mapped.label}
+                      </span>
+                    ) : (
+                      raw || 'Đang theo dõi'
+                    );
+                  })()}
+                </dd>
 
-            {data.resourceType === 'AllergyIntolerance' && <Text size="sm">{data.criticality}</Text>}
+                {data.verificationStatus && (
+                  <>
+                    <dt>Mức độ xác định</dt>
+                    <dd>
+                      {(() => {
+                        const raw = data.verificationStatus?.coding?.[0]?.code ?? conceptText(data.verificationStatus);
+                        return (raw && VERIFICATION_STATUS_VI[raw.toLowerCase()]) ?? (raw || '—');
+                      })()}
+                    </dd>
+                  </>
+                )}
+
+                {data.category?.[0] && (
+                  <>
+                    <dt>Phân loại bệnh lý</dt>
+                    <dd>
+                      {(() => {
+                        const raw = data.category?.[0]?.coding?.[0]?.code ?? conceptText(data.category?.[0]);
+                        return (raw && CONDITION_CATEGORY_VI[raw.toLowerCase()]) ?? (raw || '—');
+                      })()}
+                    </dd>
+                  </>
+                )}
+
+                {(data.recordedDate || data.onsetDateTime) && (
+                  <>
+                    <dt>Thời điểm ghi nhận</dt>
+                    <dd>{formatDateTime(data.recordedDate ?? data.onsetDateTime)}</dd>
+                  </>
+                )}
+
+                {data.note && data.note.length > 0 && (
+                  <>
+                    <dt>Ghi chú của bác sĩ</dt>
+                    <dd>
+                      {data.note
+                        .map((n) => n.text)
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </dd>
+                  </>
+                )}
+
+                {encounterId && (
+                  <>
+                    <dt>Phiếu khám gốc</dt>
+                    <dd>
+                      <Anchor component={Link} to={`/encounters/${encounterId}`} size="sm" onClick={onClose}>
+                        Mở phiếu khám ghi nhận chẩn đoán này
+                      </Anchor>
+                    </dd>
+                  </>
+                )}
+              </dl>
+            )}
+
+            {data.resourceType === 'AllergyIntolerance' && (
+              <dl className="shp-kv">
+                <dt>Mức độ nguy hiểm</dt>
+                <dd>
+                  {(() => {
+                    const mapped = data.criticality ? ALLERGY_CRITICALITY_VI[data.criticality] : undefined;
+                    return mapped ? (
+                      <span className={`shp-chip shp-chip--${mapped.tone}`}>
+                        <span className="dot" />
+                        {mapped.label}
+                      </span>
+                    ) : (
+                      data.criticality || 'Chưa đánh giá'
+                    );
+                  })()}
+                </dd>
+
+                {data.clinicalStatus && (
+                  <>
+                    <dt>Tình trạng hiệu lực</dt>
+                    <dd>
+                      {(() => {
+                        const raw = data.clinicalStatus?.coding?.[0]?.code ?? conceptText(data.clinicalStatus);
+                        return raw === 'active'
+                          ? 'Đang có hiệu lực cảnh báo'
+                          : raw === 'resolved'
+                            ? 'Đã hết dị ứng'
+                            : raw || '—';
+                      })()}
+                    </dd>
+                  </>
+                )}
+
+                {data.reaction && data.reaction.length > 0 && (
+                  <>
+                    <dt>Biểu hiện phản ứng</dt>
+                    <dd>
+                      {data.reaction
+                        .flatMap((r) => (r.manifestation ?? []).map((m) => conceptText(m)))
+                        .filter(Boolean)
+                        .join(', ') || '—'}
+                    </dd>
+                  </>
+                )}
+
+                {data.recordedDate && (
+                  <>
+                    <dt>Thời điểm ghi nhận</dt>
+                    <dd>{formatDateTime(data.recordedDate)}</dd>
+                  </>
+                )}
+              </dl>
+            )}
 
             {data.resourceType === 'Observation' && (
-              <>
-                <Text size="sm">
-                  {data.valueQuantity?.value} {data.valueQuantity?.unit}
-                  {data.valueString}
-                  {conceptText(data.valueCodeableConcept)}
-                </Text>
+              <dl className="shp-kv">
+                <dt>Kết quả đo / Xét nghiệm</dt>
+                <dd className="strong">{formatObservationReading(data, t)}</dd>
 
-                {data.component?.map((component, index) => (
-                  <Text key={index} size="sm">
-                    {conceptText(component.code)}: {component.valueQuantity?.value} {component.valueQuantity?.unit}
-                    {component.valueString}
-                    {conceptText(component.valueCodeableConcept)}
-                  </Text>
-                ))}
+                {data.interpretation?.[0] && (
+                  <>
+                    <dt>Đánh giá ngưỡng</dt>
+                    <dd>
+                      {(() => {
+                        const raw =
+                          data.interpretation?.[0]?.coding?.[0]?.code ?? conceptText(data.interpretation?.[0]);
+                        const mapped = raw ? INTERPRETATION_VI[raw.toUpperCase()] : undefined;
+                        return mapped ? (
+                          <span className={`shp-chip shp-chip--${mapped.tone}`}>
+                            <span className="dot" />
+                            {mapped.label}
+                          </span>
+                        ) : (
+                          raw || '—'
+                        );
+                      })()}
+                    </dd>
+                  </>
+                )}
 
-                <Text size="xs" c="dimmed">
-                  {formatDateTime(data.effectiveDateTime ?? data.effectivePeriod?.start ?? data.issued)}
-                </Text>
-              </>
+                {(data.effectiveDateTime ?? data.effectivePeriod?.start ?? data.issued) && (
+                  <>
+                    <dt>Thời điểm đo</dt>
+                    <dd>{formatDateTime(data.effectiveDateTime ?? data.effectivePeriod?.start ?? data.issued)}</dd>
+                  </>
+                )}
+
+                {encounterId && (
+                  <>
+                    <dt>Phiếu khám gốc</dt>
+                    <dd>
+                      <Anchor component={Link} to={`/encounters/${encounterId}`} size="sm" onClick={onClose}>
+                        Mở phiếu khám liên quan
+                      </Anchor>
+                    </dd>
+                  </>
+                )}
+              </dl>
             )}
           </>
         )}
+
+        <Divider />
+        <Group justify="space-between" align="center">
+          <Text size="xs" c="dimmed">
+            Mã tham chiếu bản ghi gốc: {source.type}/{source.id}
+          </Text>
+          <Button variant="default" size="xs" onClick={onClose}>
+            {t('common.close')}
+          </Button>
+        </Group>
       </Stack>
     </Modal>
   );

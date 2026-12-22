@@ -3,6 +3,8 @@ package org.shp.clinical.api;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import org.shp.authz.Principal;
 import org.shp.clinical.app.AdultRelativeLinks;
@@ -23,6 +25,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
 
 /**
  * 09 §9 profile-link endpoints: C24 {@code POST /api/v1/me/profile-links}, C25 {@code POST
@@ -39,7 +42,8 @@ public class ProfileLinkController {
 
   public record Name(String family, List<String> given) {}
 
-  public record LinkBody(Name name, String birthDate, String phone, String scope) {}
+  public record LinkBody(
+      JsonNode name, String birthDate, String phone, String email, String scope) {}
 
   public record ConfirmBody(String otp) {}
 
@@ -47,18 +51,54 @@ public class ProfileLinkController {
 
   @PostMapping(path = "/api/v1/me/profile-links", consumes = "application/json")
   @RequireShpAuthz(resource = "ProfileLink", action = "create")
-  public Requested request(@RequestBody LinkBody body, HttpServletRequest req) {
+  public Requested request(@RequestBody(required = false) LinkBody body, HttpServletRequest req) {
     Principal p = IdentityInterceptor.principal(req);
+    Name parsedName = body == null ? null : parseNameNode(body.name());
     LinkRequest r =
         body == null
             ? null
             : new LinkRequest(
-                body.name() == null ? null : body.name().family(),
-                body.name() == null ? null : body.name().given(),
+                parsedName == null ? null : parsedName.family(),
+                parsedName == null ? null : parsedName.given(),
                 body.birthDate(),
                 body.phone(),
+                body.email(),
                 body.scope());
     return new Requested(links.request(p.subject(), p.fhirUserId(), r));
+  }
+
+  private static Name parseNameNode(JsonNode node) {
+    if (node == null || node.isNull()) {
+      return null;
+    }
+    if (node.isString()) {
+      String full = node.asString().strip();
+      if (full.isEmpty()) {
+        return new Name("", List.of());
+      }
+      String[] parts = full.split("\\s+");
+      if (parts.length < 2) {
+        return new Name(parts[0], List.of());
+      }
+      return new Name(parts[0], Arrays.asList(parts).subList(1, parts.length));
+    }
+    if (node.isObject()) {
+      JsonNode famNode = node.get("family");
+      String family = famNode != null && famNode.isString() ? famNode.asString() : null;
+      JsonNode givNode = node.get("given");
+      List<String> given = new ArrayList<>();
+      if (givNode != null && givNode.isArray()) {
+        for (JsonNode item : givNode) {
+          if (item != null && item.isString()) {
+            given.add(item.asString());
+          }
+        }
+      } else if (givNode != null && givNode.isString()) {
+        given.addAll(Arrays.asList(givNode.asString().strip().split("\\s+")));
+      }
+      return new Name(family, given);
+    }
+    return null;
   }
 
   @PostMapping(path = "/api/v1/me/profile-links/{id}/confirm", consumes = "application/json")

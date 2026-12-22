@@ -15,8 +15,8 @@ Permission notation: **P** Patient, **D** Doctor, **N** Nurse, **A** Admin. `own
 | S6 | `GET /api/v1/scheduling/schedules/{id}/templates` | View the weekly schedule template | N, A; D (own) | UC-02 |
 | S7 | `POST /api/v1/scheduling/schedules/{id}/slots:generate` | Generate slots from the template for a date range | N, A | UC-02 |
 | S8 | `GET /fhir/Slot` | Find slots | P, N, A, D | UC-03 |
-| S9 | `POST /fhir/Slot/{id}/$block` | Block a slot | N, A | UC-02 |
-| S10 | `POST /fhir/Slot/{id}/$unblock` | Unblock a slot | N, A | UC-02 |
+| S9 | `POST /fhir/Slot/{id}/$block` | Block a slot | N, A; D (own) | UC-02 |
+| S10 | `POST /fhir/Slot/{id}/$unblock` | Unblock a slot | N, A; D (own) | UC-02 |
 | S11 | `POST /fhir/Appointment/$book` | Book an appointment | P (own), N | UC-03 |
 | S12 | `GET /fhir/Appointment/{id}` | Read an appointment | P (own or linked profile), D (own), N | UC-03 |
 | S13 | `GET /fhir/Appointment` | Find appointments | P (own), D (own), N | UC-03 |
@@ -25,6 +25,10 @@ Permission notation: **P** Patient, **D** Doctor, **N** Nurse, **A** Admin. `own
 | S16 | `POST /fhir/Appointment/{id}/$check-in` | Check-in | N | UC-04 |
 | S17 | `GET /fhir/Appointment/{id}/_history` | Version history | N, A | UC-03 |
 | S18 | `GET /internal/v1/appointments/{id}` | Read an appointment (other service) | service `clinical`, `ml` | — |
+| S19 | `GET /api/v1/scheduling/leave-requests` | List doctor leave requests | N, A; D (own) | UC-02 |
+| S20 | `POST /api/v1/scheduling/schedules/{id}/leave-requests` | Submit a doctor leave request for coordinator/admin approval | N, A; D (own) | UC-02 |
+| S21 | `POST /api/v1/scheduling/leave-requests/{id}/cancel` | Cancel a pending leave request | N, A; D (own) | UC-02 |
+| S22 | `POST /api/v1/scheduling/leave-requests/{id}/review` | Approve or reject a leave request (auto-blocks free slots on approval) | N, A | UC-02 |
 
 A doctor **must not** book, cancel, or reschedule; Admin does not read a patient appointment directly (S1–S16) but may read its version history (S17), per the [access control matrix](../../02-requirements/access-control-matrix.md).
 
@@ -100,8 +104,17 @@ Body: `{ "reason": "Doctor on leave" }` (1–200 characters). Header `If-Match`.
 | 200 | Slot `busy-unavailable`, `comment = reason` |
 | 409 `slot-has-appointment` | The slot is `busy` due to a valid appointment — the appointment must be cancelled/rescheduled first (AC-02.2) |
 | 412 | Wrong `If-Match` |
+| 422 `cancellation-too-late` | Doctor quick-blocks/unblocks their own slot with **< 4 hours** remaining before `start` (N and A are exempt) |
+| 422 `outside-booking-window` | Doctor already has **2** self-blocked quick slots on the same `Asia/Ho_Chi_Minh` calendar day (multi-slot/shift leave must use S20–S22; N and A are exempt) |
 
-`$unblock`: changes `busy-unavailable → free`; 409 `invalid-state-transition` if the slot is not in that state.
+`$unblock`: changes `busy-unavailable → free`; 409 `invalid-state-transition` if the slot is not in that state; for a doctor-only caller, requires `start ≥ now + 4h` (else 422 `cancellation-too-late`).
+
+### S19–S22 Doctor leave requests & coordinator/admin approval
+Multi-slot, shift, or multi-day leave requires an explicit leave request (`S20`) and review (`S22`) by a clinic coordinator (`nurse`) or `admin`:
+- `S19 GET /api/v1/scheduling/leave-requests`: optional `status` (`pending|approved|rejected|cancelled`) and `practitionerId`; for a doctor-only caller, `practitionerId` is forced to `self`. Returns `{ "items": [...] }` including live `freeSlotsCount` and `bookedConflictCount`.
+- `S20 POST /api/v1/scheduling/schedules/{id}/leave-requests`: body `{ "fromDate": "2026-12-22", "toDate": "2026-12-22", "shift": "all|morning|afternoon", "reason": "..." }`. Timebound: `fromDate` must be **≥ tomorrow** in `Asia/Ho_Chi_Minh` (at least 1 day notice), span ≤ 30 days, `toDate` ≤ today + 90 days (else 422 `outside-booking-window`); duplicate overlapping `pending` requests return 409 `invalid-state-transition`. Returns `201`.
+- `S21 POST /api/v1/scheduling/leave-requests/{id}/cancel`: transitions `pending → cancelled` (409 `invalid-state-transition` otherwise).
+- `S22 POST /api/v1/scheduling/leave-requests/{id}/review` (`nurse`, `admin` only — a doctor cannot self-approve): body `{ "decision": "approved|rejected", "note": "..." }`. `rejected` requires a non-blank `note` (400 `validation-failed`). `approved` atomically blocks all matching `free` slots of that schedule/practitioner in `[fromDate, toDate]` + `shift` (`busy-unavailable`, `comment = "Nghỉ phép đã duyệt: " + reason`), invalidates slot search cache, and records `blockedSlotsCount` while leaving `busy` appointments untouched for nurse rescheduling.
 
 ## 4. Appointment
 

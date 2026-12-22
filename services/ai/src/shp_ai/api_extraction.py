@@ -84,13 +84,30 @@ _LAB_SPECS: dict[str, tuple[str, str, str]] = {
     "platelets": ("777-3", "Platelets", "10*9/L"),
     "potassium": ("2823-3", "Potassium", "mmol/L"),
     "sodium": ("2951-2", "Sodium", "mmol/L"),
+    "triglyceride": ("2571-8", "Triglyceride", "mmol/L"),
+    "triglycerides": ("2571-8", "Triglyceride", "mmol/L"),
+    "hdl": ("2085-9", "HDL Cholesterol", "mmol/L"),
+    "ldl": ("13457-7", "LDL Cholesterol", "mmol/L"),
+    "egfr": ("33914-3", "Glomerular filtration rate", "mL/min/{1.73_m2}"),
+    "urea": ("3094-0", "Urea nitrogen", "mmol/L"),
+    "bun": ("3094-0", "Urea nitrogen", "mg/dL"),
+    "uric_acid": ("3084-1", "Urate", "umol/L"),
+    "ast": ("1920-8", "Aspartate aminotransferase", "U/L"),
+    "alt": ("1742-6", "Alanine aminotransferase", "U/L"),
+    "platelet": ("777-3", "Platelets", "10*9/L"),
+    "plt": ("777-3", "Platelets", "10*9/L"),
+    "rbc": ("789-8", "Erythrocytes", "10*12/L"),
+    "hematocrit": ("4544-3", "Hematocrit", "%"),
+    "hct": ("4544-3", "Hematocrit", "%"),
 }
 
 # Explicit non-Observation text fields allowed per document type (recorded in review.acceptedFields only).
 _PRESCRIPTION_FIELDS: frozenset[str] = frozenset(
-    {"medication_name", "dosage", "frequency", "duration", "route", "instructions"}
+    {"medication_name", "dosage", "frequency", "duration", "route", "instructions", "notes"}
 )
-_REFERRAL_FIELDS: frozenset[str] = frozenset({"specialty", "reason", "urgency", "destination", "diagnosis", "notes"})
+_REFERRAL_FIELDS: frozenset[str] = frozenset(
+    {"specialty", "department", "facility", "reason", "urgency", "destination", "diagnosis", "notes"}
+)
 
 _UCUM_NORMALIZE: dict[str, str] = {
     "mmol/l": "mmol/L",
@@ -106,9 +123,19 @@ _UCUM_NORMALIZE: dict[str, str] = {
     "μmol/l": "umol/L",
     "10^9/l": "10*9/L",
     "10*9/l": "10*9/L",
+    "10^12/l": "10*12/L",
+    "10*12/l": "10*12/L",
+    "t/l": "10*12/L",
     "k/ul": "10*3/uL",
     "10*3/ul": "10*3/uL",
     "meq/l": "meq/L",
+    "u/l": "U/L",
+    "iu/l": "[iU]/L",
+    "ml/min": "mL/min",
+    "ml/min/1.73m2": "mL/min/{1.73_m2}",
+    "ml/min/1.73 m2": "mL/min/{1.73_m2}",
+    "ml/min/1.73m^2": "mL/min/{1.73_m2}",
+    "ml/min/{1.73_m2}": "mL/min/{1.73_m2}",
     "/min": "/min",
     "bpm": "/min",
     "cel": "Cel",
@@ -607,8 +634,8 @@ def find_existing_observation(
     return None
 
 
-def _extract_error_code(res: httpx.Response) -> tuple[str, str]:
-    code = "validation-failed"
+def _extract_error_code(res: httpx.Response, *, default_code: str = "validation-failed") -> tuple[str, str]:
+    code = default_code
     detail = "Clinical rejected the observation."
     try:
         body = res.json()
@@ -617,8 +644,11 @@ def _extract_error_code(res: httpx.Response) -> tuple[str, str]:
                 code = body["code"]
             elif isinstance(body.get("issue"), list) and body["issue"]:
                 coding = body["issue"][0].get("details", {}).get("coding", [])
-                if coding and isinstance(coding[0].get("code"), str):
+                if coding and isinstance(coding[0].get("code"), str) and coding[0]["code"]:
                     code = coding[0]["code"]
+                diag = body["issue"][0].get("diagnostics")
+                if isinstance(diag, str) and diag:
+                    detail = diag
             if isinstance(body.get("detail"), str) and body["detail"]:
                 detail = body["detail"]
     except ValueError:
@@ -726,16 +756,34 @@ def _create_clinical_observations(
                 continue
 
             if res.status_code == 422:
-                code, detail = _extract_error_code(res)
+                code, detail = _extract_error_code(res, default_code="value-out-of-range")
                 raise _ClinicalUnprocessableError(code, detail)
 
-            if res.status_code in (401, 403, 404):
-                code, _ = _extract_error_code(res)
+            if res.status_code == 409:
+                code, _ = _extract_error_code(res, default_code="invalid-state-transition")
                 raise ShpError(
-                    code if code in ("no-care-relationship", "break-glass-required", "not-found") else "forbidden"
+                    code
+                    if code
+                    in (
+                        "invalid-state-transition",
+                        "already-registered",
+                        "slot-unavailable",
+                        "slot-has-appointment",
+                    )
+                    else "invalid-state-transition"
+                )
+
+            if res.status_code in (401, 403, 404):
+                default_auth_code = "not-found" if res.status_code == 404 else "forbidden"
+                code, _ = _extract_error_code(res, default_code=default_auth_code)
+                raise ShpError(
+                    code
+                    if code in ("forbidden", "no-care-relationship", "break-glass-required", "not-found")
+                    else default_auth_code
                 )
             if res.status_code == 400:
-                raise ShpError("validation-failed")
+                code, _ = _extract_error_code(res, default_code="validation-failed")
+                raise ShpError(code if code in ("validation-failed", "unsupported-parameter") else "validation-failed")
             raise ShpError("dependency-unavailable")
     finally:
         if owns_client:
@@ -773,6 +821,7 @@ def _require_care_if_doctor(
     *,
     action: str,
     resource: str,
+    allow_break_glass: bool = True,
 ) -> str:
     """Enforce Care relationship for doctors (nurses are allowed by role). Returns audit purposeOfUse."""
     if "nurse" in p.roles:
@@ -791,6 +840,19 @@ def _require_care_if_doctor(
             reason="no-care-relationship",
         )
         raise ShpError("no-care-relationship")
+    if via == "break-glass" and not allow_break_glass:
+        record_audit(
+            d,
+            p,
+            request,
+            action=action,
+            resource=resource,
+            outcome="denied",
+            patient_id=_uuid_or_none(patient_id),
+            purpose="ETREAT",
+            reason="break-glass-read-only",
+        )
+        raise ShpError("forbidden")
     return "ETREAT" if via == "break-glass" else "TREAT"
 
 
@@ -917,6 +979,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             raise ShpError("not-found")
 
         # Permission check MUST run before header validation or cached idempotency replay (06 §5.1).
+        # Break-glass sessions are strictly read-only, so POST /review rejects break-glass with 403 forbidden.
         purpose = _require_care_if_doctor(
             d,
             p,
@@ -924,6 +987,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             str(job["patientId"]),
             action="update",
             resource=f"ExtractionJob/{extraction_id}",
+            allow_break_glass=False,
         )
 
         if not idempotency_key:

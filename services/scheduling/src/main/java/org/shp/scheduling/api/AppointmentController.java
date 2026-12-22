@@ -3,6 +3,7 @@ package org.shp.scheduling.api;
 import jakarta.servlet.http.HttpServletRequest;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -58,12 +59,15 @@ public class AppointmentController {
 
   private final AppointmentSearchRepository repository;
   private final PageTokens pageTokens;
+  private final Clock clock;
 
   public AppointmentController(
       AppointmentSearchRepository repository,
       ObjectProvider<PageTokens> pageTokensProvider,
+      ObjectProvider<Clock> clockProvider,
       @Value("${shp.paging.token-key:}") String configuredKey) {
     this.repository = Objects.requireNonNull(repository, "repository must not be null");
+    this.clock = clockProvider.getIfAvailable(Clock::systemUTC);
     PageTokens existing = pageTokensProvider.getIfAvailable();
     if (existing != null) {
       this.pageTokens = existing;
@@ -144,7 +148,12 @@ public class AppointmentController {
       if (doctor) {
         practitionerId = parsePrincipalFhirUserId(principal);
       } else if (patient) {
-        patientId = parsePrincipalFhirUserId(principal);
+        boolean activeLinked =
+            patientId != null
+                && principal.linkTo(patientId.toString(), clock.instant()).isPresent();
+        if (!activeLinked) {
+          patientId = parsePrincipalFhirUserId(principal);
+        }
       }
     }
 

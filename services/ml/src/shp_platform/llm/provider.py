@@ -19,7 +19,7 @@ from typing import Literal, Protocol, runtime_checkable
 import httpx
 
 Role = Literal["system", "user", "assistant", "tool"]
-ErrorKind = Literal["timeout", "rate-limited", "server", "bad-request", "invalid-response"]
+ErrorKind = Literal["timeout", "rate-limited", "server", "auth-error", "bad-request", "invalid-response"]
 
 
 @dataclass(frozen=True)
@@ -143,6 +143,8 @@ class OpenAICompatibleProvider:
             raise LlmError("rate-limited", self.name)
         if res.status_code >= 500:
             raise LlmError("server", self.name)
+        if res.status_code in (401, 402, 403):
+            raise LlmError("auth-error", self.name)
         if res.status_code >= 400:
             raise LlmError("bad-request", self.name)
         try:
@@ -197,6 +199,8 @@ class OpenAICompatibleProvider:
                     raise LlmError("rate-limited", self.name)
                 if res.status_code >= 500:
                     raise LlmError("server", self.name)
+                if res.status_code in (401, 402, 403):
+                    raise LlmError("auth-error", self.name)
                 if res.status_code >= 400:
                     raise LlmError("bad-request", self.name)
                 for line in res.iter_lines():

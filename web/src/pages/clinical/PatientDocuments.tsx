@@ -28,6 +28,7 @@ import {
 } from '@/api/documents';
 import { DOCUMENT_TYPES } from '@/api/terminology';
 import { useAuth } from '@/auth/useAuth';
+import { useBreakGlass } from './breakGlassSessions';
 import { DocumentList } from '@/components/DocumentList';
 import { Card, EmptyState, Loading, ProblemAlert } from '@/components/ui';
 import { useDocumentUpload } from './useDocumentUpload';
@@ -45,6 +46,8 @@ const TITLE_MAX = 200;
 export function PatientDocuments({ patientId }: { readonly patientId: string }) {
   const { t } = useTranslation();
   const { user } = useAuth();
+  const { remainingMs, checking } = useBreakGlass(patientId);
+  const readOnlyBreakGlass = checking || remainingMs !== undefined;
   const queryClient = useQueryClient();
   const [uploadOpen, setUploadOpen] = useState(false);
   const [releasing, setReleasing] = useState<DocumentReference>();
@@ -70,9 +73,11 @@ export function PatientDocuments({ patientId }: { readonly patientId: string }) 
     <Card
       title={t('documents.title')}
       actions={
-        <Button size="xs" leftSection={<IconFileUpload size={15} />} onClick={() => setUploadOpen(true)}>
-          {t('documents.upload')}
-        </Button>
+        !readOnlyBreakGlass ? (
+          <Button size="xs" leftSection={<IconFileUpload size={15} />} onClick={() => setUploadOpen(true)}>
+            {t('documents.upload')}
+          </Button>
+        ) : undefined
       }
     >
       <ProblemAlert error={documents.error} />
@@ -92,7 +97,7 @@ export function PatientDocuments({ patientId }: { readonly patientId: string }) 
         items={items}
         truncated={documents.data?.truncated}
         released={(d) => isReleased(d) || released.has(d.id ?? '')}
-        onRelease={user?.roles.includes('doctor') ? setReleasing : undefined}
+        onRelease={user?.roles.includes('doctor') && !readOnlyBreakGlass ? setReleasing : undefined}
       />
       <UploadModal
         patientId={patientId}

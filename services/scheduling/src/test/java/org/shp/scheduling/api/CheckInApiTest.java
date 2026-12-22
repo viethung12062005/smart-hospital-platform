@@ -343,10 +343,42 @@ class CheckInApiTest {
     assertThat(malformedId.statusCode()).isEqualTo(404);
   }
 
+  @Test
+  @DisplayName(
+      "S16: force=true checks in same-day VN appointment outside 90m window, rejects tomorrow")
+  void forceChecksInSameDayAppointmentOutsideWindowAndRejectsTomorrow() throws Exception {
+    java.time.ZoneId vn = java.time.ZoneId.of("Asia/Ho_Chi_Minh");
+    java.time.ZonedDateTime nowVn = Instant.now().atZone(vn);
+    // Pick a time on the SAME VN calendar day at least 2 hours away from now
+    java.time.ZonedDateTime sameDayOutWindow =
+        nowVn.getHour() < 12
+            ? nowVn.withHour(20).withMinute(0).withSecond(0).withNano(0)
+            : nowVn.withHour(1).withMinute(0).withSecond(0).withNano(0);
+    AppointmentRecord sameDay = seedBookedAppointment(sameDayOutWindow.toInstant());
+
+    assertThat(postCheckIn(sameDay.id().toString(), nurseToken, "W/\"1\"").statusCode())
+        .isEqualTo(422);
+
+    var forced =
+        postCheckInPath(
+            "/fhir/Appointment/" + sameDay.id() + "/$check-in?force=true", nurseToken, "W/\"1\"");
+    assertThat(forced.statusCode()).isEqualTo(200);
+    assertThat(JSON.readTree(forced.body()).path("status").asString()).isEqualTo("arrived");
+
+    AppointmentRecord tomorrow = seedBookedAppointment(Instant.now().plus(1, ChronoUnit.DAYS));
+    var forcedTomorrow =
+        postCheckInPath(
+            "/fhir/Appointment/" + tomorrow.id() + "/$check-in?force=true", nurseToken, "W/\"1\"");
+    assertThat(forcedTomorrow.statusCode()).isEqualTo(422);
+  }
+
   private HttpResponse<String> postCheckIn(String id, String jwt, String ifMatch) throws Exception {
-    var builder =
-        HttpRequest.newBuilder(url("/fhir/Appointment/" + id + "/$check-in"))
-            .POST(HttpRequest.BodyPublishers.noBody());
+    return postCheckInPath("/fhir/Appointment/" + id + "/$check-in", jwt, ifMatch);
+  }
+
+  private HttpResponse<String> postCheckInPath(String path, String jwt, String ifMatch)
+      throws Exception {
+    var builder = HttpRequest.newBuilder(url(path)).POST(HttpRequest.BodyPublishers.noBody());
     if (jwt != null) {
       builder.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt);
     }

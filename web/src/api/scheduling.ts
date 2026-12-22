@@ -4,6 +4,7 @@ import type {
   Parameters,
   Practitioner,
   PractitionerRole,
+  Resource,
   Schedule,
   Slot,
 } from '@medplum/fhirtypes';
@@ -19,24 +20,64 @@ export interface DoctorEntry {
   readonly specialty?: string;
 }
 
-/** Doctors by specialty (C9): PractitionerRole with Practitioner. */
+const MAX_PAGES = 5;
+const APPOINTMENT_MAX_PAGES = 20;
+
+async function collectBundlePages<T extends Resource>(
+  basePath: string,
+  baseParams: URLSearchParams,
+  maxPages = MAX_PAGES,
+): Promise<T[]> {
+  const out: T[] = [];
+  const seenTokens = new Set<string>();
+  let token: string | undefined;
+  for (let page = 0; page < maxPages; page++) {
+    const qs = new URLSearchParams(baseParams);
+    if (token) qs.set('_page_token', token);
+    const { data } = await apiRequest<Bundle>(`${basePath}?${qs}`);
+    out.push(...bundleEntries<T>(data));
+    token = nextPageToken(data);
+    if (!token || seenTokens.has(token)) break;
+    seenTokens.add(token);
+  }
+  return out;
+}
+
+/**
+ * Doctors by specialty (C9): clinical's /fhir/PractitionerRole only accepts _count (1..100) and _page_token
+ * (07 §4, 09 C9), so Practitioner and PractitionerRole are fetched separately and joined/filtered client-side.
+ */
 export async function searchDoctors(specialty: string | undefined): Promise<DoctorEntry[]> {
-  const qs = new URLSearchParams({ _include: 'PractitionerRole:practitioner' });
-  if (specialty) qs.set('specialty', specialty);
-  const { data } = await apiRequest<Bundle>(`/fhir/PractitionerRole?${qs}`);
-  const resources = bundleEntries<PractitionerRole | Practitioner>(data);
-  const practitioners = new Map(
-    resources
-      .filter((r): r is Practitioner => r.resourceType === 'Practitioner')
-      .map((p) => [`Practitioner/${p.id}`, p]),
-  );
-  return resources
-    .filter((r): r is PractitionerRole => r.resourceType === 'PractitionerRole')
+  const pageParams = new URLSearchParams({ _count: '100' });
+  const [roleResources, practitionerList] = await Promise.all([
+    collectBundlePages<PractitionerRole | Practitioner>('/fhir/PractitionerRole', pageParams),
+    collectBundlePages<Practitioner>('/fhir/Practitioner', pageParams),
+  ]);
+  const practitioners = new Map<string, Practitioner>();
+  for (const p of practitionerList) {
+    if (p.resourceType === 'Practitioner' && p.id) practitioners.set(`Practitioner/${p.id}`, p);
+  }
+  for (const r of roleResources) {
+    if (r.resourceType === 'Practitioner' && r.id) practitioners.set(`Practitioner/${r.id}`, r);
+  }
+  const seen = new Set<string>();
+  return roleResources
+    .filter(
+      (r): r is PractitionerRole =>
+        r.resourceType === 'PractitionerRole' && r.active !== false && r.code?.[0]?.coding?.[0]?.code !== 'nurse',
+    )
     .map((role) => ({
       practitioner: practitioners.get(role.practitioner?.reference ?? '') ?? { resourceType: 'Practitioner' },
       specialty: role.specialty?.[0]?.coding?.[0]?.code,
     }))
-    .filter((d) => d.practitioner.id);
+    .filter((d) => {
+      if (!d.practitioner.id) return false;
+      if (specialty && d.specialty !== specialty) return false;
+      const key = `${d.practitioner.id}:${d.specialty ?? ''}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 }
 
 export interface SlotQuery {
@@ -47,17 +88,15 @@ export interface SlotQuery {
   readonly status?: string;
 }
 
-/** S8: free slots; maximum date range 31 days. */
+/** S8: slots in a date window (max 31 days); paginated at _count=100 per 07 §4. */
 export async function searchSlots(q: SlotQuery): Promise<Slot[]> {
-  const qs = new URLSearchParams();
+  const qs = new URLSearchParams({ _count: '100' });
   if (q.specialty) qs.set('specialty', q.specialty);
   if (q.practitioner) qs.set('practitioner', `Practitioner/${q.practitioner}`);
   if (q.status) qs.set('status', q.status);
   qs.append('start', `ge${q.from}`);
   qs.append('start', `lt${q.to}`);
-  qs.set('_count', '200');
-  const { data } = await apiRequest<Bundle>(`/fhir/Slot?${qs}`);
-  return bundleEntries<Slot>(data);
+  return collectBundlePages<Slot>('/fhir/Slot', qs);
 }
 
 export interface SlotPageQuery {
@@ -130,16 +169,51 @@ export interface AppointmentQuery {
   readonly to?: string;
 }
 
-/** S13: at least one of patient, practitioner, date is required. */
-export async function searchAppointments(q: AppointmentQuery): Promise<Appointment[]> {
-  const qs = new URLSearchParams({ _sort: 'date', _count: '100' });
+export interface AppointmentPageQuery extends AppointmentQuery {
+  readonly pageToken?: string;
+  readonly count?: number;
+  readonly sort?: 'date' | '-date';
+}
+
+export interface AppointmentPage {
+  readonly appointments: Appointment[];
+  /** Opaque `_page_token` from `Bundle.link[next]`; absent on the last page. */
+  readonly nextPageToken?: string;
+}
+
+function buildAppointmentParams(q: AppointmentPageQuery, defaultCount: number): URLSearchParams {
+  const qs = new URLSearchParams({
+    _sort: q.sort ?? 'date',
+    _count: String(q.count ?? defaultCount),
+  });
   if (q.patient) qs.set('patient', q.patient);
   if (q.practitioner) qs.set('practitioner', q.practitioner);
   if (q.status) qs.set('status', q.status);
   if (q.from) qs.append('date', `ge${q.from}`);
   if (q.to) qs.append('date', `lt${q.to}`);
+  if (q.pageToken) qs.set('_page_token', q.pageToken);
+  return qs;
+}
+
+/** S13 with keyset pagination (07 section 4): loads one page of appointments and returns the next page token if more exist. */
+export async function searchAppointmentPage(q: AppointmentPageQuery): Promise<AppointmentPage> {
+  const qs = buildAppointmentParams(q, 50);
   const { data } = await apiRequest<Bundle>(`/fhir/Appointment?${qs}`);
-  return bundleEntries<Appointment>(data);
+  return { appointments: bundleEntries<Appointment>(data), nextPageToken: nextPageToken(data) };
+}
+
+/** S13: at least one of patient, practitioner, date is required. */
+export async function searchAppointments(q: AppointmentQuery): Promise<Appointment[]> {
+  const qs = buildAppointmentParams(q, 100);
+  // Follow the Bundle next link so callers that need a full bounded list (e.g., patient's own appointments) get all pages.
+  const appointments = await collectBundlePages<Appointment>('/fhir/Appointment', qs, APPOINTMENT_MAX_PAGES);
+  const seen = new Set<string>();
+  return appointments.filter((appointment) => {
+    if (!appointment.id) return true;
+    if (seen.has(appointment.id)) return false;
+    seen.add(appointment.id);
+    return true;
+  });
 }
 
 /** S12: read a single Appointment by ID. */
@@ -183,9 +257,10 @@ export async function rescheduleAppointment(input: {
   return data;
 }
 
-/** S16: Nurse check-in (booked → arrived). */
-export async function checkIn(appt: Appointment): Promise<Appointment> {
-  const { data } = await apiRequest<Appointment>(`/fhir/Appointment/${appt.id}/$check-in`, {
+/** S16: Nurse check-in (booked → arrived). With `options.force`, allows same-day check-in outside the -60/+30m window. */
+export async function checkIn(appt: Appointment, options?: { readonly force?: boolean }): Promise<Appointment> {
+  const suffix = options?.force ? '?force=true' : '';
+  const { data } = await apiRequest<Appointment>(`/fhir/Appointment/${appt.id}/$check-in${suffix}`, {
     method: 'POST',
     ifMatch: etagOf(appt),
   });
@@ -384,6 +459,77 @@ export async function unblockSlot(slot: Slot, idempotencyKey: string): Promise<S
     method: 'POST',
     idempotencyKey,
     ifMatch: etagOf(slot),
+  });
+  return data;
+}
+
+export type LeaveShift = 'all' | 'morning' | 'afternoon' | 'evening';
+export type LeaveRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled';
+
+export interface LeaveRequest {
+  readonly id: string;
+  readonly versionId: number;
+  readonly scheduleId: string;
+  readonly practitionerId: string;
+  readonly practitionerDisplay?: string | null;
+  readonly specialty: string;
+  readonly fromDate: string;
+  readonly toDate: string;
+  readonly shift: LeaveShift;
+  readonly reason: string;
+  readonly status: LeaveRequestStatus;
+  readonly requestedBy: string;
+  readonly createdAt: string;
+  readonly reviewedBy?: string | null;
+  readonly reviewedByRole?: string | null;
+  readonly reviewedAt?: string | null;
+  readonly reviewNote?: string | null;
+  readonly blockedSlotsCount: number;
+  readonly freeSlotsCount: number;
+  readonly bookedConflictCount: number;
+}
+
+/** S19: list doctor leave requests (Nurse/Admin see all or filter by practitioner; Doctor sees own). */
+export async function listLeaveRequests(params?: {
+  status?: string;
+  practitionerId?: string;
+}): Promise<LeaveRequest[]> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set('status', params.status);
+  if (params?.practitionerId) qs.set('practitionerId', params.practitionerId);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  const { data } = await apiRequest<{ items: LeaveRequest[] }>(`/api/v1/scheduling/leave-requests${suffix}`);
+  return data.items;
+}
+
+/** S20: submit a doctor leave request for coordinator/admin approval (requires >= 1 day notice). */
+export async function submitLeaveRequest(
+  scheduleId: string,
+  input: { fromDate: string; toDate: string; shift: LeaveShift; reason: string },
+): Promise<LeaveRequest> {
+  const { data } = await apiRequest<LeaveRequest>(`/api/v1/scheduling/schedules/${scheduleId}/leave-requests`, {
+    method: 'POST',
+    body: input,
+  });
+  return data;
+}
+
+/** S21: cancel a pending leave request. */
+export async function cancelLeaveRequest(leaveRequestId: string): Promise<LeaveRequest> {
+  const { data } = await apiRequest<LeaveRequest>(`/api/v1/scheduling/leave-requests/${leaveRequestId}/cancel`, {
+    method: 'POST',
+  });
+  return data;
+}
+
+/** S22: approve or reject a pending leave request (Nurse or Admin only; auto-blocks free slots on approval). */
+export async function reviewLeaveRequest(
+  leaveRequestId: string,
+  input: { decision: 'approved' | 'rejected'; note?: string },
+): Promise<LeaveRequest> {
+  const { data } = await apiRequest<LeaveRequest>(`/api/v1/scheduling/leave-requests/${leaveRequestId}/review`, {
+    method: 'POST',
+    body: input,
   });
   return data;
 }

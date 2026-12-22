@@ -30,19 +30,21 @@ test('TC-AC-13.1 review an extraction with multi-page source preview and save th
       },
     }),
   );
+  let contentAuthHeader: string | undefined;
   await page.route('**/api/v1/documents/d1/download-url', (route) =>
     route.fulfill({
       json: {
-        url: '/mock-doc/lab.pdf?sig=1',
+        url: '/api/v1/documents/d1/content',
         expiresAt: '2026-01-01T00:05:00Z',
         fileName: 'lab.pdf',
         contentType: 'application/pdf',
       },
     }),
   );
-  await page.route('**/mock-doc/lab.pdf*', (route) =>
-    route.fulfill({ status: 200, contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF' }),
-  );
+  await page.route('**/api/v1/documents/d1/content', (route) => {
+    contentAuthHeader = route.request().headers()['authorization'];
+    return route.fulfill({ status: 200, contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF' });
+  });
   await page.route('**/api/v1/ai/extractions/x1/review', async (route) => {
     expect(route.request().headers()['idempotency-key']).toBeTruthy();
     expect(route.request().postDataJSON().fields[0].value).toBe('6');
@@ -58,21 +60,22 @@ test('TC-AC-13.1 review an extraction with multi-page source preview and save th
 
   const iframe = page.locator('iframe[title="lab.pdf"]');
   await expect(iframe).toBeVisible();
-  await expect(iframe).toHaveAttribute('src', '/mock-doc/lab.pdf?sig=1#page=1');
+  await expect(iframe).toHaveAttribute('src', /^blob:.*#page=1$/);
+  expect(contentAuthHeader).toMatch(/^Bearer /);
   await expect(page.getByText('Trang 1 / 2')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Vùng đánh dấu glucose' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Vùng đánh dấu hba1c' })).toHaveCount(0);
 
   await page.getByLabel('Giá trị hba1c').click();
   await expect(page.getByText('Trang 2 / 2')).toBeVisible();
-  await expect(iframe).toHaveAttribute('src', '/mock-doc/lab.pdf?sig=1#page=2');
+  await expect(iframe).toHaveAttribute('src', /^blob:.*#page=2$/);
   await expect(page.getByRole('button', { name: 'Vùng đánh dấu hba1c' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Vùng đánh dấu hba1c' })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('button', { name: 'Vùng đánh dấu glucose' })).toHaveCount(0);
 
   await page.getByRole('button', { name: 'Trang trước' }).click();
   await expect(page.getByText('Trang 1 / 2')).toBeVisible();
-  await expect(iframe).toHaveAttribute('src', '/mock-doc/lab.pdf?sig=1#page=1');
+  await expect(iframe).toHaveAttribute('src', /^blob:.*#page=1$/);
   await expect(page.getByRole('button', { name: 'Vùng đánh dấu glucose' })).toBeVisible();
 
   await page.getByLabel('Giá trị glucose').fill('6');

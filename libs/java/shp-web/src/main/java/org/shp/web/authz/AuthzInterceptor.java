@@ -72,6 +72,7 @@ public final class AuthzInterceptor implements HandlerInterceptor {
             : beans
                 .getBean(meta.context(), ResourceContextResolver.class)
                 .resolve(req, vars, principal);
+    principal = IdentityInterceptor.principal(req);
     AuthzDecision decision = engine.decide(principal, meta.resource(), meta.action(), ctx);
     var pending =
         new Pending(principal, meta, decision, ctx, auditResourceName(meta.resource(), vars, req));
