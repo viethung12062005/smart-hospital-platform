@@ -79,6 +79,7 @@ There is no write/edit/delete endpoint (AC-09.2); writing happens only through e
 | A4 | `GET /api/v1/audit/integrity` | Result of the most recent hash chain check | DPO, A |
 | A5 | `GET /api/v1/audit/break-glass` | List of break-glass sessions awaiting DPO review | DPO, A |
 | A6 | `PUT /api/v1/audit/break-glass/{id}` | Record the DPO review of a break-glass session | DPO (`Audit:review`) |
+| A7 | `GET /api/v1/audit/my-access-log` | Patient views who accessed their own record in the last 12 months | P (`PatientAccessLog:read`) |
 
 ### A1 `GET /api/v1/audit/events`
 | Parameter | Note |
@@ -120,6 +121,14 @@ Status `new` → `acknowledged`, permission `Audit:review` (DPO only). Body `{ "
 (`note` 1 to 1000 characters). `If-Match` with the item's version is required (428 if missing, 412 if stale). The transition is
 irreversible; the review is stored in `break_glass_reviews`, separately from the immutable audit records.
 
+### A7 `GET /api/v1/audit/my-access-log` (`view-my-access-log`, AC-AL.1 — design only in Part 1, needs SA agreement)
+Permission: `PatientAccessLog:read` (`P`, `PATRQT`). Parameters: `limit` (1–100, default 20), `cursor` (keyset by `occurredAt desc, eventId`).
+- The patient filter is **always forced** to the caller's own `fhirUser` patient id (any `patientId` query param is rejected as `400 unsupported-parameter`).
+- Returns entries from the last 12 months, newest first: `{ "items": [{ "occurredAt", "actorRole", "actorName", "department", "action", "purposeOfUse", "emergencyAccess", "dpoReviewStatus" }], "nextCursor" }`.
+- Omits `client.ip`, `client.userAgent`, clinical content, and break-glass `reason`.
+- Writes a `read` audit record (`resource = PatientAccessLog/<patientId>`, `purposeOfUse = PATRQT`). Target latency ≤ 1 minute from access event (AC-AL.1).
+- **SA decision needed**: 12-month query store (`patient_access_log` MongoDB projection with 365-day TTL vs extending `SHPAudit_CL` interactive retention to 365 days; see [05](05-storage-audit-blob.md) §1.3) and whether a guardian may view a child's access log (currently own patient only per SRS).
+
 ## 3. ML (`/api/v1/ml` + internal)
 
 ML works mainly through events (see [04](04-db-notification-ml.md) §2.4). The public API is for observation only:
@@ -147,3 +156,8 @@ with the canary analysis of [16](16-mlops.md) §6, and the `production` alias re
 (local, tests) the alias behavior above applies.
 
 The `threshold` is configuration (default 0.60), chosen on the validation set to achieve precision ≥ 0.5 at maximum recall; it is stored with the model version.
+
+### AI-processing consent in ML scoring and training (`manage-consent`, AC-CS.1)
+- Before scoring an appointment on E1 (`appointment-booked.v1`) or E3 (`appointment-rescheduled.v1`), the ML consumer checks C34 (`GET /internal/v1/patients/{id}/consents/check?purpose=ai-processing`) in real time (no cache).
+- If consent is **not granted**, or if the clinical consent endpoint is **unreachable / errors (fail closed)**, ML skips scoring (increments `shp_ml_scoring_skipped_total{reason="consent-required"|"consent-unavailable"}`), writes a `denied` audit record, stores no prediction, and emits no E10 (`no-show-scored.v1`). Booking and standard reminders continue unaffected (AC-15.1).
+- ML consumes E13 (`shp.clinical.consent-changed.v1`) to record consent status per patient so withdrawn patients' records are excluded from subsequent training datasets.

@@ -30,6 +30,8 @@ class Directory(Protocol):
 
     def care_via(self, principal: Principal, patient_id: str) -> str | None: ...
 
+    def has_ai_consent(self, patient_id: str) -> bool: ...
+
 
 class ClinicalDirectory:
     def __init__(
@@ -100,6 +102,27 @@ class ClinicalDirectory:
         )
         return str(res.get("via") or "appointment") if res and res.get("care") else None
 
+    def has_ai_consent(self, patient_id: str) -> bool:
+        """Real-time AI-processing consent check (09 C34, AC-CS.1). Never cached; fails closed on any error."""
+        try:
+            token = self._tokens.token("clinical")
+            res = self._http.get(
+                self._base + f"/internal/v1/patients/{patient_id}/consents/check",
+                params={"purpose": "ai-processing"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        except httpx.HTTPError as exc:
+            raise ShpError("dependency-unavailable") from exc
+        if res.status_code != 200:
+            raise ShpError("dependency-unavailable")
+        try:
+            body = res.json()
+        except ValueError as exc:
+            raise ShpError("dependency-unavailable") from exc
+        if not isinstance(body, dict) or not isinstance(body.get("granted"), bool):
+            raise ShpError("dependency-unavailable")
+        return bool(body["granted"])
+
 
 class StaticDirectory:
     """Fake for test/dev: departments by subject, care relationships by (subject, patient)."""
@@ -109,10 +132,14 @@ class StaticDirectory:
         departments: dict[str, tuple[str, ...]] | None = None,
         care: set[tuple[str, str]] | None = None,
         break_glass: set[tuple[str, str]] | None = None,
+        ai_consented: set[str] | None = None,
+        consent_unavailable: bool = False,
     ) -> None:
         self._deps = departments or {}
         self._care = care or set()
         self._bg = break_glass or set()
+        self._ai_consented = ai_consented
+        self.consent_unavailable = consent_unavailable
 
     def departments(self, principal: Principal) -> tuple[str, ...]:
         return self._deps.get(principal.subject, ())
@@ -127,3 +154,10 @@ class StaticDirectory:
         if (principal.subject, patient_id) in self._bg:
             return "break-glass"
         return "appointment" if (principal.subject, patient_id) in self._care else None
+
+    def has_ai_consent(self, patient_id: str) -> bool:
+        if self.consent_unavailable:
+            raise ShpError("dependency-unavailable")
+        if self._ai_consented is None:
+            return True
+        return patient_id in self._ai_consented

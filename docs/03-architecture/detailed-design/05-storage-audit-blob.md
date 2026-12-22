@@ -113,6 +113,14 @@ Rule must declare these columns, otherwise the Logs Ingestion API drops them.
 
 Retention: 90 days interactive + 2 years archive; the long-term original is in Blob WORM.
 
+#### Patient access log (`view-my-access-log`, A7 — needs SA agreement)
+
+Patients view who accessed their record over the last **12 months** (AC-AL.1, Personal Data Protection Law No. 91/2025/QH15).
+- Filter is always forced to `PatientId == <caller's fhirUser id>` and `TimeGenerated >= ago(365d)`; query parameters cannot override `PatientId`.
+- Returned fields: `occurredAt`, `actorRole`, `actorName` (resolved clinical staff display name, never raw subject), `department`, `action`, `purposeOfUse` (`TREAT` / `ETREAT`), `emergencyAccess` (boolean), `dpoReviewStatus` (for break-glass rows).
+- **Never returned**: `client.ip`, `client.userAgent`, clinical content, break-glass `reason`, or other patients' records.
+- **SA decision needed**: `SHPAudit_CL` interactive retention is currently 90 days, whereas `view-my-access-log` requires 12 months interactively with ≤ 1 minute latency (AC-AL.1). Recommended option: maintain a patient-indexed projection collection `patient_access_log` in `audit` MongoDB (populated inside AUD-01 consumer transaction, 365-day TTL on `occurredAt`, index `{patientId:1, occurredAt:-1}`); alternative: extend Log Analytics interactive retention to 365 days (higher cloud cost).
+
 Sample queries for the DPO (UC-09):
 
 ```kusto
@@ -136,6 +144,7 @@ SHPAudit_CL | where Outcome == "denied" | summarize n = count() by ActorSubject,
 | `stshpdocs<suffix>` | `documents` | `patients/{patientId}/{documentId}/v{version}/original.{pdf\|jpg\|png}` | Shared key disabled, managed identity only (Entra); private endpoint; versioning + soft delete 14 days |
 | | `quarantine` | as above | Files with malware are moved here; only the security admin can read them |
 | | `kb` | `kb/{kbDocumentId}/v{version}/{filename}` | Original documents of the RAG knowledge base (ai service) |
+| | `data-exports` | `data-exports/{patientId}/{requestId}/package.zip.enc` | Encrypted personal data export packages (`process-data-request`, AC-DR.1); AES-256 encrypted with a one-time password sent via SMS; lifecycle auto-delete after 24 hours (needs SA agreement on storage account/container provisioning) |
 | `stshpaudit<suffix>` | `audit` | see §1.2 | WORM |
 
 - **Upload**: the client receives a **user delegation SAS** with only `create/write` permission for exactly one blob, valid for 10 minutes; the

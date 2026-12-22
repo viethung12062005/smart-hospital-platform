@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://shp.example.org/schemas/clinical/consent-changed/v1.json",
+  "title": "shp.clinical.consent-changed.v1",
+  "description": "E13: patient or guardian granted or withdrew data processing consent. IDs/codes/timestamps/status only, no PII. Only optional fields may be added within the same version.",
+  "type": "object",
+  "required": [
+    "consentId",
+    "patientId",
+    "purpose",
+    "status",
+    "version",
+    "termsVersion",
+    "recordedAt"
+  ],
+  "properties": {
+    "consentId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "patientId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "purpose": {
+      "type": "string",
+      "enum": [
+        "ai-processing"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "granted",
+        "withdrawn"
+      ]
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "termsVersion": {
+      "type": "string",
+      "minLength": 1
+    },
+    "recordedAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

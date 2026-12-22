@@ -45,6 +45,7 @@ def _data_version(ev: list[Evidence]) -> str:
 
 def ensure_indexes(db: Any) -> None:
     db.summary_cache.create_index("createdAt", expireAfterSeconds=int(CACHE_TTL.total_seconds()))
+    db.summary_cache.create_index("patientId")
 
 
 def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> None:
@@ -77,6 +78,36 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             )
             raise ShpError("no-care-relationship")
         purpose = "ETREAT" if via == "break-glass" else "TREAT"
+        # Consent check at time of use (AC-CS.1, AC-SM.1): MUST run before idempotency replay,
+        # cache lookup, clinical fetch, and model invocation; fails closed when unreachable.
+        try:
+            consented = d.directory.has_ai_consent(pid)
+        except ShpError:
+            record_audit(
+                d,
+                p,
+                request,
+                action="ai-summary",
+                resource=f"Patient/{pid}",
+                outcome="error",
+                patient_id=pid,
+                purpose=purpose,
+                reason="consent-check-unavailable",
+            )
+            raise
+        if not consented:
+            record_audit(
+                d,
+                p,
+                request,
+                action="ai-summary",
+                resource=f"Patient/{pid}",
+                outcome="denied",
+                patient_id=pid,
+                purpose=purpose,
+                reason="consent-required",
+            )
+            raise ShpError("consent-required")
         since = (body.since() if body else None) or (datetime.now(UTC) - timedelta(days=30 * DEFAULT_MONTHS)).date()
         idem = Idempotency(d.db)
         scope_key = f"summary:{pid}"
@@ -116,7 +147,9 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                     }
                     out["promptVersion"] = res.prompt_version
                 d.db.summary_cache.replace_one(
-                    {"_id": cache_id}, {"_id": cache_id, "response": out, "createdAt": datetime.now(UTC)}, upsert=True
+                    {"_id": cache_id},
+                    {"_id": cache_id, "patientId": pid, "response": out, "createdAt": datetime.now(UTC)},
+                    upsert=True,
                 )
         except Exception:
             idem.abandon(p.subject, scope_key, idempotency_key)

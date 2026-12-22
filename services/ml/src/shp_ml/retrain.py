@@ -35,6 +35,9 @@ Doc = dict[str, Any]
 
 
 def export_facts(db: Database[Doc], now: datetime) -> pd.DataFrame:
+    withdrawn = {
+        str(c["_id"]) for c in db.patient_consents.find({"aiProcessing": False}, {"_id": 1})
+    }
     rows = [
         {
             "appointment_id": f["_id"],
@@ -49,6 +52,7 @@ def export_facts(db: Database[Doc], now: datetime) -> pd.DataFrame:
             "cancelled_at": f.get("outcomeAt") if f["outcome"] == "cancelled" else None,
         }
         for f in db.appointment_facts.find({"outcome": {"$ne": "pending"}})
+        if str(f["patientId"]) not in withdrawn
     ]
     df = pd.DataFrame(rows)
     if df.empty:

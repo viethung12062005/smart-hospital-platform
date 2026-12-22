@@ -59,6 +59,9 @@ The JSON Schema for each `data` is in `contracts/events/<context>/<event>.v1.jso
 | E10 | `shp.ml.no-show-scored.v1` | ml | notification | after processing E1 |
 | E11 | `shp.audit.recorded.v1` | **every service** | audit | every operation that needs audit |
 | E12 | `shp.audit.break-glass-alert.v1` | audit | notification | break-glass review created (status `new`) |
+| E13 | `shp.clinical.consent-changed.v1` | clinical | ai, ml | patient/guardian grants or withdraws processing consent (C33) |
+| E14 | `shp.clinical.data-request-submitted.v1` | clinical | notification | patient submits a personal data export request (C35) |
+| E15 | `shp.clinical.data-request-resolved.v1` | clinical | notification | DPO approves (package ready) or rejects a data export request (C36) |
 
 ## 3. Payload (`data`)
 
@@ -121,12 +124,23 @@ If the bus is unavailable, the event stays in the outbox and is published when t
 ### E12 `audit.break-glass-alert.v1`
 `{ reviewId, occurredAt }` — emitted atomically in the same transaction as creating a `new` break-glass review in `services/audit`. Contains only the opaque review UUID and occurrence timestamp (no PII, no reason, no clinical data). `notification` consumes it idempotently and schedules independent email and push deliveries to authorized DPO recipients within the 5-minute AC-10.1 SLA.
 
+### E13 `clinical.consent-changed.v1` (needs SA agreement)
+`{ consentId, patientId, purpose, status: "granted"|"withdrawn", version, termsVersion, recordedAt }` — emitted atomically in the same transaction as appending a versioned consent record in `clinical.consents` (C33). Contains no PII.
+- `ai` consumes E13 idempotently: on `status=withdrawn` for `purpose=ai-processing`, purges all `summary_cache` entries for `patientId`. (AI still checks C34 synchronously at request/job time as the authoritative gate.)
+- `ml` consumes E13 idempotently: records per-patient consent state so withdrawn patients are excluded from future training sets. (ML still checks C34 synchronously before scoring.)
+
+### E14 `clinical.data-request-submitted.v1` (design only in Part 1, needs SA agreement)
+`{ requestId, patientId, requestedAt }` — emitted atomically when a new pending data export request is created (C35). `notification` notifies DPO recipients (and reminds after 48 hours if still pending).
+
+### E15 `clinical.data-request-resolved.v1` (design only in Part 1, needs SA agreement)
+`{ requestId, patientId, status: "ready"|"rejected", resolvedAt, expiresAt? }` — emitted when a data export package is ready for download or the request is rejected (C36). `notification` notifies the patient (no clinical data or password in the event; the one-time encryption password is sent via a separate SMS channel).
+
 ## 4. Event flow diagram
 
 ```mermaid
 flowchart LR
     SCH[scheduling] -->|E1 E2 E3 E4 E5| BUS((shp-events))
-    CLN[clinical] -->|E6 E7| BUS
+    CLN[clinical] -->|E6 E7 E13 E14 E15| BUS
     DOC[document] -->|E8 E9| BUS
     ML[ml] -->|E10| BUS
     ALL[all services] -->|E11| BUS

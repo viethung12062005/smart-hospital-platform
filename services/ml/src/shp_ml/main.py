@@ -17,6 +17,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 from pymongo import DESCENDING, MongoClient
 
+from shp_ml.consent import ClinicalConsentChecker, ConsentChecker, FailClosedConsentChecker
 from shp_ml.consumer import TYPES, NoShowConsumer, iso
 from shp_ml.features import FEATURES
 from shp_ml.monitor import start_daily
@@ -28,6 +29,7 @@ from shp_platform import audit, events, mongo
 from shp_platform.bus import Bus, RabbitBus, start_consumer
 from shp_platform.errors import ShpError, install_error_handlers
 from shp_platform.security import Authenticator, AuthSettings, Principal
+from shp_platform.service_token import ServiceTokenProvider, StaticToken
 from shp_platform.telemetry import install_tracing
 
 LOG = logging.getLogger("shp.ml")
@@ -95,7 +97,22 @@ def build_app(
             start_daily(st.db, st.holder, stop)  # ML-10: 02:00 Vietnam time
             bus = make_bus(st.settings)
             if bus is not None:
-                consumer = NoShowConsumer(st.client, st.db, st.holder, st.settings.consumer_name)
+                checker: ConsentChecker = FailClosedConsentChecker()
+                if st.settings.clinical_url:
+                    import os
+
+                    tok_url = os.environ.get("OIDC_TOKEN_ENDPOINT", "")
+                    cid = os.environ.get("OIDC_CLIENT_ID", "svc-ml")
+                    csec = os.environ.get("OIDC_CLIENT_SECRET", "")
+                    cfile = os.environ.get("OIDC_CLIENT_ASSERTION_FILE", "")
+                    if tok_url:
+                        tokens = ServiceTokenProvider(tok_url, cid, csec, assertion_file=cfile)
+                        checker = ClinicalConsentChecker(st.settings.clinical_url, tokens)
+                    else:
+                        checker = ClinicalConsentChecker(st.settings.clinical_url, StaticToken())
+                consumer = NoShowConsumer(
+                    st.client, st.db, st.holder, st.settings.consumer_name, consent_checker=checker
+                )
                 start_consumer(
                     bus,
                     st.settings.consumer_name,

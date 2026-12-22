@@ -15,6 +15,7 @@ import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.shp.clinical.app.ClinicalReads.RoleView;
+import org.shp.clinical.app.ConsentService;
 import org.shp.clinical.app.InternalLookups;
 import org.shp.events.CloudEvents;
 import org.shp.events.audit.AuditActions;
@@ -23,6 +24,7 @@ import org.shp.events.audit.AuditRecordBuilder;
 import org.shp.events.audit.AuditSink;
 import org.shp.web.errors.ErrorCatalog;
 import org.shp.web.errors.ErrorWriter;
+import org.shp.web.errors.ShpException;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -44,7 +46,8 @@ public final class InternalLookupFilter extends OncePerRequestFilter {
     CARE("^/internal/v1/care-relationships/check$"),
     ROLES("^/internal/v1/practitioners/([^/]+)/roles$"),
     CONTACT("^/internal/v1/patients/([^/]+)/contact$"),
-    AGE_BAND("^/internal/v1/patients/([^/]+)/age-band$");
+    AGE_BAND("^/internal/v1/patients/([^/]+)/age-band$"),
+    CONSENT("^/internal/v1/patients/([^/]+)/consents/check$");
 
     private final Pattern path;
 
@@ -59,6 +62,7 @@ public final class InternalLookupFilter extends OncePerRequestFilter {
   static final String SERVICE = "clinical";
 
   private final InternalLookups lookups;
+  private final ConsentService consents;
   private final AuditSink audit;
   private final Clock clock;
   private final String requiredRole;
@@ -74,7 +78,18 @@ public final class InternalLookupFilter extends OncePerRequestFilter {
       Clock clock,
       String requiredRole,
       Map<Route, Set<String>> allowedClients) {
+    this(lookups, null, audit, clock, requiredRole, allowedClients);
+  }
+
+  public InternalLookupFilter(
+      InternalLookups lookups,
+      ConsentService consents,
+      AuditSink audit,
+      Clock clock,
+      String requiredRole,
+      Map<Route, Set<String>> allowedClients) {
     this.lookups = lookups;
+    this.consents = consents;
     this.audit = audit;
     this.clock = clock;
     this.requiredRole = requiredRole;
@@ -118,6 +133,7 @@ public final class InternalLookupFilter extends OncePerRequestFilter {
       case ROLES -> roles(id, req, res);
       case CONTACT -> contact(id, req, res);
       case AGE_BAND -> ageBand(id, req, res);
+      case CONSENT -> consent(id, req, res);
     }
   }
 
@@ -186,6 +202,33 @@ public final class InternalLookupFilter extends OncePerRequestFilter {
       return;
     }
     ok(res, Map.of("ageBand", band.get()));
+  }
+
+  private void consent(String id, HttpServletRequest req, HttpServletResponse res)
+      throws IOException {
+    String purpose = req.getParameter("purpose");
+    if (!isId(id) || purpose == null || purpose.isBlank() || consents == null) {
+      ErrorWriter.write(
+          req,
+          res,
+          ErrorCatalog.get("validation-failed"),
+          "patient id and purpose are required.",
+          null);
+      return;
+    }
+    try {
+      var check = consents.check(id, purpose);
+      Map<String, Object> body = new LinkedHashMap<>();
+      body.put("patientId", check.patientId());
+      body.put("purpose", check.purpose());
+      body.put("granted", check.granted());
+      body.put("version", check.version());
+      body.put("termsVersion", check.termsVersion());
+      body.put("recordedAt", check.recordedAt() != null ? check.recordedAt().toString() : null);
+      ok(res, body);
+    } catch (ShpException e) {
+      ErrorWriter.write(req, res, e.info(), e.detail(), null);
+    }
   }
 
   private boolean allowed(Jwt token, Route route) {

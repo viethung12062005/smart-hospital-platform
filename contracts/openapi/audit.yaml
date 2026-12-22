@@ -705,6 +705,61 @@ paths:
         schema:
           type: string
         description: ETag of the version under review
+  /api/v1/audit/my-access-log:
+    get:
+      operationId: A7
+      summary: Patient views who accessed their own record in the last 12 months
+      tags:
+      - audit
+      x-permission: P (`PatientAccessLog:read`)
+      x-roles:
+      - patient
+      x-doc: detailed-design/11-api-notification-audit-ml.md
+      responses:
+        '200':
+          description: Success
+        '400':
+          description: Bad request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Not authenticated
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Insufficient permission (audited)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Conflict (version/idempotency)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Invalid data
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 components:
   schemas:
     OperationOutcome:

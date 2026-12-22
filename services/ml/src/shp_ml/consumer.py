@@ -7,6 +7,7 @@ are ignored (redelivery, out of order). No production model yet: appointments ar
 No PII: only IDs, 10-year age band and timestamps.
 """
 
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -15,18 +16,20 @@ from pymongo import MongoClient
 from pymongo.client_session import ClientSession
 from pymongo.database import Database
 
+from shp_ml.consent import ConsentChecker, ConsentState, FailClosedConsentChecker
 from shp_ml.features import LATE_CANCEL, PatientStats, features_for
 from shp_ml.metrics import EVENTS, HIGH_RISK, SCORING_SKIPPED
 from shp_ml.model import MODEL_NAME
 from shp_ml.serving import ModelHolder, Scored
-from shp_platform import events, mongo
+from shp_platform import audit, events, mongo
 
 BOOKED = "shp.scheduling.appointment-booked.v1"
 CANCELLED = "shp.scheduling.appointment-cancelled.v1"
 RESCHEDULED = "shp.scheduling.appointment-rescheduled.v1"
 STATUS = "shp.scheduling.appointment-status-changed.v1"
 MERGED = "shp.clinical.patient-merged.v1"
-TYPES = [BOOKED, CANCELLED, RESCHEDULED, STATUS, MERGED]
+CONSENT_CHANGED = "shp.clinical.consent-changed.v1"
+TYPES = [BOOKED, CANCELLED, RESCHEDULED, STATUS, MERGED, CONSENT_CHANGED]
 SCORED = "shp.ml.no-show-scored.v1"
 
 Doc = dict[str, Any]
@@ -45,17 +48,26 @@ def _aware(value: datetime) -> datetime:
 
 
 class NoShowConsumer:
-    def __init__(self, client: MongoClient[Doc], db: Database[Doc], holder: ModelHolder, consumer: str = "ml") -> None:
+    def __init__(
+        self,
+        client: MongoClient[Doc],
+        db: Database[Doc],
+        holder: ModelHolder,
+        consumer: str = "ml",
+        consent_checker: ConsentChecker | None = None,
+    ) -> None:
         self.client = client
         self.db = db
         self.holder = holder
         self.consumer = consumer
+        self.consent_checker: ConsentChecker = consent_checker or FailClosedConsentChecker()
         self._handlers: dict[str, Callable[[ClientSession, dict[str, Any]], None]] = {
             BOOKED: self._booked,
             CANCELLED: self._cancelled,
             RESCHEDULED: self._rescheduled,
             STATUS: self._status,
             MERGED: self._merged,
+            CONSENT_CHANGED: self._consent_changed,
         }
 
     def handle(self, event: dict[str, Any]) -> None:
@@ -161,6 +173,29 @@ class NoShowConsumer:
         self.db.appointment_facts.update_many({"patientId": src}, {"$set": {"patientId": dst}}, session=s)
         self.db.predictions.update_many({"patientId": src}, {"$set": {"patientId": dst}}, session=s)
 
+    # ---------------- E13 ----------------
+    def _consent_changed(self, s: ClientSession, evt: dict[str, Any]) -> None:
+        d = evt["data"]
+        if d.get("purpose") != "ai-processing":
+            return
+        pid = str(d["patientId"])
+        version = int(d["version"])
+        existing = self.db.patient_consents.find_one({"_id": pid}, {"version": 1}, session=s)
+        if existing is not None and version <= int(existing.get("version", 0)):
+            return
+        self.db.patient_consents.replace_one(
+            {"_id": pid},
+            {
+                "_id": pid,
+                "aiProcessing": d["status"] == "granted",
+                "version": version,
+                "termsVersion": d["termsVersion"],
+                "recordedAt": ts(d["recordedAt"]),
+            },
+            upsert=True,
+            session=s,
+        )
+
     # ---------------- helpers ----------------
     def _newer(self, s: ClientSession, appointment_id: str, version: int) -> bool:
         cur = self.db.appointment_facts.find_one({"_id": appointment_id}, {"version": 1}, session=s)
@@ -185,6 +220,31 @@ class NoShowConsumer:
         )
 
     def _score(self, s: ClientSession, fact: dict[str, Any], traceparent: str | None) -> None:
+        pid = str(fact["patientId"])
+        consent_state = self.consent_checker.check_ai_processing(pid)
+        if consent_state != ConsentState.GRANTED:
+            reason = "consent-required" if consent_state == ConsentState.DENIED else "consent-unavailable"
+            outcome = "denied" if consent_state == ConsentState.DENIED else "error"
+            SCORING_SKIPPED.labels(reason=reason).inc()
+            try:
+                pid_uuid: uuid.UUID | None = uuid.UUID(pid)
+            except ValueError:
+                pid_uuid = None
+            rec = audit.build(
+                service="ml",
+                action="ai-query",
+                outcome=outcome,
+                actor_subject="svc-ml",
+                actor_role="system",
+                resource=f"Patient/{pid}",
+                patient_id=pid_uuid,
+                purpose_of_use="HOPERAT",
+                reason=reason,
+            )
+            mongo.add_to_outbox(
+                self.db, s, events.create("ml", audit.EVENT_TYPE, f"Patient/{pid}", rec, traceparent)
+            )
+            return
         feats = features_for(
             fact["bookedAt"],
             fact["startAt"],

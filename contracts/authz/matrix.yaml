@@ -56,6 +56,9 @@ resources:
   ProfileLink:     { clinical: true,  actions: [create, update, delete, grant] }
   NotificationReminder: { clinical: false, actions: [read] }
   NotificationDeadLetter: { clinical: false, actions: [read, retry] }
+  Consent:         { clinical: true,  actions: [read, update] }
+  PatientAccessLog: { clinical: false, actions: [read] }
+  DataRequest:     { clinical: false, actions: [create, read, download] }
 
 # Actions strictly forbidden for every role (no rule for them may exist).
 denyAll:
@@ -216,3 +219,12 @@ rules:
   - { id: NREM-READ-ADM,   resource: NotificationReminder, action: read, role: admin, when: [] }
   - { id: NDL-READ-ADM,    resource: NotificationDeadLetter, action: read,  role: admin, when: [] }
   - { id: NDL-RETRY-ADM,   resource: NotificationDeadLetter, action: retry, role: admin, when: [] }
+  # Privacy rights: AI processing consent (C32, C33), patient access log (A7), personal data export requests (C35, C36)
+  - { id: CONSENT-READ-OWN,      resource: Consent, action: read,   role: patient, when: [own],      purpose: PATRQT }
+  - { id: CONSENT-READ-GUARDIAN, resource: Consent, action: read,   role: patient, when: [guardian], purpose: PATRQT }
+  - { id: CONSENT-UPD-OWN,       resource: Consent, action: update, role: patient, when: [own],      purpose: PATRQT }
+  - { id: CONSENT-UPD-GUARDIAN,  resource: Consent, action: update, role: patient, when: [guardian], purpose: PATRQT }
+  - { id: PALOG-READ-PAT,        resource: PatientAccessLog, action: read, role: patient, when: [], purpose: PATRQT, note: "patient filter forced to caller fhirUser (11 A7)" }
+  - { id: DREQ-CREATE-PAT,       resource: DataRequest, action: create,   role: patient, when: [own], purpose: PATRQT }
+  - { id: DREQ-READ-PAT,         resource: DataRequest, action: read,     role: patient, when: [own], purpose: PATRQT }
+  - { id: DREQ-DL-PAT,           resource: DataRequest, action: download, role: patient, when: [own], purpose: PATRQT }

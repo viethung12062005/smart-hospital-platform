@@ -1,0 +1,163 @@
+"""End-to-end consent enforcement tests for ML no-show scoring and training export (AC-CS.1)."""
+
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import httpx
+
+from shp_ml.consent import ClinicalConsentChecker
+from shp_ml.consumer import BOOKED, CONSENT_CHANGED, SCORED, NoShowConsumer, iso
+from shp_ml.registry import FileRegistry
+from shp_ml.retrain import export_facts
+from shp_ml.serving import ModelHolder
+from shp_ml.store import ensure_schema
+from shp_platform import audit, events
+from shp_platform.service_token import StaticToken
+from shp_platform.testing import fresh_db
+
+
+def _booked_event(patient_id: str, appointment_id: str | None = None) -> dict[str, Any]:
+    aid = appointment_id or str(uuid.uuid4())
+    now = datetime.now(UTC)
+    return events.create(
+        "scheduling",
+        BOOKED,
+        f"Appointment/{aid}",
+        {
+            "appointmentId": aid,
+            "version": 1,
+            "patientId": patient_id,
+            "practitionerId": str(uuid.uuid4()),
+            "slotId": str(uuid.uuid4()),
+            "specialty": "cardiology",
+            "start": iso(now + timedelta(days=5)),
+            "end": iso(now + timedelta(days=5, minutes=15)),
+            "channel": "web",
+            "bookedAt": iso(now),
+            "ageBand": "40-49",
+        },
+    )
+
+
+def _consent_changed_event(patient_id: str, status: str, version: int) -> dict[str, Any]:
+    return events.create(
+        "clinical",
+        CONSENT_CHANGED,
+        f"Patient/{patient_id}",
+        {
+            "consentId": str(uuid.uuid4()),
+            "patientId": patient_id,
+            "purpose": "ai-processing",
+            "status": status,
+            "version": version,
+            "termsVersion": "2026-12-v1",
+            "recordedAt": iso(datetime.now(UTC)),
+        },
+    )
+
+
+def _http_checker(handler: Any) -> ClinicalConsentChecker:
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    return ClinicalConsentChecker("http://clinical.internal", StaticToken("svc-token"), http=http)
+
+
+def test_no_show_scoring_requires_consent_and_fails_closed(mongo_uri: str, registry: FileRegistry) -> None:
+    client, db = fresh_db(mongo_uri, f"ml_consent_{uuid.uuid4().hex[:8]}")
+    ensure_schema(db)
+    holder = ModelHolder(registry, shadow_enabled=False)
+    holder.refresh()
+
+    pid = str(uuid.uuid4())
+    consent_state = {"granted": False, "down": False}
+
+    def clinical_handler(req: httpx.Request) -> httpx.Response:
+        if consent_state["down"]:
+            raise httpx.ConnectError("clinical consent service unreachable")
+        assert req.url.path == f"/internal/v1/patients/{pid}/consents/check"
+        assert req.url.params["purpose"] == "ai-processing"
+        return httpx.Response(
+            200,
+            json={"patientId": pid, "purpose": "ai-processing", "granted": consent_state["granted"]},
+        )
+
+    consumer = NoShowConsumer(client, db, holder, consent_checker=_http_checker(clinical_handler))
+
+    # 1. Default (not granted): fact recorded (booking works), NO score, NO E10, audit denied written
+    consumer.handle(_booked_event(pid))
+    assert db.appointment_facts.count_documents({"patientId": pid}) == 1
+    assert db.predictions.count_documents({"patientId": pid}) == 0
+    assert db.outbox.count_documents({"eventType": SCORED}) == 0
+    audits = list(db.outbox.find({"eventType": audit.EVENT_TYPE}))
+    assert len(audits) == 1
+    assert audits[0]["payload"]["data"]["outcome"] == "denied"
+    assert audits[0]["payload"]["data"]["reason"] == "consent-required"
+
+    # 2. Granted: scoring succeeds and emits E10
+    consent_state["granted"] = True
+    consumer.handle(_booked_event(pid))
+    assert db.predictions.count_documents({"patientId": pid}) == 1
+    assert db.outbox.count_documents({"eventType": SCORED}) == 1
+
+    # 3. Withdrawn: subsequent appointment is NOT scored
+    consent_state["granted"] = False
+    consumer.handle(_booked_event(pid))
+    assert db.predictions.count_documents({"patientId": pid}) == 1
+    assert db.outbox.count_documents({"eventType": SCORED}) == 1
+
+    # 4. Consent service down: FAILS CLOSED (no score, error audit written)
+    consent_state["granted"] = True
+    consent_state["down"] = True
+    consumer.handle(_booked_event(pid))
+    assert db.predictions.count_documents({"patientId": pid}) == 1
+    assert db.outbox.count_documents({"eventType": SCORED}) == 1
+    unavail = db.outbox.find_one({"eventType": audit.EVENT_TYPE, "payload.data.reason": "consent-unavailable"})
+    assert unavail is not None
+    assert unavail["payload"]["data"]["outcome"] == "error"
+
+
+def test_default_consumer_fails_closed_without_checker(mongo_uri: str, registry: FileRegistry) -> None:
+    client, db = fresh_db(mongo_uri, f"ml_failclosed_{uuid.uuid4().hex[:8]}")
+    ensure_schema(db)
+    holder = ModelHolder(registry, shadow_enabled=False)
+    holder.refresh()
+    consumer = NoShowConsumer(client, db, holder)  # no consent_checker -> FailClosedConsentChecker
+    pid = str(uuid.uuid4())
+    consumer.handle(_booked_event(pid))
+    assert db.predictions.count_documents({"patientId": pid}) == 0
+    assert db.outbox.count_documents({"eventType": SCORED}) == 0
+
+
+def test_consent_changed_event_excludes_withdrawn_patient_from_training(
+    mongo_uri: str, registry: FileRegistry
+) -> None:
+    client, db = fresh_db(mongo_uri, f"ml_train_consent_{uuid.uuid4().hex[:8]}")
+    ensure_schema(db)
+    holder = ModelHolder(registry, shadow_enabled=False)
+    consumer = NoShowConsumer(client, db, holder)
+
+    p_keep = str(uuid.uuid4())
+    p_withdrawn = str(uuid.uuid4())
+    now = datetime.now(UTC)
+    for pid in (p_keep, p_withdrawn):
+        db.appointment_facts.insert_one(
+            {
+                "_id": str(uuid.uuid4()),
+                "patientId": pid,
+                "practitionerId": str(uuid.uuid4()),
+                "specialty": "cardiology",
+                "channel": "web",
+                "ageBand": "30-39",
+                "bookedAt": now - timedelta(days=10),
+                "startAt": now - timedelta(days=5),
+                "outcome": "fulfilled",
+                "version": 1,
+            }
+        )
+
+    consumer.handle(_consent_changed_event(p_keep, "granted", 1))
+    consumer.handle(_consent_changed_event(p_withdrawn, "granted", 1))
+    consumer.handle(_consent_changed_event(p_withdrawn, "withdrawn", 2))
+
+    df = export_facts(db, now)
+    assert set(df["patient_id"].tolist()) == {p_keep}

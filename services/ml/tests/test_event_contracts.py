@@ -13,7 +13,8 @@ from typing import Any
 
 import pytest
 
-from shp_ml.consumer import BOOKED, CANCELLED, MERGED, RESCHEDULED, STATUS, TYPES, NoShowConsumer
+from shp_ml.consent import StaticConsentChecker
+from shp_ml.consumer import BOOKED, CANCELLED, CONSENT_CHANGED, MERGED, RESCHEDULED, STATUS, TYPES, NoShowConsumer
 from shp_ml.serving import ModelHolder
 from shp_ml.store import ensure_schema
 from shp_platform import events
@@ -29,6 +30,7 @@ CONTRACT_EXAMPLES = {
     RESCHEDULED: "scheduling/appointment-rescheduled",
     STATUS: "scheduling/appointment-status-changed",
     MERGED: "clinical/patient-merged",
+    CONSENT_CHANGED: "clinical/consent-changed",
 }
 
 
@@ -47,7 +49,9 @@ def consumer(mongo_uri: str, name: str) -> tuple[Any, Any, NoShowConsumer]:
     """Real consumer and schema on a throwaway database; no model, so nothing is scored."""
     client, db = fresh_db(mongo_uri, name)
     ensure_schema(db)
-    return client, db, NoShowConsumer(client, db, ModelHolder(None))
+    return client, db, NoShowConsumer(
+        client, db, ModelHolder(None), consent_checker=StaticConsentChecker(allow_all=True)
+    )
 
 
 def test_every_consumed_type_has_a_producer_example() -> None:

@@ -46,6 +46,7 @@ export const MENU: readonly MenuGroup[] = [
     links: [
       { href: '/profile', label: 'profile', icon: <IconUserEdit />, roles: ['patient'] },
       { href: '/documents', label: 'myDocuments', icon: <IconFileText />, roles: ['patient'] },
+      { href: '/privacy', label: 'privacy', icon: <IconShieldCheck />, roles: ['patient'] },
       { href: '/registration', label: 'registerPatient', icon: <IconUserPlus />, roles: ['nurse'] },
     ],
   },

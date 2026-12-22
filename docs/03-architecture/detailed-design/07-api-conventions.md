@@ -64,7 +64,7 @@ Two API styles:
 |---|---|---|
 | 400 | Syntax error, wrong FHIR profile, unsupported parameter | `validation-failed`, `unsupported-parameter` |
 | 401 | Missing/invalid token | `unauthenticated` |
-| 403 | No permission | `forbidden`, `no-care-relationship`, `break-glass-required` |
+| 403 | No permission | `forbidden`, `no-care-relationship`, `break-glass-required`, `consent-required`, `reauth-required` |
 | 404 | Does not exist or the caller is not allowed to know it exists | `not-found` |
 | 409 | State conflict | `slot-unavailable`, `slot-has-appointment`, `invalid-state-transition`, `already-registered`, `record-already-linked` |
 | 412 | Wrong `If-Match` | `version-conflict` |

@@ -10,6 +10,7 @@ describe('menu by role', () => {
       '/',
       '/profile',
       '/documents',
+      '/privacy',
       '/doctors',
       '/slots',
       '/book',

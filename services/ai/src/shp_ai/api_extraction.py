@@ -1146,6 +1146,36 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             action="update",
             resource=f"ExtractionJob/{extraction_id}",
         )
+        job = get_job(d.db, extraction_id)
+        if job is None:
+            raise ShpError("not-found")
+        pid = str(job["patientId"])
+        try:
+            consented = d.directory.has_ai_consent(pid)
+        except ShpError:
+            record_audit(
+                d,
+                p,
+                request,
+                action="update",
+                resource=f"ExtractionJob/{extraction_id}",
+                outcome="error",
+                patient_id=_uuid_or_none(pid),
+                reason="consent-check-unavailable",
+            )
+            raise
+        if not consented:
+            record_audit(
+                d,
+                p,
+                request,
+                action="update",
+                resource=f"ExtractionJob/{extraction_id}",
+                outcome="denied",
+                patient_id=_uuid_or_none(pid),
+                reason="consent-required",
+            )
+            raise ShpError("consent-required")
         try:
             updated = reset_for_retry(d.db, extraction_id)
         except JobNotFoundError as exc:
