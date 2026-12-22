@@ -316,6 +316,8 @@ export const en: Messages = {
     date: 'Date',
     slots: 'Open slots',
     noSlots: 'No open slots on this day. Try another date.',
+    slotExpired:
+      'The selected slot has just passed its start time. Open slots have been refreshed; please pick another time.',
     pickSlot: 'Pick a time slot to continue.',
     comment: 'Reason for visit (optional)',
     commentHint: 'Up to 500 characters. Do not include ID numbers or details about other people.',

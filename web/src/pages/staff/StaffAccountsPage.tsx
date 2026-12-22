@@ -236,12 +236,24 @@ export function StaffAccountsPage() {
     return map;
   }, [rolesQuery.data]);
 
+  const accountToastLabel = (row: AdminUserAccount, updated: AdminUserAccount): string => {
+    const candidates = [
+      practitionerById.get(row.fhirUser)?.name,
+      row.displayName,
+      row.username,
+      updated.username,
+      row.subject,
+    ];
+    return candidates.find((v) => typeof v === 'string' && v.trim().length > 0)?.trim() ?? row.subject;
+  };
+
   const toggleLockMut = useMutation({
     mutationFn: (row: AdminUserAccount) =>
       updateAdminUser(row.subject, { disabled: !row.disabled }, `W/"${row.version}"`),
     onSuccess: (updated, row) => {
-      // The lock response may omit the username; the row the admin clicked always has it.
-      const name = updated.username ?? row.username ?? updated.subject;
+      // GET/PUT /api/v1/admin/users return username=null on the real clinical service, so prefer the linked
+      // Practitioner name before username/subject and skip blank strings.
+      const name = accountToastLabel(row, updated);
       notifications.show({
         color: updated.disabled ? 'orange' : 'teal',
         message: updated.disabled ? `Đã khóa tài khoản ${name}.` : `Đã mở khóa tài khoản ${name}.`,
@@ -253,9 +265,10 @@ export function StaffAccountsPage() {
   const resetTotpMut = useMutation({
     mutationFn: (row: AdminUserAccount) => updateAdminUser(row.subject, { resetTotp: true }, `W/"${row.version}"`),
     onSuccess: (updated, row) => {
+      const name = accountToastLabel(row, updated);
       notifications.show({
         color: 'teal',
-        message: `Đã cấp lại yêu cầu quét QR TOTP cho ${updated.username ?? row.username ?? updated.subject}. Lần đăng nhập tiếp theo sẽ hiển thị mã QR Google Authenticator.`,
+        message: `Đã cấp lại yêu cầu quét QR TOTP cho ${name}. Lần đăng nhập tiếp theo sẽ hiển thị mã QR Google Authenticator.`,
       });
       void queryClient.invalidateQueries({ queryKey: ['admin-users'] });
     },

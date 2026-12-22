@@ -316,6 +316,8 @@ export const vi = {
     date: 'Ngày khám',
     slots: 'Giờ còn trống',
     noSlots: 'Không còn giờ trống trong ngày này. Hãy chọn ngày khác.',
+    slotExpired:
+      'Giờ khám đã chọn vừa qua thời điểm bắt đầu. Danh sách giờ trống đã được tải lại, vui lòng chọn giờ khác.',
     pickSlot: 'Chọn một giờ khám để tiếp tục.',
     comment: 'Lý do khám (không bắt buộc)',
     commentHint: 'Tối đa 500 ký tự. Không ghi số giấy tờ hay thông tin của người khác.',
