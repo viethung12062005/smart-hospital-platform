@@ -11,7 +11,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError } from '@/api/client';
 import { getMe, resolveAppointmentEncounter, searchEncounters } from '@/api/clinical';
 import { formatTime, refId } from '@/api/fhir';
-import { appointmentSpecialty, checkIn, participantRef, searchAppointments } from '@/api/scheduling';
+import { appointmentSpecialty, checkIn, participantRef, searchAppointmentsCapped } from '@/api/scheduling';
 import { specialtyName } from '@/api/terminology';
 import { useAuth } from '@/auth/useAuth';
 import { Card, EmptyState, KpiTile, Loading, PageHeader, ProblemAlert, StatusChip } from '@/components/ui';
@@ -67,7 +67,10 @@ export function QueuePage() {
   const appts = useQuery({
     queryKey: ['queue', activeDay.format('YYYY-MM-DD')],
     queryFn: () =>
-      searchAppointments({ from: activeDay.format('YYYY-MM-DD'), to: activeDay.add(1, 'day').format('YYYY-MM-DD') }),
+      searchAppointmentsCapped({
+        from: activeDay.format('YYYY-MM-DD'),
+        to: activeDay.add(1, 'day').format('YYYY-MM-DD'),
+      }),
     refetchInterval: 30_000,
   });
 
@@ -145,7 +148,10 @@ export function QueuePage() {
     },
   });
 
-  const all = (appts.data ?? [])
+  const truncated = !!appts.data?.truncated;
+  // With unread appointments every count is only a lower bound.
+  const countLabel = (n: number) => (truncated ? `${n}+` : n);
+  const all = (appts.data?.appointments ?? [])
     .map(conflict.current)
     .filter((a) => !myPractitionerRef || participantRef(a, 'Practitioner') === myPractitionerRef);
   const practitionerNames = usePractitionerNames();
@@ -180,11 +186,16 @@ export function QueuePage() {
         }
       />
       <div className="shp-kpis">
-        <KpiTile value={all.length} label={t('common.all')} active={!status} onClick={() => setStatus(undefined)} />
+        <KpiTile
+          value={countLabel(all.length)}
+          label={t('common.all')}
+          active={!status}
+          onClick={() => setStatus(undefined)}
+        />
         {STATUSES.map((s) => (
           <KpiTile
             key={s}
-            value={all.filter((a) => a.status === s).length}
+            value={countLabel(all.filter((a) => a.status === s).length)}
             label={t(`status.${s}`)}
             active={status === s}
             onClick={() => setStatus(status === s ? undefined : s)}
@@ -192,6 +203,11 @@ export function QueuePage() {
         ))}
       </div>
       <ProblemAlert error={appts.error} />
+      {truncated && (
+        <Alert color="orange" mb="md" title={t('queue.truncatedTitle', { count: appts.data?.appointments.length })}>
+          {t('queue.truncatedBody')}
+        </Alert>
+      )}
       {checkInError &&
         (isWindowError ? (
           <Alert

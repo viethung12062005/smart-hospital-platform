@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from shp_ai.booking.cancel_guard import claims_card, identify_cancel_target
-from shp_ai.booking.service import NO_CARD_REPLY, _upcoming_appointments
+from shp_ai.booking.service import NO_CARD_REPLY, _requested_date, _upcoming_appointments
 from shp_ai.booking.tools import (
     LIST_MY_APPOINTMENTS,
     PROPOSE_BOOKING,
@@ -764,3 +764,127 @@ def test_scheduling_client_search_slots_follows_next_page_token() -> None:
     )
     found = client.search_slots("cardiology", date(2026, 12, 10), date(2026, 12, 11))
     assert [s["id"] for s in found] == ["s-page-1", "s-page-2"]
+
+
+def _dated_search_model(text: str) -> Any:
+    """Ignores the requested date: searches a week from today, then answers in text."""
+
+    def reply(msgs: Sequence[ChatMessage]) -> tuple[ToolCall, ...] | None:
+        if [m for m in msgs if m.role == "tool"]:
+            return None
+        end = TODAY + timedelta(days=7)
+        args = {"specialty": "cardiology", "from": TODAY.isoformat(), "to": end.isoformat(), "shift": "morning"}
+        return _call(SEARCH_SLOTS, args)
+
+    return FakeProvider("deepseek", tool_reply=reply, reply=lambda msgs: text)
+
+
+def _slots_by_start(starts: list[str], seen: list[list[str]]) -> httpx.Client:
+    """A scheduling stub that honours the `start` bounds (hospital dates), recording what was asked."""
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        bounds = req.url.params.get_list("start")
+        seen.append(bounds)
+        low, high = bounds[0].removeprefix("ge"), bounds[1].removeprefix("lt")
+        entry = [{"resource": {"id": SLOT_ID, "start": s}} for s in starts if low <= s[:10] < high]
+        return httpx.Response(200, json={"entry": entry})
+
+    return httpx.Client(transport=httpx.MockTransport(handler))
+
+
+@pytest.mark.parametrize("written", ["10/12/2026", "10/12", "ngày 10 tháng 12", "2026-12-10"])
+def test_requested_date_overrides_the_models_range(api: Any, written: str) -> None:
+    seen: list[list[str]] = []
+    http = _slots_by_start(["2026-12-08T01:00:00Z", "2026-12-10T01:00:00Z"], seen)
+    model = _dated_search_model("Có giờ trống nhé.")
+    tc, _ = api(providers=fake_providers(deepseek=model), scheduling_http=http)
+    with tc:
+        message = f"Ngày {written} có lịch khám Tim mạch buổi sáng không?"
+        body = tc.post(CHAT, json={"message": message}, headers=bearer(**PATIENT)).json()
+        assert seen == [["ge2026-12-10", "lt2026-12-11"]]
+        assert [o["label"] for o in body["options"]] == ["Thứ Năm, 10/12, 08:00"]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Tìm lịch tim mạch từ ngày 08/12 đến 11/12",
+        "Tìm lịch tim mạch sau ngày 08/12",
+        "Đổi lịch khám ngày 08/12 sang 10/12",
+        "Tìm lịch tim mạch tuần này, khoảng 8-10 giờ",
+    ],
+)
+def test_ranges_and_non_dates_keep_the_models_range(api: Any, message: str) -> None:
+    seen: list[list[str]] = []
+    model = _dated_search_model("Có giờ trống nhé.")
+    tc, _ = api(providers=fake_providers(deepseek=model), scheduling_http=_slots_by_start([], seen))
+    with tc:
+        tc.post(CHAT, json={"message": message}, headers=bearer(**PATIENT))
+        assert seen == [["ge2026-12-07", "lt2026-12-14"]]
+
+
+def test_requested_date_without_a_free_slot_says_so(api: Any) -> None:
+    # The only slot that day is in the afternoon; other days must not be offered as if they answered the question.
+    http = _slots_by_start(["2026-12-08T01:00:00Z", "2026-12-10T07:00:00Z"], [])
+    model = _dated_search_model("Bạn bấm Xác nhận nhé.")
+    tc, _ = api(providers=fake_providers(deepseek=model), scheduling_http=http)
+    with tc:
+        message = "Ngày 10/12/2026 có lịch khám Tim mạch buổi sáng không?"
+        body = tc.post(CHAT, json={"message": message}, headers=bearer(**PATIENT)).json()
+        assert body["options"] == [] and body["pendingAction"] is None
+        assert body["reply"] == (
+            "Ngày 10/12/2026 không còn khung giờ khám Tim mạch buổi sáng nào còn trống. "
+            "Bạn chọn ngày hoặc buổi khác giúp mình nhé."
+        )
+
+
+def test_false_card_claim_on_a_question_still_answers_it(api: Any) -> None:
+    http = _slots_by_start(["2026-12-10T01:00:00Z"], [])
+    model = _dated_search_model("Bạn chọn giờ rồi bấm Xác nhận trên thẻ bên dưới nhé.")
+    tc, _ = api(providers=fake_providers(deepseek=model), scheduling_http=http)
+    with tc:
+        message = "Ngày 10/12/2026 có lịch khám Tim mạch buổi sáng không?"
+        body = tc.post(CHAT, json={"message": message}, headers=bearer(**PATIENT)).json()
+        assert body["pendingAction"] is None and len(body["options"]) == 1
+        assert body["reply"] != NO_CARD_REPLY and not claims_card(body["reply"])
+        assert "10/12/2026" in body["reply"]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        # The date names the appointment the patient already has, not the day wanted.
+        "Đổi lịch ngày 25/12 sang tuần sau",
+        "Dời lịch hẹn 25/12",
+        "Hủy lịch 25/12",
+        "doi lich ngay 25/12 sang tuan sau",
+        "Đổi cuộc hẹn hôm qua 25/12",
+        "Please cancel my appointment on 25/12",
+        # Dates of birth.
+        "Tôi sinh ngày 12/03/1980, muốn khám Tim mạch",
+        "Bé sinh 12/03 cần khám",
+        "Ngày sinh của tôi là 12/03, đặt lịch giúp tôi",
+        "I was born on 12/03, book a visit",
+        # Past days.
+        "Tôi đã khám ngày 20/12/2026",
+        "Hôm 20/12 tôi khám rồi, giờ muốn tái khám",
+    ],
+)
+def test_a_date_that_is_not_a_wanted_visit_day_is_ignored(message: str) -> None:
+    assert _requested_date(message, date(2026, 12, 22)) is None
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Đổi lịch sang ngày 25/12", date(2026, 12, 25)),
+        ("Dời lịch hẹn qua 25/12", date(2026, 12, 25)),
+        ("Chuyển lịch khám thành ngày 25/12/2026", date(2026, 12, 25)),
+        ("Move my appointment to 25/12", date(2026, 12, 25)),
+        ("Đặt lịch khám ngày 05/01", date(2027, 1, 5)),
+        ("Bác sĩ Huy có lịch ngày 25/12 không?", date(2026, 12, 25)),
+        ("Tôi sinh năm 1980, muốn khám ngày 25/12", date(2026, 12, 25)),
+    ],
+)
+def test_a_wanted_visit_day_is_still_read(message: str, expected: date) -> None:
+    assert _requested_date(message, date(2026, 12, 22)) == expected

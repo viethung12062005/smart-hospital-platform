@@ -549,7 +549,8 @@ export interface ExtractionSummary {
   patientId: string;
   status: ExtractionStatus;
   docType: string | null;
-  overallConfidence: number;
+  /** null when no score was measured (not extracted yet, or nothing could be read). */
+  overallConfidence: number | null;
   suggestedAccept: boolean;
   createdAt: string | null;
 }

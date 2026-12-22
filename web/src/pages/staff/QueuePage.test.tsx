@@ -525,3 +525,25 @@ describe('Front desk operations (WEB-08)', () => {
     expect(await screen.findByText(/^thứ tư, 04\/11\/2026/i)).toBeInTheDocument();
   });
 });
+
+describe('Queue larger than the fetch cap', () => {
+  it('marks the counters as lower bounds instead of showing them as totals', async () => {
+    resetMockDb();
+    let requests = 0;
+    server.use(
+      http.get('/fhir/Appointment', () => {
+        requests++;
+        return HttpResponse.json({
+          resourceType: 'Bundle',
+          type: 'searchset',
+          link: [{ relation: 'next', url: `/fhir/Appointment?_page_token=${requests}` }],
+          entry: [{ resource: { resourceType: 'Appointment', id: `a-${requests}`, status: 'booked' } }],
+        });
+      }),
+    );
+    renderApp('/queue', 'nurse');
+
+    expect(await screen.findByText('Danh sách quá lớn, chỉ tải được 20 lịch hẹn đầu tiên')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^20\+\s*Tất cả/ })).toBeInTheDocument();
+  });
+});

@@ -232,3 +232,23 @@ describe('extraction review', () => {
     expect(await screen.findByText('clinical-error: Verbatim clinical problem')).toBeInTheDocument();
   });
 });
+
+describe('extraction confidence that was never measured', () => {
+  it.each([
+    ['list', '/staff/extractions'],
+    ['detail', '/staff/extractions/x1'],
+  ])('says there is no score on the %s instead of 0%%', async (_view, path) => {
+    server.use(
+      http.get('/api/v1/ai/extractions', () =>
+        HttpResponse.json({ items: [{ ...summary, overallConfidence: null }], nextCursor: null }),
+      ),
+      http.get('/api/v1/ai/extractions/:id', () =>
+        HttpResponse.json({ ...detail, fields: [], overallConfidence: null }),
+      ),
+    );
+    renderApp(path, 'doctor');
+
+    expect((await screen.findAllByText('Chưa có điểm')).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/(^|\s)0%/)).toBeNull();
+  });
+});

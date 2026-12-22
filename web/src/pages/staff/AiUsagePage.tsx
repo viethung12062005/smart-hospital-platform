@@ -11,13 +11,13 @@ const GROUPS: readonly UsageGroup[] = ['task', 'model', 'day'];
 const nf = (n: number) => n.toLocaleString('en-US');
 const usd = (n: number, digits = 4) => `$${n.toFixed(digits)}`;
 
-const TASK_LABELS_VI: Readonly<Record<string, string>> = {
-  'rag-answer': 'Hỏi đáp phác đồ lâm sàng (RAG)',
-  'patient-summary': 'Tóm tắt hồ sơ bệnh án bằng AI',
-  'doc-extraction': 'Bóc tách tài liệu y tế (OCR + LLM)',
-  'document-extraction': 'Bóc tách tài liệu y tế (OCR + LLM)',
-  'booking-agent': 'Trợ lý tư vấn đặt lịch khám',
-  embedding: 'Tạo vector nhúng tri thức (Embedding)',
+/** Task ids the AI service records usage under, mapped to their i18n key. */
+const TASK_LABEL_KEYS: Readonly<Record<string, string>> = {
+  'rag-answer': 'ragAnswer',
+  'patient-summary': 'patientSummary',
+  extraction: 'extraction',
+  'booking-agent': 'bookingAgent',
+  embedding: 'embedding',
 };
 
 /** AI usage and cost (US-052 area, AI10, NFR-C2): tokens and cost by task, model or day, and the daily budget at 80 %. */
@@ -151,7 +151,8 @@ export function AiUsagePage() {
             </thead>
             <tbody>
               {rows.map((r) => {
-                const taskLabel = groupBy === 'task' ? TASK_LABELS_VI[r.key] : undefined;
+                const taskKey = groupBy === 'task' ? TASK_LABEL_KEYS[r.key] : undefined;
+                const taskLabel = taskKey ? t(`usage.task.${taskKey}`) : undefined;
                 return (
                   <tr key={r.key}>
                     <td>
