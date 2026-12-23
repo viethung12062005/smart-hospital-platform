@@ -260,6 +260,7 @@ function json<T>(text: string): T | undefined {
  * the order the server sends them. An `error` event (or an HTTP error before the stream starts) throws an `ApiError`
  * with the Problem Details `code`, so ai-unavailable and ai-budget-exceeded reach `ProblemAlert` like any other error.
  * If the server answers with plain JSON instead of a stream, the same events are produced from it.
+ * A stream that closes without `done` or `error` throws a `NetworkError`, unless `signal` was aborted (the user stopped it).
  */
 export async function* askStream(req: AskRequest, signal?: AbortSignal): AsyncGenerator<AskEvent> {
   const res = await aiFetch('/api/v1/ai/assistant/ask', {
@@ -299,6 +300,10 @@ export async function* askStream(req: AskRequest, signal?: AbortSignal): AsyncGe
     if (e instanceof ApiError || (e as Error).name === 'AbortError') throw e;
     throw new NetworkError(); // the connection broke in the middle of the stream
   }
+  // The stream closed without `done` or `error`. The server ends every answer with one of them (api_assistant.py), so
+  // this is a broken connection (for example a pod that stopped mid-answer), not an answer. Only the user's stop may end
+  // it quietly: the caller then shows the stopped state.
+  if (!signal?.aborted) throw new NetworkError();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
