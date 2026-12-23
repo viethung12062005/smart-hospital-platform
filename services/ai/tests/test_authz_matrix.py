@@ -525,6 +525,12 @@ def test_malformed_path_id_is_refused_or_missing_with_one_audit(ctx: Ctx, op: st
         assert bad not in json.dumps(new[0]), ctx_msg
 
 
+def _bearer_as(role: str) -> dict[str, str]:
+    claims = ROLES[role]
+    assert claims is not None, role
+    return bearer(**claims)
+
+
 def test_conversations_list_query_failure_writes_one_error_event(ctx: Ctx, monkeypatch: pytest.MonkeyPatch) -> None:
     def failing(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
         raise RuntimeError("query failed")
@@ -532,7 +538,7 @@ def test_conversations_list_query_failure_writes_one_error_event(ctx: Ctx, monke
     monkeypatch.setattr(conv, "list_conversations", failing)
     before = Counter(_outcomes(ctx.deps))
     with ctx.tc:
-        res = ctx.tc.get("/api/v1/ai/conversations", headers=bearer(**ROLES["patient_self"]))
+        res = ctx.tc.get("/api/v1/ai/conversations", headers=_bearer_as("patient_self"))
     assert res.status_code == 500
     assert Counter(_outcomes(ctx.deps)) - before == Counter({"error": 1})
 
@@ -544,7 +550,7 @@ def test_conversation_detail_query_failure_writes_one_error_event(ctx: Ctx, monk
     monkeypatch.setattr(conv, "get_conversation", failing)
     before = Counter(_outcomes(ctx.deps))
     with ctx.tc:
-        res = ctx.tc.get(f"/api/v1/ai/conversations/{ctx.conversation_id}", headers=bearer(**ROLES["patient_self"]))
+        res = ctx.tc.get(f"/api/v1/ai/conversations/{ctx.conversation_id}", headers=_bearer_as("patient_self"))
     assert res.status_code == 500
     assert Counter(_outcomes(ctx.deps)) - before == Counter({"error": 1})
 
@@ -555,7 +561,7 @@ def test_review_without_idempotency_key_writes_one_refused_event(ctx: Ctx) -> No
         res = ctx.tc.post(
             f"/api/v1/ai/extractions/{ctx.job_id}/review",
             json={"decision": "rejected", "fields": []},
-            headers=bearer(**ROLES["doctor_care"]),
+            headers=_bearer_as("doctor_care"),
         )
     assert res.status_code == 428, res.text  # the existing contract for a missing Idempotency-Key
     assert res.json()["code"] == "idempotency-key-required"
@@ -568,7 +574,7 @@ def test_review_without_idempotency_key_writes_one_refused_event(ctx: Ctx) -> No
 def test_retry_of_unknown_job_writes_one_denied_event(ctx: Ctx) -> None:
     seen = {r["eventId"] for r in _audit_records(ctx.deps)}
     with ctx.tc:
-        res = ctx.tc.post(f"/api/v1/ai/extractions/{uuid.uuid4()}/retry", headers=bearer(**ROLES["admin"]))
+        res = ctx.tc.post(f"/api/v1/ai/extractions/{uuid.uuid4()}/retry", headers=_bearer_as("admin"))
     assert res.status_code == 404, res.text
     new = [r for r in _audit_records(ctx.deps) if r["eventId"] not in seen]
     assert len(new) == 1, new
@@ -579,7 +585,7 @@ def test_retry_of_unknown_job_writes_one_denied_event(ctx: Ctx) -> None:
 def test_retry_of_job_in_wrong_state_writes_one_refused_event(ctx: Ctx) -> None:
     seen = {r["eventId"] for r in _audit_records(ctx.deps)}
     with ctx.tc:
-        res = ctx.tc.post(f"/api/v1/ai/extractions/{ctx.job_id}/retry", headers=bearer(**ROLES["admin"]))
+        res = ctx.tc.post(f"/api/v1/ai/extractions/{ctx.job_id}/retry", headers=_bearer_as("admin"))
     assert res.status_code == 409, res.text
     new = [r for r in _audit_records(ctx.deps) if r["eventId"] not in seen]
     assert len(new) == 1, new
