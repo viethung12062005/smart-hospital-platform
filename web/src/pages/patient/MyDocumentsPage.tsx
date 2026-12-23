@@ -41,7 +41,7 @@ export function MyDocumentsPage() {
       (displayUserName && displayUserName !== 'Tài khoản mới' ? displayUserName : undefined) ||
       t('relatives.rel.self');
     const items: { readonly patientId: string; readonly label: string; readonly isSelf: boolean }[] = [
-      { patientId: ownPatientId, label: `Bản thân (${selfLabel})`, isSelf: true },
+      { patientId: ownPatientId, label: t('common.selfProfile', { name: selfLabel }), isSelf: true },
     ];
     const displayById = new Map((profilesQuery.data ?? []).map((p) => [p.patientId, p]));
     for (const link of recordLinked) {
@@ -89,7 +89,7 @@ export function MyDocumentsPage() {
               <Group gap={6} align="center">
                 <IconUsers size={16} aria-hidden />
                 <Text size="sm" fw={600}>
-                  Hồ sơ xem tài liệu:
+                  {t('documents.profileFilter')}
                 </Text>
               </Group>
               <Group gap={6} wrap="wrap">

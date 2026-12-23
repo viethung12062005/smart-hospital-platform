@@ -3,10 +3,17 @@ import { expect, test } from '@playwright/test';
 import { goClient, loginAs, type Role } from './helpers';
 
 // NFR-U1: WCAG 2.1 AA on patient screens (plus a quick check of the staff screens that exist).
-const PATIENT_SCREENS = ['/doctors', '/book?specialty=cardiology&practitioner=pr-001', '/appointments'];
+const PATIENT_SCREENS = [
+  '/doctors',
+  '/book?specialty=cardiology&practitioner=pr-001',
+  '/appointments',
+  '/claim-record',
+  '/slots',
+];
 const STAFF_SCREENS: [Role, string][] = [
   ['nurse', '/queue'],
   ['nurse', '/schedule'],
+  ['nurse', '/staff/extractions'],
   ['doctor', '/patients'],
   ['doctor', '/patients/p-001'],
   ['admin', '/staff-accounts'],
@@ -57,6 +64,27 @@ test.describe('TC-NFR-I2 usable on mobile', () => {
       await page.waitForLoadState('networkidle');
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       expect(overflow).toBeLessThanOrEqual(1);
+    });
+  }
+
+  for (const [lang, buttonLabel] of [
+    ['vi', 'Đăng ký tài khoản bệnh nhân mới'],
+    ['en', 'Register a new patient account'],
+  ] as const) {
+    test(`@mobile no overflow or clipped button label on /login at 360px (${lang})`, async ({ page }) => {
+      await page.setViewportSize({ width: 360, height: 800 });
+      await page.addInitScript((l) => localStorage.setItem('shp.lang', l), lang);
+      await page.goto('/login');
+      const signUpBtn = page.getByRole('button', { name: buttonLabel });
+      await expect(signUpBtn).toBeVisible();
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      expect(overflow).toBeLessThanOrEqual(1);
+      const labelMetrics = await signUpBtn.locator('.mantine-Button-label').evaluate((el) => ({
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      }));
+      expect(labelMetrics.clientWidth).toBeGreaterThan(0);
+      expect(labelMetrics.scrollWidth).toBeLessThanOrEqual(labelMetrics.clientWidth);
     });
   }
 });

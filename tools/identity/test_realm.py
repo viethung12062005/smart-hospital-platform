@@ -52,6 +52,12 @@ def test_environments_share_roles_and_every_common_client() -> None:
     assert local["roles"] == prod["roles"]
     # ADR-0017: 15 minutes at most
     assert local["accessTokenLifespan"] == prod["accessTokenLifespan"] <= 900
+    # pinned, so a Keycloak upgrade cannot change them: 30 minutes idle, 10 hours at most
+    for limit, seconds in (
+        ("ssoSessionIdleTimeout", 1800),
+        ("ssoSessionMaxLifespan", 36000),
+    ):
+        assert local[limit] == prod[limit] == seconds
     shared = set(clients("local")) & set(clients("prod"))
     assert {"shp-web", "shp-api"} <= shared
     for client_id in shared:
@@ -395,6 +401,24 @@ def test_oci_realm_uses_client_secret_placeholders_without_k8s_idp() -> None:
     assert "secret" not in oci_clients["shp-web"]
     flows = {f["alias"] for f in built["authenticationFlows"]}
     assert "Browser - Staff MFA" in flows
+
+
+def test_ml_may_call_clinical_with_single_target_policy() -> None:
+    """Consent C34: svc-ml calls clinical with call-clinical scope and internal.clinical role."""
+    for env in ("local", "prod", "oci"):
+        built = realm.build(env)
+        ml_client = clients(env)["svc-ml"]
+        assert set(ml_client["optionalClientScopes"]) == {
+            "call-scheduling",
+            "call-clinical",
+        }, env
+        roles = {u["username"]: u["realmRoles"] for u in built["users"]}
+        assert set(roles["service-account-svc-ml"]) == {
+            "internal.scheduling",
+            "internal.clinical",
+        }, env
+        policy_names = {p["name"] for p in built["clientPolicies"]["policies"]}
+        assert "shp-reject-call-clinical-plus-call-scheduling" in policy_names, env
 
 
 def load_tests(

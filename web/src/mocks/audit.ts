@@ -27,9 +27,12 @@ function caller(request: Request) {
   try {
     const claims = decodeJwtPayload(auth.slice(7));
 
+    const roles = rolesFromClaims(claims);
+
     return {
       sub: String(claims['sub'] ?? ''),
-      ...auditPermissions(rolesFromClaims(claims)),
+      roles,
+      ...auditPermissions(roles),
     };
   } catch {
     return undefined;
@@ -482,6 +485,57 @@ export const auditHandlers = [
           'Cache-Control': 'no-store',
         },
       },
+    );
+  }),
+
+  http.get(`${BASE}/my-access-log`, ({ request }) => {
+    const me = caller(request);
+    if (!me) return problem(request, 401, 'unauthenticated');
+    if (!me.roles.includes('patient')) return problem(request, 403, 'forbidden');
+
+    const qs = new URL(request.url).searchParams;
+    for (const key of qs.keys()) {
+      if (key !== 'limit' && key !== 'cursor') {
+        return problem(request, 400, 'unsupported-parameter');
+      }
+    }
+
+    const limit = Number(qs.get('limit') ?? 20);
+    const offset = Number(qs.get('cursor') ?? 0);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(offset) || offset < 0) {
+      return problem(request, 400, 'validation-failed');
+    }
+
+    const mockItems = [
+      {
+        occurredAt: '2026-12-22T02:02:00Z',
+        actorRole: 'doctor',
+        actorName: 'BS. Nguyễn Minh Anh',
+        department: 'Tim mạch',
+        action: 'read',
+        purposeOfUse: 'TREAT',
+        emergencyAccess: false,
+        dpoReviewStatus: null,
+      },
+      {
+        occurredAt: '2026-12-20T08:15:00Z',
+        actorRole: 'doctor',
+        actorName: 'BS. Trần Quốc Bảo',
+        department: 'Cấp cứu',
+        action: 'break-glass-start',
+        purposeOfUse: 'ETREAT',
+        emergencyAccess: true,
+        dpoReviewStatus: 'pending',
+      },
+    ];
+
+    const pageItems = mockItems.slice(offset, offset + limit);
+    return HttpResponse.json(
+      {
+        items: pageItems,
+        nextCursor: offset + limit < mockItems.length ? String(offset + limit) : null,
+      },
+      { headers: { 'Cache-Control': 'no-store' } },
     );
   }),
 ];

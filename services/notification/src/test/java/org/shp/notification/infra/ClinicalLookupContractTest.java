@@ -23,7 +23,7 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * CLN-12: notification's client of clinical's contact lookup against the published operation C34 of
+ * CLN-12: notification's client of clinical's contact lookup against the published operation C39 of
  * {@code contracts/openapi/clinical.yaml}: the path it calls, the examples it reads, and the
  * published errors. Fake data.
  */

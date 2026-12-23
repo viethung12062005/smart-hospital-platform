@@ -103,6 +103,12 @@ resource `Timeline` (`clinical: true`, action `read`) with `TL-READ-DOC` (`care`
 `PAT-READ-LINKED`) open the timeline. The three rules already read every item type, so one `Timeline` decision covers the
 items it returns; every call writes one `read` audit record (09 C19).
 
+**Privacy rights (proposal; needs the SA's agreement):**
+- `Consent` (`clinical: true`, actions `read`, `update`): C32/C33. Rules `CONSENT-READ-OWN`, `CONSENT-READ-GUARDIAN`, `CONSENT-UPD-OWN`, `CONSENT-UPD-GUARDIAN` (all `role: patient`, `purpose: PATRQT`). Adult delegates (`relationship=proxy`) have no rule and receive `403 forbidden`; unrelated patients receive `404 not-found` (audited as `denied`, §6); staff (`doctor`, `nurse`, `admin`, `dpo`) have no rule and receive `403 forbidden`. Guardian decisions are audited with `onBehalfOf` and `relationship=guardian`.
+- `PatientAccessLog` (`clinical: false`, action `read`): A7. Rule `PALOG-READ-PAT` (`role: patient`, `when: []`, `purpose: PATRQT`); the service always forces `patientId = caller's fhirUser`.
+- `DataRequest` (`clinical: false`, actions `create`, `read`, `download`): C35. Patient rules `DREQ-CREATE-PAT`, `DREQ-READ-PAT`, `DREQ-DL-PAT` (`when: [own]`, `purpose: PATRQT`).
+- DPO processing of data requests (C36) uses `Audit:review` (`AUDIT-REVIEW-DPO`, `purpose: HOPERAT`), which is DPO-only and preserves the `validate_authz.py` invariant that `dpo` only holds rules on `Audit` (metadata only, no clinical content) as well as `AuditTest`'s action mapping.
+
 **Test generation (SHR-26):** `AuthzTestGenerator` in `libs/java/shp-authz` derives the test grid from the matrix itself: every
 declared `(resource, action)` × each of the 5 roles × every combination of conditions that pair's rules use (honouring the
 `care`/`not-care` and encounter-status complements). Each `AuthzTestCase` states the expected outcome — Allow with the matching

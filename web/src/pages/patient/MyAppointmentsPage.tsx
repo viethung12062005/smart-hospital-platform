@@ -271,7 +271,7 @@ export function MyAppointmentsPage() {
               <Group gap={6} align="center">
                 <IconUsers size={16} aria-hidden />
                 <Text size="sm" fw={600}>
-                  Hồ sơ người khám:
+                  {t('appt.profileFilter')}
                 </Text>
               </Group>
               <Group gap={6} wrap="wrap">
@@ -286,7 +286,9 @@ export function MyAppointmentsPage() {
                       variant={active ? 'filled' : 'default'}
                       onClick={() => setProfileFilter(ref)}
                     >
-                      {info?.isSelf ? `Bản thân (${info.name})` : `${info?.name ?? ref} · ${info?.relLabel ?? ''}`}
+                      {info?.isSelf
+                        ? t('common.selfProfile', { name: info.name })
+                        : `${info?.name ?? ref} · ${info?.relLabel ?? ''}`}
                       {count > 0 ? ` (${count})` : ''}
                     </Button>
                   );
@@ -296,7 +298,7 @@ export function MyAppointmentsPage() {
                   variant={activeProfileFilter === 'all' ? 'filled' : 'default'}
                   onClick={() => setProfileFilter('all')}
                 >
-                  Tất cả hồ sơ gia đình
+                  {t('appt.allFamily')}
                 </Button>
               </Group>
             </Group>
@@ -311,16 +313,16 @@ export function MyAppointmentsPage() {
                 <IconUsers size={18} aria-hidden />
                 <div>
                   <Text size="sm" fw={700}>
-                    Lịch hẹn đặt hộ người thân &amp; trẻ em
+                    {t('appt.bookedForFamilyTitle')}
                   </Text>
                   <Text size="sm">
-                    Bạn đang có <strong>{linkedUpcomingBookedCount}</strong> lịch hẹn sắp tới đã đặt hộ người thân hoặc
-                    trẻ em.
+                    {t('appt.bookedForFamilyPre')} <strong>{linkedUpcomingBookedCount}</strong>{' '}
+                    {t('appt.bookedForFamilyPost')}
                   </Text>
                 </div>
               </Group>
               <Button size="xs" variant="default" onClick={() => setProfileFilter('all')}>
-                Xem tất cả lịch hẹn gia đình
+                {t('appt.viewAllFamily')}
               </Button>
             </Group>
           </Card>
@@ -346,7 +348,7 @@ export function MyAppointmentsPage() {
                 <thead>
                   <tr>
                     <th>{t('appt.when')}</th>
-                    {showPatientColumn && <th>Người khám</th>}
+                    {showPatientColumn && <th>{t('appt.examinee')}</th>}
                     <th>{t('appt.doctor')}</th>
                     <th>{t('appt.specialty')}</th>
                     <th>{t('appt.status')}</th>
@@ -415,7 +417,7 @@ export function MyAppointmentsPage() {
                 <dd className="strong">{vnDateTime(detail.data.start)}</dd>
                 {hasLinkedProfiles && (
                   <>
-                    <dt>Người khám</dt>
+                    <dt>{t('appt.examinee')}</dt>
                     <dd>
                       {(() => {
                         const pRef = participantRef(detail.data, 'Patient');
@@ -461,7 +463,7 @@ export function MyAppointmentsPage() {
                             </>
                           );
                         }
-                        return prevId ? `Mã lịch cũ #${prevId.slice(-6)}` : '—';
+                        return prevId ? t('appt.previousAppointment', { id: prevId.slice(-6) }) : '—';
                       })()}
                     </dd>
                   </>

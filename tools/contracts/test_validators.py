@@ -113,7 +113,7 @@ class OpenApiPaths(unittest.TestCase):
                     "required": ["validUntil"],
                     "properties": {"validUntil": {"type": "string", "format": "date-time"}},
                 }}},
-                "paths": {"/internal/v1/x": {"get": {"operationId": "C32", "responses": {"200": {
+                "paths": {"/internal/v1/x": {"get": {"operationId": "C37", "responses": {"200": {
                     "description": "Success",
                     "content": {"application/json": {
                         "schema": {"$ref": "#/components/schemas/Exp"},
@@ -137,7 +137,7 @@ class OpenApiPaths(unittest.TestCase):
         def check(value):
             spec = {
                 "components": clinical["components"],
-                "paths": {"/internal/v1/care-relationships/check": {"get": {"operationId": "C32", "responses": {"200": {
+                "paths": {"/internal/v1/care-relationships/check": {"get": {"operationId": "C37", "responses": {"200": {
                     "description": "Success",
                     "content": {"application/json": {
                         "schema": {"$ref": "#/components/schemas/CareCheck"},
@@ -165,7 +165,8 @@ class OpenApiPaths(unittest.TestCase):
             (Path(__file__).resolve().parents[2] / "contracts/openapi/clinical.yaml").read_text(encoding="utf-8")
         )
         by_id = {op["operationId"]: op for item in clinical["paths"].values() for op in item.values()}
-        for op_id in ("C30", "C32", "C33", "C35"):
+        for op_id in ("C30", "C37", "C38", "C40", "C41"):
             with self.subTest(op_id=op_id):
                 self.assertEqual(by_id[op_id]["responses"]["403"]["description"], "Insufficient permission")
+        self.assertEqual(by_id["C39"]["responses"]["403"]["description"], "Insufficient permission (audited)")
         self.assertEqual(by_id["C34"]["responses"]["403"]["description"], "Insufficient permission (audited)")

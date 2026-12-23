@@ -22,8 +22,8 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * CLN-12: scheduling's clients of clinical's internal lookups against the published operations C33
- * and C35 of {@code contracts/openapi/clinical.yaml}: the path they call, the examples they read,
+ * CLN-12: scheduling's clients of clinical's internal lookups against the published operations C38
+ * and C40 of {@code contracts/openapi/clinical.yaml}: the path they call, the examples they read,
  * and the published errors. Fake data.
  */
 class ClinicalLookupContractTest {

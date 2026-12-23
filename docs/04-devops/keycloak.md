@@ -139,10 +139,12 @@ The endpoint side: `require_service(<target>, "svc-<caller>")` (Python `Authenti
 `ShpJwt.requireService`) checks `azp` against the allow-list and requires the role `internal.<target>`. Use the guard on
 every `/internal` endpoint; the gateway additionally never routes `/internal/**` from outside.
 
-Callers today, straight from `services.json`: `scheduling`, `notification`, `document`, `ai` and `audit` call `clinical`
-(identity lookup, 09 section 4); `clinical` calls `document`, `scheduling` and `notification`; `ml` calls `scheduling`;
-`ai` may also exchange a user token for `clinical` and `scheduling`. A service that resolves identities must be a caller
-in `services.json`; otherwise its token request is refused and every request it serves fails (SHR-32 added `audit`).
+Callers today, straight from `services.json`: `scheduling`, `notification`, `document`, `ai`, `ml` and `audit` call `clinical`
+(identity lookup, 09 section 4; AI-processing consent check C34 for `ai` and `ml`); `clinical` calls `document`, `scheduling`
+and `notification`; `ml` calls `scheduling` and `clinical`; `ai` may also exchange a user token for `clinical` and `scheduling`.
+A service that resolves identities or checks consent must be a caller in `services.json`; otherwise its token request is refused
+and every request it serves fails (SHR-32 added `audit`; privacy consent rollout added `ml` -> `clinical`, applied to an existing
+live realm via the idempotent script `tools/identity/grant-ml-clinical.sh`).
 
 What a Java service sets to use its client (`ServiceTokenInterceptor`, library `shp-web`; the Helm values live in
 `shp-platform-templates` and `shp-gitops`): `OIDC_CLIENT_SECRET` from a Secret (`secretEnv`) in the secret mode, or

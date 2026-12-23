@@ -177,6 +177,31 @@ SERVICE_SCHEMAS = {"audit": {
             "nextCursor": {"type": ["string", "null"], "description": "Opaque; null on the last page"},
         },
     },
+    # 05-storage-audit-blob §1.3, A7 and A8.
+    "PatientAccessLogItem": {
+        "type": "object",
+        "required": ["occurredAt", "actorRole", "actorName", "department", "action", "purposeOfUse", "emergencyAccess",
+                     "dpoReviewStatus"],
+        "properties": {
+            "occurredAt": string(format="date-time"),
+            "actorRole": enum(["doctor", "nurse"]),
+            "actorName": {"type": ["string", "null"], "description": "Display name; null when it cannot be resolved"},
+            "department": {"type": ["string", "null"]},
+            "action": enum(AUDIT_ACTIONS),
+            "purposeOfUse": enum(PURPOSES_OF_USE),
+            "emergencyAccess": {"type": "boolean"},
+            "dpoReviewStatus": {"type": ["string", "null"], "enum": ["pending", "reviewed", None],
+                                "description": "Null for a row that is not an emergency access"},
+        },
+    },
+    "PatientAccessLogPage": {
+        "type": "object",
+        "required": ["items", "nextCursor"],
+        "properties": {
+            "items": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/PatientAccessLogItem"}},
+            "nextCursor": {"type": ["string", "null"], "description": "Opaque; null on the last page"},
+        },
+    },
 }, "clinical": {
     "BreakGlassSessionList": {
         "type": "object",
@@ -308,26 +333,46 @@ OPERATIONS = {
         {"patient": {"fhirUser": "Patient/0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e01", "roles": ["patient"], "disabled": False,
                      "linkedProfiles": [{"patientId": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02", "relationship": "proxy",
                                          "scope": "booking", "expiresAt": "2027-11-01T00:00:00Z"}]}}),
-    ("clinical", "C32"): internal_lookup(
+    ("clinical", "C34"): internal_lookup(
+        "The patient's current consent for the purpose, read from the database on every call", {
+            "type": "object", "required": ["patientId", "purpose", "granted", "version", "termsVersion", "recordedAt"],
+            "additionalProperties": False,
+            "properties": {"patientId": string(format="uuid"), "purpose": string(minLength=1, maxLength=64),
+                           "granted": {"type": "boolean"}, "version": {"type": "integer", "minimum": 0},
+                           "termsVersion": {"type": ["string", "null"]},
+                           "recordedAt": {"type": ["string", "null"], "format": "date-time"}}},
+        {"granted": {"patientId": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02", "purpose": "ai-triage", "granted": True,
+                     "version": 2, "termsVersion": "2026-06", "recordedAt": "2026-11-20T02:15:00Z"},
+         "absent": {"patientId": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02", "purpose": "ai-triage", "granted": False,
+                    "version": 0, "termsVersion": None, "recordedAt": None}},
+        drop=(),
+        audited=True,
+        parameters=(query_param("purpose", string(minLength=1, maxLength=64), "Processing purpose", required=True),)),
+    ("clinical", "C37"): internal_lookup(
         "Whether the practitioner has care of the patient now", ref("CareCheck"),
         {"care": {"care": True, "via": "appointment", "validUntil": "2026-12-31T00:00:00Z"}, "none": {"care": False}},
         drop=("404",),  # an unknown practitioner or patient is care: false
         parameters=(query_param("practitioner", fhir_id(), "Practitioner id", required=True),
                     query_param("patient", fhir_id(), "Patient id", required=True))),
-    ("clinical", "C33"): internal_lookup(
+    ("clinical", "C38"): internal_lookup(
         "The practitioner's roles, inactive ones included; empty when there are none",
         {"type": "array", "items": ref("PractitionerRoleSummary")},
         {"roles": [{"id": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e03", "specialty": "cardiology", "code": "doctor", "active": True},
                    {"id": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e04", "specialty": "dermatology", "code": "doctor", "active": False}],
          "none": []}),
-    ("clinical", "C34"): internal_lookup(
+    ("clinical", "C39"): internal_lookup(
         "Contact information; every call is audited", ref("PatientContact"),
         {"contact": {"phone": "+84900000001", "email": "synthetic.patient@example.org", "locale": "vi"},
          "noEmail": {"phone": "+84900000002", "email": None, "locale": "en"}},
         audited=True),
-    ("clinical", "C35"): internal_lookup(
+    ("clinical", "C40"): internal_lookup(
         "The ten-year age band, counted in Vietnam time", ref("PatientAgeBand"),
         {"band": {"ageBand": "30-39"}, "unknown": {"ageBand": "unknown"}}),
+    ("clinical", "C41"): internal_lookup(
+        "The practitioner's display name and primary active department, for the access log", {
+            "type": "object", "required": ["displayName", "department"], "additionalProperties": False,
+            "properties": {"displayName": string(), "department": string()}},
+        {"summary": {"displayName": "BS. Nguyen Minh Anh", "department": "Cardiology"}}),
     ("clinical", "C20"): {
         "drop_responses": ["200"],  # a session is created: 201, never 200
         "responses": {
@@ -617,6 +662,18 @@ OPERATIONS = {
             "application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}}
             for code, description in (("412", "If-Match version conflict"), ("428", "Required precondition missing"))},
     },
+} | {
+    ("audit", op): {
+        "parameters": [
+            query_param("limit", {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}, "Page size"),
+            query_param("cursor", string(minLength=1, maxLength=2048), "nextCursor of the previous page"),
+        ],
+        "responses": {
+            "200": {"description": "Accesses of the last 12 months, newest first",
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PatientAccessLogPage"}}}},
+        },
+    }
+    for op in ("A7", "A8")
 }
 
 
