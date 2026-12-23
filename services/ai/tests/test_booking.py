@@ -1648,7 +1648,7 @@ def _run_searches_with_trace(
     seen_messages: list[list[ChatMessage]] = []
 
     class StubRouter:
-        def complete(self, task: str, messages: Sequence[ChatMessage], **kw: Any) -> RouterResult:
+        def complete(self, task: str, messages: Sequence[ChatMessage], *a: Any, **kw: Any) -> RouterResult:
             seen_messages.append(list(messages))
             return replies.pop(0)
 
