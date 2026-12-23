@@ -82,12 +82,15 @@ class PiiMaskingConverterTest {
   void credentialPatternsStayLinearOnLongInput() {
     // The converter is called directly: a Mockito mock inside the timed block would count class
     // loading and make the check depend on machine load. The inputs are short enough to finish in
-    // milliseconds with linear patterns, but long enough that a quadratic one exceeds the limit
-    // (the email pattern with a \b start needs about 8 s for "a." repeated 20_000 times).
+    // milliseconds with linear patterns, but long enough that a quadratic one exceeds the limit.
+    // "a." without an "@" is the case that catches a missing lookbehind on the email pattern:
+    // without
+    // it, every start position rescans the whole run (about 9 s at 40_000 repeats, against a 2 s
+    // limit).
     List<String> inputs =
         List.of(
             "eyJ-".repeat(20_000),
-            "a.".repeat(20_000),
+            "a.".repeat(40_000),
             "Bearer" + " ".repeat(40_000) + "!",
             "Bearer a".repeat(20_000));
     // warm up on short prefixes: the first calls run interpreted and would otherwise eat the budget
@@ -100,27 +103,20 @@ class PiiMaskingConverterTest {
 
   @Test
   void masksNationalIdWrittenInGroups() {
-    // CCCD (12 digits) and CMND (9 digits) as people write them: groups separated by a space, a dot
-    // or a dash. The 3-3-3 CMND cases are Java-only: shp_platform.pii does not match them, so that
-    // clinical readings such as "120 130 140" stay readable for the LLM (see
-    // test_pii_synthetic.py).
+    // CCCD (12 digits) as people write it: groups of 4-4-4 or 3-3-3-3, separated by a space, a dot
+    // or a dash. A 12-digit CCCD starts with 0, so only a group starting with 0 is matched; this is
+    // the same rule as shp_platform.pii (see test_pii_synthetic.py).
     for (String id :
-        List.of(
-            "079 085 001 234",
-            "0790.8500.1234",
-            "0790-8500-1234",
-            "079 085 001 234".replace(' ', '.'),
-            "012 345 678",
-            "012.345.678",
-            "012-345-678")) {
+        List.of("079 085 001 234", "0790.8500.1234", "0790-8500-1234", "079.085.001.234")) {
       assertThat(mask("national id " + id + " end")).isEqualTo("national id [REDACTED] end");
     }
   }
 
   @Test
   void leavesNonIdentifierNumbersReadable() {
-    // timestamps, durations, epoch values, trace and span ids, vitals and grouped numbers that are
-    // not an ID
+    // timestamps, durations, epoch values, trace and span ids, vitals, amounts and grouped numbers
+    // that are not an ID. The 3-3-3 CMND form is not matched in either language, so clinical
+    // readings and amounts such as "120 130 140" or "123.456.789 đ" stay readable.
     for (String text :
         List.of(
             "started at 10:30:15.123, took 1234 ms",
@@ -129,9 +125,25 @@ class PiiMaskingConverterTest {
             "trace 4bf92f3577b34da6a3ce929d0e0e4736 span 00f067aa0ba902b7",
             "card 1234 5678 9012 3456 is not an ID",
             "huyết áp 120/80 mmHg, nhiệt độ 37.2 độ",
-            "tổng 1.234.567 đ, mã 12 34 56")) {
+            "tổng 1.234.567 đ, mã 12 34 56",
+            "tổng 100.000.000 VND, 100 000 000",
+            "thanh toán 150.000.000 đ",
+            "gia 2100 1500 1800 dong",
+            "kết quả 120 130 140 ghi nhận",
+            "kết quả 120 130 140 150 ghi nhận",
+            "số 123.456.789 đ và 012 345 678 không phải mã định danh")) {
       assertThat(mask(text)).isEqualTo(text);
     }
+  }
+
+  @Test
+  void emailDomainEndsAtAWordCharacter() {
+    // a dash or dot after the domain is punctuation, not part of the address
+    assertThat(mask("mail x@y.com- now")).isEqualTo("mail [REDACTED]- now");
+    assertThat(mask("mail a@b.cd- ok")).isEqualTo("mail [REDACTED]- ok");
+    assertThat(mask("mail x@y.com. now")).isEqualTo("mail [REDACTED]. now");
+    assertThat(mask("mail x@y.com, now")).isEqualTo("mail [REDACTED], now");
+    assertThat(mask("mail x@my-host.com now")).isEqualTo("mail [REDACTED] now");
   }
 
   @Test

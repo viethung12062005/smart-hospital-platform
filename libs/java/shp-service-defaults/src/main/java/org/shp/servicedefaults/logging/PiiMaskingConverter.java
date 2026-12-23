@@ -27,24 +27,25 @@ public final class PiiMaskingConverter extends MessageConverter {
           Pattern.compile("(?i)\\bBearer[ \\t]++[A-Za-z0-9._~+/-]+=*"),
           Pattern.compile(
               "(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*+"),
-          // email: the whole local part ("o'brien", "user%tag", "nguyễn") is masked.
+          // email: the whole local part ("o'brien", "user%tag", "nguyễn") is masked. A domain label
+          // ends in a word character, so a dash or dot after the address is left out of the match.
           // UNICODE_CHARACTER_CLASS makes \w and \b match Python's Unicode behaviour.
           // Possessive quantifiers keep the domain from recursing deeply (StackOverflowError
           // on "x@a.b.a.b...") and from backtracking; the lookbehind starts a match only at the
           // beginning of a run (\b goes quadratic on "a.b.c...").
           Pattern.compile(
-              "(?<![\\w.+'%-])[\\w.+'%-]+@[\\w-]++(?:\\.[\\w-]++)++\\b",
+              "(?<![\\w.+'%-])[\\w.+'%-]+@\\w++(?:-++\\w++)*+(?:\\.\\w++(?:-++\\w++)*+)++\\b",
               Pattern.UNICODE_CHARACTER_CLASS),
           // national id: CCCD 12 digits, CMND 9 digits, also written in groups
-          // (4-4-4 or 3-3-3-3 for CCCD, 3-3-3 for CMND) with one kind of separator
-          // (space, dot or dash), not part of a longer run of numbers (CLN-32 found
-          // "0000 8506 7890" passing). Differs from shp_platform.pii (NATIONAL_ID) on
-          // purpose: that one drops the 3-3-3 form, because clinical text sent to the LLM
-          // contains readings such as "120 130 140"; log lines carry no such readings.
+          // (4-4-4 or 3-3-3-3 for CCCD) with one kind of separator (space, dot or dash), not part
+          // of a longer run of numbers (CLN-32 found "0000 8506 7890" passing). A 12-digit CCCD
+          // starts with 0, so a grouped form must start with 0: "120 130 140" or "123.456.789 đ"
+          // are readings and amounts, not IDs. Same rule as shp_platform.pii (NATIONAL_ID); the
+          // 3-3-3 form of a 9-digit CMND is not matched in either language.
           Pattern.compile(
               "(?<!\\d)(?:\\d{12}|\\d{9})(?!\\d)"
-                  + "|(?<!\\d)(?<!\\d[ .-])(?:\\d{4}([ .-])\\d{4}\\1\\d{4}"
-                  + "|\\d{3}([ .-])\\d{3}\\2\\d{3}\\2\\d{3}|\\d{3}([ .-])\\d{3}\\3\\d{3})(?!\\d)(?![ .-]\\d)"),
+                  + "|(?<!\\d)(?<!\\d[ .-])(?:0\\d{3}([ .-])\\d{4}\\1\\d{4}"
+                  + "|0\\d{2}([ .-])\\d{3}\\2\\d{3}\\2\\d{3})(?!\\d)(?![ .-]\\d)"),
           // UUID (record id)
           Pattern.compile(
               "\\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b"),
