@@ -40,7 +40,7 @@ public class MongoPreferenceStore {
                 doc.getString("locale"),
                 doc.getString("quietStart"),
                 doc.getString("quietEnd")),
-            ((Number) doc.get("version")).longValue()));
+            doc.get("version") instanceof Number version ? version.longValue() : 0L));
   }
 
   /**

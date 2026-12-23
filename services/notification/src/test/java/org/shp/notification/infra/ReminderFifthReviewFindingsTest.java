@@ -199,6 +199,41 @@ class ReminderFifthReviewFindingsTest {
     assertThat(reminder(id).getString("slaOutcome")).isEqualTo("met");
   }
 
+  // The validator does not require version, so such a document must still honour quiet hours.
+  @Test
+  void preferencesWithoutAVersionStillMoveTheBaseline() {
+    MutableClock clock = new MutableClock(TEN_PM_ICT.plus(Duration.ofMinutes(5)));
+    ReminderSlaMetrics slaMetrics = new ReminderSlaMetrics(new SimpleMeterRegistry());
+    String id = insertQuietHoursReminder("Appointment/" + UUID.randomUUID());
+    mongo.updateMulti(new Query(), new Update().unset("version"), "preferences");
+
+    assertThat(new MongoReminderWorkQueue(mongo, clock).evaluateOverdueSla(slaMetrics)).isZero();
+    assertThat(reminder(id).getDate("slaScheduledAt").toInstant()).isEqualTo(SEVEN_AM_ICT);
+  }
+
+  @Test
+  void oneCorruptPreferenceDocumentDoesNotStopSweepsClaimsOrCancellation() {
+    MutableClock clock = new MutableClock(TEN_PM_ICT.plus(Duration.ofMinutes(5)));
+    ReminderSlaMetrics slaMetrics = new ReminderSlaMetrics(new SimpleMeterRegistry());
+    MongoReminderWorkQueue queue = new MongoReminderWorkQueue(mongo, clock);
+    String corruptRef = "Appointment/" + UUID.randomUUID();
+    String corrupt = insertQuietHoursReminder(corruptRef);
+    mongo.updateMulti(
+        new Query(), new Update().set("quietStart", 22).set("channels", "email"), "preferences");
+    String healthy = insertQuietHoursReminder("Appointment/" + UUID.randomUUID());
+
+    assertThat(queue.evaluateOverdueSla(slaMetrics)).isEqualTo(1);
+    assertThat(reminder(corrupt).getString("slaOutcome")).isEqualTo("missed");
+    assertThat(reminder(healthy).getString("slaOutcome")).isNull();
+    assertThat(queue.reconcileExpiredBacklog(Duration.ofHours(2), slaMetrics)).isZero();
+
+    mongo.updateMulti(new Query(), new Update().unset("slaScheduledAt"), "reminders");
+    assertThat(queue.claimNext()).isPresent();
+    mongo.updateMulti(new Query(), new Update().unset("slaScheduledAt"), "reminders");
+    new ReminderService(mongo, tx, clock).onCancelled(cancelledEvent(corruptRef));
+    assertThat(reminder(corrupt).getString("status")).isEqualTo("cancelled");
+  }
+
   @Test
   void quietHoursReminderStillMissesAndExpiresAfterItsAdjustedDeadline() {
     MutableClock clock = new MutableClock(SEVEN_AM_ICT.plus(Duration.ofMinutes(6)));

@@ -102,8 +102,9 @@ public final class QuietHoursSlaBaseline {
           .find(patientId)
           .map(p -> policy.adjustDueAt(original, ReminderKind.T_24H.value(), p.preferences()))
           .orElse(original);
-    } catch (IllegalArgumentException e) {
-      // One unreadable preference document must not stop the sweep for every other patient.
+    } catch (IllegalArgumentException | ClassCastException | NullPointerException e) {
+      // One unreadable preference document must not stop the sweep for every other patient. A
+      // database error still propagates: it must not freeze an unadjusted baseline.
       LOG.warn("Ignoring unreadable quiet hours for reminder {}", reminder.get("_id"));
       return original;
     }
