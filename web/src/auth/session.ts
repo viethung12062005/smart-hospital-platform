@@ -109,7 +109,13 @@ export async function signOut(): Promise<void> {
     mockUser = undefined;
     return;
   }
-  await oidc().signoutRedirect();
+  const m = oidc();
+  try {
+    await m.signoutRedirect();
+  } catch {
+    // Identity provider unreachable (offline, IdP down): still drop the local session so a reload does not restore it.
+    await m.removeUser().catch(() => undefined);
+  }
 }
 
 /** Mock users for mock mode and tests (synthetic data per docs/00-synthetic-data.md). */

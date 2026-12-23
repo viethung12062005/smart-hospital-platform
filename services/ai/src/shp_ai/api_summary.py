@@ -95,7 +95,9 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             if cached is not None:
                 out = dict(cached["response"])
             else:
-                res = summarize(d.router, ev, reader.practitioner_names)
+                # read only when a model is about to be called; a failed lookup ends the request before that call
+                names = (*reader.practitioner_names, *reader.patient_names(pid)) if ev else ()
+                res = summarize(d.router, ev, names)
                 cfg = d.extras["llm_config"]
                 for a in res.attempts:
                     usage.record(d.db, TASK, a, cost_usd(cfg, a.provider, a.tokens_in, a.tokens_out), "doctor")

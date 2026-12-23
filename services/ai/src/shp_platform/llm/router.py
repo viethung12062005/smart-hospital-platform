@@ -17,7 +17,7 @@
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -29,7 +29,7 @@ from shp_platform.llm.provider import (
     StreamingProvider,
     estimate_tokens,
 )
-from shp_platform.pii import Redaction, StreamRestorer, redact
+from shp_platform.pii import Redaction, Redactor, StreamRestorer
 
 
 @dataclass(frozen=True)
@@ -61,6 +61,15 @@ class RouterResult:
     budget_exceeded: bool = False
     tool_calls: tuple[Any, ...] = ()  # ToolCall; empty unless the task calls complete(..., tools=...)
     errors: list[str] = field(default_factory=list)  # "deepseek:timeout"; contains no content
+    redactions: Sequence[Redaction] = field(default=(), repr=False)  # what was masked for the step that answered
+
+    def restore(self, value: str, json_text: bool = False) -> str:
+        """Put masked values back into text taken from `tool_calls` (`text` is already restored); `json_text=True` for
+        the whole `arguments` string. A caller that sends the calls back to the model must send the restored ones: the
+        next call has its own numbering and masks them again."""
+        for r in self.redactions:
+            value = r.restore(value, json_text)
+        return value
 
 
 @dataclass(frozen=True)
@@ -202,11 +211,13 @@ class Router:
         known_pii: Mapping[str, Iterable[str]] | None = None,
         start_level: int = 0,
         tools: Sequence[dict[str, object]] | None = None,
+        json_reply: bool = False,
     ) -> RouterResult:
         """`start_level`: skip the first steps (for example retry with the next model when the output fails a check).
         `tools`: OpenAI function-calling tool definitions (booking-agent, PY-07); the model may return `tool_calls`
         instead of `text` — the caller executes the tool and calls again with the result appended to `messages`
-        (role="tool")."""
+        (role="tool").
+        `json_reply`: the model answers with JSON, so restored values are escaped and the text stays valid JSON."""
         cfg = self._tasks[task]
         result = RouterResult(answered=False, final_fallback=cfg.final_fallback)
         if self.budget_exhausted():
@@ -234,8 +245,9 @@ class Router:
                 continue
             text = c.text
             for r in redactions:
-                text = r.restore(text)
+                text = r.restore(text, json_reply)
             self._succeeded(result, step, level, c, text)
+            result.redactions = redactions
             return result
         return result
 
@@ -245,12 +257,13 @@ class Router:
         messages: Sequence[ChatMessage],
         known_pii: Mapping[str, Iterable[str]] | None = None,
         start_level: int = 0,
+        json_reply: bool = False,
     ) -> RouterStream:
         """Like `complete` (no tools), delivering the answer as it is generated: `StreamDelta`* with a
         `StreamReset` whenever a step fails after producing text, then exactly one `StreamEnd`.
         A provider without `stream` is called with `complete` and its answer arrives as one delta."""
         result = RouterResult(answered=False, final_fallback=self._tasks[task].final_fallback)
-        events = self._stream(task, messages, known_pii, start_level, result)
+        events = self._stream(task, messages, known_pii, start_level, result, json_reply)
         return RouterStream(events, result, events.close)
 
     def _stream(
@@ -260,6 +273,7 @@ class Router:
         known_pii: Mapping[str, Iterable[str]] | None,
         start_level: int,
         result: RouterResult,
+        json_reply: bool,
     ) -> Generator[StreamEvent]:
         cfg = self._tasks[task]
         if self.budget_exhausted():
@@ -276,7 +290,7 @@ class Router:
                 result.errors.append(f"{step.provider}:circuit-open")
                 continue
             sent, redactions = self._outgoing(step, provider, messages, known)
-            restorer = StreamRestorer(redactions)
+            restorer = StreamRestorer(redactions, json_reply)
             started = self._clock()
             raw: list[str] = []  # as sent by the provider (still redacted): used only to estimate tokens
             shown = False
@@ -328,8 +342,9 @@ class Router:
                 yield StreamDelta(tail, step.provider, step.model)
             full = completion.text
             for r in redactions:
-                full = r.restore(full)
+                full = r.restore(full, json_reply)
             self._succeeded(result, step, level, completion, full)
+            result.redactions = redactions
             yield StreamEnd(result)
             return
         yield StreamEnd(result)
@@ -343,11 +358,19 @@ class Router:
         # role="tool": tool-result JSON produced by the backend (slot/appointment ids...), not natural text from
         # the user; redacting PII here would corrupt ids the model must read back intact in the next turn
         # (booking-agent).
-        redactions = [redact(m.content, known) if m.role != "tool" else Redaction(m.content, {}) for m in messages]
-        sent = [
-            ChatMessage(m.role, r.text, tool_call_id=m.tool_call_id, tool_calls=m.tool_calls)
-            for m, r in zip(messages, redactions, strict=True)
-        ]
+        # The arguments of earlier tool calls are masked too: the step that wrote them may have seen the real values.
+        redactor = Redactor(known)
+        for m in messages:
+            for text in (m.content, *(c.arguments for c in m.tool_calls or ())):
+                redactor.reserve(text)
+        redactions = [redactor.redact(m.content) if m.role != "tool" else Redaction(m.content, {}) for m in messages]
+        sent = [replace(m, content=r.text) for m, r in zip(messages, redactions, strict=True)]
+        for i, m in enumerate(sent):
+            if m.tool_calls:
+                arguments = [redactor.redact_json(c.arguments) for c in m.tool_calls]
+                calls = tuple(replace(c, arguments=r.text) for c, r in zip(m.tool_calls, arguments, strict=True))
+                sent[i] = replace(m, tool_calls=calls)
+                redactions += arguments
         return sent, redactions
 
     def _succeeded(self, result: RouterResult, step: ChainStep, level: int, c: Completion, text: str) -> None:

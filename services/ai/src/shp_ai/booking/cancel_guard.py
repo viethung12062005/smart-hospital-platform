@@ -52,10 +52,11 @@ _NEGATION_NORM_RE = re.compile(
 )
 
 # ASCII-normalized question markers (Vietnamese + English). Any literal "?" / "？" is also a question.
+# `co ... khong` is scanned linearly in `_has_co_khong_question` to avoid quadratic backtracking.
+_CO_KHONG_TOKEN_RE = re.compile(r"[.!?\n]|\b(?:co|khong)\b")
 _QUESTION_NORM_RE = re.compile(
     r"\b(?:"
-    r"co\b[^.!?\n]*\bkhong"
-    r"|duoc\s+khong|phai\s+khong|khong\s+(?:nhi|vay|a|ha|ban)"
+    r"duoc\s+khong|phai\s+khong|khong\s+(?:nhi|vay|a|ha|ban)"
     r"|mat\s+phi|phi\s+huy|quy\s+dinh|chinh\s+sach"
     r"|bao\s+nhieu|bao\s+lau|nhu\s+the\s+nao|ra\s+sao|la\s+gi|khi\s+nao|luc\s+nao|tai\s+sao|vi\s+sao"
     r"|may\s+(?:gio|tieng)|cho\s+hoi|muon\s+hoi|xin\s+hoi|hoi\s+ve"
@@ -404,10 +405,26 @@ def _without_id(message: str, appointment_id: str) -> str:
     return re.sub(pattern, " ", unicodedata.normalize("NFC", message), count=1, flags=re.IGNORECASE)
 
 
+def _has_co_khong_question(norm: str) -> bool:
+    """Linear-time equivalent of `\\bco\\b[^.!?\\n]*\\bkhong\\b`."""
+    saw_co = False
+    for match in _CO_KHONG_TOKEN_RE.finditer(norm):
+        word = match.group(0)
+        if word == "co":
+            saw_co = True
+        elif word == "khong":
+            if saw_co:
+                return True
+        else:
+            saw_co = False
+    return False
+
+
 def _asks_question(message: str) -> bool:
     if "?" in message or "？" in message:
         return True
-    return bool(_QUESTION_NORM_RE.search(normalize_text(message)))
+    norm = normalize_text(message)
+    return _has_co_khong_question(norm) or bool(_QUESTION_NORM_RE.search(norm))
 
 
 def _negates(message: str) -> bool:

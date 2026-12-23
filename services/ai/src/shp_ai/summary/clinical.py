@@ -12,6 +12,7 @@ from typing import Any
 
 import httpx
 
+from shp_ai.directory import names_of
 from shp_platform.errors import ShpError
 
 ABNORMAL = {"H", "HH", "L", "LL", "A", "AA", "HU", "LU"}
@@ -58,6 +59,14 @@ class ClinicalReader:
     def _bundle(self, resource: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         b = self._get(f"/fhir/{resource}", {**params, "_count": 50})
         return [e["resource"] for e in b.get("entry", []) if "resource" in e]
+
+    def patient_names(self, patient_id: str) -> tuple[str, ...]:
+        """The patient's names, to mask before an LLM call; empty only when the record holds no name."""
+        try:
+            return names_of(self._get(f"/fhir/Patient/{patient_id}", {}))
+        except (ValueError, TypeError, AttributeError):
+            # `from None`: a parse error can quote the record
+            raise ShpError("dependency-unavailable") from None
 
     def gather(self, patient_id: str, since: date) -> list[Evidence]:
         since_day = since.isoformat()

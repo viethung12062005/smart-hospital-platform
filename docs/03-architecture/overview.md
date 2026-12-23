@@ -185,7 +185,7 @@ The application repo is one **Maven multi-module** for the Java part, plus two i
 - `deploy/values-local.yaml` for the kind cluster.
 
 ```text
-pom.xml                         # Root Maven: Spring Boot 4.1.2, Java 21, Spotless, JaCoCo ≥ 70%, -Werror
+pom.xml                         # Root Maven: Spring Boot 4.1.3, Java 21, Spotless, JaCoCo ≥ 70%, -Werror
 libs/java/shp-*/                # 7 shared libraries (written by SA, devs only use them)
 services/<6 Java services>/     # gateway, scheduling, notification, clinical, document, audit
 services/ai/  services/ml/      # Python 3.12 (pyproject, ruff, mypy, pytest)
