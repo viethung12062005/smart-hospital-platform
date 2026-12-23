@@ -2865,7 +2865,7 @@ paths:
                 granted:
                   value:
                     patientId: 0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02
-                    purpose: ai-triage
+                    purpose: ai-processing
                     granted: true
                     version: 2
                     termsVersion: 2026-06
@@ -2873,7 +2873,7 @@ paths:
                 absent:
                   value:
                     patientId: 0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02
-                    purpose: ai-triage
+                    purpose: ai-processing
                     granted: false
                     version: 0
                     termsVersion: null
@@ -2891,13 +2891,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '403':
-          description: Insufficient permission (audited)
-          content:
-            application/problem+json:
-              schema:
-                $ref: '#/components/schemas/Problem'
-        '404':
-          description: Not found
+          description: Insufficient permission
           content:
             application/problem+json:
               schema:
@@ -2911,18 +2905,19 @@ paths:
       - name: purpose
         in: query
         required: true
-        description: Processing purpose
+        description: Processing purpose; ai-processing is the only value
         schema:
           type: string
-          minLength: 1
-          maxLength: 64
+          enum:
+          - ai-processing
       x-internal: true
       security:
       - workloadIdentity: []
   /api/v1/me/data-requests:
     post:
       operationId: C35-1
-      summary: Request a copy of personal data, list own requests, download encrypted package
+      summary: 'Request a copy of personal data, list own requests, download encrypted package. Operations: C35-1 create (POST), C35-2 list (GET),
+        C35-3 download (GET). Contract only; no code yet'
       tags:
       - clinical
       x-permission: P (own)
@@ -2976,7 +2971,8 @@ paths:
                 $ref: '#/components/schemas/Problem'
     get:
       operationId: C35-2
-      summary: Request a copy of personal data, list own requests, download encrypted package
+      summary: 'Request a copy of personal data, list own requests, download encrypted package. Operations: C35-1 create (POST), C35-2 list (GET),
+        C35-3 download (GET). Contract only; no code yet'
       tags:
       - clinical
       x-permission: P (own)
@@ -3031,7 +3027,8 @@ paths:
   /api/v1/me/data-requests/{id}/download:
     get:
       operationId: C35-3
-      summary: Request a copy of personal data, list own requests, download encrypted package
+      summary: 'Request a copy of personal data, list own requests, download encrypted package. Operations: C35-1 create (POST), C35-2 list (GET),
+        C35-3 download (GET). Contract only; no code yet'
       tags:
       - clinical
       x-permission: P (own)
@@ -3092,7 +3089,8 @@ paths:
   /api/v1/admin/data-requests:
     get:
       operationId: C36-1
-      summary: List and approve/reject patient data export requests
+      summary: 'List and approve/reject patient data export requests. Operations: C36-1 list (GET), C36-2 decide (PUT). Contract only; no code
+        yet'
       tags:
       - clinical
       x-permission: DPO
@@ -3147,7 +3145,8 @@ paths:
   /api/v1/admin/data-requests/{id}:
     put:
       operationId: C36-2
-      summary: List and approve/reject patient data export requests
+      summary: 'List and approve/reject patient data export requests. Operations: C36-1 list (GET), C36-2 decide (PUT). Contract only; no code
+        yet'
       tags:
       - clinical
       x-permission: DPO

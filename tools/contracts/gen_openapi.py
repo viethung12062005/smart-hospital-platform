@@ -341,13 +341,13 @@ OPERATIONS = {
                            "granted": {"type": "boolean"}, "version": {"type": "integer", "minimum": 0},
                            "termsVersion": {"type": ["string", "null"]},
                            "recordedAt": {"type": ["string", "null"], "format": "date-time"}}},
-        {"granted": {"patientId": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02", "purpose": "ai-triage", "granted": True,
+        {"granted": {"patientId": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02", "purpose": "ai-processing", "granted": True,
                      "version": 2, "termsVersion": "2026-06", "recordedAt": "2026-11-20T02:15:00Z"},
-         "absent": {"patientId": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02", "purpose": "ai-triage", "granted": False,
+         "absent": {"patientId": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02", "purpose": "ai-processing", "granted": False,
                     "version": 0, "termsVersion": None, "recordedAt": None}},
-        drop=(),
-        audited=True,
-        parameters=(query_param("purpose", string(minLength=1, maxLength=64), "Processing purpose", required=True),)),
+        drop=("404",),  # the handler never returns 404: an unknown patient is granted: false
+        parameters=(query_param("purpose", {"type": "string", "enum": ["ai-processing"]},
+                                "Processing purpose; ai-processing is the only value", required=True),)),
     ("clinical", "C37"): internal_lookup(
         "Whether the practitioner has care of the patient now", ref("CareCheck"),
         {"care": {"care": True, "via": "appointment", "validUntil": "2026-12-31T00:00:00Z"}, "none": {"care": False}},

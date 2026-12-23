@@ -169,4 +169,4 @@ class OpenApiPaths(unittest.TestCase):
             with self.subTest(op_id=op_id):
                 self.assertEqual(by_id[op_id]["responses"]["403"]["description"], "Insufficient permission")
         self.assertEqual(by_id["C39"]["responses"]["403"]["description"], "Insufficient permission (audited)")
-        self.assertEqual(by_id["C34"]["responses"]["403"]["description"], "Insufficient permission (audited)")
+        self.assertEqual(by_id["C34"]["responses"]["403"]["description"], "Insufficient permission")
