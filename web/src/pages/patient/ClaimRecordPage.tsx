@@ -141,7 +141,7 @@ export function ClaimRecordPage() {
       ) : me.data?.fhirUser ? (
         <Alert color="shp" icon={<IconInfoCircle size={18} />} title={t('claim.alreadyLinkedTitle')}>
           <Text size="sm">{t('claim.alreadyLinkedBody')}</Text>
-          <Button component={Link} to="/profile" size="xs" variant="light" mt="xs">
+          <Button component={Link} to="/profile" size="xs" variant="default" mt="xs">
             {t('claim.toProfile')}
           </Button>
         </Alert>
