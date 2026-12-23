@@ -461,7 +461,7 @@ the SRS v0.9 source.
 | NFR-SEC18 | Admin/DPO cannot read clinical data; privileged change needs a second person | DF-10-T5, DF-14-T1/T3/T4 | TC-NFR-SEC18 |
 | NFR-SEC19 | Retention periods per record type; temporary data deleted on schedule | DF-05 (store retention), DF-07 (conversation TTL), DF-10 (audit retention) | TC-NFR-SEC19 |
 | NFR-SEC20 | Training/analytics data has no direct identifiers; only consenting patients | DF-11-T1/T4 | TC-NFR-SEC20 |
-| NFR-SEC21 | 72-hour breach notification; impact assessments before real data | DF-07-T1 (cross-border LLM); incident process | TC-NFR-SEC21 |
+| NFR-SEC21 | 72-hour breach notification; impact assessments before real data | DF-07-T1 (cross-border LLM); incident process: [runbook](../04-devops/runbooks/personal-data-incident.md), [notice template](../04-devops/runbooks/personal-data-incident-72h-notification.md), [DPIA draft](impact-assessments/dpia-draft.md), [TIA draft](impact-assessments/cross-border-transfer-tia-draft.md) (drafts, unsigned) | TC-NFR-SEC21 |
 
 NFR-SEC19 (retention) and NFR-SEC21 (incident and impact assessments) are largely process controls. The table lists
 the nearest runtime evidence (store/document/AI-conversation retention and the LLM egress path) and the associated
@@ -484,7 +484,7 @@ assumed to be implemented.
 | G6 | Keycloak is now operated by the team in every environment (ADR-0017). IdP availability and IdP event-log retention are not covered by a dedicated SLO/NFR in this repo. | IdP compromise or outage affects every flow; its logs are needed for DF-02-T8. | SA/DevOps: set an IdP SLO and record where Keycloak event logs are retained. |
 | G7 | DF-05-T7 and DF-15-T8: database-operator and host access are not covered by the application audit, and engine-level auditing is not specified. | An insider or a leaked operator credential can change data silently. | SA/DevOps: document DB audit settings and operator access in `shp-infra`. |
 | G8 | No third-party penetration test has been performed; the Master Test Plan recommends one before real data. | Automated tests and this model do not replace an adversarial test. | PM/SA: schedule before any real-data use. |
-| G9 | LLM providers are outside Vietnam; NFR-SEC21 requires a cross-border transfer impact assessment before real data. | A legal prerequisite, not an application control. | SA/DPO: complete the assessment; keep synthetic data until then. |
+| G9 | LLM providers are outside Vietnam; NFR-SEC21 requires a cross-border transfer impact assessment before real data. | A legal prerequisite, not an application control. | SA/DPO: complete the assessment; keep synthetic data until then. Draft started 2026-12-23, unsigned: [TIA draft](impact-assessments/cross-border-transfer-tia-draft.md), with the [DPIA draft](impact-assessments/dpia-draft.md). |
 | G10 | Notification sender registration / anti-spoofing is a provider-side configuration not specified in this repository. | DF-08-T4 cannot be verified from code or docs here. | DevOps: document the provider configuration and test it on the OCI environment. |
 | G11 | Event integrity has no dedicated NFR-SEC item; it is controlled by the outbox/inbox design (ADR-0005, 13-events) rather than by an NFR. | A future change could weaken exactly-once/schema checks without an NFR to point at. | SA: consider an explicit integrity requirement when the NFR list is next revised. |
 | G12 | CI/registry/Argo CD failover is not specified. | DF-13-T6 could delay rollback during an incident. | DevOps: record the recovery path in the platform runbook. |
