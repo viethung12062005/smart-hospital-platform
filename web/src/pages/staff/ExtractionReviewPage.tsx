@@ -293,7 +293,8 @@ export function ExtractionReviewPage() {
                       const typeLabel = docTypeLabel(item.docType);
                       const docTitle = documentTitles.get(item.documentId);
                       const isSelected = id === item.id;
-                      const needsCareful = item.overallConfidence < 0.85 || !item.suggestedAccept;
+                      const lowScore = item.overallConfidence === null || item.overallConfidence < 0.85;
+                      const needsCareful = lowScore || !item.suggestedAccept;
                       return (
                         <tr key={item.id} style={isSelected ? { background: 'var(--shp-teal-soft)' } : undefined}>
                           <td>
@@ -338,8 +339,10 @@ export function ExtractionReviewPage() {
                           </td>
                           <td style={{ whiteSpace: 'nowrap' }}>
                             <Group gap={6} wrap="nowrap">
-                              <span className={`shp-chip shp-chip--${item.overallConfidence >= 0.85 ? 'ok' : 'warn'}`}>
-                                {Math.round(item.overallConfidence * 100)}%
+                              <span className={`shp-chip shp-chip--${lowScore ? 'warn' : 'ok'}`}>
+                                {item.overallConfidence === null
+                                  ? t('extraction.noScore')
+                                  : `${Math.round(item.overallConfidence * 100)}%`}
                               </span>
                               <span className={`shp-chip shp-chip--${needsCareful ? 'warn' : 'teal'}`}>
                                 {t(needsCareful ? 'extraction.careful' : 'extraction.suggested')}
@@ -602,8 +605,10 @@ function ReviewForm({
                 <Badge size="sm" variant="light" color={docTypeColor(detail.docType)}>
                   {docTypeLabel(detail.docType)}
                 </Badge>
-                <Badge size="sm" variant="outline" color={detail.overallConfidence >= 0.85 ? 'teal' : 'orange'}>
-                  OCR {Math.round(detail.overallConfidence * 100)}%
+                <Badge size="sm" variant="outline" color={(detail.overallConfidence ?? 0) >= 0.85 ? 'teal' : 'orange'}>
+                  {detail.overallConfidence === null
+                    ? t('extraction.noScore')
+                    : `OCR ${Math.round(detail.overallConfidence * 100)}%`}
                 </Badge>
                 {detail.ocr?.engine && (
                   <Badge size="sm" variant="light" color="gray">

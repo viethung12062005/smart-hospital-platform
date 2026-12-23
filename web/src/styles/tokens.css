@@ -304,7 +304,7 @@ button.shp-kpi:hover {
   cursor: pointer;
   font-variant-numeric: tabular-nums;
 }
-.shp-slot:hover:not([disabled]) {
+.shp-slot:hover:not([disabled]):not(.is-on) {
   border-color: var(--shp-teal);
   background: var(--shp-teal-soft);
 }
