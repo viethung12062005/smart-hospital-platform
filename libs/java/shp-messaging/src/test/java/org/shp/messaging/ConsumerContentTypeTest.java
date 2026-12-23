@@ -3,6 +3,9 @@ package org.shp.messaging;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -85,6 +88,30 @@ class ConsumerContentTypeTest {
             .setHeader("type", event.type())
             .build(),
         "shp-events");
+  }
+
+  @Test
+  void consumerContinuesEnvelopeTrace() throws Exception {
+    CloudEvent evt = withTraceParent(booked());
+    send(evt, "application/json");
+    await().atMost(Duration.ofSeconds(10)).until(() -> recorder.contexts.containsKey(evt.id()));
+    SpanContext context = recorder.contexts.get(evt.id());
+    assertThat(context.getTraceId()).isEqualTo(TRACE_PARENT.split("-")[1]);
+    assertThat(context.getSpanId()).isNotEqualTo(TRACE_PARENT.split("-")[2]);
+  }
+
+  @Test
+  void invalidTraceParentDoesNotRejectMessage() throws Exception {
+    CloudEvent event = booked();
+    ObjectNode body = CloudEvents.JSON.valueToTree(event);
+    body.put("traceparent", "invalid");
+    input.send(
+        MessageBuilder.withPayload(CloudEvents.JSON.writeValueAsBytes(body))
+            .setHeader("contentType", "application/json")
+            .build(),
+        "shp-events");
+    await().atMost(Duration.ofSeconds(10)).until(() -> recorder.contexts.containsKey(event.id()));
+    assertThat(recorder.contexts.get(event.id()).isValid()).isTrue();
   }
 
   @Test
@@ -180,14 +207,14 @@ class ConsumerContentTypeTest {
     }
 
     @Bean
-    Consumer<Message<byte[]>> testIn(Recorder recorder) {
+    Consumer<Message<byte[]>> testIn(OpenTelemetry telemetry, Recorder recorder) {
       Inbox inbox =
           (consumer, event, handler) -> {
             handler.run();
             return true;
           };
       Consumer<Message<byte[]>> delegate =
-          EventConsumers.idempotent("test-svc", Set.of(BOOKED), inbox, recorder::handle);
+          EventConsumers.idempotent(telemetry, "test-svc", Set.of(BOOKED), inbox, recorder::handle);
       return message -> {
         deliveries.incrementAndGet();
         delegate.accept(message);
@@ -200,6 +227,8 @@ class ConsumerContentTypeTest {
     final List<CloudEvent> seen = new CopyOnWriteArrayList<>();
     final Map<String, AtomicInteger> attempts = new ConcurrentHashMap<>();
 
+    final Map<String, SpanContext> contexts = new ConcurrentHashMap<>();
+
     volatile String failing;
 
     CloudEvent byId(String id) {
@@ -211,6 +240,7 @@ class ConsumerContentTypeTest {
       if (evt.id().equals(failing)) {
         throw new IllegalStateException("simulated failure");
       }
+      contexts.put(evt.id(), Span.current().getSpanContext());
       handled.add(evt.id());
       seen.add(evt);
     }

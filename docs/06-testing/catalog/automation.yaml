@@ -602,17 +602,42 @@ automation:
       - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::smsFallbackDoesNotLogTheCode
       - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::providerExceptionDoesNotLeakOtpIntoLogs
       - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::failedOtpDeliveryDoesNotLogTheCode
+      - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/ServiceDefaultsTest.java::logsOneMaskedJsonRecord
+      - libs/python/tests/test_logging.py::test_access_and_exception_are_masked_json
+      - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/logging/PiiMaskingConverterTest.java::masksBearerTokenInAnyCase
+      - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/logging/PiiMaskingConverterTest.java::masksBareJwtWithoutBearerPrefix
+      - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/logging/PiiMaskingConverterTest.java::credentialPatternsStayLinearOnLongInput
+      - libs/python/tests/test_logging.py::test_mask_pii_removes_bearer_tokens_and_bare_jwts
+      - libs/python/tests/test_logging.py::test_mask_pii_credential_patterns_stay_linear_on_long_input
     gap: "Only outbox/audit non-disclosure and the application logs of the OTP send/verify flow (code, phone, client IP) are checked; need to scan logs, traces and events of the other real flows (tools/qa/pii_scan script once a service is running)."
+  TC-NFR-SEC10:
+    status: partial
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/PatientApiTest.java::aRecordEditedTwiceHasThreeVersionsInTheHistory
+      - services/clinical/src/test/java/org/shp/clinical/api/PatientApiTest.java::historyIsForNursesOnly
+      - services/clinical/src/test/java/org/shp/clinical/api/PatientApiTest.java::legacyHistoryTelecomIsRedactedWhateverItsSystem
+    gap: "History contact redaction and authorization are verified; comprehensive minimization review of other list and search endpoints remains outstanding."
   TC-NFR-O4:
     status: partial
     refs:
       - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/ServiceDefaultsTest.java::healthDoesNotLeakDetails
-    gap: "Logs not yet scanned for PII."
+      - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/ServiceDefaultsTest.java::logsOneMaskedJsonRecord
+      - libs/python/tests/test_logging.py::test_access_and_exception_are_masked_json
+    gap: "JSON format, trace correlation and PII masking of messages and exceptions verified locally; deployed flow log scan remains outstanding."
   TC-NFR-O1:
     status: partial
     refs:
       - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/ServiceDefaultsTest.java::otlpExportIsOffUnlessClusterEnablesIt
-    gap: "Cross-service traces not yet checked."
+      - libs/java/shp-messaging/src/test/java/org/shp/messaging/ConsumerContentTypeTest.java::consumerContinuesEnvelopeTrace
+      - libs/java/shp-messaging/src/test/java/org/shp/messaging/ConsumerContentTypeTest.java::invalidTraceParentDoesNotRejectMessage
+      - libs/python/tests/test_errors_audit_events.py::test_event_trace_continues_through_relay
+      - libs/python/tests/test_errors_audit_events.py::test_consumer_accepts_bad_or_missing_traceparent
+      - libs/java/shp-messaging/src/test/java/org/shp/messaging/MessagingRabbitTest.java::envelopeTraceSurvivesRabbitMqOutsideProducerScope
+      - libs/python/tests/test_rabbitmq_qualification.py::test_trace_context_survives_rabbitmq
+      - services/ai/tests/test_extraction_trace.py::test_ingest_continues_the_producer_trace
+      - services/ai/tests/test_extraction_trace.py::test_ingest_requires_an_explicit_tracer
+      - libs/python/tests/test_errors_audit_events.py::test_consume_requires_an_explicit_tracer
+    gap: "Java and Python consumer propagation tested locally; verify a complete gateway-to-broker-to-consumer trace in Tempo."
   TC-NFR-I1:
     status: partial
     refs:

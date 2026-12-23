@@ -30,7 +30,7 @@ from shp_platform.llm import ChatMessage, FakeProvider, Router
 from shp_platform.pii import Redactor
 
 from .conftest import fake_providers
-from .test_extraction_pipeline import _uploaded_event
+from .test_extraction_pipeline import TRACER, _uploaded_event
 
 
 def _sent(*providers: FakeProvider) -> str:
@@ -273,7 +273,7 @@ def test_masking_error_fails_closed_without_calling_provider(monkeypatch: pytest
     deps: Deps = make_deps(providers=fake_providers(deepseek=ds, gemini=gm))
     doc_id = str(uuid.uuid4())
     raw_evt = _uploaded_event(document_id=doc_id, doc_type=DOC_TYPE_LAB_RESULT)
-    _, job_id = ingest_document_uploaded(deps.client, deps.db, "ai", raw_evt)
+    _, job_id = ingest_document_uploaded(deps.client, deps.db, "ai", raw_evt, tracer=TRACER)
     assert job_id is not None
 
     pipeline = ExtractionPipeline(

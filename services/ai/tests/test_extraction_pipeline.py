@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
+from opentelemetry.sdk.trace import TracerProvider
 from pypdf import PdfWriter
 
 from shp_ai import features, wiring  # noqa: F401
@@ -49,6 +50,8 @@ from shp_platform.events import Outcome
 from shp_platform.llm import FakeProvider
 from shp_platform.service_token import StaticToken
 from tests.conftest import fake_providers
+
+TRACER = TracerProvider().get_tracer("shp.ai")
 
 
 def _uploaded_event(
@@ -125,25 +128,25 @@ def test_document_uploaded_idempotency_and_unique_doc_version(make_deps: Callabl
     pat_id = str(uuid.uuid4())
     raw = _uploaded_event(document_id=doc_id, version=1, patient_id=pat_id, doc_type=DOC_TYPE_LAB_RESULT)
 
-    res1, job_id1 = ingest_document_uploaded(deps.client, deps.db, "ai", raw)
+    res1, job_id1 = ingest_document_uploaded(deps.client, deps.db, "ai", raw, tracer=TRACER)
     assert res1.outcome is Outcome.PROCESSED
     assert job_id1 is not None
 
     # Exact duplicate event ID -> inbox blocks it
-    res2, job_id2 = ingest_document_uploaded(deps.client, deps.db, "ai", raw)
+    res2, job_id2 = ingest_document_uploaded(deps.client, deps.db, "ai", raw, tracer=TRACER)
     assert res2.outcome is Outcome.DUPLICATE
     assert job_id2 is None
 
     # Different event ID, same (documentId, documentVersion) -> unique constraint prevents duplicate job
     raw_same_ver = _uploaded_event(document_id=doc_id, version=1, patient_id=pat_id, doc_type=DOC_TYPE_LAB_RESULT)
-    res3, job_id3 = ingest_document_uploaded(deps.client, deps.db, "ai", raw_same_ver)
+    res3, job_id3 = ingest_document_uploaded(deps.client, deps.db, "ai", raw_same_ver, tracer=TRACER)
     assert res3.outcome is Outcome.PROCESSED
     assert job_id3 is None
     assert deps.db[COLLECTION].count_documents({"documentId": doc_id, "documentVersion": 1}) == 1
 
     # New document version -> creates a new job
     raw_v2 = _uploaded_event(document_id=doc_id, version=2, patient_id=pat_id, doc_type=DOC_TYPE_LAB_RESULT)
-    res4, job_id4 = ingest_document_uploaded(deps.client, deps.db, "ai", raw_v2)
+    res4, job_id4 = ingest_document_uploaded(deps.client, deps.db, "ai", raw_v2, tracer=TRACER)
     assert res4.outcome is Outcome.PROCESSED
     assert job_id4 is not None and job_id4 != job_id1
     assert deps.db[COLLECTION].count_documents({"documentId": doc_id}) == 2
@@ -151,12 +154,12 @@ def test_document_uploaded_idempotency_and_unique_doc_version(make_deps: Callabl
 
 def test_consumer_dead_letters_invalid_event_and_skips_unsupported_doc_type(make_deps: Callable[..., Deps]) -> None:
     deps = make_deps()
-    bad_res, bad_id = ingest_document_uploaded(deps.client, deps.db, "ai", b"not-json")
+    bad_res, bad_id = ingest_document_uploaded(deps.client, deps.db, "ai", b"not-json", tracer=TRACER)
     assert bad_res.outcome is Outcome.DEAD_LETTER
     assert bad_id is None
 
     unsupported = _uploaded_event(doc_type="99999-9")
-    skip_res, skip_id = ingest_document_uploaded(deps.client, deps.db, "ai", unsupported)
+    skip_res, skip_id = ingest_document_uploaded(deps.client, deps.db, "ai", unsupported, tracer=TRACER)
     assert skip_res.outcome is Outcome.PROCESSED
     assert skip_id is None
     assert deps.db[COLLECTION].count_documents({}) == 0
@@ -166,7 +169,7 @@ def test_state_transitions_and_retry_backoff_to_failed_and_admin_reset(make_deps
     deps = make_deps()
     t0 = datetime(2026, 12, 1, 10, 0, 0, tzinfo=UTC)
     raw = _uploaded_event(doc_type=DOC_TYPE_LAB_RESULT)
-    _, job_id = ingest_document_uploaded(deps.client, deps.db, "ai", raw, now=t0)
+    _, job_id = ingest_document_uploaded(deps.client, deps.db, "ai", raw, tracer=TRACER, now=t0)
     assert job_id is not None
 
     # Invalid transition: queued -> needs-review is forbidden
@@ -305,7 +308,12 @@ def test_pipeline_stores_ocr_text_in_blob_and_retries_on_ocr_failure(make_deps: 
     doc_id = str(uuid.uuid4())
     t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)
     _, job_id = ingest_document_uploaded(
-        deps.client, deps.db, "ai", _uploaded_event(document_id=doc_id, doc_type=DOC_TYPE_LAB_RESULT), now=t0
+        deps.client,
+        deps.db,
+        "ai",
+        _uploaded_event(document_id=doc_id, doc_type=DOC_TYPE_LAB_RESULT),
+        now=t0,
+        tracer=TRACER,
     )
     assert job_id is not None
 
@@ -420,7 +428,7 @@ def test_pipeline_llm_exhausted_falls_back_to_human_review(make_deps: Callable[.
 
     doc_id = str(uuid.uuid4())
     _, job_id = ingest_document_uploaded(
-        deps.client, deps.db, "ai", _uploaded_event(document_id=doc_id, doc_type=DOC_TYPE_REFERRAL)
+        deps.client, deps.db, "ai", _uploaded_event(document_id=doc_id, doc_type=DOC_TYPE_REFERRAL), tracer=TRACER
     )
     assert job_id is not None
 
@@ -451,7 +459,7 @@ def test_pipeline_llm_exhausted_falls_back_to_human_review(make_deps: Callable[.
 def test_stale_lease_recovery_from_ocr_running_and_extracting(make_deps: Callable[..., Deps]) -> None:
     deps = make_deps()
     t0 = datetime(2026, 12, 1, 14, 0, 0, tzinfo=UTC)
-    _, job_id = ingest_document_uploaded(deps.client, deps.db, "ai", _uploaded_event(), now=t0)
+    _, job_id = ingest_document_uploaded(deps.client, deps.db, "ai", _uploaded_event(), now=t0, tracer=TRACER)
     assert job_id is not None
 
     # Worker 1 claims job -> ocr_running with 5-minute lease
@@ -647,7 +655,12 @@ def test_stale_lease_token_fences_expired_worker_transitions(make_deps: Callable
     doc_id = str(uuid.uuid4())
     t0 = datetime(2026, 12, 1, 16, 0, 0, tzinfo=UTC)
     _, job_id = ingest_document_uploaded(
-        deps.client, deps.db, "ai", _uploaded_event(document_id=doc_id, doc_type=DOC_TYPE_LAB_RESULT), now=t0
+        deps.client,
+        deps.db,
+        "ai",
+        _uploaded_event(document_id=doc_id, doc_type=DOC_TYPE_LAB_RESULT),
+        now=t0,
+        tracer=TRACER,
     )
     assert job_id is not None
 
@@ -729,7 +742,7 @@ def test_pipeline_populates_bbox_and_page_from_ocr_boxes_when_llm_returns_null(
     deps = make_deps(providers=fake_providers(deepseek=FakeProvider("deepseek", reply=lambda _m: llm_reply)))
     doc_id = str(uuid.uuid4())
     _, job_id = ingest_document_uploaded(
-        deps.client, deps.db, "ai", _uploaded_event(document_id=doc_id, doc_type=DOC_TYPE_REFERRAL)
+        deps.client, deps.db, "ai", _uploaded_event(document_id=doc_id, doc_type=DOC_TYPE_REFERRAL), tracer=TRACER
     )
     assert job_id is not None
 
@@ -783,7 +796,11 @@ def test_pipeline_populates_bbox_and_page_from_ocr_boxes_when_llm_returns_null(
     deps_norm = make_deps(providers=fake_providers(deepseek=FakeProvider("deepseek", reply=lambda _m: lab_reply)))
     doc_id2 = str(uuid.uuid4())
     _, job_id2 = ingest_document_uploaded(
-        deps_norm.client, deps_norm.db, "ai", _uploaded_event(document_id=doc_id2, doc_type=DOC_TYPE_LAB_RESULT)
+        deps_norm.client,
+        deps_norm.db,
+        "ai",
+        _uploaded_event(document_id=doc_id2, doc_type=DOC_TYPE_LAB_RESULT),
+        tracer=TRACER,
     )
     assert job_id2 is not None
     done_norm = ExtractionPipeline(

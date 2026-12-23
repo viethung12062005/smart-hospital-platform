@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator, FormatChecker
+from opentelemetry.sdk.trace import TracerProvider
 
 from shp_ai.deps import Deps
 from shp_ai.directory import StaticDirectory
@@ -26,6 +27,8 @@ from shp_platform.events import Outcome
 from shp_platform.llm import ChatMessage, FakeProvider
 
 from .conftest import bearer, fake_providers
+
+TRACER = TracerProvider().get_tracer("shp.ai")
 
 PID_CARE = "11111111-1111-4111-8111-111111111111"
 AUDIT_TYPE = "shp.audit.recorded.v1"
@@ -71,7 +74,7 @@ def test_e8_example_validates_and_ingests_into_jobs_and_inbox(make_deps: Callabl
     assert list(ENVELOPE.iter_errors(evt)) == []
 
     raw = json.dumps(evt)
-    result, job_id = ingest_document_uploaded(deps.client, deps.db, "ai-test", raw)
+    result, job_id = ingest_document_uploaded(deps.client, deps.db, "ai-test", raw, tracer=TRACER)
     assert result.outcome == Outcome.PROCESSED and job_id is not None
     job = deps.db[COLLECTION].find_one({"_id": job_id})
     assert job is not None
@@ -80,7 +83,7 @@ def test_e8_example_validates_and_ingests_into_jobs_and_inbox(make_deps: Callabl
     assert job["status"] == JobStatus.QUEUED.value
     assert deps.db.inbox.count_documents({}) == 1
 
-    again, second = ingest_document_uploaded(deps.client, deps.db, "ai-test", raw, 2)
+    again, second = ingest_document_uploaded(deps.client, deps.db, "ai-test", raw, 2, tracer=TRACER)
     assert again.outcome == Outcome.DUPLICATE and second is None
     assert deps.db[COLLECTION].count_documents({}) == 1
     assert deps.db.inbox.count_documents({}) == 1
@@ -92,7 +95,7 @@ def test_e8_payload_missing_required_field_is_dead_lettered(make_deps: Callable[
     evt = events.create("document", EVENT_TYPE, f"DocumentReference/{data['documentId']}", data)
     del evt["data"]["patientId"]
     assert list(DOCUMENT_UPLOADED.iter_errors(evt["data"]))
-    result, job_id = ingest_document_uploaded(deps.client, deps.db, "ai-test", json.dumps(evt))
+    result, job_id = ingest_document_uploaded(deps.client, deps.db, "ai-test", json.dumps(evt), tracer=TRACER)
     assert result.outcome == Outcome.DEAD_LETTER and job_id is None
     assert deps.db[COLLECTION].count_documents({}) == 0
 

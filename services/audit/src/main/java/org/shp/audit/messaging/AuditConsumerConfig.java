@@ -1,6 +1,7 @@
 package org.shp.audit.messaging;
 
 import com.azure.storage.blob.BlobContainerClient;
+import io.opentelemetry.api.OpenTelemetry;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Set;
@@ -66,8 +67,10 @@ class AuditConsumerConfig {
   }
 
   @Bean
-  Consumer<Message<byte[]>> auditEvents(MongoInbox inbox, AuditIntake intake) {
+  Consumer<Message<byte[]>> auditEvents(
+      OpenTelemetry telemetry, MongoInbox inbox, AuditIntake intake) {
     return EventConsumers.idempotent(
+        telemetry,
         AuditIntake.CONSUMER,
         Set.of(AuditIntake.TYPE),
         (consumer, event, handler) ->

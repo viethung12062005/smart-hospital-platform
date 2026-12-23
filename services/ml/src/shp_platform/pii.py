@@ -16,15 +16,28 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+# Credentials that must never reach a log (mask_pii only): "Bearer <token>" in any case, and a bare JWT (its header
+# always starts with "eyJ"). Possessive quantifiers and the lookbehind keep the match linear on long input.
+_SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("BEARER", re.compile(r"(?i)\bBearer[ \t]++[A-Za-z0-9._~+/-]+=*")),
+    ("JWT", re.compile(r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*+")),
+]
+
 # Order matters: longer/specific patterns first so shorter ones do not cut them off.
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    ("EMAIL", re.compile(r"\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")),
+    # the whole local part is masked ("o'brien", "user%tag", "nguyễn"); a domain label ends in a word character, so a
+    # dash or dot after the address stays out of the match; the lookbehind starts a match only where a run begins
+    # (\b would retry at every dot and go quadratic); possessive quantifiers stop the domain from backtracking
+    ("EMAIL", re.compile(r"(?<![\w.+'%-])[\w.+'%-]+@\w++(?:-++\w++)*+(?:\.\w++(?:-++\w++)*+)++\b")),
     ("ID", re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")),
     # Health-insurance card: a real card is 2 letters + 13 digits; the synthetic spec uses TEST + 11 digits
     # (docs/00-synthetic-data.md §3), so both shapes are matched.
     ("INSURANCE", re.compile(r"\b(?:[A-Z]{2}\d{13}|TEST\d{11})\b")),
-    # CCCD 12 digits, CMND 9 digits; also the CCCD as people write it, in groups of 4-4-4 or 3-3-3-3 with one kind of
-    # separator (space, dot or dash), not part of a longer run of numbers (CLN-32 found "0000 8506 7890" passing).
+    # CCCD 12 digits, CMND 9 digits; also written in groups (4-4-4 or 3-3-3-3 for CCCD) with one kind of separator
+    # (space, dot or dash), not part of a longer run of numbers (CLN-32 found "0000 8506 7890" passing). Any first
+    # digit: "1234 5678 9012" is redacted. The 3-3-3 form of a 9-digit CMND is not matched, so "120 130 140"
+    # (three readings) or "123.456.789 đ" stay readable in the text sent to the LLM. The Java log converter uses the
+    # same rule.
     (
         "NATIONAL_ID",
         re.compile(
@@ -296,10 +309,10 @@ _REDACTED = "[REDACTED]"
 def mask_pii(text: str) -> str:
     """Mask PII in a log message with the common token ``[REDACTED]`` (no restore, no data kind).
 
-    Mirrors Java ``PiiMaskingConverter`` (shp-service-defaults): same patterns, same token.
+    Mirrors Java ``PiiMaskingConverter`` (shp-service-defaults): same patterns, same order, same token.
     Names and addresses cannot be caught by patterns, so they must still be kept out of logs at the source.
     """
     out = text
-    for _, pattern in _PATTERNS:
+    for _, pattern in (*_SECRET_PATTERNS, *_PATTERNS):
         out = pattern.sub(_REDACTED, out)
     return out

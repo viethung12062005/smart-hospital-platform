@@ -7,9 +7,9 @@
 | Metric | Value |
 |---|---|
 | Test case | 207 |
-| Automated or partially automated | 132 (63%) |
+| Automated or partially automated | 133 (64%) |
 | Fully automated | 87 |
-| P0 (security, patient data, patient safety) | 126, automated at least partially: 83 |
+| P0 (security, patient data, patient safety) | 126, automated at least partially: 84 |
 
 ## By module and status
 
@@ -18,7 +18,7 @@
 | ai | 16 | 10 | 1 | 5 | 0 |
 | clinical | 44 | 29 | 5 | 10 | 0 |
 | documents | 10 | 5 | 3 | 2 | 0 |
-| nfr | 62 | 7 | 20 | 31 | 4 |
+| nfr | 62 | 7 | 21 | 30 | 4 |
 | privacy-admin | 15 | 7 | 2 | 6 | 0 |
 | scheduling | 21 | 17 | 2 | 2 | 0 |
 | security | 29 | 8 | 10 | 11 | 0 |
@@ -31,7 +31,7 @@
 | unit | 5 | 2 | 2 | 1 | 0 |
 | contract | 1 | 0 | 1 | 0 | 0 |
 | integration | 31 | 11 | 11 | 9 | 0 |
-| api | 91 | 48 | 14 | 29 | 0 |
+| api | 91 | 48 | 15 | 28 | 0 |
 | e2e | 10 | 1 | 5 | 4 | 0 |
 | security | 12 | 8 | 0 | 4 | 0 |
 | performance | 10 | 0 | 5 | 5 | 0 |
@@ -65,7 +65,6 @@
 | TC-AC-VD.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-NFR-A4 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
 | TC-NFR-A5 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
-| TC-NFR-SEC10 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
 | TC-NFR-SEC11 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
 | TC-NFR-SEC12 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
 | TC-NFR-SEC13 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
@@ -263,7 +262,7 @@
 | NFR-SEC1 | TC-SEC-06 (unit, P0) | automated |
 | NFR-SEC1 | TC-SEC-28 (e2e, P0) | partial |
 | NFR-SEC1 | TC-SEC-29 (unit, P0) | automated |
-| NFR-SEC10 | TC-NFR-SEC10 (api, P0) | planned |
+| NFR-SEC10 | TC-NFR-SEC10 (api, P0) | partial |
 | NFR-SEC10 | TC-SEC-03 (api, P0) | partial |
 | NFR-SEC10 | TC-SEC-16 (api, P0) | planned |
 | NFR-SEC11 | TC-NFR-SEC11 (api, P0) | planned |

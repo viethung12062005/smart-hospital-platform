@@ -92,6 +92,10 @@ A Nurse creates a record for a patient who has no account. Same duplicate check;
 At least one parameter is required. Each `Patient` in the response is **shortened**: `id`, `identifier[mrn]`, `name`, `birthDate` (only the **year** if the caller is a Doctor without Care), `gender`. A Doctor without Care still sees search results but opening the record (C4) gets 403
 `no-care-relationship` (AC-06.2). Each search writes a `search` audit record (it does not record the search values).
 
+### C7 `GET /fhir/Patient/{id}/_history`
+A Nurse reads the version history in a FHIR history Bundle. Phone and email values in each snapshot (including contact
+telecom) are redacted. CCCD identifiers are omitted. The current record (C4) retains its existing contact access rules.
+
 ### C8 `POST /fhir/Patient/{id}/$merge`
 Body `{ "target": Reference(Patient) }`: `{id}` becomes `active=false`, `link[replaced-by] → target`; the old clinical resources
 are moved to `target` by an asynchronous job (emits `patient-merged.v1`; scheduling/notification update references).

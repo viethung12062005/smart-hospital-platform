@@ -28,6 +28,7 @@ from shp_ml.store import ensure_schema
 from shp_platform import audit, events, mongo
 from shp_platform.bus import Bus, RabbitBus, start_consumer
 from shp_platform.errors import ShpError, install_error_handlers
+from shp_platform.logging import configure_logging
 from shp_platform.security import Authenticator, AuthSettings, Principal
 from shp_platform.service_token import ServiceTokenProvider, StaticToken
 from shp_platform.telemetry import install_tracing
@@ -124,7 +125,14 @@ def build_app(
                     st.settings.consumer_name,
                     TYPES,
                     lambda raw, n: (
-                        events.consume(raw, st.settings.consumer_name, consumer.handle, _NoInbox(), n).outcome
+                        events.consume(
+                            raw,
+                            st.settings.consumer_name,
+                            consumer.handle,
+                            _NoInbox(),
+                            n,
+                            tracer=tracing.get_tracer(__name__),
+                        ).outcome
                     ),
                     stop,
                 )
@@ -134,7 +142,7 @@ def build_app(
 
     app = FastAPI(title="shp-ml", version="0.1.0", lifespan=lifespan)
     install_error_handlers(app)
-    install_tracing(app, "ml")
+    tracing = install_tracing(app, "ml")
 
     def state() -> State:
         return holder_box["state"]
@@ -292,4 +300,5 @@ def _default_state() -> State:
     return State(s, client, holder, registry)
 
 
+configure_logging(service="ml")
 app = build_app(_default_state, Authenticator(AuthSettings.from_env()), Settings().callers())

@@ -17,6 +17,7 @@ import org.bson.Document;
 import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.Bundle.BundleType;
 import org.hl7.fhir.r4.model.Bundle.HTTPVerb;
+import org.hl7.fhir.r4.model.ContactPoint;
 import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.Patient;
 import org.shp.authz.AuthzDecision;
@@ -29,6 +30,7 @@ import org.shp.data.mongo.search.SearchIndexes;
 import org.shp.events.audit.AuditSink;
 import org.shp.events.audit.AuthzAudit;
 import org.shp.fhir.FhirJson;
+import org.shp.servicedefaults.logging.PiiMaskingConverter;
 import org.shp.web.errors.ShpException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.dao.DuplicateKeyException;
@@ -210,6 +212,8 @@ public class PatientService {
       Patient snapshot = FhirJson.parse(h.resource().toJson(), Patient.class);
       // CLN-30 defense-in-depth: never expose any raw CCCD from legacy history snapshots.
       snapshot.getIdentifier().removeIf(i -> NationalIdRules.SYSTEM.equals(i.getSystem()));
+      maskHistoryTelecom(snapshot.getTelecom());
+      snapshot.getContact().forEach(contact -> maskHistoryTelecom(contact.getTelecom()));
       entry.setResource(snapshot);
       entry
           .getRequest()
@@ -222,6 +226,18 @@ public class PatientService {
           .setLastModified(Date.from(h.changedAt()));
     }
     return bundle;
+  }
+
+  /**
+   * Every value is personal whatever its system: a url or "other" can identify the patient as well,
+   * and a legacy snapshot may hold a point with no system at all.
+   */
+  private static void maskHistoryTelecom(List<ContactPoint> telecom) {
+    for (ContactPoint point : telecom) {
+      if (point.hasValue()) {
+        point.setValue(PiiMaskingConverter.REDACTED);
+      }
+    }
   }
 
   /** Top-level elements whose value differs between the stored resource and the new one. */

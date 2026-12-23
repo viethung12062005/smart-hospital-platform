@@ -29,6 +29,7 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /** CLN-06 / C4, C5, C7 on real HTTP, real authorization and a real MongoDB. Fake data only. */
@@ -480,7 +481,25 @@ class PatientApiTest extends ClinicalApiTestBase {
   @Test
   void aRecordEditedTwiceHasThreeVersionsInTheHistory() throws Exception {
     String patient = token(subAn, "patient");
-    put(an, patient, "W/\"1\"", edited(an, p -> setPhone(p, "+84901000040")));
+    put(
+        an,
+        patient,
+        "W/\"1\"",
+        edited(
+            an,
+            p -> {
+              setPhone(p, "+84901000040");
+              ((ArrayNode) p.get("telecom"))
+                  .addObject()
+                  .put("system", "email")
+                  .put("value", "history@example.test");
+              p.putArray("contact")
+                  .addObject()
+                  .putArray("telecom")
+                  .addObject()
+                  .put("system", "phone")
+                  .put("value", "+84901000042");
+            }));
     put(an, patient, "W/\"2\"", edited(an, p -> setPhone(p, "+84901000041")));
 
     var r = call("GET", "/fhir/Patient/" + an + "/_history", token(subNurse, "nurse"), null);
@@ -498,8 +517,59 @@ class PatientApiTest extends ClinicalApiTestBase {
     assertThat(entries.get(2).get("request").get("method").asString()).isEqualTo("POST");
     assertThat(entries.get(0).get("request").get("method").asString()).isEqualTo("PUT");
     assertThat(entries.get(1).get("response").get("etag").asString()).isEqualTo("W/\"2\"");
+    assertThat(r.body())
+        .doesNotContain(
+            "+84901000001", "+84901000040", "+84901000041", "history@example.test", "+84901000042");
     assertThat(entries.get(1).get("resource").get("telecom").get(0).get("value").asString())
-        .isEqualTo("+84901000040");
+        .isEqualTo("[REDACTED]");
+    assertThat(entries.get(1).get("resource").get("telecom").get(1).get("value").asString())
+        .isEqualTo("[REDACTED]");
+    assertThat(get(an, token(subNurse, "nurse"), 200))
+        .contains("+84901000041", "history@example.test");
+  }
+
+  @Test
+  void legacyHistoryTelecomIsRedactedWhateverItsSystem() throws Exception {
+    String patient = token(subAn, "patient");
+    put(an, patient, "W/\"1\"", edited(an, p -> setPhone(p, "+84901000060")));
+    put(an, patient, "W/\"2\"", edited(an, p -> setPhone(p, "+84901000061")));
+    // Snapshots written before the telecom rules held points with no system, or with sms/other/url.
+    Document first =
+        mongo.findOne(
+            Query.query(Criteria.where("id").is(an).and("versionId").is(1)),
+            Document.class,
+            "resource_history");
+    Document resource = first.get("resource", Document.class);
+    resource.put(
+        "telecom",
+        List.of(
+            new Document("value", "+84901000062"),
+            new Document("system", "sms").append("value", "+84901000063"),
+            new Document("system", "other").append("value", "+84901000064"),
+            new Document("system", "url").append("value", "https://example.test/an-profile")));
+    resource.put(
+        "contact",
+        List.of(new Document("telecom", List.of(new Document("value", "+84901000065")))));
+    mongo.save(first, "resource_history");
+
+    var r = call("GET", "/fhir/Patient/" + an + "/_history", token(subNurse, "nurse"), null);
+    assertThat(r.statusCode()).isEqualTo(200);
+    assertThat(r.body())
+        .doesNotContain(
+            "+84901000060",
+            "+84901000062",
+            "+84901000063",
+            "+84901000064",
+            "+84901000065",
+            "example.test/an-profile");
+    JsonNode legacy = JSON.readTree(r.body()).get("entry").get(2).get("resource");
+    assertThat(legacy.get("meta").get("versionId").asString()).isEqualTo("1");
+    assertThat(legacy.get("telecom")).hasSize(4);
+    for (JsonNode point : legacy.get("telecom")) {
+      assertThat(point.get("value").asString()).isEqualTo("[REDACTED]");
+    }
+    assertThat(legacy.get("contact").get(0).get("telecom").get(0).get("value").asString())
+        .isEqualTo("[REDACTED]");
   }
 
   @Test
