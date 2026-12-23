@@ -600,6 +600,12 @@ automation:
       - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/ServiceDefaultsTest.java::logsOneMaskedJsonRecord
       - libs/python/tests/test_logging.py::test_access_and_exception_are_masked_json
     gap: "Only outbox/audit non-disclosure and the application logs of the OTP send/verify flow (code, phone, client IP) are checked; need to scan logs, traces and events of the other real flows (tools/qa/pii_scan script once a service is running)."
+  TC-NFR-SEC10:
+    status: partial
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/PatientApiTest.java::aRecordEditedTwiceHasThreeVersionsInTheHistory
+      - services/clinical/src/test/java/org/shp/clinical/api/PatientApiTest.java::historyIsForNursesOnly
+    gap: "History contact redaction and authorization are verified; comprehensive minimization review of other list and search endpoints remains outstanding."
   TC-NFR-O4:
     status: partial
     refs:

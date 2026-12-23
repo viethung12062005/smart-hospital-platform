@@ -7,19 +7,19 @@
 | Metric | Value |
 |---|---|
 | Test case | 207 |
-| Automated or partially automated | 125 (60%) |
-| Fully automated | 83 |
-| P0 (security, patient data, patient safety) | 126, automated at least partially: 78 |
+| Automated or partially automated | 128 (61%) |
+| Fully automated | 84 |
+| P0 (security, patient data, patient safety) | 126, automated at least partially: 80 |
 
 ## By module and status
 
 | Module | Total | Automated | Partial | Planned | Manual |
 |---|---|---|---|---|---|
-| ai | 16 | 9 | 0 | 7 | 0 |
+| ai | 16 | 9 | 1 | 6 | 0 |
 | clinical | 44 | 29 | 5 | 10 | 0 |
-| documents | 10 | 4 | 4 | 2 | 0 |
-| nfr | 62 | 7 | 18 | 33 | 4 |
-| privacy-admin | 15 | 5 | 1 | 9 | 0 |
+| documents | 10 | 5 | 3 | 2 | 0 |
+| nfr | 62 | 7 | 19 | 32 | 4 |
+| privacy-admin | 15 | 5 | 2 | 8 | 0 |
 | scheduling | 21 | 17 | 2 | 2 | 0 |
 | security | 29 | 8 | 10 | 11 | 0 |
 | system | 10 | 4 | 2 | 4 | 0 |
@@ -31,8 +31,8 @@
 | unit | 5 | 2 | 2 | 1 | 0 |
 | contract | 1 | 0 | 1 | 0 | 0 |
 | integration | 31 | 11 | 10 | 10 | 0 |
-| api | 91 | 45 | 14 | 32 | 0 |
-| e2e | 10 | 1 | 3 | 6 | 0 |
+| api | 91 | 46 | 15 | 30 | 0 |
+| e2e | 10 | 1 | 4 | 5 | 0 |
 | security | 12 | 8 | 0 | 4 | 0 |
 | performance | 10 | 0 | 5 | 5 | 0 |
 | resilience | 10 | 0 | 1 | 9 | 0 |
@@ -49,7 +49,6 @@
 | TC-AC-04.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-04.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-05.2 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
-| TC-AC-09.2 | No WORM audit store and query API yet (AUD-02, AUD-06). | D2 |
 | TC-AC-10.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-AC-10.1-break-glass-alert | Waiting for the corresponding feature or environment to be implemented. | qnt124 |
 | TC-AC-AL.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
@@ -69,7 +68,6 @@
 | TC-AC-VD.1 | Waiting for the corresponding feature or environment to be implemented. | Her55chers |
 | TC-NFR-A4 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
 | TC-NFR-A5 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
-| TC-NFR-SEC10 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
 | TC-NFR-SEC11 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
 | TC-NFR-SEC12 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
 | TC-NFR-SEC13 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
@@ -127,7 +125,7 @@
 | AC-08.2 | TC-AC-08.2 (api, P0) | automated |
 | AC-08.2 | TC-SEC-06 (unit, P0) | automated |
 | AC-09.1 | TC-AC-09.1 (api, P0) | partial |
-| AC-09.2 | TC-AC-09.2 (e2e, P0) | planned |
+| AC-09.2 | TC-AC-09.2 (e2e, P0) | partial |
 | AC-09.2 | TC-SEC-26 (integration, P0) | partial |
 | AC-10.1 | TC-AC-10.1 (api, P0) | planned |
 | AC-10.1 | TC-SEC-25 (api, P0) | planned |
@@ -140,7 +138,7 @@
 | AC-12.1 | TC-SEC-19 (integration, P0) | automated |
 | AC-12.2 | TC-AC-12.2 (ai-eval, P1) | automated |
 | AC-12.3 | TC-AC-12.3 (ai-eval, P0) | automated |
-| AC-13.1 | TC-AC-13.1 (api, P1) | planned |
+| AC-13.1 | TC-AC-13.1 (api, P1) | partial |
 | AC-13.2 | TC-AC-13.2 (integration, P1) | planned |
 | AC-14.1 | TC-AC-14.1 (ai-eval, P1) | automated |
 | AC-14.2 | TC-AC-14.2 (ai-eval, P0) | automated |
@@ -214,7 +212,7 @@
 | AC-ST.1 | TC-AC-ST.1 (api, P1) | automated |
 | AC-TL.1 | TC-AC-TL.1 (api, P0) | planned |
 | AC-TL.2 | TC-AC-TL.2 (api, P0) | automated |
-| AC-UD.1 | TC-AC-UD.1 (api, P0) | partial |
+| AC-UD.1 | TC-AC-UD.1 (api, P0) | automated |
 | AC-UD.2 | TC-AC-UD.2 (integration, P0) | partial |
 | AC-UP.1 | TC-AC-UP.1 (api, P0) | automated |
 | AC-VD.1 | TC-AC-VD.1 (api, P0) | planned |
@@ -268,7 +266,7 @@
 | NFR-SEC1 | TC-SEC-06 (unit, P0) | automated |
 | NFR-SEC1 | TC-SEC-28 (e2e, P0) | partial |
 | NFR-SEC1 | TC-SEC-29 (unit, P0) | automated |
-| NFR-SEC10 | TC-NFR-SEC10 (api, P0) | planned |
+| NFR-SEC10 | TC-NFR-SEC10 (api, P0) | partial |
 | NFR-SEC10 | TC-SEC-03 (api, P0) | partial |
 | NFR-SEC10 | TC-SEC-16 (api, P0) | planned |
 | NFR-SEC11 | TC-NFR-SEC11 (api, P0) | planned |

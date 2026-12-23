@@ -29,6 +29,7 @@ import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /** CLN-06 / C4, C5, C7 on real HTTP, real authorization and a real MongoDB. Fake data only. */
@@ -480,7 +481,25 @@ class PatientApiTest extends ClinicalApiTestBase {
   @Test
   void aRecordEditedTwiceHasThreeVersionsInTheHistory() throws Exception {
     String patient = token(subAn, "patient");
-    put(an, patient, "W/\"1\"", edited(an, p -> setPhone(p, "+84901000040")));
+    put(
+        an,
+        patient,
+        "W/\"1\"",
+        edited(
+            an,
+            p -> {
+              setPhone(p, "+84901000040");
+              ((ArrayNode) p.get("telecom"))
+                  .addObject()
+                  .put("system", "email")
+                  .put("value", "history@example.test");
+              p.putArray("contact")
+                  .addObject()
+                  .putArray("telecom")
+                  .addObject()
+                  .put("system", "phone")
+                  .put("value", "+84901000042");
+            }));
     put(an, patient, "W/\"2\"", edited(an, p -> setPhone(p, "+84901000041")));
 
     var r = call("GET", "/fhir/Patient/" + an + "/_history", token(subNurse, "nurse"), null);
@@ -498,8 +517,15 @@ class PatientApiTest extends ClinicalApiTestBase {
     assertThat(entries.get(2).get("request").get("method").asString()).isEqualTo("POST");
     assertThat(entries.get(0).get("request").get("method").asString()).isEqualTo("PUT");
     assertThat(entries.get(1).get("response").get("etag").asString()).isEqualTo("W/\"2\"");
+    assertThat(r.body())
+        .doesNotContain(
+            "+84901000001", "+84901000040", "+84901000041", "history@example.test", "+84901000042");
     assertThat(entries.get(1).get("resource").get("telecom").get(0).get("value").asString())
-        .isEqualTo("+84901000040");
+        .isEqualTo("[REDACTED]");
+    assertThat(entries.get(1).get("resource").get("telecom").get(1).get("value").asString())
+        .isEqualTo("[REDACTED]");
+    assertThat(get(an, token(subNurse, "nurse"), 200))
+        .contains("+84901000041", "history@example.test");
   }
 
   @Test
