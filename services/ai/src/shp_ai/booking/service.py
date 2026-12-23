@@ -29,7 +29,13 @@ from shp_ai.booking.cancel_guard import (
     names_foreign_appointment,
     parse_list_pick,
 )
-from shp_ai.booking.requested_date import conflicting_dates, mentions_cancel, requested_date
+from shp_ai.booking.requested_date import (
+    conflicting_dates,
+    mentions_cancel,
+    named_day,
+    requested_date,
+    unusable_date,
+)
 from shp_ai.booking.scheduling import SchedulingClient
 from shp_ai.booking.tools import (
     HOSPITAL_ZONE,
@@ -359,6 +365,13 @@ def _slots_reply(day: date | None, options: Sequence[Option] = ()) -> str:
     return f"Đây là các khung giờ còn trống{when}. Bạn chọn một khung giờ bên dưới để đặt lịch nhé."
 
 
+def _unusable_date_reply(typed: str) -> str:
+    return (
+        f"Ngày {typed} không hợp lệ, đã qua hoặc cách hôm nay quá một năm, nên mình không tìm lịch được. "
+        "Bạn cho mình một ngày khác nhé."
+    )
+
+
 def _which_day_reply(days: Sequence[date]) -> str:
     named = ", ".join(day.strftime("%d/%m/%Y") for day in days)
     return f"Bạn nhắc đến nhiều ngày khác nhau: {named}. Bạn muốn khám ngày nào để mình tìm đúng lịch nhé?"
@@ -522,6 +535,14 @@ def _resolve_cancel_outcome(
     if names_foreign_appointment(message, own_ids):
         reply = "Mình không tìm thấy lịch hẹn được yêu cầu trong danh sách của bạn. "
         return None, reply + _format_cancel_list_reply(upcoming, scheduling), [str(a["id"]) for a in upcoming]
+    note = ""
+    day = named_day(message, hospital_now().date())
+    if day is not None and upcoming:
+        on_day = [a for a in upcoming if (dt := _slot_vn_datetime(a)) is not None and dt.date() == day]
+        if on_day:
+            upcoming = on_day
+        else:
+            note = f"Bạn không có lịch hẹn nào vào ngày {day.strftime('%d/%m/%Y')}. "
     target = identify_cancel_target(
         message,
         upcoming,
@@ -530,7 +551,7 @@ def _resolve_cancel_outcome(
     )
     if target is not None and (proposed_id is None or str(target["id"]) == proposed_id):
         return _cancel_proposal_for(target, scheduling), CANCEL_CARD_READY_REPLY, []
-    return None, _format_cancel_list_reply(upcoming, scheduling), [str(a["id"]) for a in upcoming]
+    return None, note + _format_cancel_list_reply(upcoming, scheduling), [str(a["id"]) for a in upcoming]
 
 
 def run_turn(
@@ -605,6 +626,9 @@ def run_turn(
     conflict = conflicting_dates(message, today)
     if conflict:
         return TurnResult(_which_day_reply(conflict), cancel_choices=active_cancel_choices)
+    unusable = unusable_date(message, today)
+    if unusable is not None:  # answered here: no other day is searched in its place, and no model is called
+        return TurnResult(_unusable_date_reply(unusable), cancel_choices=active_cancel_choices)
 
     _, base_system = prompts.load(TASK)
     system = base_system + _build_calendar_context(prior_options)

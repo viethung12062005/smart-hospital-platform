@@ -285,6 +285,28 @@ def conflicting_dates(message: str, today: date) -> tuple[date, ...]:
     return _resolve(message, today)[1]
 
 
+def unusable_date(message: str, today: date) -> str | None:
+    """The date as typed when the patient asks for a visit on a day that cannot be booked, else None.
+
+    Such a day is impossible (31/02), in the past, or beyond the horizon. It is answered, never replaced by another day.
+    """
+    return _resolve(message, today)[2]
+
+
+def named_day(message: str, today: date) -> date | None:
+    """The one day a message names, cancel requests included, or None when it names none, several, or a negated one."""
+    collapsed, text, folded = _normalize(message)
+    days: set[date] = set()
+    for m in _DATE_RE.finditer(folded):
+        if not _is_valid_date_match(m, collapsed, text, folded):
+            continue
+        if _has_doubt(folded, text, max(0, m.start() - 24), m.start(), m.end(), min(len(folded), m.end() + 24)):
+            return None
+        if (day := _to_date(m, today)) is not None:
+            days.add(day)
+    return days.pop() if len(days) == 1 else None
+
+
 def _has_doubt(folded: str, text: str, start: int, found_start: int, found_end: int, end: int) -> bool:
     """True when the clause text around the date negates, bounds or questions it."""
     head, tail = folded[start:found_start], folded[found_end:end]
@@ -306,9 +328,10 @@ def _follows_request(head: str, tail: str, is_question: bool) -> bool:
     )
 
 
-def _resolve(message: str, today: date) -> tuple[date | None, tuple[date, ...]]:
-    """Return `(wanted day, ())`, `(None, conflicting days)`, or `(None, ())` when nothing is clearly asked."""
-    nothing: tuple[None, tuple[date, ...]] = (None, ())
+def _resolve(message: str, today: date) -> tuple[date | None, tuple[date, ...], str | None]:
+    """Return `(wanted day, (), None)`, `(None, conflicting days, None)`, `(None, (), typed)` for an unusable day
+    the patient asked for, or `(None, (), None)` when nothing is clearly asked."""
+    nothing: tuple[None, tuple[date, ...], str | None] = (None, (), None)
     collapsed, text, folded = _normalize(message)
     matches = [m for m in _DATE_RE.finditer(folded) if _is_valid_date_match(m, collapsed, text, folded)]
     if not matches or _has_cancel(collapsed, text, folded):
@@ -386,7 +409,8 @@ def _resolve(message: str, today: date) -> tuple[date | None, tuple[date, ...]]:
         if not tied and not is_bare and not _ALT_OR_CORRECTION_RE.search(folded[start:end]) and prev_delim != "nhung":
             continue
         if parsed is None:
-            return nothing
+            first = clause_dates[0]
+            return None, (), collapsed[first.start() : first.end()]
         before_comma = folded[max(0, start - 16) : start - 1] if prev_delim == "," else ""
         if (
             not (is_change and tied)
@@ -408,7 +432,7 @@ def _resolve(message: str, today: date) -> tuple[date | None, tuple[date, ...]]:
         day = bare[0][1]
         doubtful = _has_doubt(folded, text, 0, len(folded), len(folded), len(folded))
         if day != today and _TRIGGER_RE.search(folded) and not doubtful:
-            return day, ()
+            return day, (), None
 
     days_wanted = set(wanted)
     # "Hôm nay, tôi muốn đặt lịch ngày D" and "ngày mai, 23/12" name no other day.
@@ -416,10 +440,10 @@ def _resolve(message: str, today: date) -> tuple[date | None, tuple[date, ...]]:
         day for before, day in bare if day not in days_wanted and not (day == today and before == 0 and days_wanted)
     )
     if len(days_wanted) == 1 and not unclear:
-        return wanted[0], ()
+        return wanted[0], (), None
     named = tuple(sorted(days_wanted.union(unclear)))
     if len(named) > 1 and not is_change and (days_wanted or _TRIGGER_RE.search(folded)):
-        return None, named
+        return None, named, None
     return nothing
 
 
