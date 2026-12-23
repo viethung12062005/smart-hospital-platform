@@ -7,6 +7,7 @@ out="$LOCAL_DIR/connection.env"
 cat > "$out" <<EOT
 # Generated automatically by dev/scripts/env.sh. Do NOT commit. Usage: set -a; . dev/.local/connection.env; set +a
 # --- Java services (Spring Boot reads the SPRING_* variables directly) ---
+SPRING_PROFILES_ACTIVE=dev
 SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:15432/scheduling
 SPRING_DATASOURCE_USERNAME=shp
 SPRING_DATASOURCE_PASSWORD=${POSTGRES_PASSWORD}

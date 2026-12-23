@@ -217,6 +217,13 @@ class SlotBlockApiTest {
     return send(b.build());
   }
 
+  private Map<String, Object> appointmentOnSlot(UUID slotId) {
+    return jdbc.sql("SELECT * FROM scheduling.appointment WHERE slot_id = ?")
+        .param(slotId)
+        .query()
+        .singleRow();
+  }
+
   private UUID seedScheduleAndSlot(String status) throws Exception {
     UUID docId = UUID.randomUUID();
     practitionerRoles.register(docId, "cardiology");
@@ -355,6 +362,10 @@ class SlotBlockApiTest {
     assertThat(busySlot.status()).isEqualTo("busy");
     assertThat(busySlot.versionId()).isEqualTo(2);
 
+    var before = appointmentOnSlot(slotId);
+    assertThat(before.get("status")).isEqualTo("booked");
+    assertThat(before.get("version_id")).isEqualTo(1);
+
     var blocked =
         postBlock(
             slotId.toString(),
@@ -368,6 +379,8 @@ class SlotBlockApiTest {
     SlotRecord unchanged = slotRepository.findById(slotId).orElseThrow();
     assertThat(unchanged.status()).isEqualTo("busy");
     assertThat(unchanged.versionId()).isEqualTo(2);
+    // AC-02.2: the appointment is kept exactly as it was.
+    assertThat(appointmentOnSlot(slotId)).isEqualTo(before);
   }
 
   @Test

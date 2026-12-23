@@ -70,6 +70,12 @@ describe('self-registration (patient)', () => {
 
     expect(await screen.findByText('Có thể đã có hồ sơ')).toBeInTheDocument();
     expect(mockDb().patients).toHaveLength(before);
+
+    // AC-01.2: the self-claim of the existing record is offered and opens the claim flow.
+    const claim = screen.getByRole('link', { name: 'Liên kết hồ sơ đã có' });
+    expect(claim).toHaveAttribute('href', '/claim-record');
+    await user.click(claim);
+    expect(await screen.findByRole('heading', { name: 'Tôi đã từng khám tại bệnh viện' })).toBeInTheDocument();
   });
 
   it('keeps the Idempotency-Key after a 5xx so that the retry is the same request', async () => {
