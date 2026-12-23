@@ -941,7 +941,7 @@ def test_a_date_not_tied_to_the_wanted_visit_is_ignored(message: str) -> None:
         ("Đặt lịch khám cho con tôi ngày 25/12", date(2026, 12, 25)),
         ("Đặt lịch giúp tôi ngày 25/12", date(2026, 12, 25)),
         ("Dat lich cho toi ngay 25/12", date(2026, 12, 25)),
-        ("Thứ năm ngày 25/12 có lịch khám không?", date(2026, 12, 25)),
+        ("Thứ sáu ngày 25/12 có lịch khám không?", date(2026, 12, 25)),  # 25/12/2026 is a Friday
         ("Đặt lịch khám thứ 6 ngày 25/12", date(2026, 12, 25)),
         ("Bác sĩ Mai có lịch ngày 25/12 không?", date(2026, 12, 25)),
         # Relative dates tied to a booking clause resolve over unrelated dates in other clauses.
@@ -2068,6 +2068,7 @@ class _UnusedScheduling:
     ("message", "typed"),
     [
         ("Đặt lịch khám tim mạch ngày 05/12/2026 giúp tôi", "05/12/2026"),  # past, two days ago
+        ("Đặt lịch khám tim mạch ngày 06/12/2026 giúp tôi", "06/12/2026"),  # yesterday in VN, still today in UTC
         ("Đặt lịch khám tim mạch ngày 01/12 giúp tôi", "01/12"),  # past, a year-less date with no near next year
         ("Đặt lịch khám tim mạch ngày 31/02/2027 giúp tôi", "31/02/2027"),  # impossible day
         ("Đặt lịch khám tim mạch ngày 20/12/2027 giúp tôi", "20/12/2027"),  # beyond the 366-day horizon

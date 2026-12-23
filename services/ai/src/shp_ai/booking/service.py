@@ -30,11 +30,13 @@ from shp_ai.booking.cancel_guard import (
     parse_list_pick,
 )
 from shp_ai.booking.requested_date import (
+    carried_date,
     conflicting_dates,
     mentions_cancel,
     named_day,
     requested_date,
     unusable_date,
+    weekday_clash,
 )
 from shp_ai.booking.scheduling import SchedulingClient
 from shp_ai.booking.tools import (
@@ -367,9 +369,23 @@ def _slots_reply(day: date | None, options: Sequence[Option] = ()) -> str:
 
 def _unusable_date_reply(typed: str) -> str:
     return (
-        f"Ngày {typed} không hợp lệ, đã qua hoặc cách hôm nay quá một năm, nên mình không tìm lịch được. "
-        "Bạn cho mình một ngày khác nhé."
+        f"Ngày {typed} không hợp lệ, đã qua, hoặc cách hôm nay quá xa, nên mình không tìm lịch được. "
+        "Nếu bạn không ghi năm, mình chỉ tính các ngày trong 90 ngày tới; "
+        "bạn có thể ghi rõ năm hoặc cho mình một ngày khác nhé."
     )
+
+
+def _weekday_clash_reply(day: date) -> str:
+    return (
+        f"Ngày {day.strftime('%d/%m/%Y')} là {_VN_WEEKDAYS[day.weekday()]}, không khớp với thứ bạn ghi. "
+        "Bạn muốn khám ngày nào để mình tìm đúng lịch nhé?"
+    )
+
+
+def _asked_for_date(history: Sequence[ChatMessage]) -> bool:
+    """True when the last assistant turn asked which day the patient wants."""
+    last = next((m for m in reversed(history) if m.role == "assistant"), None)
+    return last is not None and "?" in last.content and "ngày" in last.content.lower()
 
 
 def _which_day_reply(days: Sequence[date]) -> str:
@@ -396,13 +412,17 @@ def _prior_option_date(summary: str, label: str, today: date) -> date | None:
     return None
 
 
-def _normalize_llm_tool_args(name: str, raw: dict[str, Any], user_message: str = "") -> dict[str, Any]:
+def _normalize_llm_tool_args(
+    name: str, raw: dict[str, Any], user_message: str = "", *, requested: date | None = None
+) -> dict[str, Any]:
     if name != SEARCH_SLOTS:
         return raw
     today = hospital_now().date()
     out = dict(raw)
-    # The patient's own date wins over whatever range the model chose.
-    requested = requested_date(user_message, today)
+    # The patient's own date wins over whatever range the model chose. The caller passes the day it resolved for
+    # this turn (which may come from an earlier message); without one, the day is read from this message.
+    if requested is None:
+        requested = requested_date(user_message, today)
     if requested is not None:
         out["from"] = requested.isoformat()
         out["to"] = (requested + timedelta(days=1)).isoformat()
@@ -530,13 +550,14 @@ def _resolve_cancel_outcome(
         appts = scheduling.my_appointments(patient_id)
     except ShpError:
         return None, NO_CARD_REPLY, []
-    upcoming = _upcoming_appointments(appts, hospital_now())
+    now = hospital_now()
+    upcoming = _upcoming_appointments(appts, now)
     own_ids = [str(a["id"]) for a in appts if a.get("id")]
     if names_foreign_appointment(message, own_ids):
         reply = "Mình không tìm thấy lịch hẹn được yêu cầu trong danh sách của bạn. "
         return None, reply + _format_cancel_list_reply(upcoming, scheduling), [str(a["id"]) for a in upcoming]
     note = ""
-    day = named_day(message, hospital_now().date())
+    day = named_day(message, now.date())
     if day is not None and upcoming:
         on_day = [a for a in upcoming if (dt := _slot_vn_datetime(a)) is not None and dt.date() == day]
         if on_day:
@@ -623,17 +644,22 @@ def run_turn(
             cancel_choices=next_choices,
         )
 
-    conflict = conflicting_dates(message, today)
+    answering = _asked_for_date(history)
+    conflict = conflicting_dates(message, today, answering=answering)
     if conflict:
         return TurnResult(_which_day_reply(conflict), cancel_choices=active_cancel_choices)
-    unusable = unusable_date(message, today)
+    unusable = unusable_date(message, today, answering=answering)
     if unusable is not None:  # answered here: no other day is searched in its place, and no model is called
         return TurnResult(_unusable_date_reply(unusable), cancel_choices=active_cancel_choices)
+    clash = weekday_clash(message, today)
+    if clash is not None:  # a named weekday that is another day: asked, never guessed
+        return TurnResult(_weekday_clash_reply(clash), cancel_choices=active_cancel_choices)
 
     _, base_system = prompts.load(TASK)
     system = base_system + _build_calendar_context(prior_options)
     messages = [ChatMessage("system", system), *history, ChatMessage("user", message)]
-    requested = requested_date(message, today)
+    previous_user = next((m.content for m in reversed(history) if m.role == "user"), "")
+    requested = requested_date(message, today, answering=answering) or carried_date(message, previous_user, today)
     if names is not None and router.budget_exhausted():  # no model will be called: do not wait for the names
         raise BookingUnavailableError
     known_pii: dict[str, Sequence[str]] = {}
@@ -755,6 +781,7 @@ def run_turn(
                     call.name,
                     raw if isinstance(raw, dict) else {},
                     user_message=message,
+                    requested=requested,
                 )
                 args = validate_args(call.name, normalized)
             except (ToolValidationError, json.JSONDecodeError) as exc:

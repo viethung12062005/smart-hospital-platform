@@ -36,7 +36,7 @@ _DATE_RE = re.compile(
     r"|(?!24/7(?![/\d]))(?P<dmy>\d{1,2}/\d{1,2}(?:/\d{4})?|\d{1,2}-\d{1,2}-\d{4})"
     r"|(?P<d>\d{1,2}) thang (?P<m>\d{1,2})(?: nam (?P<y>\d{4}))?"
     rf"(?!{_UNIT_SEP}(?:tuan(?!{_UNIT_SEP}nay(?!\w))|ngay|tuoi)(?!\w)))(?![\d/-])"
-    r"|(?<!\w)(?P<rel>(?:hom|sang|chieu|toi|trua) nay|day after tomorrow|tomorrow|today"
+    r"|(?<!\w)(?P<rel>(?:hom|sang|chieu|toi|trua) nay|hom qua|yesterday|day after tomorrow|tomorrow|today"
     r"|(?<=ngay )(?:kia|mot)|mai)(?!\w)"
 )
 _PERSON_BEFORE_MAI_RE = re.compile(
@@ -60,7 +60,18 @@ _CLAUSE_BREAK_RE = re.compile(r"[,.;!?\n？]|(?<!\w)nhung(?!\w)")
 # A bare day before a comma: "25, 26/12" names two days, but "thứ 6, 25/12" and "8h 30, 25/12" name one.
 _BARE_DAY_BEFORE_RE = re.compile(r"(?<![\w/:.-])(?<!thang )(?<!thu )(?<!gio )\d{1,2} ?$")
 _HOUR_MIN_BEFORE_RE = re.compile(r"(?<!\w)\d{1,2} ?(?:h|gio) \d{1,2} ?$")
+# A comma that starts a new item, optionally followed by "ngày": "ngày 23, ngày 24/12" lists two days.
+_LIST_COMMA_RE = re.compile(r",(?: ?ngay)? ?$")
 _QUESTION_END_RE = re.compile(r"(?:^| )(?:duoc )?(?:khong|ko|hong|chua)(?: a)? ?$")
+
+# A weekday word. "thứ 2" to "thứ 7" and "Chủ nhật" are the same day as "CN".
+_WEEKDAY = r"(?:thu (?:hai|ba|tu|nam|sau|bay|[2-7])|chu nhat|cn)"
+_WEEKDAY_BEFORE_RE = re.compile(rf"(?<!\w)(?P<wd>{_WEEKDAY})(?: ngay)? ?$")
+_WEEKDAY_AFTER_RE = re.compile(rf" ?,? ?(?P<wd>{_WEEKDAY})(?!\w)")
+_WEEKDAY_INDEX = {
+    "hai": 0, "ba": 1, "tu": 2, "nam": 3, "sau": 4, "bay": 5, "nhat": 6, "cn": 6,
+    "2": 0, "3": 1, "4": 2, "5": 3, "6": 4, "7": 5,
+}  # fmt: skip
 
 # Booking, visit and slot words that govern the date after them ("đặt lịch khám ... ngày D").
 _TRIGGER = (
@@ -74,14 +85,13 @@ _FILLER_WORDS = (
     "duoc giup minh em be con voi a an the for on visit appointment me my"
 )
 _FILLER_PHRASES = [
-    r"thu (?:hai|ba|tu|nam|sau|bay|[2-7])",
+    _WEEKDAY,
     r"cho (?:cha|bo|vo|chong|anh|chi|ong|ba)",
     r"(?:noi|ngoai) tru",
     r"(?:luc )?\d{1,2} ?(?:h|gio)(?:\d{2})?",
     r"(?:be|con|chau) \d{1,2} thang(?: \d{1,2} (?:tuan|ngay))?(?: tuoi)?",
     f"{_MASK}+",
 ]
-_WEEKDAY = _FILLER_PHRASES[0]
 _FILLER = "|".join(
     [
         *sorted(set(_FILLER_WORDS.split()) | _SPECIALTY_WORDS | {re.escape(code) for code in SPECIALTY_LABELS_VI}),
@@ -108,7 +118,7 @@ _ALT_OR_CORRECTION_RE = re.compile(
 _DOUBT_FOLDED_RE = re.compile(
     r"(?<!\w)(?:khong|ko|dung|chang|chua|cha|not|no|never|don't|dont|can't"
     r"|(?<!thu )sau|truoc|hoac|or|tro (?:di|ve|len|lai)|do di|after|before|from|until|except"
-    r"|ket qua|hom qua|da (?:kham|dat|di)|roi"
+    r"|ket qua|da (?:kham|dat|di)|roi"
     r"|sinh|born|birth\w*|dob)(?!\w)"
 )
 # Matched before folding. A literal "toi ngay" is unaccented and may mean "until", except after "cho", "con" or "giup".
@@ -116,6 +126,8 @@ _DOUBT_ACCENTED_RE = re.compile(
     r"(?<!\w)(?:từ|đến|tới|trừ|ngoài|hay|đã|rồi|vừa|từng|(?<!cho )(?<!con )(?<!giup )(?<!giúp )"
     r"(?<!bo )(?<!me )(?<!vo )(?<!chong )toi(?= ngay))(?!\w)"
 )
+# Negation alone, for a clause that asks for a visit: "không phải ngày D" must not be booked.
+_NEGATION_RE = re.compile(r"(?<!\w)(?:khong|ko|chua|chang|not|never|don't|dont|can't|cant)(?!\w)")
 
 # Accented words that fold to a doubt word but mean something else ("father", "correct", "use").
 _NOT_DOUBT_WORDS = frozenset({"cha", "đúng", "dùng"})
@@ -128,6 +140,14 @@ _NOT_A_CHOICE_RE = re.compile(
     r"|sinh|born|birth\w*|dob|(?<!thu )tu|den|da (?:kham|dat|di))(?!\w)"
 )
 _NOT_A_CHOICE_ACCENTED_RE = re.compile(r"(?<!\w)(?:từ|đến|tới|đã|rồi|vừa|từng)(?!\w)")
+
+# Cancelling names the existing visit: "đã đặt", "sắp tới", "vừa đặt" and "rồi" describe that visit, not a bound.
+_NAMED_DOUBT_FOLDED_RE = re.compile(
+    r"(?<!\w)(?:khong|ko|dung|chang|chua|cha|not|no|never|don't|dont|can't"
+    r"|(?<!thu )sau|truoc|hoac|or|hay|tro (?:di|ve|len|lai)|do di|after|before|from|until|except"
+    r"|ket qua|sinh|born|birth\w*|dob)(?!\w)"
+)
+_NAMED_DOUBT_ACCENTED_RE = re.compile(r"(?<!\w)(?:từ|đến|trừ|ngoài|(?<!sắp )tới)(?!\w)")
 
 _CANCEL_EXACT_RE = re.compile(r"(?<!\w)(?:hủy|huỷ|cancel)(?!\w)")
 _HUY_WORD_RE = re.compile(r"(?<!\w)huy(?!\w)")
@@ -275,36 +295,103 @@ def mentions_cancel(message: str) -> bool:
     return _has_cancel(*_normalize(message))
 
 
-def requested_date(message: str, today: date) -> date | None:
-    """The one day the patient wants to visit, or None when the message does not clearly say so."""
-    return _resolve(message, today)[0]
+def requested_date(message: str, today: date, *, answering: bool = False) -> date | None:
+    """The one day the patient wants to visit, or None when the message does not clearly say so.
+
+    `answering` is True when the previous assistant turn asked which day the patient wants.
+    """
+    if weekday_clash(message, today) is not None:
+        return None  # the named weekday and the date disagree: the patient is asked, never guessed
+    return _resolve(message, today, answering)[0]
 
 
-def conflicting_dates(message: str, today: date) -> tuple[date, ...]:
+def conflicting_dates(message: str, today: date, *, answering: bool = False) -> tuple[date, ...]:
     """The different days a booking message names without saying which is wanted, or an empty tuple."""
-    return _resolve(message, today)[1]
+    return _resolve(message, today, answering)[1]
 
 
-def unusable_date(message: str, today: date) -> str | None:
+def unusable_date(message: str, today: date, *, answering: bool = False) -> str | None:
     """The date as typed when the patient asks for a visit on a day that cannot be booked, else None.
 
     Such a day is impossible (31/02), in the past, or beyond the horizon. It is answered, never replaced by another day.
     """
-    return _resolve(message, today)[2]
+    return _resolve(message, today, answering)[2]
+
+
+def carried_date(message: str, previous_message: str, today: date) -> date | None:
+    """The day the patient asked for in the previous message, when this message names no date and no cancel.
+
+    A follow-up such as "Tim mạch" keeps the day already asked for; any date or cancel in this message decides alone.
+    """
+    collapsed, text, folded = _normalize(message)
+    if _has_cancel(collapsed, text, folded) or any(_DATE_RE.finditer(folded)):
+        return None
+    return requested_date(previous_message, today)
+
+
+def weekday_clash(message: str, today: date) -> date | None:
+    """The first date whose weekday is named next to it but is another day, or None.
+
+    "thứ Hai ngày 25/12/2026" clashes, since 25/12/2026 is a Friday. A weekday with no date is left to the model.
+    """
+    collapsed, text, folded = _normalize(message)
+    for m in _DATE_RE.finditer(folded):
+        if not _is_valid_date_match(m, collapsed, text, folded):
+            continue
+        day = _to_date(m, today)
+        if day is not None and _weekday_clash(folded, m, day):
+            return day
+    return None
 
 
 def named_day(message: str, today: date) -> date | None:
     """The one day a message names, cancel requests included, or None when it names none, several, or a negated one."""
     collapsed, text, folded = _normalize(message)
     days: set[date] = set()
+    framing: set[date] = set()  # "hôm nay" in a cancel message frames the request; it names a day only alone
     for m in _DATE_RE.finditer(folded):
         if not _is_valid_date_match(m, collapsed, text, folded):
             continue
-        if _has_doubt(folded, text, max(0, m.start() - 24), m.start(), m.end(), min(len(folded), m.end() + 24)):
+        if _named_doubt(folded, text, max(0, m.start() - 24), m.start(), m.end(), min(len(folded), m.end() + 24)):
             return None
-        if (day := _to_date(m, today)) is not None:
-            days.add(day)
-    return days.pop() if len(days) == 1 else None
+        if _comma_list_before(folded, m.start()):
+            return None
+        day = _to_date(m, today)
+        if day is None or _weekday_clash(folded, m, day):
+            return None
+        (framing if m["rel"] == "hom nay" else days).add(day)
+    named = days or framing
+    return named.pop() if len(named) == 1 else None
+
+
+def _named_doubt(folded: str, text: str, start: int, found_start: int, found_end: int, end: int) -> bool:
+    """True when the text around a cancelled date bounds, negates or lists it."""
+    head, tail = folded[start:found_start], folded[found_end:end]
+    if _BOUND_BEFORE_RE.search(head) or _BOUND_AFTER_RE.search(tail):
+        return True
+    if _NAMED_DOUBT_ACCENTED_RE.search(text[start:end]):
+        return True
+    return any(
+        text[offset + m.start() : offset + m.end()] not in _NOT_DOUBT_WORDS
+        for part, offset in ((head, start), (tail, found_end))
+        for m in _NAMED_DOUBT_FOLDED_RE.finditer(part)
+    )
+
+
+def _comma_list_before(folded: str, pos: int) -> bool:
+    """True when a day item sits right before a comma that precedes `pos`: "ngày 23, ngày 24/12" names two days."""
+    comma = _LIST_COMMA_RE.search(folded[:pos])
+    if comma is None:
+        return False
+    before = folded[max(0, comma.start() - 16) : comma.start()]
+    return bool(_BARE_DAY_BEFORE_RE.search(before) and not _HOUR_MIN_BEFORE_RE.search(before))
+
+
+def _weekday_clash(folded: str, m: re.Match[str], day: date) -> bool:
+    """True when a weekday word right before or after the date names another day of the week."""
+    before = _WEEKDAY_BEFORE_RE.search(folded[max(0, m.start() - 16) : m.start()])
+    after = _WEEKDAY_AFTER_RE.match(folded, m.end())
+    return any(_WEEKDAY_INDEX[w.group("wd").split()[-1]] != day.weekday() for w in (before, after) if w)
 
 
 def _has_doubt(folded: str, text: str, start: int, found_start: int, found_end: int, end: int) -> bool:
@@ -328,9 +415,34 @@ def _follows_request(head: str, tail: str, is_question: bool) -> bool:
     )
 
 
-def _resolve(message: str, today: date) -> tuple[date | None, tuple[date, ...], str | None]:
+def _asks_visit(folded: str, text: str, start: int, end: int, answering: bool) -> bool:
+    """True when a clause asks for a visit: booking words in it, or an answer to the question about the day."""
+    clause = folded[start:end]
+    if (
+        _NEGATION_RE.search(clause)
+        or _NOT_A_CHOICE_RE.search(clause)
+        or _NOT_A_CHOICE_ACCENTED_RE.search(text[start:end])
+    ):
+        return False
+    return answering or bool(_TRIGGER_RE.search(clause))
+
+
+def _new_date_marked(text: str, folded: str, start: int, pos: int) -> bool:
+    """True when a change marker ("sang", "qua", "thành", "to") directly precedes `pos`."""
+    marker = _NEW_DATE_RE.search(folded[start:pos])
+    return bool(marker and text[start + marker.start("marker") : start + marker.end("marker")] in _NEW_DATE_MARKERS)
+
+
+def _typed(collapsed: str, found: re.Match[str]) -> str:
+    return collapsed[found.start() : found.end()]
+
+
+def _resolve(message: str, today: date, answering: bool = False) -> tuple[date | None, tuple[date, ...], str | None]:
     """Return `(wanted day, (), None)`, `(None, conflicting days, None)`, `(None, (), typed)` for an unusable day
-    the patient asked for, or `(None, (), None)` when nothing is clearly asked."""
+    the patient asked for, or `(None, (), None)` when nothing is clearly asked.
+
+    `answering` is True when the previous assistant turn asked for the day: a bare date then answers it.
+    """
     nothing: tuple[None, tuple[date, ...], str | None] = (None, (), None)
     collapsed, text, folded = _normalize(message)
     matches = [m for m in _DATE_RE.finditer(folded) if _is_valid_date_match(m, collapsed, text, folded)]
@@ -341,6 +453,8 @@ def _resolve(message: str, today: date) -> tuple[date | None, tuple[date, ...], 
     wanted: list[date] = []
     bare: list[tuple[int, date]] = []  # a clause holding only a date, with the number of wanted days before it
     unclear: list[date] = []
+    # A bare date that cannot be booked, with the delimiter before it. It is refused only when nothing else is asked.
+    bare_refusals: list[tuple[str, str]] = []
 
     for start, end, prev_delim, next_delim, clause_dates in _clauses_with_dates(folded, matches):
         found_start, found_end = clause_dates[0].start(), clause_dates[-1].end()
@@ -350,6 +464,16 @@ def _resolve(message: str, today: date) -> tuple[date | None, tuple[date, ...], 
         is_question = bool(asked) or next_delim in ("?", "？")
 
         if len(clause_dates) > 1:
+            # An explicit date that cannot be booked, asked for: refused, never replaced by another day.
+            # A relative day ("hôm qua") may only frame the request, so it is left to the rules below.
+            explicit_bad = [m for m in clause_dates if m["rel"] is None and _to_date(m, today) is None]
+            if explicit_bad:
+                if is_change:
+                    target = next((m for m in explicit_bad if _new_date_marked(text, folded, start, m.start())), None)
+                    return (None, (), _typed(collapsed, target)) if target is not None else nothing
+                if _asks_visit(folded, text, start, end, answering):
+                    return None, (), _typed(collapsed, explicit_bad[0])
+                return nothing
             days = [day for m in clause_dates if (day := _to_date(m, today)) is not None]
             if not days:
                 return nothing
@@ -409,8 +533,10 @@ def _resolve(message: str, today: date) -> tuple[date | None, tuple[date, ...], 
         if not tied and not is_bare and not _ALT_OR_CORRECTION_RE.search(folded[start:end]) and prev_delim != "nhung":
             continue
         if parsed is None:
-            first = clause_dates[0]
-            return None, (), collapsed[first.start() : first.end()]
+            if tied:  # the patient asked for this day, and it cannot be booked
+                return None, (), _typed(collapsed, clause_dates[0])
+            bare_refusals.append((prev_delim, _typed(collapsed, clause_dates[0])))
+            continue
         before_comma = folded[max(0, start - 16) : start - 1] if prev_delim == "," else ""
         if (
             not (is_change and tied)
@@ -427,14 +553,26 @@ def _resolve(message: str, today: date) -> tuple[date | None, tuple[date, ...], 
         else:
             unclear.append(parsed)
 
+    doubtful = _has_doubt(folded, text, 0, len(folded), len(folded), len(folded))
+    if bare_refusals and any(delim == "," for delim, _ in bare_refusals) and (wanted or unclear or bare):
+        return nothing  # a refused date in a list next to other days: the patient's choice is not clear
+    if (
+        bare_refusals
+        and not wanted
+        and not unclear
+        and not is_change
+        and not doubtful
+        and (answering or _TRIGGER_RE.search(folded))
+    ):
+        # "Đặt lịch khám, ngày D" with D impossible: the date stands alone beside a booking clause.
+        return None, (), bare_refusals[0][1]
+
+    days_wanted = set(wanted)
     if not wanted and not unclear and not is_change and len({day for _, day in bare}) == 1:
         # "Đặt lịch khám, ngày D": the date stands alone beside a booking clause. A lone "hôm nay" may only frame it.
         day = bare[0][1]
-        doubtful = _has_doubt(folded, text, 0, len(folded), len(folded), len(folded))
-        if day != today and _TRIGGER_RE.search(folded) and not doubtful:
+        if day != today and (answering or _TRIGGER_RE.search(folded)) and not doubtful:
             return day, (), None
-
-    days_wanted = set(wanted)
     # "Hôm nay, tôi muốn đặt lịch ngày D" and "ngày mai, 23/12" name no other day.
     unclear.extend(
         day for before, day in bare if day not in days_wanted and not (day == today and before == 0 and days_wanted)
@@ -447,25 +585,45 @@ def _resolve(message: str, today: date) -> tuple[date | None, tuple[date, ...], 
     return nothing
 
 
+def _year_less_date(day_no: int, month: int, today: date) -> date | None:
+    """The next day with this day and month, in this year or the next, on or after today.
+
+    None when the day does not exist in either year, or when it lies in next year more than the horizon ahead.
+    """
+    for year in (today.year, today.year + 1):
+        try:
+            day = date(year, month, day_no)
+        except ValueError:
+            continue
+        if day >= today:
+            if year > today.year and day - today > _NEXT_YEAR_HORIZON:
+                return None
+            return day
+    return None
+
+
 def _to_date(found: re.Match[str], today: date) -> date | None:
     rel = found["rel"]
     if rel is not None:
         if rel == "today" or rel.endswith(" nay"):
             return today
+        if rel in ("hom qua", "yesterday"):
+            return None  # a past day: unusable, never a wanted day
         if rel in ("mai", "tomorrow"):
             return today + timedelta(days=1)
         return today + timedelta(days=2)
     try:
         if found["iso"]:
-            day, year_written = date.fromisoformat(found["iso"]), True
+            day = date.fromisoformat(found["iso"])
         else:
             parts = re.split("[/-]", found["dmy"]) if found["dmy"] else [found["d"], found["m"], found["y"]]
-            year = parts[2] if len(parts) > 2 else None
-            day, year_written = date(int(year or today.year), int(parts[1]), int(parts[0])), bool(year)
-            if not year_written and day < today:
-                day = day.replace(year=today.year + 1)
-                if day - today > _NEXT_YEAR_HORIZON:
+            if len(parts) > 2 and parts[2]:
+                day = date(int(parts[2]), int(parts[1]), int(parts[0]))
+            else:
+                year_less = _year_less_date(int(parts[0]), int(parts[1]), today)
+                if year_less is None:
                     return None
+                day = year_less
     except ValueError:
         return None
     return day if today <= day <= today + _MAX_AHEAD else None
