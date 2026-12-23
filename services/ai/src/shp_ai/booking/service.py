@@ -5,15 +5,16 @@
   execute: they only create `pending_actions` (TTL 5 minutes) and end the turn — the real action runs only at AI8
   after user confirmation.
 - Any model failure (the router cannot answer) → `BookingUnavailableError` so the API returns 503 with a fallback
-  form (AC-14.3).
+  form (AC-14.3). The same when the patient's name, which must be masked for the model, cannot be looked up.
 - The bot only sees the caller's own `patientId`; there is no tool to read clinical records (AC-14.2).
 """
 
 import json
+import logging
 import re
 import time
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -41,13 +42,16 @@ from shp_ai.booking.tools import (
     hospital_now,
     validate_args,
 )
+from shp_ai.name_lookup import NameLookup
 from shp_platform.errors import ShpError
 from shp_platform.llm import ChatMessage, Router
 from shp_platform.llm.router import RouterResult
 
+LOG = logging.getLogger("shp.ai.booking")
 TASK = "booking-agent"
 MAX_ROUNDS = 6
 TOTAL_TIMEOUT_SECONDS = 10.0
+NAME_TIMEOUT_SECONDS = 3.0  # part of the total
 DEFAULT_REPLY_NO_CONVERGENCE = (
     "Mình chưa chắc ý bạn, bạn có thể nói rõ chuyên khoa và thời gian muốn khám không? "
     "Hoặc vào trang đặt lịch để chọn trực tiếp."
@@ -440,7 +444,13 @@ def run_turn(
     *,
     last_booked_appointment_id: str | None = None,
     prior_cancel_choices: Sequence[str] | None = None,
+    names: Callable[[], NameLookup] | None = None,
+    deadline: float | None = None,
 ) -> TurnResult:
+    """`names` starts the lookup of the names to mask; it is called only when a model is about to be called.
+    `deadline` (`time.monotonic()`): set by a caller that already spent part of the total time."""
+    if deadline is None:
+        deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
     active_cancel_choices = list(prior_cancel_choices or ())
     is_short_list_pick = (
         bool(active_cancel_choices)
@@ -489,13 +499,21 @@ def run_turn(
     _, base_system = prompts.load(TASK)
     system = base_system + _build_calendar_context(prior_options)
     messages = [ChatMessage("system", system), *history, ChatMessage("user", message)]
-    deadline = time.monotonic() + TOTAL_TIMEOUT_SECONDS
+    if names is not None and router.budget_exhausted():  # no model will be called: do not wait for the names
+        raise BookingUnavailableError
+    known_pii: dict[str, Sequence[str]] = {}
+    try:
+        if names is not None:
+            known_pii["PERSON"] = names()(max(0.0, min(NAME_TIMEOUT_SECONDS, deadline - time.monotonic())))
+    except ShpError as exc:
+        LOG.warning("name lookup failed, no model called: %s", exc.info.code)
+        raise BookingUnavailableError from None
     options: list[Option] = []
     attempts: list[RouterResult] = []
     for round_no in range(1, MAX_ROUNDS + 1):
         if time.monotonic() >= deadline:
             return TurnResult(DEFAULT_REPLY_NO_CONVERGENCE, options, rounds_used=round_no - 1, attempts=attempts)
-        result = router.complete(TASK, messages, tools=TOOL_SCHEMAS)
+        result = router.complete(TASK, messages, known_pii, tools=TOOL_SCHEMAS)
         attempts.append(result)
         if not result.answered:
             raise BookingUnavailableError
@@ -528,8 +546,13 @@ def run_turn(
                 attempts=attempts,
                 cancel_choices=next_cancel_choices,
             )
-        messages.append(_assistant_tool_call_message(result.text, result.tool_calls))
-        for call in result.tool_calls:
+        # The model writes placeholders; the booking needs the real values, and the router masks them again next round.
+        tool_calls = tuple(
+            replace(c, arguments=result.restore(c.arguments, json_text=True) if c.arguments else c.arguments)
+            for c in result.tool_calls
+        )
+        messages.append(_assistant_tool_call_message(result.text, tool_calls))
+        for call in tool_calls:
             try:
                 raw = json.loads(call.arguments) if call.arguments else {}
                 normalized = _normalize_llm_tool_args(

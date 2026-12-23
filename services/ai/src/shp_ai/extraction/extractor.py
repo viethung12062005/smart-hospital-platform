@@ -9,6 +9,7 @@ from typing import Any
 from shp_ai import prompts
 from shp_ai.assistant.service import neutralize
 from shp_ai.extraction.jobs import normalize_doc_type
+from shp_ai.extraction.names import extract_labelled_names
 from shp_ai.extraction.ocr import OcrBox
 from shp_ai.extraction.validator import DOC_TYPE_TO_CATEGORY, ValidationResult, validate_extraction
 from shp_ai.tokens import count, truncate
@@ -302,12 +303,14 @@ def extract_document(
     ocr_page_sizes: dict[int, tuple[int, int]] | None = None,
 ) -> ExtractionOutput:
     """Classify and extract structured fields from OCR text via the LLM router, with human-review fallback."""
+    names = extract_labelled_names(ocr_text)
+    known_pii: dict[str, tuple[str, ...]] | None = {"PERSON": names} if names else None
     messages, version = build_messages(ocr_text)
     attempts: list[RouterResult] = []
     level = 0
 
     for _ in range(2):
-        res = router.complete(TASK, messages, start_level=level)
+        res = router.complete(TASK, messages, known_pii=known_pii, start_level=level, json_reply=True)
         attempts.append(res)
         if not res.answered:
             break
