@@ -99,7 +99,7 @@ The job is created automatically when `document-uploaded.v1` is received (types:
 [01](01-domain-model.md) §5.
 
 ### AI5 `GET /api/v1/ai/extractions`
-Parameters: `status` (default `needs-review`), `patient`, `limit`, `cursor`. Item: `{ id, documentId, patientId, status, docType, overallConfidence, suggestedAccept, createdAt }`.
+Parameters: `status` (default `needs-review`), `patient`, `limit`, `cursor`. Item: `{ id, documentId, patientId, status, docType, overallConfidence, suggestedAccept, createdAt }`. `overallConfidence` is `null` when no score was measured (not extracted yet, human-review fallback, or no field read); `0` is a computed score.
 
 ### AI5 `GET /api/v1/ai/extractions/{id}`
 Returns `fields[]` (`name`, `value`, `unit`, `confidence`, `page`, `bbox`) so the UI can highlight regions on the original document; includes `documentId` to get a separate download link (D5 of document).

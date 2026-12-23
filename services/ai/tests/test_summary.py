@@ -31,6 +31,8 @@ def clinical(seen: list[str], deny: bool = False) -> httpx.Client:
         if deny:
             return httpx.Response(403, json={"code": "no-care-relationship"})
         path = req.url.path
+        if path == f"/fhir/Patient/{PID}":
+            return httpx.Response(200, json={"id": PID, "name": [{"family": "Nguyễn", "given": ["Thị", "Hoà"]}]})
         if path.endswith("/Condition"):
             return httpx.Response(
                 200,

@@ -53,6 +53,8 @@ def _clinical_reader_http() -> httpx.Client:
             return httpx.Response(200, json={"entry": []})
         if path.endswith("/timeline"):
             return httpx.Response(200, json={"items": []})
+        if path.endswith(f"/Patient/{PID}"):  # read to mask the patient's name before the model call
+            return httpx.Response(200, json={"resourceType": "Patient", "id": PID, "name": [{"text": "Trần Thị Mẫu"}]})
         return httpx.Response(404)
 
     return httpx.Client(transport=httpx.MockTransport(handler), base_url="http://clinical")
