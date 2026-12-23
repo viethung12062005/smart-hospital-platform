@@ -2,7 +2,6 @@ package org.shp.notification.app;
 
 import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -30,7 +29,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
-import org.springframework.web.util.UriUtils;
 
 /**
  * Prepares and dispatches one already-claimed reminder through {@link ReminderSender}.
@@ -61,6 +59,7 @@ public class ReminderDispatcher {
   private final ReminderDispatchProperties properties;
   private final NotificationChannelSettings channelSettings;
   private final ReminderSlaMetrics slaMetrics;
+  private final AppointmentStatusClient appointmentStatusClient;
 
   private enum ContactStatus {
     FOUND,
@@ -80,7 +79,8 @@ public class ReminderDispatcher {
       Clock clock,
       ReminderDispatchProperties properties,
       NotificationChannelSettings channelSettings,
-      ReminderSlaMetrics slaMetrics) {
+      ReminderSlaMetrics slaMetrics,
+      AppointmentStatusClient appointmentStatusClient) {
     this(
         workQueue,
         sender,
@@ -92,7 +92,8 @@ public class ReminderDispatcher {
         clock,
         properties,
         channelSettings,
-        slaMetrics);
+        slaMetrics,
+        appointmentStatusClient);
   }
 
   public ReminderDispatcher(
@@ -116,6 +117,7 @@ public class ReminderDispatcher {
         clock,
         properties,
         NotificationChannelSettings.emailOnly(),
+        null,
         null);
   }
 
@@ -131,6 +133,34 @@ public class ReminderDispatcher {
       ReminderDispatchProperties properties,
       NotificationChannelSettings channelSettings,
       ReminderSlaMetrics slaMetrics) {
+    this(
+        workQueue,
+        sender,
+        contactClient,
+        preferenceStore,
+        deviceTokenStore,
+        templateRenderer,
+        quietHoursPolicy,
+        clock,
+        properties,
+        channelSettings,
+        slaMetrics,
+        null);
+  }
+
+  public ReminderDispatcher(
+      MongoReminderWorkQueue workQueue,
+      ReminderSender sender,
+      ContactClient contactClient,
+      MongoPreferenceStore preferenceStore,
+      MongoDeviceTokenStore deviceTokenStore,
+      NotificationTemplateRenderer templateRenderer,
+      QuietHoursPolicy quietHoursPolicy,
+      Clock clock,
+      ReminderDispatchProperties properties,
+      NotificationChannelSettings channelSettings,
+      ReminderSlaMetrics slaMetrics,
+      AppointmentStatusClient appointmentStatusClient) {
     this.workQueue = workQueue;
     this.sender = sender;
     this.contactClient = contactClient;
@@ -143,6 +173,7 @@ public class ReminderDispatcher {
     this.channelSettings =
         channelSettings == null ? NotificationChannelSettings.emailOnly() : channelSettings;
     this.slaMetrics = slaMetrics;
+    this.appointmentStatusClient = appointmentStatusClient;
   }
 
   /**
@@ -280,28 +311,79 @@ public class ReminderDispatcher {
           }
           return new NotificationMessage(recipient, subject, content);
         },
-        () -> revalidateBeforeTransmit(claimed, kind, subjectRef, appointmentStart));
+        () ->
+            revalidateBeforeTransmit(claimed, kind, subjectRef, appointmentStart, priority.get(0)));
   }
 
   private boolean revalidateBeforeTransmit(
-      Document claimed, ReminderKind kind, String subjectRef, Instant appointmentStart) {
+      Document claimed,
+      ReminderKind kind,
+      String subjectRef,
+      Instant appointmentStart,
+      String primaryChannel) {
     if (!isAppointmentReminder(kind)) {
       return true;
     }
     Instant now = clock.instant();
     if (workQueue.isAppointmentClosed(subjectRef)) {
-      cancelClosedAndCountMissIfOverdue(claimed, now);
+      cancelClosedAndCountMissIfOverdue(claimed, "appointment-closed", now);
       return false;
     }
     if (appointmentStart != null && !appointmentStart.isAfter(now)) {
       expireAndCountMiss(claimed, now);
       return false;
     }
+    if (appointmentStatusClient != null) {
+      UUID appointmentUuid = parseAppointmentUuid(subjectRef);
+      if (appointmentUuid == null) {
+        cancelClosedAndCountMissIfOverdue(claimed, "appointment-closed", now);
+        return false;
+      }
+      Optional<AppointmentStatusClient.AppointmentStatus> live;
+      try {
+        live = appointmentStatusClient.findStatus(appointmentUuid);
+      } catch (RuntimeException e) {
+        LOG.warn(
+            "Appointment status revalidation failed for reminder {}: {}",
+            claimed.getString("_id"),
+            e.getClass().getSimpleName());
+        sender.recordTransientFailure(claimed, primaryChannel, "scheduling-unavailable");
+        return false;
+      }
+      if (live.isEmpty() || !live.get().isOpen()) {
+        cancelClosedAndCountMissIfOverdue(claimed, "appointment-closed", now);
+        return false;
+      }
+      Instant liveStart = live.get().start();
+      if (appointmentStart != null && liveStart != null && !liveStart.equals(appointmentStart)) {
+        cancelClosedAndCountMissIfOverdue(claimed, "appointment-moved", now);
+        return false;
+      }
+      if (liveStart != null && !liveStart.isAfter(now)) {
+        expireAndCountMiss(claimed, now);
+        return false;
+      }
+    }
     return true;
   }
 
+  private static UUID parseAppointmentUuid(String subjectRef) {
+    if (subjectRef == null || !subjectRef.startsWith("Appointment/")) {
+      return null;
+    }
+    try {
+      return UUID.fromString(subjectRef.substring("Appointment/".length()).strip());
+    } catch (IllegalArgumentException e) {
+      return null;
+    }
+  }
+
   private void cancelClosedAndCountMissIfOverdue(Document claimed, Instant now) {
-    if (workQueue.cancelClaimForClosedAppointment(claimed, "appointment-closed", now)) {
+    cancelClosedAndCountMissIfOverdue(claimed, "appointment-closed", now);
+  }
+
+  private void cancelClosedAndCountMissIfOverdue(Document claimed, String reason, Instant now) {
+    if (workQueue.cancelClaimForClosedAppointment(claimed, reason, now)) {
       String slaOutcome = MongoReminderWorkQueue.recordedSlaOutcome(claimed);
       if ("missed".equals(slaOutcome) && slaMetrics != null) {
         slaMetrics.recordSla(claimed.getString("kind"), slaOutcome);
@@ -455,7 +537,7 @@ public class ReminderDispatcher {
         singleLineOrDefault(
             claimed.getString("specialty"),
             en ? "Check appointment details" : "Xem chi tiết lịch hẹn"));
-    variables.put("manageLink", buildManageLink(claimed.getString("subjectRef")));
+    variables.put("manageLink", buildManageLink());
 
     if (kind == ReminderKind.BOOKING_CONFIRMATION
         && "reschedule".equals(claimed.getString("noticeType"))) {
@@ -464,16 +546,10 @@ public class ReminderDispatcher {
     return templateRenderer.render(kind, locale, variables);
   }
 
-  private String buildManageLink(String subjectRef) {
+  private String buildManageLink() {
     String base = properties.getManageBaseUrl().strip();
     while (base.endsWith("/")) {
       base = base.substring(0, base.length() - 1);
-    }
-    if (subjectRef != null && subjectRef.startsWith("Appointment/")) {
-      String appointmentId = subjectRef.substring("Appointment/".length()).strip();
-      if (!appointmentId.isBlank()) {
-        return base + "/" + UriUtils.encodePathSegment(appointmentId, StandardCharsets.UTF_8);
-      }
     }
     return base;
   }
@@ -515,6 +591,10 @@ public class ReminderDispatcher {
     Instant manualRetry = instantOf(doc, "manualRetryAt");
     if (manualRetry != null) {
       return manualRetry;
+    }
+    Instant slaScheduled = instantOf(doc, "slaScheduledAt");
+    if (slaScheduled != null) {
+      return slaScheduled;
     }
     return originalScheduledAt(doc);
   }

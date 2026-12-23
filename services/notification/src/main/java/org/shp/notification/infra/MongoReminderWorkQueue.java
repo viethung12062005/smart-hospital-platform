@@ -52,6 +52,9 @@ public class MongoReminderWorkQueue {
    * back, so a reminder that keeps stopping its worker would be claimed forever. The 20th such
    * interruption dead-letters it instead; the document is kept for a manual retry (N7).
    */
+  /** Maximum delivery history entries kept per reminder (contracts/db/mongo-notification-ml.js). */
+  public static final int MAX_DELIVERY_HISTORY = 15;
+
   private static final int MAX_PRE_SEND_INTERRUPTIONS = 20;
 
   private static final String PUSH = "push";
@@ -305,14 +308,24 @@ public class MongoReminderWorkQueue {
     expired += expireMatchingScheduled(pastStart, now, slaMetrics, limit - expired);
 
     // 2. Timed appointment reminders (t-24h, t-6h-risk, t-2h) older than maxLateness, unless
-    //    manually retried within maxLateness.
+    //    manually retried within maxLateness. Uses the legitimately adjusted quiet-hours schedule
+    //    (slaScheduledAt) when present, falling back to scheduledAt then dueAt.
     if (expired < limit && maxLateness != null && !maxLateness.isNegative()) {
       Date latenessCutoff = Date.from(now.minus(maxLateness));
       Criteria staleOrigin =
           new Criteria()
               .orOperator(
-                  Criteria.where("scheduledAt").lt(latenessCutoff),
-                  Criteria.where("scheduledAt").exists(false).and("dueAt").lt(latenessCutoff));
+                  Criteria.where("slaScheduledAt").lt(latenessCutoff),
+                  Criteria.where("slaScheduledAt")
+                      .exists(false)
+                      .and("scheduledAt")
+                      .lt(latenessCutoff),
+                  Criteria.where("slaScheduledAt")
+                      .exists(false)
+                      .and("scheduledAt")
+                      .exists(false)
+                      .and("dueAt")
+                      .lt(latenessCutoff));
       Criteria notRecentlyRetried =
           new Criteria()
               .orOperator(
@@ -524,7 +537,8 @@ public class MongoReminderWorkQueue {
       count++;
       Instant baseline = slaBaseline(doc);
       if (baseline != null) {
-        String targetSla = now.isBefore(baseline.plus(SLA_WINDOW)) ? "excluded" : "missed";
+        Instant cancelAt = doc.get("cancelRequestedAt") instanceof Date req ? req.toInstant() : now;
+        String targetSla = cancelAt.isBefore(baseline.plus(SLA_WINDOW)) ? "excluded" : "missed";
         if (recordSlaOutcomeOnce(doc.getString("_id"), targetSla, now)
             && "missed".equals(targetSla)
             && slaMetrics != null) {
@@ -742,7 +756,9 @@ public class MongoReminderWorkQueue {
     } else if (cancelRequested) {
       Instant baseline = slaBaseline(claimed);
       if (baseline != null) {
-        targetSla = finishedAt.isBefore(baseline.plus(SLA_WINDOW)) ? "excluded" : "missed";
+        Instant cancelAt =
+            current.get("cancelRequestedAt") instanceof Date req ? req.toInstant() : finishedAt;
+        targetSla = cancelAt.isBefore(baseline.plus(SLA_WINDOW)) ? "excluded" : "missed";
       }
     } else if (deadLettered) {
       targetSla = "missed";
@@ -781,7 +797,7 @@ public class MongoReminderWorkQueue {
               }
 
               if (!deliveries.isEmpty()) {
-                update.push("deliveries").each(deliveries.toArray());
+                update.push("deliveries").slice(-MAX_DELIVERY_HISTORY).each(deliveries.toArray());
               }
 
               if (sent) {
@@ -839,25 +855,50 @@ public class MongoReminderWorkQueue {
 
   /**
    * Cancels a claimed appointment reminder when revalidation finds the appointment is already
-   * closed (cancelled or rescheduled). Classifies reminders cancelled before their 5-minute NFR-P8
-   * deadline as {@code excluded} and those already past deadline as {@code missed} (once).
+   * closed (cancelled or rescheduled). Classifies reminders using the time cancellation was
+   * requested (persisting {@code cancelRequestedAt} when missing): before the 5-minute NFR-P8
+   * deadline as {@code excluded} and at or past deadline as {@code missed} (once).
    */
   public boolean cancelClaimForClosedAppointment(Document claimed, String reason, Instant now) {
+    Instant cancelAt = resolveCancelRequestedAt(claimed, now);
     Instant baseline = slaBaseline(claimed);
     String targetSla =
-        baseline == null ? null : (now.isBefore(baseline.plus(SLA_WINDOW)) ? "excluded" : "missed");
+        baseline == null
+            ? null
+            : (cancelAt.isBefore(baseline.plus(SLA_WINDOW)) ? "excluded" : "missed");
     return updateOwnedWithAtomicSla(
         claimed,
         now,
         targetSla,
-        () ->
-            new Update()
-                .set("status", "cancelled")
-                .set("cancelReason", reason)
-                .set("lockedUntil", null)
-                .set("sendStartedAt", null)
-                .set("updatedAt", Date.from(now))
-                .set("completedAt", Date.from(now)));
+        () -> {
+          Update update =
+              new Update()
+                  .set("status", "cancelled")
+                  .set("cancelReason", reason)
+                  .set("lockedUntil", null)
+                  .set("sendStartedAt", null)
+                  .set("updatedAt", Date.from(now))
+                  .set("completedAt", Date.from(now));
+          if (claimed.get("cancelRequestedAt") == null) {
+            update.set("cancelRequestedAt", Date.from(cancelAt));
+          }
+          return update;
+        });
+  }
+
+  private Instant resolveCancelRequestedAt(Document claimed, Instant fallback) {
+    if (claimed.get("cancelRequestedAt") instanceof Date req) {
+      return req.toInstant();
+    }
+    String subjectRef = claimed.getString("subjectRef");
+    if (subjectRef != null && !subjectRef.isBlank()) {
+      Document state =
+          mongoTemplate.findById(subjectRef, Document.class, ReminderService.APPOINTMENT_STATES);
+      if (state != null && state.get("updatedAt") instanceof Date closedAt) {
+        return closedAt.toInstant();
+      }
+    }
+    return fallback;
   }
 
   /**

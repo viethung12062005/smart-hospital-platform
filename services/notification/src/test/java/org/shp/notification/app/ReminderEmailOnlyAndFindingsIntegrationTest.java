@@ -126,29 +126,54 @@ class ReminderEmailOnlyAndFindingsIntegrationTest {
   }
 
   @Test
-  void dueReminderReachesRealEmailChannelBySchedulerAndPushPreferenceFallsBackWithoutRewritingDb()
+  void dueReminderWithNoSavedPreferencesReachesRealEmailAndPushOnlyPreferenceIsNotDeliverable()
       throws Exception {
-    UUID patientId = UUID.randomUUID();
+    // 1. Saved preference naming ONLY disabled "push" must NOT fall back to email (Finding 1).
+    UUID pushOnlyPatient = UUID.randomUUID();
     contactClient.put(
-        patientId, new ContactClient.Contact("+84900000011", "patient-email@example.test", "en"));
-    // Stored preference names ONLY disabled "push", plus a registered device token.
-    deviceTokenStore.upsert("fcm-token-ignored", "android", "Patient/" + patientId, Instant.now());
+        pushOnlyPatient, new ContactClient.Contact("+84900000010", "push-only@example.test", "en"));
+    deviceTokenStore.upsert(
+        "fcm-token-ignored", "android", "Patient/" + pushOnlyPatient, Instant.now());
     mongo.insert(
-        new Document("_id", patientId.toString())
+        new Document("_id", pushOnlyPatient.toString())
             .append("channels", List.of("push"))
             .append("locale", "en")
             .append("version", 1L)
             .append("updatedAt", Date.from(Instant.now())),
         "preferences");
 
+    Instant now = Instant.now();
+    String pushOnlyId =
+        insertReminder(
+            pushOnlyPatient.toString(),
+            "Appointment/" + UUID.randomUUID(),
+            "t-24h",
+            now.plusSeconds(86_400),
+            now.minusSeconds(5),
+            now.minusSeconds(5),
+            "scheduled");
+
+    Document pushOnlyStored = awaitStatus(pushOnlyId, "not-deliverable");
+    assertThat(pushOnlyStored.getString("undeliverableReason")).isEqualTo("channel-disabled");
+    assertThat(SMTP.count()).isZero();
+    // Stored preference document MUST NOT be rewritten.
+    Document prefsAfter = mongo.findById(pushOnlyPatient.toString(), Document.class, "preferences");
+    assertThat(prefsAfter.getList("channels", String.class)).containsExactly("push");
+
+    // 2. Without saved preferences, enabled channels (email) stay the default and link to
+    //    /appointments without an appointment id (Findings 1 & 9).
+    UUID defaultPatient = UUID.randomUUID();
+    contactClient.put(
+        defaultPatient,
+        new ContactClient.Contact("+84900000011", "patient-email@example.test", "en"));
     double metBefore = slaCount("t-24h", "met");
     CountDownLatch latch = SMTP.expectMessages(1);
 
-    Instant now = Instant.now();
+    String appointmentId = UUID.randomUUID().toString();
     String id =
         insertReminder(
-            patientId.toString(),
-            "Appointment/" + UUID.randomUUID(),
+            defaultPatient.toString(),
+            "Appointment/" + appointmentId,
             "t-24h",
             now.plusSeconds(86_400),
             now.minusSeconds(5),
@@ -161,14 +186,11 @@ class ReminderEmailOnlyAndFindingsIntegrationTest {
     assertThat(stored.getString("slaOutcome")).isEqualTo("met");
     assertThat(SMTP.messages().get(0).rcptTo()).contains("patient-email@example.test");
     assertThat(SMTP.messages().get(0).rawData())
-        .contains("https://app.shp.example.org/appointments/");
+        .contains("https://app.shp.example.org/appointments");
+    assertThat(SMTP.messages().get(0).rawData()).doesNotContain(appointmentId);
     // Finding 12: neutral placeholder instead of assumed hospital/specialty names.
     assertThat(SMTP.messages().get(0).rawData()).doesNotContain("Smart Hospital");
     assertThat(SMTP.messages().get(0).rawData()).doesNotContain("N/A");
-
-    // Stored preference document MUST NOT be rewritten.
-    Document prefsAfter = mongo.findById(patientId.toString(), Document.class, "preferences");
-    assertThat(prefsAfter.getList("channels", String.class)).containsExactly("push");
 
     // Finding 2: SLA met counted exactly once.
     assertThat(slaCount("t-24h", "met")).isEqualTo(metBefore + 1.0);
@@ -710,6 +732,12 @@ class ReminderEmailOnlyAndFindingsIntegrationTest {
     @Primary
     JavaMailSender testMailSender() {
       return SMTP.mailSender();
+    }
+
+    @Bean
+    @Primary
+    AppointmentStatusClient stubAppointmentStatusClient() {
+      return id -> Optional.of(new AppointmentStatusClient.AppointmentStatus("booked", null));
     }
   }
 

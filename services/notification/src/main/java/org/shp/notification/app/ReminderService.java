@@ -20,6 +20,8 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
@@ -160,12 +162,34 @@ public final class ReminderService {
     recordMissedSla(missedKinds);
   }
 
+  /**
+   * Increments missed-SLA counters only after the outermost transaction commits, so a rolled-back
+   * and retried inbox event is never double-counted. Increments directly when no transaction is
+   * active. A process crash between MongoDB commit and the after-commit callback may lose one
+   * metric count; no reconciliation job is maintained.
+   */
   private void recordMissedSla(List<String> missedKinds) {
-    if (slaMetrics == null || missedKinds == null) {
+    if (slaMetrics == null || missedKinds == null || missedKinds.isEmpty()) {
       return;
     }
-    for (String kind : missedKinds) {
-      slaMetrics.recordSla(kind, "missed");
+    List<String> snapshot = List.copyOf(missedKinds);
+    Runnable increment =
+        () -> {
+          for (String kind : snapshot) {
+            slaMetrics.recordSla(kind, "missed");
+          }
+        };
+    if (TransactionSynchronizationManager.isSynchronizationActive()
+        && TransactionSynchronizationManager.isActualTransactionActive()) {
+      TransactionSynchronizationManager.registerSynchronization(
+          new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+              increment.run();
+            }
+          });
+    } else {
+      increment.run();
     }
   }
 
@@ -285,6 +309,7 @@ public final class ReminderService {
         new Update()
             .set("status", "cancelled")
             .set("cancelReason", cancelReason)
+            .set("cancelRequestedAt", Date.from(now))
             .set("lockedUntil", null)
             .set("updatedAt", Date.from(now))
             .set("completedAt", Date.from(now))
@@ -309,6 +334,7 @@ public final class ReminderService {
         new Update()
             .set("status", "cancelled")
             .set("cancelReason", cancelReason)
+            .set("cancelRequestedAt", Date.from(now))
             .set("lockedUntil", null)
             .set("updatedAt", Date.from(now))
             .set("completedAt", Date.from(now));

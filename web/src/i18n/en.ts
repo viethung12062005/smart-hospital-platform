@@ -689,8 +689,10 @@ export const en: Messages = {
       push: 'App notification (Push)',
       sms: 'SMS',
     },
-    fallbackNotice:
-      'Your previously saved channel is currently disabled. Notifications automatically fall back to email; your saved setting is kept until you save changes.',
+    noEnabledChannelNotice:
+      'Your previously saved channel is currently disabled. No reminders will be sent until you choose Email and save your preferences.',
+    disabledChannelNotice:
+      'One of your previously saved channels is currently disabled and will not be used. Your saved setting is kept until you save changes.',
     missingEmailNotice:
       'Your profile currently has no email address on file, so email reminders cannot be delivered until you add one.',
     missingEmailAction: 'Add an email in My profile',

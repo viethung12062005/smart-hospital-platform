@@ -104,7 +104,9 @@ public class NotificationChannelSettings {
 
   /**
    * Resolves effective reminder channel priority without mutating stored preferences. Saved
-   * preferences naming only disabled channels fall back to {@code email} when email is enabled.
+   * preferences naming only disabled channels resolve to an empty list (no unconsented fallback to
+   * {@code email}), so the reminder ends as {@code not-deliverable}. Without saved preferences, the
+   * enabled reminder channels stay the default.
    */
   public List<String> resolveReminderPriority(Optional<NotificationPreferences> savedPreferences) {
     List<String> enabled = enabledReminderChannels();
@@ -120,9 +122,6 @@ public class NotificationChannelSettings {
         filtered.add(ch);
       }
     }
-    if (!filtered.isEmpty()) {
-      return List.copyOf(filtered);
-    }
-    return isEnabled(EMAIL) ? List.of(EMAIL) : List.of();
+    return List.copyOf(filtered);
   }
 }

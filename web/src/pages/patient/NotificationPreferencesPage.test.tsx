@@ -47,7 +47,7 @@ describe('NotificationPreferencesPage', () => {
     });
   });
 
-  it('offers only enabled channels in English and shows fallback notice for legacy disabled preferences without rewriting', async () => {
+  it('shows no-reminders notice and leaves email unchecked when saved preferences name only disabled channels', async () => {
     await i18n.changeLanguage('en');
     let putCalls = 0;
     server.use(
@@ -61,18 +61,22 @@ describe('NotificationPreferencesPage', () => {
       }),
     );
 
+    const user = userEvent.setup();
     renderApp('/notifications/preferences', 'patient');
 
     expect(await screen.findByText('Notification preferences')).toBeInTheDocument();
-    expect(await screen.findByRole('checkbox', { name: 'Email' })).toBeChecked();
+    const emailBox = await screen.findByRole('checkbox', { name: 'Email' });
+    expect(emailBox).not.toBeChecked();
     expect(screen.queryByRole('checkbox', { name: /Push/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('checkbox', { name: /SMS/i })).not.toBeInTheDocument();
-    expect(
-      await screen.findByText(
-        /Your previously saved channel is currently disabled\. Notifications automatically fall back to email/i,
-      ),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/no reminders will be sent until you choose email/i)).toBeInTheDocument();
     expect(putCalls).toBe(0);
+
+    // Patient explicitly chooses email and saves.
+    await user.click(emailBox);
+    expect(emailBox).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(putCalls).toBe(1));
   });
 
   it('shows a non-blocking banner linking to /profile when the patient has no email on file', async () => {

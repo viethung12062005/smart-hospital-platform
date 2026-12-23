@@ -238,8 +238,8 @@ public class MongoDpoAlertQueue {
             .set("updatedAt", Date.from(now))
             .unset("lockedUntil")
             .unset("claimId")
-            .unset("sendStartedAt")
-            .push("deliveries", delivery);
+            .unset("sendStartedAt");
+    update.push("deliveries").slice(-MongoReminderWorkQueue.MAX_DELIVERY_HISTORY).each(delivery);
 
     if (result.outcomeUnknown()) {
       update.inc("unknownOutcomes", 1);

@@ -95,11 +95,10 @@ function PreferencesForm({
   const queryClient = useQueryClient();
 
   const saved = loaded.preferences;
+  const enabledSavedChannels = (saved?.channels ?? []).filter((ch) => enabledChannels.includes(ch));
   const disabledSavedChannels = (saved?.channels ?? []).filter((ch) => !enabledChannels.includes(ch));
-  const initialSelected = (() => {
-    const intersection = (saved?.channels ?? []).filter((ch) => enabledChannels.includes(ch));
-    return intersection.length > 0 ? intersection : [...enabledChannels];
-  })();
+  const noEnabledSavedChannel = Boolean(saved && saved.channels.length > 0 && enabledSavedChannels.length === 0);
+  const initialSelected: NotificationChannel[] = saved ? enabledSavedChannels : [...enabledChannels];
 
   const [selectedChannels, setSelectedChannels] = useState<NotificationChannel[]>(initialSelected);
   const [locale, setLocale] = useState<'vi' | 'en'>(saved?.locale ?? (currentLang() === 'en' ? 'en' : 'vi'));
@@ -174,9 +173,15 @@ function PreferencesForm({
             </Alert>
           )}
 
-          {disabledSavedChannels.length > 0 && (
+          {noEnabledSavedChannel && (
+            <Alert color="yellow" variant="light" icon={<IconInfoCircle size={18} />}>
+              {t('notificationPrefs.noEnabledChannelNotice')}
+            </Alert>
+          )}
+
+          {!noEnabledSavedChannel && disabledSavedChannels.length > 0 && (
             <Alert color="blue" variant="light" icon={<IconInfoCircle size={18} />}>
-              {t('notificationPrefs.fallbackNotice')}
+              {t('notificationPrefs.disabledChannelNotice')}
             </Alert>
           )}
 

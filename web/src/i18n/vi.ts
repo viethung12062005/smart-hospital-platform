@@ -686,8 +686,10 @@ export const vi = {
       push: 'Thông báo ứng dụng (Push)',
       sms: 'Tin nhắn SMS',
     },
-    fallbackNotice:
-      'Kênh bạn đã lưu trước đây hiện đang tắt. Thông báo tự động chuyển sang email; cài đặt cũ vẫn được giữ nguyên cho tới khi bạn lưu thay đổi.',
+    noEnabledChannelNotice:
+      'Kênh bạn đã lưu trước đây hiện đang tắt. Hệ thống sẽ không gửi nhắc lịch cho tới khi bạn chọn Email và lưu cài đặt.',
+    disabledChannelNotice:
+      'Một kênh bạn đã lưu trước đây hiện đang tắt và sẽ không được sử dụng. Cài đặt cũ vẫn được giữ nguyên cho tới khi bạn lưu thay đổi.',
     missingEmailNotice:
       'Hồ sơ của bạn hiện chưa có địa chỉ email nên không thể nhận nhắc lịch qua email cho tới khi bạn bổ sung.',
     missingEmailAction: 'Thêm email trong Hồ sơ của tôi',

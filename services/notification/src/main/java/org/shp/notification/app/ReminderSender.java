@@ -402,6 +402,15 @@ public class ReminderSender {
    * delivery channel, scheduling a retry with normal backoff (Finding 7).
    */
   public boolean recordContactUnavailable(Document claimed, String channelName) {
+    return recordTransientFailure(claimed, channelName, "contact-unavailable");
+  }
+
+  /**
+   * Records a temporary dependency failure (e.g. clinical contact lookup or scheduling status
+   * revalidation unavailable) as a retryable attempt without contacting any delivery channel,
+   * scheduling a retry with normal backoff within expiry.
+   */
+  public boolean recordTransientFailure(Document claimed, String channelName, String errorCode) {
     int attempt = ((Number) claimed.get("attempts")).intValue();
     Instant now = clock.instant();
     Document delivery =
@@ -410,7 +419,7 @@ public class ReminderSender {
             .append("provider", channelName)
             .append("outcome", "failed-transient")
             .append("providerMessageId", null)
-            .append("errorCode", "contact-unavailable")
+            .append("errorCode", errorCode)
             .append("latencyMs", 0L)
             .append("attemptedAt", Date.from(now));
 

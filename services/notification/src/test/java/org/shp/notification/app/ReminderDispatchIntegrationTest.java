@@ -517,6 +517,12 @@ class ReminderDispatchIntegrationTest {
     StubContactClient stubContactClient() {
       return new StubContactClient();
     }
+
+    @Bean
+    @Primary
+    AppointmentStatusClient stubAppointmentStatusClient() {
+      return id -> Optional.of(new AppointmentStatusClient.AppointmentStatus("booked", null));
+    }
   }
 
   static final class RecordingChannel implements NotificationChannel {

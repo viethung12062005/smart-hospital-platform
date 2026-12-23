@@ -198,5 +198,11 @@ class ReminderThroughputNfrP8Test {
     JavaMailSender delayedSmtpMailSender() {
       return SMTP.mailSender();
     }
+
+    @Bean
+    @Primary
+    AppointmentStatusClient fastBookedAppointments() {
+      return id -> Optional.of(new AppointmentStatusClient.AppointmentStatus("booked", null));
+    }
   }
 }

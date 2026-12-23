@@ -28,6 +28,8 @@ public class MongoClinicalReads implements ClinicalReads {
   public static final String PRACTITIONER_ROLES = "practitioner_roles";
   public static final String CARE_RELATIONSHIPS = "care_relationships";
   public static final String BREAK_GLASS_SESSIONS = "break_glass_sessions";
+  public static final String PROFILE_LINKS = "profile_links";
+  public static final String IDENTITY_LINKS = "identity_links";
 
   private final MongoTemplate mongo;
 
@@ -40,6 +42,53 @@ public class MongoClinicalReads implements ClinicalReads {
     return live(patientId, PATIENTS)
         .map(d -> d.get("resource", Document.class))
         .map(MongoClinicalReads::toFacts);
+  }
+
+  @Override
+  public Optional<String> activeGuardianEmail(String patientId, Instant now) {
+    Criteria notExpired =
+        new Criteria()
+            .orOperator(
+                Criteria.where("expiresAt").is(null),
+                Criteria.where("expiresAt").gt(Date.from(now)));
+    Query linksQuery =
+        Query.query(
+                Criteria.where("patientId")
+                    .is(patientId)
+                    .and("relationship")
+                    .is("guardian")
+                    .and("status")
+                    .is("active")
+                    .andOperator(notExpired))
+            .with(Sort.by("createdAt", "_id"));
+    for (Document link : mongo.find(linksQuery, Document.class, PROFILE_LINKS)) {
+      String accountSub = link.getString("accountSub");
+      if (accountSub == null || accountSub.isBlank()) {
+        continue;
+      }
+      Document identity =
+          mongo.findOne(
+              Query.query(Criteria.where("_id").is(accountSub).and("disabled").ne(true)),
+              Document.class,
+              IDENTITY_LINKS);
+      if (identity == null) {
+        continue;
+      }
+      String fhirUser = identity.getString("fhirUser");
+      if (fhirUser == null || !fhirUser.startsWith("Patient/")) {
+        continue;
+      }
+      String guardianPatientId = fhirUser.substring("Patient/".length());
+      if (guardianPatientId.isBlank() || guardianPatientId.equals(patientId)) {
+        continue;
+      }
+      Optional<String> email =
+          patient(guardianPatientId).map(PatientFacts::email).filter(e -> !e.isBlank());
+      if (email.isPresent()) {
+        return email;
+      }
+    }
+    return Optional.empty();
   }
 
   @Override

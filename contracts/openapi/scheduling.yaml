@@ -1183,7 +1183,7 @@ paths:
       summary: Read an appointment (other service)
       tags:
       - scheduling
-      x-permission: service `clinical`, `ml`
+      x-permission: service `clinical`, `ml`, `notification`
       x-roles: []
       x-doc: detailed-design/08-api-scheduling.md
       responses:

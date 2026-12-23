@@ -72,7 +72,8 @@ public class ReminderWorkLoop {
           return t;
         };
     // Bounded queue sized strictly to concurrency: worker-pull tasks only, never unbounded work
-    // items.
+    // items. AbortPolicy ensures submit() throws RejectedExecutionException during shutdown instead
+    // of silently dropping a FutureTask.
     this.workers =
         new ThreadPoolExecutor(
             this.concurrency,
@@ -81,7 +82,7 @@ public class ReminderWorkLoop {
             TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(this.concurrency),
             factory,
-            new ThreadPoolExecutor.CallerRunsPolicy());
+            new ThreadPoolExecutor.AbortPolicy());
   }
 
   /**
@@ -113,20 +114,8 @@ public class ReminderWorkLoop {
   }
 
   private int runUpTo(Consumer<Document> processor, int limit) {
-    if (stopping) {
+    if (stopping || limit <= 0) {
       return 0;
-    }
-    if (concurrency == 1 || limit == 1) {
-      int processed = 0;
-      while (!stopping && processed < limit && !Thread.currentThread().isInterrupted()) {
-        Optional<Document> reminder = workQueue.claimNext();
-        if (reminder.isEmpty()) {
-          break;
-        }
-        processor.accept(reminder.get());
-        processed++;
-      }
-      return processed;
     }
 
     AtomicBoolean cancelled = new AtomicBoolean(false);
