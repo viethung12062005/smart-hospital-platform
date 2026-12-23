@@ -1,5 +1,6 @@
 package org.shp.clinical.app;
 
+import java.text.Normalizer;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Date;
@@ -33,7 +34,7 @@ import org.springframework.stereotype.Service;
 public class PatientSearchService {
   static final Set<String> SEARCH_PARAMS = Set.of("name", "phone", "identifier", "birthdate");
   static final String MRN_SYSTEM = "urn:shp:mrn";
-  static final int MIN_NAME = 2;
+  static final int MIN_NAME = 3;
 
   private final MongoTemplate mongo;
   private final MongoSearchExecutor executor;
@@ -44,6 +45,11 @@ public class PatientSearchService {
     this.mongo = mongo;
     this.executor = new MongoSearchExecutor(mongo);
     this.clock = clock;
+  }
+
+  /** Letters as the user sees them: "Án" counts as two in composed and in decomposed form. */
+  private static int nameLength(String name) {
+    return Normalizer.normalize(name, Normalizer.Form.NFC).strip().length();
   }
 
   /**
@@ -61,8 +67,8 @@ public class PatientSearchService {
     }
     Map<String, List<String>> params = new LinkedHashMap<>(raw);
     for (String name : params.getOrDefault("name", List.of())) {
-      if (name == null || name.strip().length() < MIN_NAME) {
-        throw new ShpException("validation-failed", "name must be at least 2 characters.");
+      if (name == null || nameLength(name) < MIN_NAME) {
+        throw new ShpException("validation-failed", "name must be at least 3 characters.");
       }
     }
     if (params.containsKey("phone")) {
