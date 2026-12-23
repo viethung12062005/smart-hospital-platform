@@ -10,7 +10,13 @@ import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApiError } from '@/api/client';
-import { getMe, resolveAppointmentEncounter, searchEncounters, searchPatients } from '@/api/clinical';
+import {
+  canSearchPatients,
+  getMe,
+  resolveAppointmentEncounter,
+  searchEncounters,
+  searchPatients,
+} from '@/api/clinical';
 import { formatBirthDate, formatName, formatTime, refId } from '@/api/fhir';
 import { appointmentSpecialty, checkIn, participantRef, searchAppointmentPage } from '@/api/scheduling';
 import { specialtyName } from '@/api/terminology';
@@ -73,7 +79,7 @@ export function QueuePage() {
   const myPractitionerRef = isDoctorOnly ? (me.data?.fhirUser ?? user?.fhirUser) : undefined;
   const effectivePractitioner = isDoctorOnly ? myPractitionerRef : (practitionerFilter ?? undefined);
 
-  const patientSearchEnabled = !isDoctorOnly && !selectedPatient && debouncedText.length >= 2;
+  const patientSearchEnabled = !isDoctorOnly && !selectedPatient && canSearchPatients(debouncedText);
   const patientSearch = useQuery({
     queryKey: ['queue-patients', debouncedText],
     queryFn: () => searchPatients(debouncedText),
@@ -433,7 +439,7 @@ export function QueuePage() {
           </Group>
         }
       >
-        {!isDoctorOnly && text.trim().length === 1 && (
+        {!isDoctorOnly && text.trim() !== '' && !canSearchPatients(text) && (
           <Text size="xs" c="dimmed" px="md" py="xs">
             {t('queue.searchMinChars')}
           </Text>
