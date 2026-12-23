@@ -9,9 +9,10 @@ import { Link } from 'react-router-dom';
 import { claimRecord, getMe, verifyClaimRecord } from '@/api/clinical';
 import { ApiError } from '@/api/client';
 import { vnToday } from '@/api/vnTime';
-import { Card, Loading, PageHeader, ProblemAlert } from '@/components/ui';
+import { BackBar, Card, Loading, PageHeader, ProblemAlert } from '@/components/ui';
+import { VN_MOBILE_PHONE_RE } from './registrationForm';
 
-const PHONE = /^(0|\+84)\d{9}$/;
+const PHONE = VN_MOBILE_PHONE_RE;
 const RESEND_SECONDS = 30;
 
 /**
@@ -59,6 +60,9 @@ export function ClaimRecordPage() {
       setClaimedPatientId(res.patientId);
       notifications.show({ color: 'teal', message: t('claim.successTitle') });
       void queryClient.invalidateQueries({ queryKey: ['me'] });
+      void queryClient.invalidateQueries({ queryKey: ['my-profiles'] });
+      void queryClient.invalidateQueries({ queryKey: ['patient', res.patientId] });
+      void queryClient.invalidateQueries({ queryKey: ['patient-versioned', res.patientId] });
     },
   });
 
@@ -116,6 +120,7 @@ export function ClaimRecordPage() {
 
   return (
     <div className="shp-page">
+      <BackBar to="/profile" label={t('nav.profile')} />
       <PageHeader title={t('claim.title')} sub={t('claim.sub')} />
       <ProblemAlert error={me.error} />
 

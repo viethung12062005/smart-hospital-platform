@@ -26,7 +26,7 @@ test.describe('Knowledge assistant (doctor)', () => {
       .first()
       .click();
     const dialog = page.getByRole('dialog');
-    await expect(dialog.getByText(/4\.2 Chỉ định chuyển tuyến/)).toBeVisible();
+    await expect(dialog.getByText(/4\.2 Chỉ định chuyển tuyến/).first()).toBeVisible();
     await expect(dialog.getByLabel('Trích đoạn')).toContainText('180/110');
     await dialog.getByRole('button', { name: 'Đóng' }).click();
 

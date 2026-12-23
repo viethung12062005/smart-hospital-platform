@@ -428,6 +428,31 @@ class ObservationValidatorTest {
     assertInvalid(ok.replace("DocumentReference/d1", "Media/d1"), "Observation.derivedFrom");
   }
 
+  @Test
+  void ocrDerivedVitalSignWithDocumentReferenceNeedsNoEncounter() {
+    String withoutEncounter =
+        vital("8310-5", "37.2", "Cel")
+            .replace(
+                "\"encounter\": { \"reference\": \"Encounter/0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e10\" },",
+                "\"derivedFrom\": [ { \"reference\": \"DocumentReference/0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e99\" } ],");
+    Observation o = validated(withoutEncounter);
+    assertThat(o.hasEncounter()).isFalse();
+    assertThat(o.getDerivedFromFirstRep().getReference())
+        .isEqualTo("DocumentReference/0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e99");
+    assertThat(flag(o.getInterpretation())).isEqualTo("N");
+
+    String bpWithoutEncounter =
+        bloodPressure("125", "82")
+            .replace(
+                "\"encounter\": { \"reference\": \"Encounter/0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e10\" },",
+                "\"derivedFrom\": [ { \"reference\": \"DocumentReference/doc-ocr-bp-1\" } ],");
+    assertThatCode(() -> validated(bpWithoutEncounter)).doesNotThrowAnyException();
+
+    // Non-DocumentReference derivedFrom without encounter is still rejected
+    assertInvalid(
+        withoutEncounter.replace("DocumentReference/", "Media/"), "Observation.derivedFrom");
+  }
+
   // ---------- laboratory: free LOINC ----------
 
   @Test

@@ -77,7 +77,7 @@ A Nurse creates a record for a patient who has no account. Same duplicate check;
 ### C6 `POST /fhir/Patient/_search` (form-urlencoded)
 | Parameter | Note |
 |---|---|
-| `name` | search without diacritics, last token matches by prefix (AC-06.1); minimum 2 characters |
+| `name` | search without diacritics, last token matches by prefix (AC-06.1); minimum 3 characters |
 | `phone` | exact match after E.164 normalization |
 | `identifier` | `urn:shp:mrn\|BN-2026-000123` |
 | `birthdate` | `eq` by day |

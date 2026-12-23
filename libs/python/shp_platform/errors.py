@@ -99,6 +99,27 @@ _CATALOG: dict[str, ErrorInfo] = {
         ErrorInfo("file-too-large", 413, "too-costly", "Tệp quá lớn.", "The file is too large."),
         ErrorInfo("invalid-file-type", 415, "invalid", "Loại tệp không được phép.", "File type not allowed."),
         ErrorInfo(
+            "max-future-appointments",
+            422,
+            "business-rule",
+            "Bạn đã đạt số lịch hẹn tương lai tối đa.",
+            "Maximum future appointments reached.",
+        ),
+        ErrorInfo(
+            "outside-booking-window",
+            422,
+            "business-rule",
+            "Ngoài khoảng thời gian cho phép đặt lịch.",
+            "Outside the booking window.",
+        ),
+        ErrorInfo(
+            "cancellation-too-late",
+            422,
+            "business-rule",
+            "Đã quá hạn hủy lịch (ít hơn 2 giờ trước giờ khám).",
+            "Too late to cancel.",
+        ),
+        ErrorInfo(
             "idempotency-key-reused",
             422,
             "business-rule",
@@ -112,6 +133,7 @@ _CATALOG: dict[str, ErrorInfo] = {
             "Yêu cầu xác nhận đã hết hạn.",
             "The confirmation has expired.",
         ),
+        ErrorInfo("precondition-required", 428, "invalid", "Thiếu If-Match.", "If-Match header is required."),
         ErrorInfo(
             "idempotency-key-required", 428, "invalid", "Thiếu Idempotency-Key.", "Idempotency-Key header is required."
         ),

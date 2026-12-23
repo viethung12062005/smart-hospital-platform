@@ -119,10 +119,11 @@ public class RescheduleService {
       throw new ShpException("cancellation-too-late");
     }
 
+    Instant windowEnd = BookingService.bookingWindowEnd(now);
     SlotFacts newSlot =
         slots
-            .claimFree(cmd.newSlotId(), now, now.plus(BookingService.BOOKING_WINDOW))
-            .orElseThrow(() -> whyNotClaimed(cmd.newSlotId(), now));
+            .claimFree(cmd.newSlotId(), now, windowEnd)
+            .orElseThrow(() -> whyNotClaimed(cmd.newSlotId(), windowEnd));
 
     String cancelledContent =
         AppointmentFhir.cancelled(
@@ -177,11 +178,11 @@ public class RescheduleService {
     return new Result(booked.withContent(storedContent), false);
   }
 
-  private ShpException whyNotClaimed(UUID slotId, Instant now) {
+  private ShpException whyNotClaimed(UUID slotId, Instant windowEnd) {
     return slots
         .find(slotId)
         .<ShpException>map(s ->
-            !s.start().isBefore(now.plus(BookingService.BOOKING_WINDOW))
+            !s.start().isBefore(windowEnd)
                 ? new ShpException("outside-booking-window")
                 : new SlotUnavailableException(s.id(), s.practitionerId(), s.specialty()))
         .orElseGet(() -> new ShpException("not-found"));

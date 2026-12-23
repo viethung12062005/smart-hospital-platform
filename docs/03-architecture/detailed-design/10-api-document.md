@@ -14,8 +14,10 @@ Permissions: **P** Patient, **D** Doctor, **N** Nurse. Care/own as in [15-author
 | D5 | `POST /api/v1/documents/{id}/download-url` | Issue a 5-minute download link | as in D3 | UC-05 |
 | D6 | `POST /api/v1/documents/{id}/release` | Release to the patient | D (Care) | UC-05 |
 | D7 | `PUT /fhir/DocumentReference/{id}` | Mark as entered in error (`entered-in-error`) | D (Care, uploader) | UC-05 |
-| D8 | `GET /internal/v1/documents?patient={id}` | List for the timeline | service `clinical` | UC-06 |
+| D8 | `GET /internal/v1/documents?patient={id}` | List `available` documents for internal timeline / AI summary (optional `releasedOnly=true`) | service `clinical` | UC-06 |
 | D9 | `POST /internal/v1/documents/{id}/read-url` | Read link for OCR (60 seconds) | service `ai` | UC-13 |
+| D10 | `PUT /api/v1/documents/{id}/upload-content` | Stream upload bytes via same-origin proxy (`SHP_BLOB_SAME_ORIGIN_PROXY=true`) | D (Care), N (the upload creator) | UC-05 |
+| D11 | `GET /api/v1/documents/{id}/content` | Stream document bytes via same-origin proxy (`SHP_BLOB_SAME_ORIGIN_PROXY=true`) | as in D3 | UC-05 |
 
 ## 2. Upload (two steps, the file goes directly to Blob)
 
@@ -51,12 +53,14 @@ Checks performed up front, **before issuing the SAS**:
   "upload": {
     "method": "PUT",
     "url": "https://stshpdocs....blob.core.windows.net/documents/patients/.../original.pdf?<user-delegation-sas>",
-    "headers": { "x-ms-blob-type": "BlockBlob", "Content-Type": "application/pdf" },
+    "headers": { "Content-Type": "application/pdf" },
     "expiresAt": "2026-11-20T02:25:00Z"
   }
 }
 ```
 The SAS grants only `create + write` on exactly one blob, valid for 10 minutes, with a `Content-Type` constraint; writes `upload_sessions` (TTL 15 minutes).
+- `upload.headers` contains only `{ "Content-Type": "<contentType>" }` when using S3-compatible storage or the same-origin proxy (`SHP_BLOB_SAME_ORIGIN_PROXY=true`); Azure Blob SAS additionally includes `"x-ms-blob-type": "BlockBlob"`.
+- When `SHP_BLOB_SAME_ORIGIN_PROXY=true`, `upload.url` is the relative same-origin proxy path `/api/v1/documents/{id}/upload-content` (see D10).
 The Document is created with `docStatus = preliminary`, `processing.state = pending-upload`.
 
 ### D2 `POST /api/v1/documents/uploads/{uploadId}/complete`
@@ -76,6 +80,12 @@ declared SHA-256, the document stays `scanning`. The handling is `DocumentScanSe
 that calls it are task DOC-13 (ADR-0023), so until then no document leaves `scanning`.
 The alert is an error log and the counter `shp.document.scan` (`outcome` = `clean`, `infected`, `failed`).
 The client polls with `GET /fhir/DocumentReference/{id}` (no `content` is returned until `available`).
+
+### D10 `PUT /api/v1/documents/{id}/upload-content`
+Same-origin streaming upload proxy used when `SHP_BLOB_SAME_ORIGIN_PROXY=true` (for example on S3-compatible / OCI Object Storage buckets without browser CORS for presigned PUT).
+- Enforces `Document/upload` and creator-only ownership (403 `forbidden` if not the upload creator).
+- Checks `Content-Type` against the upload session (415 `invalid-file-type`) and enforces the declared `size` limit (413 `file-too-large`).
+- Streams the raw request body directly to `BlobStore`, returns `200` with `Cache-Control: no-store`. Every decision is audited.
 
 ## 3. Read and search
 
@@ -97,6 +107,12 @@ Header: `Idempotency-Key` not needed (does not change state). Response:
 - Only issued when `processing.state = available`; otherwise 409 `document-not-available`.
 - **Every issuance** emits `audit-recorded` (`download-url`) — including denials.
 - Limit 30 times/minute/user.
+- When `SHP_BLOB_SAME_ORIGIN_PROXY=true`, `url` is `/api/v1/documents/{id}/content` (see D11).
+
+### D11 `GET /api/v1/documents/{id}/content`
+Same-origin streaming download proxy used when `SHP_BLOB_SAME_ORIGIN_PROXY=true`.
+- Enforces the exact same `Document/download` authorization matrix and audit trail as D5 (unreleased document → 404 for Patient, 403 `break-glass-required` for Doctor without Care, 409 `document-not-available` when `processing.state != available`).
+- Streams blob bytes directly with `Content-Type`, `Content-Disposition: attachment; filename="..."`, and `Cache-Control: no-store`. Every access emits a single `audit-recorded` event.
 
 ### D6 `POST /api/v1/documents/{id}/release`
 Body `{ "note": "Normal result" }` optional. Sets `released-to-patient` (who, when), emits
@@ -107,7 +123,7 @@ Cannot be revoked after release (only `entered-in-error`).
 
 | Endpoint | Called by | Note |
 |---|---|---|
-| D8 `GET /internal/v1/documents?patient={id}&limit=` | clinical | shortened metadata to build the timeline |
+| D8 `GET /internal/v1/documents?patient={id}&limit=&releasedOnly=` | clinical | returns `available` (non-`entered-in-error`) documents, including unreleased documents for internal clinician timeline and AI summary; optional `releasedOnly=true` restricts to `releasedToPatient=true` |
 | D9 `POST /internal/v1/documents/{id}/read-url` | ai | 60-second read SAS for exactly the extraction job's blob; audit actor `system` |
 
 ## 5. Error handling and cleanup

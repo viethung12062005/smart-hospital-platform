@@ -7,7 +7,7 @@ import dayjs from 'dayjs';
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
-import { formatName } from '@/api/fhir';
+import { formatName, refId } from '@/api/fhir';
 import {
   appointmentComment,
   appointmentSpecialty,
@@ -20,6 +20,12 @@ import {
 import { specialtyName } from '@/api/terminology';
 import { vnDateTime, vnDay, vnTime, vnToday } from '@/api/vnTime';
 import { EmptyState, Loading, ProblemAlert } from '@/components/ui';
+import {
+  resolveParticipantName,
+  resolvePractitionerLabel,
+  usePatientNames,
+  usePractitionerDirectory,
+} from '@/hooks/useDirectoryNames';
 import { type ConflictReload, isRefreshedAfterConflict } from './appointmentConflict';
 import { ConflictReloadAlert } from './ConflictReloadAlert';
 
@@ -36,6 +42,16 @@ export function RescheduleModal(props: {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { appointment } = props;
+  const practitionerDirectory = usePractitionerDirectory();
+  const patientNames = usePatientNames([appointment], Boolean(props.staff));
+  const resolvedPatient = resolveParticipantName(appointment, 'Patient', patientNames);
+  const doctorId = refId(participantRef(appointment, 'Practitioner'));
+  const resolvedDoctor = resolvePractitionerLabel(
+    participantName(appointment, 'Practitioner'),
+    doctorId,
+    practitionerDirectory,
+    { loading: t('appt.loadingDoctor'), unknown: t('appt.unknownDoctor') },
+  );
 
   const today = vnToday();
   const maxDay = today.add(30, 'day');
@@ -158,14 +174,13 @@ export function RescheduleModal(props: {
             {t('appt.rescheduleCurrent')}
           </Text>
           <Text fw={600}>{vnDateTime(appointment.start)}</Text>
-          {props.staff && participantName(appointment, 'Patient') && (
+          {props.staff && resolvedPatient && (
             <Text size="sm">
-              {t('appt.patient')}: {participantName(appointment, 'Patient')}
+              {t('appt.patient')}: {resolvedPatient}
             </Text>
           )}
           <Text size="sm" c="dimmed">
-            {participantName(appointment, 'Practitioner')}
-            {specialty ? ` · ${specialtyName(specialty)}` : ''}
+            {[resolvedDoctor, specialty ? specialtyName(specialty) : undefined].filter(Boolean).join(' · ')}
           </Text>
         </div>
 

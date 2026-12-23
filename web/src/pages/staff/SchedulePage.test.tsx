@@ -301,13 +301,22 @@ describe('weekly slot calendar: generate, block, unblock (S7, S9, S10)', () => {
     expect(blocked.status).toBe('busy-unavailable');
   });
 
-  it('TC-AC-02.2 blocking a booked slot shows the 409 error and keeps the slot booked', async () => {
-    const { booked } = pinSlots();
+  it('TC-AC-02.2 hides the block form on an already-booked slot and shows 409 when concurrently booked', async () => {
+    const { free, booked } = pinSlots();
     const user = userEvent.setup();
     renderApp('/schedule', 'admin');
 
+    // Already-booked slot (08:30): hides block form and informs the user
     await user.click(await cell('08:30'));
+    const busyDialog = await screen.findByRole('dialog');
+    expect(within(busyDialog).getByText(/Khung giờ này đã có bệnh nhân đặt lịch khám/)).toBeInTheDocument();
+    expect(within(busyDialog).queryByLabelText('Lý do chặn')).not.toBeInTheDocument();
+    await user.click(within(busyDialog).getByRole('button', { name: 'Đóng' }));
+
+    // Concurrently booked slot (08:00 was free when calendar loaded, then booked before submit): shows 409 error
+    await user.click(await cell('08:00'));
     const dialog = await screen.findByRole('dialog');
+    free.status = 'busy';
     await user.type(within(dialog).getByLabelText('Lý do chặn'), 'Nghỉ đột xuất');
     await user.click(within(dialog).getByRole('button', { name: 'Chặn slot' }));
 
@@ -315,6 +324,7 @@ describe('weekly slot calendar: generate, block, unblock (S7, S9, S10)', () => {
       await within(dialog).findByText('Slot đã có lịch hẹn, hãy hủy hoặc đổi lịch hẹn trước.'),
     ).toBeInTheDocument();
     expect(booked.status).toBe('busy');
+    expect(free.status).toBe('busy');
   });
 
   it('nurse generates slots for the selected doctor (S7) and the result is reported', async () => {
@@ -410,11 +420,104 @@ describe('weekly slot calendar: generate, block, unblock (S7, S9, S10)', () => {
     expect((await screen.findAllByRole('button', { name: SLOT_BUTTON })).length).toBeGreaterThan(0);
   });
 
-  it('doctor views the own calendar read-only: no slot buttons, no generate button', async () => {
-    pinSlots();
+  it('doctor quick-blocks a single slot >= 4h ahead while < 4h slots are protected by the timebound rule', async () => {
+    const db = mockDb();
+    const pid = db.practitioners[0]!.id!;
+    const nearSlot = db.slots.find((s) => s.id === `s-${pid}-202611040930`)!;
+    const afternoonSlot = db.slots.find((s) => s.id === `s-${pid}-202611041400`)!;
+    nearSlot.status = 'free';
+    afternoonSlot.status = 'free';
+
+    const user = userEvent.setup();
     renderApp('/schedule', 'doctor');
-    await screen.findAllByText('Đã chặn');
-    expect(screen.queryAllByRole('button', { name: SLOT_BUTTON })).toHaveLength(0);
+    expect((await screen.findAllByRole('button', { name: SLOT_BUTTON })).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: 'Sinh slot' })).not.toBeInTheDocument();
+
+    // 09:30 is only 30 minutes after 09:00 (< 4h): submit button is disabled with clear timebound alert.
+    await user.click(await cell('09:30'));
+    const nearDialog = await screen.findByRole('dialog');
+    expect(within(nearDialog).getByText('Đã qua thời hạn tự chặn nhanh (< 4 giờ trước giờ khám)')).toBeInTheDocument();
+    expect(within(nearDialog).getByRole('button', { name: 'Chặn slot' })).toBeDisabled();
+    await user.click(within(nearDialog).getByRole('button', { name: 'Hủy' }));
+
+    // 14:00 is 5 hours after 09:00 (>= 4h): doctor quick-blocks 1 single slot cleanly.
+    await user.click(await cell('14:00'));
+    const okDialog = await screen.findByRole('dialog');
+    await user.type(within(okDialog).getByLabelText('Lý do chặn'), 'Họp chuyên môn nhanh');
+    await user.click(within(okDialog).getByRole('button', { name: 'Chặn slot' }));
+
+    expect(await screen.findByText('Đã chặn slot')).toBeInTheDocument();
+    expect(afternoonSlot.status).toBe('busy-unavailable');
+    expect(afternoonSlot.comment).toBe('Họp chuyên môn nhanh');
+  });
+
+  it('doctor submits a >= tomorrow leave request and admin approves it to auto-block free slots while keeping booked slots', async () => {
+    const db = mockDb();
+    const pid = db.practitioners[0]!.id!;
+    const thuFree = db.slots.find((s) => s.id === `s-${pid}-202611050800`)!;
+    const thuBooked = db.slots.find((s) => s.id === `s-${pid}-202611050830`)!;
+    thuFree.status = 'free';
+    thuBooked.status = 'busy';
+
+    const user = userEvent.setup();
+    const docView = renderApp('/schedule', 'doctor');
+
+    // Click Thursday 05/11/2026 day-header leave request pill
+    await user.click(await screen.findByRole('button', { name: 'Xin nghỉ ngày 05/11/2026' }));
+    const leaveDialog = await screen.findByRole('dialog');
+
+    // Entering today (2026-11-04 < tomorrow) triggers inline timebound validation error
+    const fromInput = within(leaveDialog).getByLabelText('Nghỉ từ ngày');
+    fireEvent.change(fromInput, { target: { value: '2026-11-04' } });
+    expect(
+      await within(leaveDialog).findByText('Đơn xin nghỉ phép phải gửi trước ít nhất 1 ngày (từ ngày mai trở đi).'),
+    ).toBeInTheDocument();
+
+    // Fix date to tomorrow 2026-11-05, pick preset reason, and submit for approval
+    fireEvent.change(fromInput, { target: { value: '2026-11-05' } });
+    fireEvent.change(within(leaveDialog).getByLabelText('Đến hết ngày'), { target: { value: '2026-11-05' } });
+    await user.click(within(leaveDialog).getByRole('button', { name: 'Đi công tác / Hội thảo' }));
+    await user.click(within(leaveDialog).getByRole('button', { name: 'Gửi đơn chờ phê duyệt' }));
+
+    expect(
+      await screen.findByText('Đã gửi đơn xin nghỉ phép chờ Điều dưỡng điều phối / Quản trị viên phê duyệt.'),
+    ).toBeInTheDocument();
+    // Slot stays free until coordinator/admin approves!
+    expect(thuFree.status).toBe('free');
+    docView.unmount();
+
+    // Now render as admin -> open Leave Requests tab -> approve BS. Lê Minh Quân's 05/11/2026 request
+    renderApp('/schedule', 'admin');
+    await user.click(await screen.findByRole('tab', { name: /Đơn xin nghỉ phép/ }));
+    const approveBtn = await screen.findByRole('button', {
+      name: 'Phê duyệt đơn nghỉ của BS. Lê Minh Quân (05/11/2026)',
+    });
+    await user.click(approveBtn);
+
+    const reviewDialog = await screen.findByRole('dialog');
+    await user.click(within(reviewDialog).getByRole('button', { name: 'Xác nhận phê duyệt & khóa lịch' }));
+
+    expect(await screen.findByText(/Đã phê duyệt đơn nghỉ và tự động khóa \d+ khung giờ trống\./)).toBeInTheDocument();
+    expect(thuFree.status).toBe('busy-unavailable');
+    expect(thuFree.comment).toBe('Nghỉ phép đã duyệt: Đi công tác / Hội thảo');
+    expect(thuBooked.status).toBe('busy');
+  });
+
+  it('nurse coordinator can directly batch-block an urgent clinic day while leaving booked slots intact', async () => {
+    const { free, booked } = pinSlots();
+    const user = userEvent.setup();
+    renderApp('/schedule', 'nurse');
+
+    await user.click(await screen.findByRole('button', { name: 'Chặn / Mở ngày 04/11/2026' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: 'Họp chuyên môn' }));
+    const submitBtn = await within(dialog).findByRole('button', { name: /Chặn \d+ khung giờ/ });
+    await waitFor(() => expect(submitBtn).toBeEnabled());
+    await user.click(submitBtn);
+
+    expect(await screen.findByText(/Đã chặn \d+ khung giờ khám/)).toBeInTheDocument();
+    expect(free.status).toBe('busy-unavailable');
+    expect(free.comment).toBe('Họp chuyên môn');
+    expect(booked.status).toBe('busy');
   });
 });

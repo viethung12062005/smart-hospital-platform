@@ -43,14 +43,11 @@ test.describe('Knowledge base (administrator)', () => {
     await expect(row(page, 'Quy trình tiếp nhận cấp cứu')).toContainText('Đã gỡ');
   });
 
-  test('TC-AC-11.1 a doctor approves only their own department and cannot upload or remove', async ({ page }) => {
+  test('TC-AC-11.1 governance is admin-only; regular doctors cannot open /knowledge management', async ({ page }) => {
     await loginAs(page, 'doctor');
+    await expect(page.getByRole('link', { name: 'Cơ sở tri thức' })).toHaveCount(0);
     await goClient(page, '/knowledge');
-    await expect(row(page, 'Phác đồ suy tim 2026')).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Tải tài liệu lên' })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: /Gỡ tài liệu/ })).toHaveCount(0);
-    await page.getByRole('button', { name: 'Duyệt tài liệu Phác đồ suy tim 2026' }).click();
-    await expect(row(page, 'Phác đồ suy tim 2026')).toContainText('Đã lập chỉ mục');
+    await expect(page.getByText('Bạn không có quyền xem trang này.')).toBeVisible();
   });
 });
 

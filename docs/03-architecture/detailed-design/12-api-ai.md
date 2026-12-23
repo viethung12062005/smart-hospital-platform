@@ -126,6 +126,9 @@ calling a public API with the patient's token:
 
 Response: `{ "conversationId", "reply": "...", "options": [ { "slotId", "label": "Thursday, 03/12, 08:15 — Dr. Le Minh Quan" } ], "pendingAction": { "actionId", "summary": "Book Cardiology 08:15 on 03/12 with Dr. Le Minh Quan", "expiresAt" } | null }`.
 Tool loop limit: at most 6 turns/message, total timeout 10 seconds. Tool parameters are **validated against the schema** (valid date, UUID, specialty in the value set); only the 4 tools above may be called (least privilege).
+A cancel card is created only for one of the caller's own booked appointments, and names its date, time and doctor.
+If the message names an appointment id, date, time, doctor or specialty that the appointment does not have, no card is
+created and the reply says so. The reply never announces a card when `pendingAction` is null.
 
 ### AI8 `POST /api/v1/ai/booking/actions/{actionId}/confirm`
 Header: `Idempotency-Key`. Only when the user presses confirm in the UI (AC-14.1). The server calls `$book`/`$cancel` with the user's token, `channel=chatbot`.

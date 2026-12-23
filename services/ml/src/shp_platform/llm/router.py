@@ -227,7 +227,8 @@ class Router:
                     step.model, sent, cfg.max_output_tokens, cfg.timeout_seconds, tools=tools
                 )
             except LlmError as exc:
-                self._breaker.failure(key)
+                if exc.kind != "bad-request":
+                    self._breaker.failure(key)
                 result.errors.append(f"{step.provider}:{exc.kind}")
                 self._emit(step, exc.kind, 0, 0)
                 continue
@@ -300,7 +301,8 @@ class Router:
                 if completion is None:
                     raise LlmError("invalid-response", step.provider)
             except LlmError as exc:
-                self._breaker.failure(key)
+                if exc.kind != "bad-request":
+                    self._breaker.failure(key)
                 result.errors.append(f"{step.provider}:{exc.kind}")
                 self._emit(step, exc.kind, 0, 0)
                 if shown:

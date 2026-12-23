@@ -36,6 +36,20 @@ function toInstant(value: string): string {
   return Number.isFinite(date.getTime()) ? date.toISOString() : '';
 }
 
+function toEndInstant(value: string, fromInstant?: string, maxDays?: number): string {
+  if (!value) return '';
+  const date = new Date(`${value}:59.999+07:00`);
+  if (!Number.isFinite(date.getTime())) return '';
+  if (fromInstant && maxDays) {
+    const startMs = Date.parse(fromInstant);
+    const maxEndMs = startMs + maxDays * 86_400_000;
+    if (Number.isFinite(startMs) && date.getTime() > maxEndMs && date.getTime() - 59_999 <= maxEndMs) {
+      return new Date(maxEndMs).toISOString();
+    }
+  }
+  return date.toISOString();
+}
+
 function defaultRange() {
   const now = Date.now();
 
@@ -152,7 +166,7 @@ export function AuditExportPanel() {
   const [exportIds, setExportIds] = useState<string[]>([]);
 
   const from = toInstant(range.from);
-  const to = toInstant(range.to);
+  const to = toEndInstant(range.to, from, AUDIT_EXPORT_MAX_DAYS);
 
   const rangeProblem = auditRangeProblem(from, to, AUDIT_EXPORT_MAX_DAYS);
 

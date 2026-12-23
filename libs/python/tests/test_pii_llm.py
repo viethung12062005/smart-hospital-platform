@@ -152,13 +152,30 @@ def test_router_rejects_unknown_provider() -> None:
         Router([FakeProvider("deepseek")], TASKS)
 
 
-@pytest.mark.parametrize(("status", "kind"), [(429, "rate-limited"), (503, "server"), (400, "bad-request")])
+@pytest.mark.parametrize(
+    ("status", "kind"),
+    [(429, "rate-limited"), (503, "server"), (401, "auth-error"), (402, "auth-error"), (400, "bad-request")],
+)
 def test_openai_adapter_maps_errors(status: int, kind: str) -> None:
     http = httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(status)))
     p = OpenAICompatibleProvider("deepseek", "https://api.example/v1", "k", True, http)
     with pytest.raises(LlmError) as e:
         p.complete("m", [ChatMessage("user", "x")], 10, 1)
     assert e.value.kind == kind
+
+
+def test_bad_request_does_not_trip_circuit_breaker() -> None:
+    ds = FakeProvider("deepseek", failures=["bad-request", "bad-request", "bad-request"])
+    gm = FakeProvider("gemini", reply=lambda _: "fallback")
+    ol = FakeProvider("ollama", external=False)
+    breaker = CircuitBreaker(failure_threshold=2, window_seconds=60, open_seconds=30)
+    r = Router([ds, gm, ol], TASKS, breaker=breaker)
+    for _ in range(3):
+        res = r.complete("rag-answer", [ChatMessage("user", "bad")])
+        assert res.answered and res.provider == "gemini"
+    # Primary circuit stays closed so healthy requests still hit deepseek
+    res = r.complete("rag-answer", [ChatMessage("user", "good")])
+    assert res.answered and res.provider == "deepseek"
 
 
 def test_openai_adapter_parses_completion_and_timeout() -> None:

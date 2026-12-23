@@ -87,6 +87,47 @@ public class IdentityAccountService {
     return account;
   }
 
+  /**
+   * Validates {@code fhirUser} and {@code roles} before creating a new clinical staff account in
+   * Keycloak so invalid inputs or role mismatches fail without touching the identity provider.
+   */
+  public List<String> validateStaffProvisioning(String fhirUser, List<String> roles) {
+    var m = fhirUser == null ? null : FHIR_USER.matcher(fhirUser);
+    if (m == null || !m.matches()) {
+      throw new ShpException(
+          "validation-failed", "fhirUser must be Patient/{id} or Practitioner/{id}");
+    }
+    Set<String> wanted = normalizeRoles(roles);
+    String type = m.group(1);
+    String id = m.group(2);
+    if (type.equals("Patient")) {
+      checkPatient(id, wanted);
+      throw new ShpException(
+          "validation-failed",
+          "Chỉ hỗ trợ khởi tạo tài khoản nhân sự y tế (doctor, nurse) cho hồ sơ Practitioner.");
+    }
+    checkPractitioner(id, wanted);
+    if (!CLINICAL_STAFF_ROLES.containsAll(wanted)) {
+      throw new ShpException(
+          "validation-failed",
+          "Tài khoản nhân sự khởi tạo chỉ được mang vai trò doctor hoặc nurse.");
+    }
+    if (accounts.existsByFhirUser(fhirUser)) {
+      throw new ShpException(
+          "invalid-state-transition", "The account or the profile is already linked.");
+    }
+    return List.copyOf(wanted);
+  }
+
+  /** Verifies the account exists and matches {@code expectedVersion} (404 / 412). */
+  public IdentityAccount requireAtVersion(String subject, long expectedVersion) {
+    var current = accounts.find(subject).orElseThrow(() -> new ShpException("not-found"));
+    if (current.version() != expectedVersion) {
+      throw new ShpException("version-conflict");
+    }
+    return current;
+  }
+
   /** Locks or unlocks; 404 when not linked, 412 when {@code expectedVersion} is stale. */
   public IdentityAccount setDisabled(
       String subject, Boolean disabled, long expectedVersion, String actor) {

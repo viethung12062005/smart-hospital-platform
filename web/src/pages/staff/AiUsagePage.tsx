@@ -11,6 +11,15 @@ const GROUPS: readonly UsageGroup[] = ['task', 'model', 'day'];
 const nf = (n: number) => n.toLocaleString('en-US');
 const usd = (n: number, digits = 4) => `$${n.toFixed(digits)}`;
 
+const TASK_LABELS_VI: Readonly<Record<string, string>> = {
+  'rag-answer': 'Hỏi đáp phác đồ lâm sàng (RAG)',
+  'patient-summary': 'Tóm tắt hồ sơ bệnh án bằng AI',
+  'doc-extraction': 'Bóc tách tài liệu y tế (OCR + LLM)',
+  'document-extraction': 'Bóc tách tài liệu y tế (OCR + LLM)',
+  'booking-agent': 'Trợ lý tư vấn đặt lịch khám',
+  embedding: 'Tạo vector nhúng tri thức (Embedding)',
+};
+
 /** AI usage and cost (US-052 area, AI10, NFR-C2): tokens and cost by task, model or day, and the daily budget at 80 %. */
 export function AiUsagePage() {
   const { t } = useTranslation();
@@ -141,16 +150,28 @@ export function AiUsagePage() {
               </tr>
             </thead>
             <tbody>
-              {rows.map((r) => (
-                <tr key={r.key}>
-                  <td className="strong">{r.key}</td>
-                  <td>{nf(r.requests)}</td>
-                  <td>{nf(r.inputTokens)}</td>
-                  <td>{nf(r.outputTokens)}</td>
-                  <td>{usd(r.costUsd)}</td>
-                  <td>{(r.fallbackRate * 100).toFixed(1)}%</td>
-                </tr>
-              ))}
+              {rows.map((r) => {
+                const taskLabel = groupBy === 'task' ? TASK_LABELS_VI[r.key] : undefined;
+                return (
+                  <tr key={r.key}>
+                    <td>
+                      {taskLabel ? (
+                        <>
+                          <span className="strong">{taskLabel}</span>
+                          <span className="sub">{r.key}</span>
+                        </>
+                      ) : (
+                        <span className="strong">{r.key}</span>
+                      )}
+                    </td>
+                    <td>{nf(r.requests)}</td>
+                    <td>{nf(r.inputTokens)}</td>
+                    <td>{nf(r.outputTokens)}</td>
+                    <td>{usd(r.costUsd)}</td>
+                    <td>{(r.fallbackRate * 100).toFixed(1)}%</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}

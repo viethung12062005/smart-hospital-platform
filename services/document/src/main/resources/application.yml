@@ -11,6 +11,11 @@ spring:
         clinicalEvents-in-0:
           destination: shp-events
           group: document
+      rabbit:
+        bindings:
+          clinicalEvents-in-0:
+            consumer:
+              binding-routing-key: shp.clinical.patient-merged.v1 # gitleaks:allow
   mongodb:
     uri: ${SPRING_MONGODB_URI:mongodb://localhost:27117/?directConnection=true}
     database: document
@@ -48,5 +53,6 @@ shp:
     documents-container: ${SHP_BLOB_DOCUMENTS_CONTAINER:documents}
     quarantine-container: ${SHP_BLOB_QUARANTINE_CONTAINER:quarantine}
     kb-container: ${SHP_BLOB_KB_CONTAINER:kb}
+    same-origin-proxy: ${SHP_BLOB_SAME_ORIGIN_PROXY:false}
 server:
   port: 8080

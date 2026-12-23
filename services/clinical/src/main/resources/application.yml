@@ -15,6 +15,11 @@ spring:
         appointmentEvents-in-0:
           destination: shp-events
           group: clinical
+      rabbit:
+        bindings:
+          appointmentEvents-in-0:
+            consumer:
+              binding-routing-key: shp.scheduling.appointment-booked.v1,shp.scheduling.appointment-cancelled.v1,shp.scheduling.appointment-rescheduled.v1,shp.scheduling.appointment-checked-in.v1,shp.scheduling.appointment-status-changed.v1
 shp:
   clinical:
     url: ${SHP_CLINICAL_URL:http://clinical}
@@ -29,5 +34,12 @@ shp:
     url: ${SHP_NOTIFICATION_URL:http://notification}
   document:
     url: ${SHP_DOCUMENT_URL:http://document}
+  keycloak-admin:
+    base-url: ${SHP_KEYCLOAK_ADMIN_URL:}
+    realm: ${SHP_KEYCLOAK_ADMIN_REALM:shp}
+    admin-realm: ${SHP_KEYCLOAK_ADMIN_AUTH_REALM:master}
+    client-id: ${SHP_KEYCLOAK_ADMIN_CLIENT_ID:admin-cli}
+    username: ${SHP_KEYCLOAK_ADMIN_USER:admin}
+    password: ${SHP_KEYCLOAK_ADMIN_PASSWORD:}
 server:
   port: 8080

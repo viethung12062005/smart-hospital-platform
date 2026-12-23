@@ -1,8 +1,12 @@
 package org.shp.document.domain;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 /**
@@ -15,8 +19,24 @@ public interface BlobStore {
   /** Writes the blob, replacing an existing one with the same path. */
   void put(String container, String path, byte[] data, String contentType);
 
+  /** Streams exact {@code contentLength} bytes to the blob, replacing an existing one. */
+  default void putStream(
+      String container, String path, InputStream data, long contentLength, String contentType)
+      throws IOException {
+    byte[] bytes = data.readAllBytes();
+    if (bytes.length != contentLength) {
+      throw new IOException("Expected " + contentLength + " bytes but read " + bytes.length);
+    }
+    put(container, path, bytes, contentType);
+  }
+
   /** Reads the whole blob; throws {@link BlobNotFoundException} when it does not exist. */
   byte[] get(String container, String path);
+
+  /** Opens a read stream for the blob; throws {@link BlobNotFoundException} when absent. */
+  default InputStream openStream(String container, String path) {
+    return new ByteArrayInputStream(get(container, path));
+  }
 
   /** Size and content type of the blob, or empty when it does not exist. */
   Optional<BlobInfo> stat(String container, String path);
@@ -34,6 +54,11 @@ public interface BlobStore {
    * minutes (05 §2).
    */
   SignedUrl uploadUrl(String container, String path, String contentType);
+
+  /** Headers the caller must include when uploading to {@link #uploadUrl}. */
+  default Map<String, String> uploadHeaders(String contentType) {
+    return Map.of("Content-Type", contentType);
+  }
 
   /**
    * Link for one download of exactly this blob: read permission only, valid for 5 minutes (BR-08),

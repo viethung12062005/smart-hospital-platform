@@ -3,9 +3,11 @@ package org.shp.scheduling.api;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Objects;
 import java.util.UUID;
+import org.shp.authz.Principal;
 import org.shp.fhir.FhirJson;
 import org.shp.scheduling.app.SlotBlockService;
 import org.shp.scheduling.domain.SlotRecord;
+import org.shp.web.auth.IdentityInterceptor;
 import org.shp.web.authz.RequireShpAuthz;
 import org.shp.web.errors.ShpException;
 import org.shp.web.precondition.ETags;
@@ -44,7 +46,7 @@ public class SlotBlockController {
       consumes = {FhirJson.MEDIA_TYPE, MediaType.APPLICATION_JSON_VALUE},
       produces = {FhirJson.MEDIA_TYPE, MediaType.APPLICATION_JSON_VALUE})
   @RequireIfMatch
-  @RequireShpAuthz(resource = "Slot", action = "block")
+  @RequireShpAuthz(resource = "Slot", action = "block", context = "slotFacts")
   public ResponseEntity<String> blockSlot(
       @PathVariable String id,
       @RequestBody(required = false) String rawBody,
@@ -52,7 +54,8 @@ public class SlotBlockController {
     UUID slotId = parseUuid(id);
     long expectedVersion = PreconditionInterceptor.expectedVersion(request);
     String reason = extractReason(rawBody);
-    SlotRecord updated = service.block(slotId, expectedVersion, reason);
+    boolean doctorOnly = isDoctorOnly(IdentityInterceptor.principal(request));
+    SlotRecord updated = service.block(slotId, expectedVersion, reason, doctorOnly);
     return ResponseEntity.ok()
         .contentType(FHIR_MEDIA_TYPE)
         .header(HttpHeaders.ETAG, ETags.format(updated.versionId()))
@@ -61,21 +64,27 @@ public class SlotBlockController {
 
   /**
    * S10: {@code POST /fhir/Slot/{id}/$unblock} — Return a blocked ({@code busy-unavailable}) slot
-   * to {@code free}. Requires {@code If-Match}. Permissions: Nurse, Admin.
+   * to {@code free}. Requires {@code If-Match}. Permissions: Nurse, Admin; Doctor (own, >=4h).
    */
   @PostMapping(
       value = "/fhir/Slot/{id}/$unblock",
       produces = {FhirJson.MEDIA_TYPE, MediaType.APPLICATION_JSON_VALUE})
   @RequireIfMatch
-  @RequireShpAuthz(resource = "Slot", action = "block")
+  @RequireShpAuthz(resource = "Slot", action = "block", context = "slotFacts")
   public ResponseEntity<String> unblockSlot(@PathVariable String id, HttpServletRequest request) {
     UUID slotId = parseUuid(id);
     long expectedVersion = PreconditionInterceptor.expectedVersion(request);
-    SlotRecord updated = service.unblock(slotId, expectedVersion);
+    boolean doctorOnly = isDoctorOnly(IdentityInterceptor.principal(request));
+    SlotRecord updated = service.unblock(slotId, expectedVersion, doctorOnly);
     return ResponseEntity.ok()
         .contentType(FHIR_MEDIA_TYPE)
         .header(HttpHeaders.ETAG, ETags.format(updated.versionId()))
         .body(updated.content());
+  }
+
+  private static boolean isDoctorOnly(Principal principal) {
+    var roles = principal.roles();
+    return roles.contains("doctor") && !roles.contains("nurse") && !roles.contains("admin");
   }
 
   private static String extractReason(String rawBody) {

@@ -11,6 +11,7 @@ import {
   IconBooks,
   IconMessageChatbot,
   IconStethoscope,
+  IconUserCog,
   IconUserEdit,
   IconUserPlus,
   IconUserSearch,
@@ -77,13 +78,19 @@ export const MENU: readonly MenuGroup[] = [
     links: [
       { href: '/staff/extractions', label: 'extractions', icon: <IconFileText />, roles: ['doctor', 'nurse'] },
       { href: '/assistant', label: 'assistant', icon: <IconMessageChatbot />, roles: ['doctor', 'nurse'] },
-      { href: '/knowledge', label: 'knowledge', icon: <IconBooks />, roles: ['doctor', 'admin'] },
+      { href: '/knowledge', label: 'knowledge', icon: <IconBooks />, roles: ['admin'] },
       { href: '/ai-usage', label: 'aiUsage', icon: <IconCoin />, roles: ['admin'] },
     ],
   },
   {
     title: 'groupAudit',
     links: [
+      {
+        href: '/staff-accounts',
+        label: 'staffAccounts',
+        icon: <IconUserCog />,
+        roles: ['admin'],
+      },
       {
         href: '/audit',
         label: 'audit',

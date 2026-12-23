@@ -498,10 +498,11 @@ paths:
       summary: Block a slot
       tags:
       - scheduling
-      x-permission: N, A
+      x-permission: N, A; D (own)
       x-roles:
       - nurse
       - admin
+      - doctor
       x-doc: detailed-design/08-api-scheduling.md
       responses:
         '200':
@@ -560,10 +561,11 @@ paths:
       summary: Unblock a slot
       tags:
       - scheduling
-      x-permission: N, A
+      x-permission: N, A; D (own)
       x-roles:
       - nurse
       - admin
+      - doctor
       x-doc: detailed-design/08-api-scheduling.md
       responses:
         '200':
@@ -1238,6 +1240,251 @@ paths:
       x-internal: true
       security:
       - workloadIdentity: []
+  /api/v1/scheduling/leave-requests:
+    get:
+      operationId: S19
+      summary: List doctor leave requests
+      tags:
+      - scheduling
+      x-permission: N, A; D (own)
+      x-roles:
+      - nurse
+      - admin
+      - doctor
+      x-doc: detailed-design/08-api-scheduling.md
+      responses:
+        '200':
+          description: Success
+        '400':
+          description: Bad request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Not authenticated
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Insufficient permission (audited)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Conflict (version/idempotency)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Invalid data
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+  /api/v1/scheduling/schedules/{id}/leave-requests:
+    post:
+      operationId: S20
+      summary: Submit a doctor leave request for coordinator/admin approval
+      tags:
+      - scheduling
+      x-permission: N, A; D (own)
+      x-roles:
+      - nurse
+      - admin
+      - doctor
+      x-doc: detailed-design/08-api-scheduling.md
+      responses:
+        '200':
+          description: Success
+        '400':
+          description: Bad request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Not authenticated
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Insufficient permission (audited)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Conflict (version/idempotency)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Invalid data
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/v1/scheduling/leave-requests/{id}/cancel:
+    post:
+      operationId: S21
+      summary: Cancel a pending leave request
+      tags:
+      - scheduling
+      x-permission: N, A; D (own)
+      x-roles:
+      - nurse
+      - admin
+      - doctor
+      x-doc: detailed-design/08-api-scheduling.md
+      responses:
+        '200':
+          description: Success
+        '400':
+          description: Bad request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Not authenticated
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Insufficient permission (audited)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Conflict (version/idempotency)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Invalid data
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/v1/scheduling/leave-requests/{id}/review:
+    post:
+      operationId: S22
+      summary: Approve or reject a leave request (auto-blocks free slots on approval)
+      tags:
+      - scheduling
+      x-permission: N, A
+      x-roles:
+      - nurse
+      - admin
+      x-doc: detailed-design/08-api-scheduling.md
+      responses:
+        '200':
+          description: Success
+        '400':
+          description: Bad request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Not authenticated
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Insufficient permission (audited)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Conflict (version/idempotency)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Invalid data
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
 components:
   schemas:
     OperationOutcome:

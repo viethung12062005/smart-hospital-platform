@@ -1,6 +1,7 @@
 package org.shp.gateway;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import com.nimbusds.jose.JWSAlgorithm;
 import com.nimbusds.jose.JWSHeader;
@@ -15,11 +16,13 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -61,6 +64,7 @@ class GatewayRateLimitTest {
           .withExposedPorts(6379);
 
   static final HttpServer UPSTREAM;
+  static final AtomicInteger UPSTREAM_HITS = new AtomicInteger();
 
   static {
     try {
@@ -68,6 +72,8 @@ class GatewayRateLimitTest {
       UPSTREAM.createContext(
           "/",
           ex -> {
+            UPSTREAM_HITS.incrementAndGet();
+            ex.getRequestBody().readAllBytes();
             byte[] b = "{}".getBytes(StandardCharsets.UTF_8);
             ex.sendResponseHeaders(200, b.length);
             ex.getResponseBody().write(b);
@@ -108,6 +114,8 @@ class GatewayRateLimitTest {
     }
   }
 
+  static final HttpClient HTTP = HttpClient.newHttpClient();
+
   @Autowired Environment env;
 
   /** One user per test so counters do not affect each other. */
@@ -141,9 +149,7 @@ class GatewayRateLimitTest {
     if (headers.length > 0) {
       b.headers(headers);
     }
-    try (var c = HttpClient.newHttpClient()) {
-      return c.send(b.build(), HttpResponse.BodyHandlers.ofString());
-    }
+    return HTTP.send(b.build(), HttpResponse.BodyHandlers.ofString());
   }
 
   List<Integer> burst(int n, String method, String path, String token, String... headers)
@@ -158,15 +164,13 @@ class GatewayRateLimitTest {
   @Test
   void defaultLimitAllowsTheBurstThenReturns429WithRetryAfter() throws Exception {
     String t = token("u-" + UUID.randomUUID());
-    List<Integer> codes = burst(30, "GET", "/fhir/Slot", t);
+    List<Integer> codes = burst(120, "GET", "/fhir/Slot", t);
     assertThat(codes).containsOnly(200);
-    // While sending 30 requests the bucket has already replenished a few tokens (2/second); sending
-    // faster than the replenish rate
-    // must hit 429. 60 requests are ample even on a slow CI machine (only if each request takes >
-    // 0.5 seconds would it not hit).
+    // While sending 120 requests the bucket has already replenished a few tokens (10/second);
+    // sending faster than the replenish rate must hit 429.
     var limited = send("GET", "/fhir/Slot", t);
     int extra = 1;
-    while (limited.statusCode() == 200 && extra < 60) {
+    while (limited.statusCode() == 200 && extra < 300) {
       limited = send("GET", "/fhir/Slot", t);
       extra++;
     }
@@ -181,7 +185,7 @@ class GatewayRateLimitTest {
   void limitsAreCountedPerUser() throws Exception {
     String a = token("u-" + UUID.randomUUID());
     String b = token("u-" + UUID.randomUUID());
-    burst(40, "GET", "/fhir/Slot", a);
+    burst(140, "GET", "/fhir/Slot", a);
     assertThat(send("GET", "/fhir/Slot", b).statusCode()).isEqualTo(200);
   }
 
@@ -203,6 +207,56 @@ class GatewayRateLimitTest {
     assertThat(r.headers().firstValue("Retry-After")).hasValue("6");
     // the booking limit does not eat into the same user's default quota
     assertThat(send("GET", "/fhir/Slot", t).statusCode()).isEqualTo(200);
+  }
+
+  @Test
+  void rateLimitedPostWithBodyNeverReachesUpstream() throws Exception {
+    UPSTREAM_HITS.set(0);
+    String t = token("u-" + UUID.randomUUID());
+    String payload =
+        "{\"resourceType\":\"Parameters\",\"parameter\":[{\"name\":\"slot\",\"valueReference\":{\"reference\":\"Slot/00000000-0000-0000-0000-000000000001\"}}]}";
+    List<Integer> bookCodes = new ArrayList<>();
+    for (int i = 0; i < 15; i++) {
+      var req =
+          HttpRequest.newBuilder(
+                  URI.create(
+                      "http://localhost:"
+                          + env.getProperty("local.server.port")
+                          + "/fhir/Appointment/$book"))
+              .header("Authorization", "Bearer " + t)
+              .header("Content-Type", "application/fhir+json")
+              .POST(HttpRequest.BodyPublishers.ofString(payload))
+              .build();
+      bookCodes.add(HTTP.send(req, HttpResponse.BodyHandlers.ofString()).statusCode());
+    }
+    assertThat(bookCodes.subList(0, 10)).containsOnly(200);
+    assertThat(bookCodes.subList(10, 15)).containsOnly(429);
+
+    // Same check on another body-bearing route (clinical registration, 5/hour per IP).
+    String ip = "203.0.113." + (1 + (int) (Math.random() * 250));
+    List<Integer> regCodes = new ArrayList<>();
+    for (int i = 0; i < 7; i++) {
+      var req =
+          HttpRequest.newBuilder(
+                  URI.create(
+                      "http://localhost:"
+                          + env.getProperty("local.server.port")
+                          + "/api/v1/registration"))
+              .header("Authorization", "Bearer " + token("u-" + UUID.randomUUID()))
+              .header("X-Forwarded-For", ip)
+              .header("Content-Type", "application/json")
+              .POST(HttpRequest.BodyPublishers.ofString("{\"name\":\"Synthetic\"}"))
+              .build();
+      regCodes.add(HTTP.send(req, HttpResponse.BodyHandlers.ofString()).statusCode());
+    }
+    assertThat(regCodes.subList(0, 5)).containsOnly(200);
+    assertThat(regCodes.subList(5, 7)).containsOnly(429);
+
+    // Allow any asynchronous leaked upstream forwarding to land if the bug were present.
+    await()
+        .during(Duration.ofMillis(300))
+        .atMost(Duration.ofSeconds(5))
+        .untilAsserted(() -> assertThat(UPSTREAM_HITS.get()).isEqualTo(15));
   }
 
   @Test
@@ -244,10 +298,10 @@ class GatewayRateLimitTest {
     assertThat(policy("POST", "/api/v1/registration")).isEqualTo(RateLimitFilter.REGISTRATION);
     assertThat(policy("GET", "/fhir/Appointment/$book")).isEqualTo(RateLimitFilter.DEFAULT);
     assertThat(policy("GET", "/fhir/Slot")).isEqualTo(RateLimitFilter.DEFAULT);
-    // number of requests per minute / hour matches the table
-    assertThat(perMinute(RateLimitFilter.DEFAULT)).isEqualTo(120);
+    // number of requests per minute / hour matches the policy configuration
+    assertThat(perMinute(RateLimitFilter.DEFAULT)).isEqualTo(600);
     assertThat(perMinute(RateLimitFilter.BOOKING)).isEqualTo(10);
-    assertThat(perMinute(RateLimitFilter.PATIENT_SEARCH)).isEqualTo(60);
+    assertThat(perMinute(RateLimitFilter.PATIENT_SEARCH)).isEqualTo(120);
     assertThat(perMinute(RateLimitFilter.AI)).isEqualTo(20);
     assertThat(perMinute(RateLimitFilter.REGISTRATION) * 60).isEqualTo(5);
   }

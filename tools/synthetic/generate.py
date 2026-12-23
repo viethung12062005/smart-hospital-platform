@@ -51,13 +51,12 @@ def write_json(path: Path, data: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def write_text(path: Path, content: str) -> str:
-    """Write deterministic UTF-8 text and return its SHA-256."""
-    encoded = content.encode("utf-8")
+def write_bytes(path: Path, content: bytes) -> str:
+    """Write deterministic binary bytes and return their SHA-256."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(encoded)
+    path.write_bytes(content)
 
-    return hashlib.sha256(encoded).hexdigest()
+    return hashlib.sha256(content).hexdigest()
 
 
 def generate(scale: str, seed: int, output_root: Path) -> None:
@@ -203,7 +202,7 @@ def generate(scale: str, seed: int, output_root: Path) -> None:
 
     for relative_path, content in sorted(document_files.items()):
         file_path = output_dir / relative_path
-        file_hash = write_text(file_path, content)
+        file_hash = write_bytes(file_path, content)
 
         document_hash.update(relative_path.encode("utf-8"))
         document_hash.update(b"\0")

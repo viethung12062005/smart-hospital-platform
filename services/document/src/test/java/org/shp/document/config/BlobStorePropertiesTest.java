@@ -18,6 +18,7 @@ class BlobStorePropertiesTest {
       assertThat(props.documentsContainer()).isEqualTo("documents");
       assertThat(props.quarantineContainer()).isEqualTo("quarantine");
       assertThat(props.kbContainer()).isEqualTo("kb");
+      assertThat(props.sameOriginProxy()).isFalse();
     });
   }
 
@@ -27,12 +28,14 @@ class BlobStorePropertiesTest {
         .withPropertyValues(
             "shp.blob.documents-container=docs",
             "shp.blob.quarantine-container=quar",
-            "shp.blob.kb-container=knowledge")
+            "shp.blob.kb-container=knowledge",
+            "shp.blob.same-origin-proxy=true")
         .run(ctx -> {
           var props = ctx.getBean(BlobStoreProperties.class);
           assertThat(props.documentsContainer()).isEqualTo("docs");
           assertThat(props.quarantineContainer()).isEqualTo("quar");
           assertThat(props.kbContainer()).isEqualTo("knowledge");
+          assertThat(props.sameOriginProxy()).isTrue();
         });
   }
 }

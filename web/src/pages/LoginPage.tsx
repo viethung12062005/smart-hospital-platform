@@ -1,5 +1,5 @@
-import { Button, Center, Paper, SimpleGrid, Stack, Text, Title, UnstyledButton } from '@mantine/core';
-import { IconLogin } from '@tabler/icons-react';
+import { Button, Center, Divider, Paper, SimpleGrid, Stack, Text, Title, UnstyledButton } from '@mantine/core';
+import { IconLogin, IconUserPlus } from '@tabler/icons-react';
 import { useTranslation } from 'react-i18next';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/auth/useAuth';
@@ -8,7 +8,7 @@ import { MOCK_USERS } from '@/auth/session';
 
 export function LoginPage() {
   const { t } = useTranslation();
-  const { mode, signIn, signInAs } = useAuth();
+  const { mode, signIn, signUp, signInAs, signInNewPatientMock } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const returnTo = (location.state as { from?: string } | null)?.from ?? '/';
@@ -40,27 +40,56 @@ export function LoginPage() {
         </Stack>
 
         {mode === 'mock' ? (
-          <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
-            {ROLES.map((role) => (
-              <UnstyledButton
-                key={role}
-                className="shp-kpi"
-                onClick={() => {
-                  signInAs(role);
-                  navigate(returnTo, { replace: true });
-                }}
-              >
-                <Text fw={600}>{t(`role.${role}`)}</Text>
-                <Text size="xs" c="dimmed">
-                  {MOCK_USERS[role].name}
-                </Text>
-              </UnstyledButton>
-            ))}
-          </SimpleGrid>
+          <Stack gap="md">
+            <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="sm">
+              {ROLES.map((role) => (
+                <UnstyledButton
+                  key={role}
+                  className="shp-kpi"
+                  onClick={() => {
+                    signInAs(role);
+                    navigate(returnTo, { replace: true });
+                  }}
+                >
+                  <Text fw={600}>{t(`role.${role}`)}</Text>
+                  <Text size="xs" c="dimmed">
+                    {MOCK_USERS[role].name}
+                  </Text>
+                </UnstyledButton>
+              ))}
+            </SimpleGrid>
+            <Divider label="Bệnh nhân lần đầu đến khám" labelPosition="center" />
+            <Button
+              fullWidth
+              variant="light"
+              leftSection={<IconUserPlus size={18} />}
+              onClick={() => {
+                signInNewPatientMock();
+                navigate('/profile', { replace: true });
+              }}
+            >
+              Đăng ký tài khoản bệnh nhân mới
+            </Button>
+          </Stack>
         ) : (
-          <Button fullWidth size="md" leftSection={<IconLogin size={18} />} onClick={() => void signIn(returnTo)}>
-            {t('auth.signIn')}
-          </Button>
+          <Stack gap="sm">
+            <Button fullWidth size="md" leftSection={<IconLogin size={18} />} onClick={() => void signIn(returnTo)}>
+              {t('auth.signIn')}
+            </Button>
+            <Divider label="Bệnh nhân mới chưa có tài khoản" labelPosition="center" my={4} />
+            <Button
+              fullWidth
+              size="md"
+              variant="light"
+              leftSection={<IconUserPlus size={18} />}
+              onClick={() => void signUp('/profile')}
+            >
+              Đăng ký tài khoản bệnh nhân mới
+            </Button>
+            <Text size="xs" c="dimmed" ta="center">
+              Dành cho bệnh nhân tự tạo tài khoản trực tuyến bằng số điện thoại hoặc email để đặt lịch khám.
+            </Text>
+          </Stack>
         )}
       </Paper>
     </Center>

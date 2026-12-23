@@ -267,18 +267,50 @@ export const aiHandlers = [
       return problem(request, 'forbidden');
     }
 
-    const fallback = patientId === 'p-002';
+    const isP002 = patientId === 'p-002';
 
     return HttpResponse.json({
       generatedAt: new Date().toISOString(),
-      label: fallback ? 'Danh sách có cấu trúc từ hồ sơ' : 'Do AI tạo, cần bác sĩ kiểm tra',
-      ...(fallback ? { mode: 'structured-timeline' } : {}),
-      sections: {
-        chronicConditions: [],
-        allergies: [],
-        recentVisits: [],
-        abnormalResults: [],
-      },
+      label: 'Do AI tạo, cần bác sĩ kiểm tra',
+      sections: isP002
+        ? {
+            chronicConditions: [
+              {
+                text: 'Tăng huyết áp vô căn đang điều trị ngoại trú ổn định [1]',
+                sources: ['Condition/c-001'],
+                time: '2024-03-02T02:30:00Z',
+              },
+              {
+                text: 'Đái tháo đường típ 2 theo dõi định kỳ [1]',
+                sources: ['Condition/c-002'],
+                time: '2022-08-19T02:30:00Z',
+              },
+            ],
+            allergies: [
+              {
+                text: 'Dị ứng kháng sinh nhóm Penicillin mức độ nguy cơ cao [1]',
+                sources: ['AllergyIntolerance/al-001'],
+              },
+            ],
+            recentVisits: [
+              {
+                text: 'Khám chuyên khoa Tim mạch: Tăng huyết áp tái khám [1]',
+                sources: ['Encounter/e-001'],
+              },
+            ],
+            abnormalResults: [
+              {
+                text: 'Huyết áp tâm thu đo tại phòng khám cao hơn mục tiêu (152 mmHg) [1]',
+                sources: ['Observation/o-001'],
+              },
+            ],
+          }
+        : {
+            chronicConditions: [],
+            allergies: [],
+            recentVisits: [],
+            abnormalResults: [],
+          },
       droppedItems: 0,
     });
   }),
@@ -390,6 +422,32 @@ export const aiHandlers = [
       .filter((d) => isAdmin(me) || d.department === DOCTOR_DEPARTMENT || d.department === 'hospital-wide')
       .filter((d) => !status || d.status === status);
     return HttpResponse.json({ items });
+  }),
+
+  http.get('/api/v1/ai/kb/documents/:id/content', ({ request, params }) => {
+    const me = aiCaller(request);
+    if (!me) return problem(request, 'unauthenticated');
+    if (!isAdmin(me) && !me.roles.includes('doctor') && !me.roles.includes('nurse'))
+      return problem(request, 'forbidden');
+    const doc = kb.find((d) => d.id === params.id) ?? kb[0];
+    if (!doc) return problem(request, 'not-found');
+    return HttpResponse.json({
+      ...doc,
+      blocks: [
+        {
+          index: 0,
+          section: '4. Điều trị > 4.2 Chỉ định chuyển tuyến',
+          page: 12,
+          text: 'Chuyển tuyến khi huyết áp ≥ 180/110 mmHg có triệu chứng cơ năng hoặc tổn thương cơ quan đích.',
+        },
+        {
+          index: 1,
+          section: '5. Theo dõi định kỳ',
+          page: 13,
+          text: 'Hẹn tái khám sau 2–4 tuần để đánh giá đáp ứng điều trị và tác dụng phụ thuốc.',
+        },
+      ],
+    });
   }),
 
   http.post('/api/v1/ai/kb/documents', async ({ request }) => {
@@ -507,5 +565,211 @@ export const aiHandlers = [
               row('rag-answer', 2480, 6_450_000, 250_000, 27.5, 0.04),
             ];
     return HttpResponse.json({ items });
+  }),
+
+  // ---- AI5/AI6: extraction review queue (mock demo data) ----
+  http.get('/api/v1/ai/extractions', ({ request }) => {
+    const me = aiCaller(request);
+    if (!me) return problem(request, 'unauthenticated');
+    if (!isStaff(me)) return problem(request, 'forbidden');
+    const qs = new URL(request.url).searchParams;
+    const status = qs.get('status') ?? 'needs-review';
+    const patient = qs.get('patient');
+    const all = [
+      {
+        id: 'ext-001',
+        documentId: 'd-003',
+        patientId: 'p-001',
+        status: 'needs-review',
+        docType: '11502-2',
+        overallConfidence: 0.94,
+        suggestedAccept: true,
+        createdAt: '2026-11-04T01:25:00Z',
+      },
+      {
+        id: 'ext-002',
+        documentId: 'd-004',
+        patientId: 'p-001',
+        status: 'needs-review',
+        docType: '57133-1',
+        overallConfidence: 0.78,
+        suggestedAccept: false,
+        createdAt: '2026-11-04T01:40:00Z',
+      },
+      {
+        id: 'ext-003',
+        documentId: 'd-001',
+        patientId: 'p-002',
+        status: 'needs-review',
+        docType: '11502-2',
+        overallConfidence: 0.96,
+        suggestedAccept: true,
+        createdAt: '2026-11-03T08:15:00Z',
+      },
+    ];
+    const items = all.filter((x) => x.status === status && (!patient || x.patientId === patient));
+    return HttpResponse.json({ items, nextCursor: null });
+  }),
+
+  http.get('/api/v1/ai/extractions/:id', ({ request, params }) => {
+    const me = aiCaller(request);
+    if (!me) return problem(request, 'unauthenticated');
+    if (!isStaff(me)) return problem(request, 'forbidden');
+    const id = String(params['id']);
+    if (id === 'ext-002') {
+      return HttpResponse.json({
+        id: 'ext-002',
+        documentId: 'd-004',
+        patientId: 'p-001',
+        status: 'needs-review',
+        docType: '57133-1',
+        overallConfidence: 0.78,
+        suggestedAccept: false,
+        createdAt: '2026-11-04T01:40:00Z',
+        ocr: { engine: 'rapidocr', pages: 1 },
+        review: null,
+        fields: [
+          {
+            name: 'reason',
+            value: 'Tăng huyết áp kháng trị kèm đau thắt ngực khi gắng sức',
+            unit: null,
+            confidence: 0.95,
+            page: 1,
+            bbox: [0.08, 0.42, 0.84, 0.08],
+          },
+          {
+            name: 'urgency',
+            value: 'Khẩn (trong 24 giờ)',
+            unit: null,
+            confidence: 0.76,
+            page: 1,
+            bbox: [0.08, 0.54, 0.44, 0.07],
+          },
+        ],
+      });
+    }
+    return HttpResponse.json({
+      id,
+      documentId: id === 'ext-003' ? 'd-001' : 'd-003',
+      patientId: id === 'ext-003' ? 'p-002' : 'p-001',
+      status: 'needs-review',
+      docType: '11502-2',
+      overallConfidence: 0.94,
+      suggestedAccept: true,
+      createdAt: '2026-11-04T01:25:00Z',
+      ocr: { engine: 'rapidocr', pages: 1 },
+      review: null,
+      fields: [
+        {
+          name: 'glucose',
+          value: '7.8',
+          unit: 'mmol/L',
+          confidence: 0.97,
+          page: 1,
+          bbox: [0.07, 0.39, 0.86, 0.055],
+        },
+        {
+          name: 'hba1c',
+          value: '7.4',
+          unit: '%',
+          confidence: 0.96,
+          page: 1,
+          bbox: [0.07, 0.46, 0.86, 0.055],
+        },
+        {
+          name: 'cholesterol',
+          value: '6.1',
+          unit: 'mmol/L',
+          confidence: 0.95,
+          page: 1,
+          bbox: [0.07, 0.53, 0.86, 0.055],
+        },
+        {
+          name: 'creatinine',
+          value: '98',
+          unit: 'µmol/L',
+          confidence: 0.82,
+          page: 1,
+          bbox: [0.07, 0.6, 0.86, 0.055],
+        },
+      ],
+    });
+  }),
+
+  http.post('/api/v1/ai/extractions/:id/review', async ({ request, params }) => {
+    const me = aiCaller(request);
+    if (!me) return problem(request, 'unauthenticated');
+    if (!isStaff(me)) return problem(request, 'forbidden');
+    const body = (await request.json()) as { decision: string };
+    return HttpResponse.json({ id: String(params['id']), status: body.decision, review: null });
+  }),
+
+  // ---- AI7/AI8: patient booking chatbot (default mock demo handler; tests override via server.use) ----
+  http.post('/api/v1/ai/booking/chat', async ({ request }) => {
+    const me = aiCaller(request);
+    if (!me) return problem(request, 'unauthenticated');
+    if (!me.roles.includes('patient')) return problem(request, 'forbidden');
+    const body = (await request.json()) as { conversationId?: string | null; message?: string };
+    const msg = (body.message ?? '').trim();
+    const cid = body.conversationId || 'conv-mock-booking-1';
+
+    const mockOptions = [
+      { slotId: 'mock-slot-1', label: 'Thứ Năm, 24/12, 08:30 — BS. Lê Minh Quân' },
+      { slotId: 'mock-slot-2', label: 'Thứ Năm, 24/12, 09:30 — BS. Phạm Thu Trang' },
+    ];
+
+    if (/^\s*Thứ\s+|BS\./i.test(msg)) {
+      const timeMatch = /(\d{2}:\d{2})/.exec(msg)?.[1] ?? '08:30';
+      const dateMatch = /(\d{2}\/\d{2})/.exec(msg)?.[1] ?? '24/12';
+      const docMatch = /—\s*(BS\..+)$/.exec(msg)?.[1] ?? 'BS. Lê Minh Quân';
+      return HttpResponse.json({
+        conversationId: cid,
+        reply:
+          'Đã chuẩn bị thẻ xác nhận đặt lịch cho khung giờ bạn chọn. Vui lòng kiểm tra thông tin và bấm Xác nhận bên dưới (hiệu lực 5 phút):',
+        options: [],
+        pendingAction: {
+          actionId: 'act-mock-001',
+          summary: `Đặt lịch khám Tim mạch · ${timeMatch} ngày ${dateMatch}/2026 · ${docMatch}`,
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        },
+      });
+    }
+
+    if (/đặt\s+lịch|đặt\s+khám|muốn\s+đặt/i.test(msg)) {
+      return HttpResponse.json({
+        conversationId: cid,
+        reply:
+          'Đã tìm thấy khung giờ khám Tim mạch phù hợp. Vui lòng kiểm tra thông tin và bấm Xác nhận bên dưới (hiệu lực 5 phút):',
+        options: mockOptions,
+        pendingAction: {
+          actionId: 'act-mock-001',
+          summary: 'Đặt lịch khám Tim mạch · 08:30 ngày 24/12/2026 · BS. Lê Minh Quân',
+          expiresAt: new Date(Date.now() + 300_000).toISOString(),
+        },
+      });
+    }
+
+    return HttpResponse.json({
+      conversationId: cid,
+      reply:
+        'Hiện tại chuyên khoa **Tim mạch** đang có **BS. Lê Minh Quân** và **BS. Phạm Thu Trang** phụ trách khám.\n' +
+        'Mình tìm thấy các khung giờ trống buổi sáng phù hợp nhất, bạn bấm chọn khung giờ bên dưới để tạo đề xuất đặt lịch nhé:',
+      options: [
+        { slotId: 'mock-slot-1', label: 'Thứ Tư, 23/12, 08:30 — BS. Lê Minh Quân' },
+        { slotId: 'mock-slot-2', label: 'Thứ Tư, 23/12, 09:30 — BS. Phạm Thu Trang' },
+      ],
+      pendingAction: null,
+    });
+  }),
+
+  http.post('/api/v1/ai/booking/actions/:id/confirm', ({ request }) => {
+    const me = aiCaller(request);
+    if (!me) return problem(request, 'unauthenticated');
+    if (!me.roles.includes('patient')) return problem(request, 'forbidden');
+    if (!request.headers.get('Idempotency-Key')) return problem(request, 'idempotency-key-required');
+    return HttpResponse.json({
+      status: 'done',
+      result: { resourceType: 'Appointment', id: 'appt-mock-confirmed', status: 'booked' },
+    });
   }),
 ];

@@ -1,5 +1,6 @@
 """Document extraction consumer and end-to-end pipeline (AI-22, AI-23, AI-24; 06 §3 & §5, 12 §4)."""
 
+import json
 import logging
 import threading
 from datetime import datetime
@@ -32,6 +33,7 @@ from shp_ai.extraction.jobs import (
 from shp_ai.extraction.ocr import (
     DocumentFetcher,
     HttpDocumentFetcher,
+    OcrBox,
     OcrEngine,
     OcrError,
     TesseractOcrEngine,
@@ -119,14 +121,34 @@ class ExtractionPipeline:
         self._fetcher: DocumentFetcher = fetcher or HttpDocumentFetcher(deps.settings.document_url, tokens)
         self._ocr: OcrEngine = ocr_engine or TesseractOcrEngine()
 
-    def _run_ocr(self, job: Doc) -> tuple[str, dict[str, Any]]:
+    def _run_ocr(self, job: Doc) -> tuple[str, dict[str, Any], list[OcrBox], dict[int, tuple[int, int]]]:
         job_id = str(job["_id"])
         container = self._deps.settings.ocr_container
+        boxes_blob_path = f"{job_id}/ocr-boxes.json"
         existing_ocr = job.get("ocr")
         if isinstance(existing_ocr, dict) and isinstance(existing_ocr.get("textBlobPath"), str):
             blob_path = existing_ocr["textBlobPath"]
             cached_text = self._deps.blobs.get(container, blob_path).decode("utf-8")
-            return cached_text, dict(existing_ocr)
+            cached_boxes: list[OcrBox] = []
+            cached_sizes: dict[int, tuple[int, int]] = {}
+            try:
+                raw_boxes = json.loads(self._deps.blobs.get(container, boxes_blob_path).decode("utf-8"))
+                if isinstance(raw_boxes, dict):
+                    for b in raw_boxes.get("boxes") or []:
+                        bb = b["bbox"]
+                        cached_boxes.append(
+                            OcrBox(
+                                text=str(b["text"]),
+                                page=int(b["page"]),
+                                bbox=(int(bb[0]), int(bb[1]), int(bb[2]), int(bb[3])),
+                                confidence=float(b.get("confidence", 0.0)),
+                            )
+                        )
+                    for k, v in (raw_boxes.get("pageSizes") or {}).items():
+                        cached_sizes[int(k)] = (int(v[0]), int(v[1]))
+            except (BlobStoreError, KeyError, ValueError, TypeError):
+                pass
+            return cached_text, dict(existing_ocr), cached_boxes, cached_sizes
 
         data, fetched_ct = self._fetcher.fetch(str(job["documentId"]))
         content_type = str(job.get("contentType") or fetched_ct)
@@ -138,12 +160,29 @@ class ExtractionPipeline:
             ocr_result.text.encode("utf-8"),
             "text/plain; charset=utf-8",
         )
+        if ocr_result.boxes:
+            serialized = json.dumps(
+                {
+                    "boxes": [
+                        {
+                            "text": b.text,
+                            "page": b.page,
+                            "bbox": list(b.bbox),
+                            "confidence": b.confidence,
+                        }
+                        for b in ocr_result.boxes
+                    ],
+                    "pageSizes": {str(p): list(sz) for p, sz in ocr_result.page_sizes.items()},
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            self._deps.blobs.put(container, boxes_blob_path, serialized, "application/json")
         ocr_meta: dict[str, Any] = {
             "engine": ocr_result.engine,
             "pages": ocr_result.pages,
             "textBlobPath": blob_path,
         }
-        return ocr_result.text, ocr_meta
+        return ocr_result.text, ocr_meta, ocr_result.boxes, ocr_result.page_sizes
 
     def process_job(self, job_id: str, *, lease_token: str | None = None, now: datetime | None = None) -> Doc:
         """Process a single job from `queued` or `ocr_running` through OCR and LLM extraction."""
@@ -168,7 +207,7 @@ class ExtractionPipeline:
             raise InvalidStateTransitionError(f"cannot process job in status {status.value}")
 
         try:
-            ocr_text, ocr_meta = self._run_ocr(job)
+            ocr_text, ocr_meta, ocr_boxes, ocr_page_sizes = self._run_ocr(job)
         except (OcrError, BlobStoreError, KeyError, Exception) as exc:  # noqa: BLE001
             return record_failure(
                 db, job_id, str(exc) or type(exc).__name__, stage="ocr", lease_token=active_lease, now=now
@@ -181,6 +220,8 @@ class ExtractionPipeline:
                 self._deps.router,
                 ocr_text,
                 source_doc_type=job.get("sourceDocType"),
+                ocr_boxes=ocr_boxes,
+                ocr_page_sizes=ocr_page_sizes,
             )
             llm_cfg = self._deps.extras.get("llm_config", DEFAULT)
             for attempt in output.attempts:

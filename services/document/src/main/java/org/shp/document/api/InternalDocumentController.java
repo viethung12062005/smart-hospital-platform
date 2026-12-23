@@ -3,6 +3,7 @@ package org.shp.document.api;
 import java.time.Duration;
 import java.util.List;
 import org.bson.Document;
+import org.shp.document.app.DocumentActionService;
 import org.shp.document.domain.BlobStore;
 import org.shp.document.domain.SignedUrl;
 import org.shp.web.errors.ShpException;
@@ -26,16 +27,24 @@ public class InternalDocumentController {
   public record Listing(List<Item> items) {}
 
   public Listing list(String patient, int limit) {
+    return list(patient, limit, false);
+  }
+
+  public Listing list(String patient, int limit, boolean releasedOnly) {
     if (patient.isBlank() || limit < 1 || limit > 1_000)
       throw new ShpException("validation-failed");
+    Criteria criteria =
+        Criteria.where("patientId")
+            .is(patient)
+            .and("processing.state")
+            .is("available")
+            .and("resource.status")
+            .ne(DocumentActionService.ENTERED_IN_ERROR);
+    if (releasedOnly) {
+      criteria = criteria.and("releasedToPatient").is(true);
+    }
     Query query =
-        Query.query(
-                Criteria.where("patientId")
-                    .is(patient)
-                    .and("processing.state")
-                    .is("available")
-                    .and("releasedToPatient")
-                    .is(true))
+        Query.query(criteria)
             .with(
                 Sort.by(Sort.Direction.DESC, "search.date").and(Sort.by(Sort.Direction.ASC, "_id")))
             .limit(limit);

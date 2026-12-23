@@ -43,6 +43,7 @@ class OcrResult:
     pages: int
     text: str
     boxes: list[OcrBox] = field(default_factory=list)
+    page_sizes: dict[int, tuple[int, int]] = field(default_factory=dict)
 
 
 class OcrEngine(Protocol):
@@ -63,7 +64,9 @@ def parse_tesseract_tsv(tsv: str) -> OcrResult:
 
     boxes: list[OcrBox] = []
     grouped: dict[tuple[int, int, int, int], list[str]] = {}
+    page_sizes: dict[int, tuple[int, int]] = {}
     max_page = 0
+    level_idx = col.get("level")
 
     for row_str in lines_raw[1:]:
         parts = row_str.split("\t")
@@ -79,11 +82,15 @@ def parse_tesseract_tsv(tsv: str) -> OcrResult:
             width = int(parts[col["width"]])
             height = int(parts[col["height"]])
             conf_raw = float(parts[col["conf"]])
+            level = int(parts[level_idx]) if level_idx is not None else 5
         except ValueError:
             continue
 
         if page_num > max_page:
             max_page = page_num
+
+        if level == 1 and width > 0 and height > 0:
+            page_sizes[page_num] = (width, height)
 
         word = parts[col["text"]].strip()
         if not word or conf_raw < 0:
@@ -102,7 +109,7 @@ def parse_tesseract_tsv(tsv: str) -> OcrResult:
 
     rendered_pages = ["\n".join(page_lines[p]) for p in sorted(page_lines)]
     full_text = "\n\n".join(rendered_pages)
-    return OcrResult(engine="tesseract", pages=max(max_page, 1), text=full_text, boxes=boxes)
+    return OcrResult(engine="tesseract", pages=max(max_page, 1), text=full_text, boxes=boxes, page_sizes=page_sizes)
 
 
 def _extract_pdf_text(data: bytes) -> OcrResult:
@@ -215,6 +222,7 @@ class TesseractOcrEngine:
 
             page_texts: list[str] = []
             all_boxes: list[OcrBox] = []
+            all_page_sizes: dict[int, tuple[int, int]] = {}
             for page_idx, page_file in enumerate(page_files, start=1):
                 try:
                     page_res = self._run_tesseract_file(page_file)
@@ -223,6 +231,8 @@ class TesseractOcrEngine:
                         continue
                     raise
                 page_texts.append(page_res.text)
+                if 1 in page_res.page_sizes:
+                    all_page_sizes[page_idx] = page_res.page_sizes[1]
                 for box in page_res.boxes:
                     all_boxes.append(OcrBox(text=box.text, page=page_idx, bbox=box.bbox, confidence=box.confidence))
 
@@ -234,6 +244,7 @@ class TesseractOcrEngine:
                 pages=len(page_files),
                 text="\n\n".join(page_texts),
                 boxes=all_boxes,
+                page_sizes=all_page_sizes,
             )
 
     def extract(self, data: bytes, content_type: str) -> OcrResult:

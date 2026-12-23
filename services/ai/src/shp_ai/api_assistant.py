@@ -132,6 +132,17 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         keep = {k: v for k, v in resp.headers.items() if k.lower() in ("x-request-id", "retry-after")}
         return JSONResponse(body_, status_code=503, headers=keep, media_type="application/problem+json")
 
+    def apply_retired_notice(d: Deps, body: AskBody, scope: Scope, res: AskResult) -> None:
+        if res.answered or res.mode != "no-context":
+            return
+        retired = d.kb.find_retired_matches(body.question, scope.departments, scope.role)
+        if retired:
+            titles = ", ".join(f"«{x['title']}»" for x in retired)
+            res.answer = (
+                f"Cảnh báo: Tài liệu liên quan ({titles}) đã bị gỡ bỏ và không còn được áp dụng. "
+                "Vui lòng không sử dụng phác đồ cũ này và liên hệ khoa hoặc quản trị viên để cập nhật bản mới nhất."
+            )
+
     def sse_response(
         d: Deps, p: Principal, request: Request, body: AskBody, cid: str, scope: Scope, role: str
     ) -> Response:
@@ -170,6 +181,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                         usage.STREAM_RESETS.labels(reason=ev.reason).inc()
                         yield _ev("reset", {})
                     else:
+                        apply_retired_notice(d, body, scope, res)
                         if not shown and res.answer and res.mode in ("no-context", "guardrail"):
                             yield _ev("token", {"text": res.answer})  # no model ran: the fixed notice
                         payload = settle(d, p, request, body, cid, res, role)
@@ -209,6 +221,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         if "text/event-stream" in request.headers.get("accept", ""):
             return sse_response(d, p, request, body, cid, scope, role)
         res = ask(d.router, d.index, d.embedder, body.question, scope)
+        apply_retired_notice(d, body, scope, res)
         payload = settle(d, p, request, body, cid, res, role)
         if res.budget_exceeded:
             return budget_response(request, res)

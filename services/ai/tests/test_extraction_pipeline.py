@@ -27,6 +27,7 @@ from shp_ai.extraction import (
     HttpDocumentFetcher,
     InvalidStateTransitionError,
     JobStatus,
+    OcrBox,
     OcrError,
     OcrResult,
     StaleLeaseError,
@@ -697,3 +698,182 @@ def test_stale_lease_token_fences_expired_worker_transitions(make_deps: Callable
     )
     assert done["status"] == JobStatus.NEEDS_REVIEW.value
     assert done["leaseToken"] is None
+
+
+def test_pipeline_populates_bbox_and_page_from_ocr_boxes_when_llm_returns_null(
+    make_deps: Callable[..., Deps],
+) -> None:
+    llm_reply = json.dumps(
+        {
+            "classification": {"docType": DOC_TYPE_REFERRAL, "category": "referral", "confidence": 0.96},
+            "fields": [
+                {
+                    "name": "specialty",
+                    "value": "Cardiology",
+                    "unit": None,
+                    "confidence": 0.94,
+                    "page": 1,
+                    "bbox": None,
+                },
+                {
+                    "name": "reason",
+                    "value": "Chest pain on exertion",
+                    "unit": None,
+                    "confidence": 0.91,
+                    "page": 1,
+                    "bbox": None,
+                },
+            ],
+        }
+    )
+    deps = make_deps(providers=fake_providers(deepseek=FakeProvider("deepseek", reply=lambda _m: llm_reply)))
+    doc_id = str(uuid.uuid4())
+    _, job_id = ingest_document_uploaded(
+        deps.client, deps.db, "ai", _uploaded_event(document_id=doc_id, doc_type=DOC_TYPE_REFERRAL)
+    )
+    assert job_id is not None
+
+    fetcher = FakeDocumentFetcher({doc_id: (b"Referral scan", "image/png")})
+    ocr = FakeOcrEngine(
+        result=OcrResult(
+            engine="tesseract",
+            pages=2,
+            text="Specialty: Cardiology\n\nReason: Chest pain on exertion",
+            boxes=[
+                OcrBox(text="Specialty:", page=1, bbox=(20, 40, 80, 16), confidence=0.95),
+                OcrBox(text="Cardiology", page=1, bbox=(110, 40, 90, 16), confidence=0.96),
+                OcrBox(text="Reason:", page=2, bbox=(20, 80, 70, 16), confidence=0.93),
+                OcrBox(text="Chest", page=2, bbox=(100, 80, 50, 16), confidence=0.94),
+                OcrBox(text="pain", page=2, bbox=(155, 80, 40, 16), confidence=0.92),
+                OcrBox(text="on", page=2, bbox=(200, 82, 24, 14), confidence=0.91),
+                OcrBox(text="exertion.", page=2, bbox=(230, 80, 70, 18), confidence=0.95),
+            ],
+        )
+    )
+    pipeline = ExtractionPipeline(deps, fetcher=fetcher, ocr_engine=ocr)
+    done = pipeline.process_job(job_id)
+
+    assert done["status"] == JobStatus.NEEDS_REVIEW.value
+    by_name = {f["name"]: f for f in done["fields"]}
+    assert by_name["specialty"]["page"] == 1
+    assert by_name["specialty"]["bbox"] == [110, 40, 90, 16]
+    # Matched on page 2 even though LLM guessed page 1; union bbox spans [100..300, 80..98]
+    assert by_name["reason"]["page"] == 2
+    assert by_name["reason"]["bbox"] == [100, 80, 200, 18]
+
+    # When Tesseract TSV provides level-1 page dimensions, boxes are normalized to [0..1] for WEB-33 overlay
+    tsv_with_page = (
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+        "1\t1\t0\t0\t0\t0\t0\t0\t1000\t2000\t-1\t\n"
+        "5\t1\t1\t1\t1\t1\t100\t200\t120\t40\t95\tGlucose\n"
+        "5\t1\t1\t1\t1\t2\t250\t200\t80\t40\t94\t6.8\n"
+        "5\t1\t1\t1\t1\t3\t340\t200\t100\t40\t93\tmmol/L\n"
+    )
+    parsed_ocr = parse_tesseract_tsv(tsv_with_page)
+    assert parsed_ocr.page_sizes == {1: (1000, 2000)}
+
+    lab_reply = json.dumps(
+        {
+            "classification": {"docType": DOC_TYPE_LAB_RESULT, "category": "lab_result", "confidence": 0.97},
+            "fields": [
+                {"name": "glucose", "value": 6.8, "unit": "mmol/L", "confidence": 0.95, "page": 1, "bbox": None}
+            ],
+        }
+    )
+    deps_norm = make_deps(providers=fake_providers(deepseek=FakeProvider("deepseek", reply=lambda _m: lab_reply)))
+    doc_id2 = str(uuid.uuid4())
+    _, job_id2 = ingest_document_uploaded(
+        deps_norm.client, deps_norm.db, "ai", _uploaded_event(document_id=doc_id2, doc_type=DOC_TYPE_LAB_RESULT)
+    )
+    assert job_id2 is not None
+    done_norm = ExtractionPipeline(
+        deps_norm,
+        fetcher=FakeDocumentFetcher({doc_id2: (b"Lab scan", "image/png")}),
+        ocr_engine=FakeOcrEngine(result=parsed_ocr),
+    ).process_job(job_id2)
+    assert done_norm["fields"][0]["bbox"] == [0.25, 0.1, 0.08, 0.02]
+
+
+def test_align_fields_prefers_ocr_box_over_llm_guess_and_falls_back_when_unmatched() -> None:
+    from shp_ai.extraction.extractor import align_fields_to_ocr_boxes
+
+    boxes = [
+        OcrBox(text="Glucose", page=1, bbox=(100, 200, 120, 40), confidence=0.95),
+        OcrBox(text="6.8", page=1, bbox=(250, 200, 80, 40), confidence=0.94),
+        OcrBox(text="mmol/L", page=1, bbox=(340, 200, 100, 40), confidence=0.93),
+    ]
+    page_sizes = {1: (1000, 2000)}
+    fields = [
+        # Valid LLM-guessed bbox, but OCR box matches -> prefer real OCR box
+        {"name": "glucose", "value": 6.8, "unit": "mmol/L", "page": 1, "bbox": [0.01, 0.02, 0.03, 0.04]},
+        # Valid LLM-guessed bbox, no OCR box match -> keep LLM bbox as fallback
+        {"name": "hba1c", "value": 7.1, "unit": "%", "page": 1, "bbox": [0.5, 0.5, 0.1, 0.05]},
+        # Invalid LLM-guessed bbox, no OCR box match -> None
+        {"name": "hemoglobin", "value": 14.2, "unit": "g/dL", "page": 1, "bbox": [-1, 0, 10, 10]},
+    ]
+    aligned = align_fields_to_ocr_boxes(fields, boxes, page_sizes)
+    assert aligned[0]["bbox"] == [0.25, 0.1, 0.08, 0.02]
+    assert aligned[1]["bbox"] == [0.5, 0.5, 0.1, 0.05]
+    assert aligned[2]["bbox"] is None
+
+
+def test_validator_normalizes_blood_pressure_dosage_and_vietnamese_wbc_unit() -> None:
+    # Pair of systolic_bp + diastolic_bp is merged into canonical blood_pressure; G/L for wbc -> 10^9/L
+    lab = validate_extraction(
+        DOC_TYPE_LAB_RESULT,
+        [
+            {"name": "systolic_bp", "value": 135, "unit": "mmHg", "confidence": 0.94, "page": 1},
+            {"name": "diastolic_bp", "value": 85, "unit": "mmHg", "confidence": 0.91, "page": 1},
+            {"name": "wbc", "value": 7.4, "unit": "G/L", "confidence": 0.95, "page": 1},
+        ],
+    )
+    assert lab.errors == []
+    assert lab.suggested_accept is True
+    assert lab.overall_confidence == pytest.approx(0.91)
+    by_name = {f.name: f for f in lab.fields}
+    assert set(by_name) == {"blood_pressure", "wbc"}
+    assert by_name["blood_pressure"].value == "135/85"
+    assert by_name["blood_pressure"].unit == "mmHg"
+    assert by_name["blood_pressure"].confidence == pytest.approx(0.91)
+    assert by_name["wbc"].unit == "10^9/L"
+
+    # String dosage "500 mg" with unit=None is split into numeric value + unit
+    rx = validate_extraction(
+        DOC_TYPE_PRESCRIPTION,
+        [
+            {"name": "medication_name", "value": "Metformin", "unit": None, "confidence": 0.96},
+            {"name": "dosage", "value": "500 mg", "unit": None, "confidence": 0.93},
+            {"name": "frequency", "value": "2 lần/ngày", "unit": None, "confidence": 0.92},
+        ],
+    )
+    assert rx.errors == []
+    assert rx.suggested_accept is True
+    dose = next(f for f in rx.fields if f.name == "dosage")
+    assert dose.value == pytest.approx(500.0)
+    assert dose.unit == "mg"
+
+
+def test_default_llm_config_uses_gemini_2_5_flash_fallback() -> None:
+    from shp_ai.llm_config import DEFAULT
+
+    for task_name, cfg in DEFAULT["tasks"].items():
+        gemini_steps = [s for s in cfg["chain"] if s["provider"] == "gemini"]
+        assert gemini_steps, f"{task_name} missing gemini fallback"
+        assert all(s["model"] == "gemini-2.5-flash" for s in gemini_steps)
+
+
+def test_validator_blood_pressure_bounds_match_clinical_vital_signs() -> None:
+    # Clinical VitalSigns enforces systolic [50, 260] and diastolic [30, 160] mmHg
+    out_of_range = validate_extraction(
+        DOC_TYPE_LAB_RESULT,
+        [{"name": "blood_pressure", "value": "275/170", "unit": "mmHg", "confidence": 0.95}],
+    )
+    assert out_of_range.errors
+    assert out_of_range.suggested_accept is False
+
+    valid = validate_extraction(
+        DOC_TYPE_LAB_RESULT,
+        [{"name": "blood_pressure", "value": "260/160", "unit": "mmHg", "confidence": 0.95}],
+    )
+    assert valid.errors == []
+    assert valid.suggested_accept is True

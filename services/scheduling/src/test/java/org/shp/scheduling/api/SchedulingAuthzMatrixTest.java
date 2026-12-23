@@ -179,7 +179,7 @@ class SchedulingAuthzMatrixTest {
   @BeforeEach
   void fixtures() throws Exception {
     jdbc.sql(
-            "TRUNCATE scheduling.appointment, scheduling.slot, scheduling.schedule_template, scheduling.schedule, scheduling.resource_history, scheduling.outbox, scheduling.idempotency_key CASCADE")
+            "TRUNCATE scheduling.leave_request, scheduling.appointment, scheduling.slot, scheduling.schedule_template, scheduling.schedule, scheduling.resource_history, scheduling.outbox, scheduling.idempotency_key CASCADE")
         .update();
     identityLinks.links.clear();
     practitionerRoles.clear();
@@ -302,10 +302,28 @@ class SchedulingAuthzMatrixTest {
     UUID patientA = UUID.randomUUID();
     UUID patientB = UUID.randomUUID();
     UUID appointmentOfA = insertAppointment(patientA, schedulePractitioner);
+    UUID slotOfFixture =
+        jdbc.sql("SELECT slot_id FROM scheduling.appointment WHERE id = ?")
+            .param(appointmentOfA)
+            .query(UUID.class)
+            .single();
     String foreignDoctor = UUID.randomUUID().toString();
     // A patient whose linked profile is a third person: the link must not open B's data either.
     List<LinkedProfile> linkedToSomeoneElse =
         List.of(new LinkedProfile(UUID.randomUUID().toString(), "guardian", "full", null));
+
+    UUID leaveRequestOfFixture = UUID.randomUUID();
+    jdbc.sql(
+            """
+            INSERT INTO scheduling.leave_request (
+                id, version_id, schedule_id, practitioner_id, practitioner_display,
+                specialty, from_date, to_date, shift, reason, status,
+                requested_by, created_at, blocked_slots_count
+            ) VALUES (?, 1, ?, ?, 'Dr. Fixture', 'cardiology', CURRENT_DATE + 2, CURRENT_DATE + 2,
+                      'morning', 'Conference', 'pending', 'fixture', now(), 0)
+            """)
+        .params(leaveRequestOfFixture, UUID.fromString(scheduleId), schedulePractitioner)
+        .update();
 
     List<ConditionalCase> cases =
         List.of(
@@ -465,7 +483,105 @@ class SchedulingAuthzMatrixTest {
                         "GET",
                         "/api/v1/scheduling/schedules/" + scheduleId + "/templates",
                         tokenFor("doctor", schedulePractitioner.toString(), List.of()),
-                        null)));
+                        null)),
+            new ConditionalCase(
+                "POST /fhir/Slot/{id}/$block",
+                "doctor",
+                "self-practitioner: a slot the doctor does not own",
+                403,
+                () ->
+                    HttpRequest.newBuilder(url("/fhir/Slot/" + slotOfFixture + "/$block"))
+                        .header(
+                            HttpHeaders.AUTHORIZATION,
+                            "Bearer " + tokenFor("doctor", foreignDoctor, List.of()))
+                        .header(HttpHeaders.CONTENT_TYPE, "application/json")
+                        .header(HttpHeaders.IF_MATCH, "W/\"1\"")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"reason\":\"Leave\"}"))
+                        .build(),
+                () ->
+                    HttpRequest.newBuilder(url("/fhir/Slot/" + slotOfFixture + "/$block"))
+                        .header(
+                            HttpHeaders.AUTHORIZATION,
+                            "Bearer "
+                                + tokenFor("doctor", schedulePractitioner.toString(), List.of()))
+                        .header(HttpHeaders.CONTENT_TYPE, "application/json")
+                        .header(HttpHeaders.IF_MATCH, "W/\"9\"")
+                        .POST(HttpRequest.BodyPublishers.ofString("{\"reason\":\"Leave\"}"))
+                        .build()),
+            new ConditionalCase(
+                "POST /fhir/Slot/{id}/$unblock",
+                "doctor",
+                "self-practitioner: a slot the doctor does not own",
+                403,
+                () ->
+                    HttpRequest.newBuilder(url("/fhir/Slot/" + slotOfFixture + "/$unblock"))
+                        .header(
+                            HttpHeaders.AUTHORIZATION,
+                            "Bearer " + tokenFor("doctor", foreignDoctor, List.of()))
+                        .header(HttpHeaders.IF_MATCH, "W/\"1\"")
+                        .POST(HttpRequest.BodyPublishers.noBody())
+                        .build(),
+                () ->
+                    HttpRequest.newBuilder(url("/fhir/Slot/" + slotOfFixture + "/$unblock"))
+                        .header(
+                            HttpHeaders.AUTHORIZATION,
+                            "Bearer "
+                                + tokenFor("doctor", schedulePractitioner.toString(), List.of()))
+                        .header(HttpHeaders.IF_MATCH, "W/\"9\"")
+                        .POST(HttpRequest.BodyPublishers.noBody())
+                        .build()),
+            new ConditionalCase(
+                "POST /api/v1/scheduling/schedules/{id}/leave-requests",
+                "doctor",
+                "self-practitioner: submitting leave for another doctor's schedule",
+                403,
+                () ->
+                    HttpRequest.newBuilder(
+                            url("/api/v1/scheduling/schedules/" + scheduleId + "/leave-requests"))
+                        .header(
+                            HttpHeaders.AUTHORIZATION,
+                            "Bearer " + tokenFor("doctor", foreignDoctor, List.of()))
+                        .header(HttpHeaders.CONTENT_TYPE, "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                        .build(),
+                () ->
+                    HttpRequest.newBuilder(
+                            url("/api/v1/scheduling/schedules/" + scheduleId + "/leave-requests"))
+                        .header(
+                            HttpHeaders.AUTHORIZATION,
+                            "Bearer "
+                                + tokenFor("doctor", schedulePractitioner.toString(), List.of()))
+                        .header(HttpHeaders.CONTENT_TYPE, "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString("{}"))
+                        .build()),
+            new ConditionalCase(
+                "POST /api/v1/scheduling/leave-requests/{id}/cancel",
+                "doctor",
+                "self-practitioner: cancelling another doctor's leave request",
+                403,
+                () ->
+                    HttpRequest.newBuilder(
+                            url(
+                                "/api/v1/scheduling/leave-requests/"
+                                    + leaveRequestOfFixture
+                                    + "/cancel"))
+                        .header(
+                            HttpHeaders.AUTHORIZATION,
+                            "Bearer " + tokenFor("doctor", foreignDoctor, List.of()))
+                        .POST(HttpRequest.BodyPublishers.noBody())
+                        .build(),
+                () ->
+                    HttpRequest.newBuilder(
+                            url(
+                                "/api/v1/scheduling/leave-requests/"
+                                    + leaveRequestOfFixture
+                                    + "/cancel"))
+                        .header(
+                            HttpHeaders.AUTHORIZATION,
+                            "Bearer "
+                                + tokenFor("doctor", schedulePractitioner.toString(), List.of()))
+                        .POST(HttpRequest.BodyPublishers.noBody())
+                        .build()));
 
     Set<String> required = new java.util.TreeSet<>();
     for (Guarded g : guarded()) {

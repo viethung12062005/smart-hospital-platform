@@ -4,22 +4,29 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
+import java.io.ByteArrayInputStream;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.shp.document.domain.BlobStore.BlobEntry;
 import org.shp.document.domain.BlobStore.BlobNotFoundException;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.core.ResponseInputStream;
+import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.GetObjectResponse;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
 import software.amazon.awssdk.services.s3.model.NoSuchBucketException;
+import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.model.S3Object;
 import software.amazon.awssdk.services.s3.paginators.ListObjectsV2Iterable;
@@ -41,9 +48,38 @@ class S3BlobStoreTest {
       var download = store.downloadUrl("documents", "synthetic.txt", "file.txt");
       assertTrue(upload.url().contains("X-Amz-Expires=600"));
       assertTrue(upload.url().contains("X-Amz-SignedHeaders=content-type%3Bhost"));
+      assertEquals(
+          Map.of("Content-Type", "application/pdf"), store.uploadHeaders("application/pdf"));
+      assertFalse(store.uploadHeaders("application/pdf").containsKey("x-ms-blob-type"));
       assertTrue(download.url().contains("X-Amz-Expires=300"));
       assertTrue(download.url().contains("response-content-disposition=attachment"));
     }
+  }
+
+  @Test
+  void streamingPutAndOpenFollowPortContract() throws Exception {
+    var client = mock(S3Client.class);
+    byte[] payload = "%PDF-1.4".getBytes(StandardCharsets.UTF_8);
+    when(client.getObject(any(GetObjectRequest.class)))
+        .thenReturn(
+            new ResponseInputStream<>(
+                GetObjectResponse.builder().contentLength((long) payload.length).build(),
+                new ByteArrayInputStream(payload)))
+        .thenThrow(S3Exception.builder().statusCode(404).build());
+    var store = new S3BlobStore(client, mock(S3Presigner.class));
+
+    store.putStream(
+        "documents",
+        "patients/p1/d1/v1/original.pdf",
+        new ByteArrayInputStream(payload),
+        payload.length,
+        "application/pdf");
+    verify(client).putObject(any(PutObjectRequest.class), any(RequestBody.class));
+
+    try (var in = store.openStream("documents", "patients/p1/d1/v1/original.pdf")) {
+      assertArrayEquals(payload, in.readAllBytes());
+    }
+    assertThrows(BlobNotFoundException.class, () -> store.openStream("documents", "missing"));
   }
 
   @Test
