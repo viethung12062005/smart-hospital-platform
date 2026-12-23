@@ -3,10 +3,17 @@ import { expect, test } from '@playwright/test';
 import { goClient, loginAs, type Role } from './helpers';
 
 // NFR-U1: WCAG 2.1 AA on patient screens (plus a quick check of the staff screens that exist).
-const PATIENT_SCREENS = ['/doctors', '/book?specialty=cardiology&practitioner=pr-001', '/appointments'];
+const PATIENT_SCREENS = [
+  '/doctors',
+  '/book?specialty=cardiology&practitioner=pr-001',
+  '/appointments',
+  '/claim-record',
+  '/slots',
+];
 const STAFF_SCREENS: [Role, string][] = [
   ['nurse', '/queue'],
   ['nurse', '/schedule'],
+  ['nurse', '/staff/extractions'],
   ['doctor', '/patients'],
   ['doctor', '/patients/p-001'],
   ['admin', '/staff-accounts'],

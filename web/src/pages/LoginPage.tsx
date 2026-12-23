@@ -15,7 +15,7 @@ export function LoginPage() {
 
   return (
     <Center mih="100vh" bg="var(--shp-bg)" p="md">
-      <Paper withBorder radius="lg" p="xl" w={mode === 'mock' ? 640 : 420} shadow="sm">
+      <Paper withBorder radius="lg" p="xl" w={mode === 'mock' ? 640 : 420} maw="100%" shadow="sm">
         <Stack gap="xs" mb="lg">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span
@@ -58,7 +58,7 @@ export function LoginPage() {
                 </UnstyledButton>
               ))}
             </SimpleGrid>
-            <Divider label="Bệnh nhân lần đầu đến khám" labelPosition="center" />
+            <Divider label={t('auth.mockNewPatientDivider')} labelPosition="center" />
             <Button
               fullWidth
               variant="light"
@@ -68,7 +68,7 @@ export function LoginPage() {
                 navigate('/profile', { replace: true });
               }}
             >
-              Đăng ký tài khoản bệnh nhân mới
+              {t('auth.signUpNewPatient')}
             </Button>
           </Stack>
         ) : (
@@ -76,7 +76,7 @@ export function LoginPage() {
             <Button fullWidth size="md" leftSection={<IconLogin size={18} />} onClick={() => void signIn(returnTo)}>
               {t('auth.signIn')}
             </Button>
-            <Divider label="Bệnh nhân mới chưa có tài khoản" labelPosition="center" my={4} />
+            <Divider label={t('auth.newPatientDivider')} labelPosition="center" my={4} />
             <Button
               fullWidth
               size="md"
@@ -84,10 +84,10 @@ export function LoginPage() {
               leftSection={<IconUserPlus size={18} />}
               onClick={() => void signUp('/profile')}
             >
-              Đăng ký tài khoản bệnh nhân mới
+              {t('auth.signUpNewPatient')}
             </Button>
             <Text size="xs" c="dimmed" ta="center">
-              Dành cho bệnh nhân tự tạo tài khoản trực tuyến bằng số điện thoại hoặc email để đặt lịch khám.
+              {t('auth.signUpHint')}
             </Text>
           </Stack>
         )}

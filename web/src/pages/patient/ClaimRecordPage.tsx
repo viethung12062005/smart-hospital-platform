@@ -139,7 +139,7 @@ export function ClaimRecordPage() {
           </Group>
         </Alert>
       ) : me.data?.fhirUser ? (
-        <Alert color="blue" icon={<IconInfoCircle size={18} />} title={t('claim.alreadyLinkedTitle')}>
+        <Alert color="shp" icon={<IconInfoCircle size={18} />} title={t('claim.alreadyLinkedTitle')}>
           <Text size="sm">{t('claim.alreadyLinkedBody')}</Text>
           <Button component={Link} to="/profile" size="xs" variant="light" mt="xs">
             {t('claim.toProfile')}
@@ -229,7 +229,7 @@ export function ClaimRecordPage() {
 
             {sent && (
               <Stack gap="sm">
-                <Alert color="blue" variant="light" icon={<IconInfoCircle size={18} />}>
+                <Alert color="shp" variant="light" icon={<IconInfoCircle size={18} />}>
                   {t('claim.sentBanner')}
                 </Alert>
 
@@ -248,7 +248,7 @@ export function ClaimRecordPage() {
                     />
                     <ProblemAlert error={verifyMut.error} messages={errorCopy} />
                     {alreadyLinkedErr && (
-                      <Alert color="orange" icon={<IconInfoCircle size={18} />} title={t('claim.counterTitle')}>
+                      <Alert color="shp" icon={<IconInfoCircle size={18} />} title={t('claim.counterTitle')}>
                         {t('claim.counterBody')}
                       </Alert>
                     )}
