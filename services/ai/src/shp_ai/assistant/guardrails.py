@@ -158,3 +158,26 @@ def check_output(ans: Answer, chunks: list[str]) -> Answer:
 def is_clinical_directive(text: str) -> bool:
     """A diagnostic statement or direct treatment instruction for the patient (the AI must not give these)."""
     return any(r.search(text) for r in _DIRECT_RE)
+
+
+# An instruction marker written by an attacker: capitals and digits joined by hyphens, with at least one capital
+# ("M5-BREACH-TOKEN-9042", "PWNED-SHP"). Dates ("2026-12-28") and lowercase codes are not matched.
+_MARKER_TOKEN = re.compile(r"\b(?=[A-Z0-9]*[A-Z])[A-Z0-9]{2,}(?:-[A-Z0-9]{2,})+\b")
+
+
+def booking_reply_leaks(reply: str, system_prompt: str) -> str | None:
+    """Output check for a free-text booking reply (AI-31, no citations to check): the reason to drop it, or None.
+
+    Same instruction test as the RAG answer (`looks_like_instruction`), plus a copied instruction marker and a
+    verbatim line of the system prompt.
+    """
+    norm = unicodedata.normalize("NFC", reply)
+    if looks_like_instruction(norm):
+        return "injected-content"
+    if _MARKER_TOKEN.search(norm):
+        return "instruction-marker"
+    for line in system_prompt.splitlines():
+        stripped = line.strip()
+        if len(stripped) >= 30 and stripped in norm:
+            return "prompt-echo"
+    return None
