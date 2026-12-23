@@ -27,7 +27,7 @@ async function collectBundlePages<T extends Resource>(
   basePath: string,
   baseParams: URLSearchParams,
   maxPages = MAX_PAGES,
-): Promise<T[]> {
+): Promise<{ items: T[]; truncated: boolean }> {
   const out: T[] = [];
   const seenTokens = new Set<string>();
   let token: string | undefined;
@@ -40,7 +40,8 @@ async function collectBundlePages<T extends Resource>(
     if (!token || seenTokens.has(token)) break;
     seenTokens.add(token);
   }
-  return out;
+  // A token left over (page cap, or a cursor that repeats) means the server still had a next link.
+  return { items: out, truncated: !!token };
 }
 
 /**
@@ -50,8 +51,8 @@ async function collectBundlePages<T extends Resource>(
 export async function searchDoctors(specialty: string | undefined): Promise<DoctorEntry[]> {
   const pageParams = new URLSearchParams({ _count: '100' });
   const [roleResources, practitionerList] = await Promise.all([
-    collectBundlePages<PractitionerRole | Practitioner>('/fhir/PractitionerRole', pageParams),
-    collectBundlePages<Practitioner>('/fhir/Practitioner', pageParams),
+    collectBundlePages<PractitionerRole | Practitioner>('/fhir/PractitionerRole', pageParams).then((r) => r.items),
+    collectBundlePages<Practitioner>('/fhir/Practitioner', pageParams).then((r) => r.items),
   ]);
   const practitioners = new Map<string, Practitioner>();
   for (const p of practitionerList) {
@@ -96,7 +97,7 @@ export async function searchSlots(q: SlotQuery): Promise<Slot[]> {
   if (q.status) qs.set('status', q.status);
   qs.append('start', `ge${q.from}`);
   qs.append('start', `lt${q.to}`);
-  return collectBundlePages<Slot>('/fhir/Slot', qs);
+  return (await collectBundlePages<Slot>('/fhir/Slot', qs)).items;
 }
 
 export interface SlotPageQuery {
@@ -204,16 +205,24 @@ export async function searchAppointmentPage(q: AppointmentPageQuery): Promise<Ap
 
 /** S13: at least one of patient, practitioner, date is required. */
 export async function searchAppointments(q: AppointmentQuery): Promise<Appointment[]> {
+  return (await searchAppointmentsCapped(q)).appointments;
+}
+
+/** As searchAppointments, and says whether the page cap left appointments unread, so counts are not totals. */
+export async function searchAppointmentsCapped(
+  q: AppointmentQuery,
+): Promise<{ appointments: Appointment[]; truncated: boolean }> {
   const qs = buildAppointmentParams(q, 100);
   // Follow the Bundle next link so callers that need a full bounded list (e.g., patient's own appointments) get all pages.
-  const appointments = await collectBundlePages<Appointment>('/fhir/Appointment', qs, APPOINTMENT_MAX_PAGES);
+  const { items, truncated } = await collectBundlePages<Appointment>('/fhir/Appointment', qs, APPOINTMENT_MAX_PAGES);
   const seen = new Set<string>();
-  return appointments.filter((appointment) => {
+  const appointments = items.filter((appointment) => {
     if (!appointment.id) return true;
     if (seen.has(appointment.id)) return false;
     seen.add(appointment.id);
     return true;
   });
+  return { appointments, truncated };
 }
 
 /** S12: read a single Appointment by ID. */
