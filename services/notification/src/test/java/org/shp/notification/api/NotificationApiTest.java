@@ -367,6 +367,23 @@ class NotificationApiTest {
   }
 
   @Test
+  void aStoredDocumentWithoutAVersionCanBeUpdatedOnceWithVersionZero() throws Exception {
+    var t = token("patient", "pat-a");
+    call("PUT", PREFS, t, VI_PUSH_EMAIL_SMS, "W/\"0\"");
+    mongo
+        .getCollection("preferences")
+        .updateMany(new Document(), new Document("$unset", new Document("version", "")));
+    assertThat(call("GET", PREFS, t, null).headers().firstValue("ETag")).hasValue("W/\"0\"");
+
+    var other = "{\"channels\":[\"sms\"],\"locale\":\"en\"}";
+    var put = call("PUT", PREFS, t, other, "W/\"0\"");
+    assertThat(put.statusCode()).isEqualTo(200);
+    assertThat(put.headers().firstValue("ETag")).hasValue("W/\"1\"");
+    assertThat(call("PUT", PREFS, t, VI_PUSH_EMAIL_SMS, "W/\"0\"").statusCode()).isEqualTo(412);
+    assertThat(json(call("GET", PREFS, t, null)).get("locale").asString()).isEqualTo("en");
+  }
+
+  @Test
   void aSecondCreateWithVersionZeroIs412() throws Exception {
     var t = token("patient", "pat-a");
     assertThat(call("PUT", PREFS, t, VI_PUSH_EMAIL_SMS, "W/\"0\"").statusCode()).isEqualTo(200);
