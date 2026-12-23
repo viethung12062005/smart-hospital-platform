@@ -7,9 +7,9 @@
 | Metric | Value |
 |---|---|
 | Test case | 207 |
-| Automated or partially automated | 130 (62%) |
+| Automated or partially automated | 132 (63%) |
 | Fully automated | 87 |
-| P0 (security, patient data, patient safety) | 126, automated at least partially: 82 |
+| P0 (security, patient data, patient safety) | 126, automated at least partially: 83 |
 
 ## By module and status
 
@@ -18,7 +18,7 @@
 | ai | 16 | 10 | 1 | 5 | 0 |
 | clinical | 44 | 29 | 5 | 10 | 0 |
 | documents | 10 | 5 | 3 | 2 | 0 |
-| nfr | 62 | 7 | 18 | 33 | 4 |
+| nfr | 62 | 7 | 20 | 31 | 4 |
 | privacy-admin | 15 | 7 | 2 | 6 | 0 |
 | scheduling | 21 | 17 | 2 | 2 | 0 |
 | security | 29 | 8 | 10 | 11 | 0 |
@@ -30,9 +30,9 @@
 |---|---|---|---|---|---|
 | unit | 5 | 2 | 2 | 1 | 0 |
 | contract | 1 | 0 | 1 | 0 | 0 |
-| integration | 31 | 11 | 10 | 10 | 0 |
+| integration | 31 | 11 | 11 | 9 | 0 |
 | api | 91 | 48 | 14 | 29 | 0 |
-| e2e | 10 | 1 | 4 | 5 | 0 |
+| e2e | 10 | 1 | 5 | 4 | 0 |
 | security | 12 | 8 | 0 | 4 | 0 |
 | performance | 10 | 0 | 5 | 5 | 0 |
 | resilience | 10 | 0 | 1 | 9 | 0 |
@@ -69,7 +69,6 @@
 | TC-NFR-SEC11 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
 | TC-NFR-SEC12 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
 | TC-NFR-SEC13 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
-| TC-NFR-SEC14 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
 | TC-NFR-SEC16 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
 | TC-NFR-SEC17 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
 | TC-NFR-SEC18 | Waiting for the corresponding feature or environment to be implemented. | viethung12062005 |
@@ -253,7 +252,7 @@
 | NFR-P5 | TC-NFR-P5 (ai-eval, P1) | partial |
 | NFR-P6 | TC-NFR-P6 (ai-eval, P1) | planned |
 | NFR-P7 | TC-NFR-P7 (performance, P1) | planned |
-| NFR-P8 | TC-NFR-P8 (integration, P1) | planned |
+| NFR-P8 | TC-NFR-P8 (integration, P1) | partial |
 | NFR-S1 | TC-NFR-S1 (performance, P1) | planned |
 | NFR-S2 | TC-NFR-S2 (performance, P1) | partial |
 | NFR-S3 | TC-NFR-S3 (performance, P1) | partial |
@@ -273,7 +272,7 @@
 | NFR-SEC13 | TC-SEC-01 (api, P0) | planned |
 | NFR-SEC13 | TC-SEC-11 (integration, P0) | partial |
 | NFR-SEC13 | TC-SEC-12 (api, P0) | planned |
-| NFR-SEC14 | TC-NFR-SEC14 (e2e, P0) | planned |
+| NFR-SEC14 | TC-NFR-SEC14 (e2e, P0) | partial |
 | NFR-SEC14 | TC-SEC-27 (e2e, P0) | planned |
 | NFR-SEC14 | TC-SEC-28 (e2e, P0) | partial |
 | NFR-SEC15 | TC-NFR-SEC15 (security, P0) | automated |

@@ -6,6 +6,11 @@
 # `refs`: "path/to/file::name" (name is a string present in the file). The traceability tool checks that the file and the name exist.
 # E2E tests carry the TC-... code in the title so they are detected automatically; no need to list them here.
 automation:
+  TC-NFR-P8:
+    status: partial
+    refs:
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderLatencyNfrP8IntegrationTest.java::moreThanOneThousandRemindersMeetNfrP8WithFakeProvider
+    gap: "1,001 synthetic reminders pass through the work loop, the MongoDB queue and the sender with a fake provider. The scheduled dispatch chain (contact lookup, preferences, templates), delivery by a live provider, production-like load on OCI and live alert firing are not verified."
   # ---- Documents: uploaded file signature validation (DOC-04) ----
   TC-AC-05.1:
     status: automated

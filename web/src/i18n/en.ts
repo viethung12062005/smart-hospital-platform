@@ -471,7 +471,7 @@ export const en: Messages = {
     allDoctors: 'All doctors',
     searchPatientPlaceholder: 'Search name, phone or MRN…',
     searchPatientNamePlaceholder: 'Search by patient name…',
-    searchMinChars: 'Enter at least 2 characters to search patients on the server.',
+    searchMinChars: 'Enter at least 3 characters to search patients on the server.',
     moreResults: 'Showing {{count}} appointments — more results available.',
     loadMore: 'Load more',
     pickPatientHint: 'Found {{count}} matching patients. Select a patient to narrow the queue:',
