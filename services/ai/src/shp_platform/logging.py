@@ -33,7 +33,10 @@ class PiiMaskingFormatter(logging.Formatter):
             fields["stackTrace"] = mask_pii(self.formatException(record.exc_info))
         if record.stack_info:
             fields["stackTrace"] = fields.get("stackTrace", "") + mask_pii(record.stack_info)
-        return json.dumps(fields, ensure_ascii=False)
+        # ensure_ascii=False keeps the text readable, but U+2028 and U+2029 would still break a line for readers that
+        # use str.splitlines(); JSON allows them escaped, so the record stays one line and decodes to the same text.
+        line = json.dumps(fields, ensure_ascii=False)
+        return line.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 
 def configure_logging(level: int = logging.INFO, *, service: str = "unknown") -> None:

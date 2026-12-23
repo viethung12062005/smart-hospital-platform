@@ -7,6 +7,7 @@ import static org.mockito.Mockito.when;
 
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import java.time.Duration;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -87,6 +88,63 @@ class PiiMaskingConverterTest {
           mask("Bearer" + " ".repeat(100_000) + "!");
           mask("Bearer a".repeat(50_000));
         });
+  }
+
+  @Test
+  void masksNationalIdWrittenInGroups() {
+    // CCCD (12 digits) and CMND (9 digits) as people write them: groups separated by a space, a dot
+    // or a dash
+    // (same cases as shp_platform.pii, test_pii_synthetic.py)
+    for (String id :
+        List.of(
+            "079 085 001 234",
+            "0790.8500.1234",
+            "0790-8500-1234",
+            "079 085 001 234".replace(' ', '.'),
+            "012 345 678",
+            "012.345.678",
+            "012-345-678")) {
+      assertThat(mask("national id " + id + " end")).isEqualTo("national id [REDACTED] end");
+    }
+  }
+
+  @Test
+  void leavesNonIdentifierNumbersReadable() {
+    // timestamps, durations, epoch values, trace and span ids, vitals and grouped numbers that are
+    // not an ID
+    for (String text :
+        List.of(
+            "started at 10:30:15.123, took 1234 ms",
+            "duration 123.456 ms, 12.5 s",
+            "epoch 1763630415123 and 1763630415",
+            "trace 4bf92f3577b34da6a3ce929d0e0e4736 span 00f067aa0ba902b7",
+            "card 1234 5678 9012 3456 is not an ID",
+            "huyết áp 120/80 mmHg, nhiệt độ 37.2 độ",
+            "tổng 1.234.567 đ, mã 12 34 56")) {
+      assertThat(mask(text)).isEqualTo(text);
+    }
+  }
+
+  @Test
+  void masksEmailWithApostropheOrPercentInLocalPart() {
+    assertThat(mask("mail o'brien@example.org now")).isEqualTo("mail [REDACTED] now");
+    assertThat(mask("mail user%tag@example.org now")).isEqualTo("mail [REDACTED] now");
+  }
+
+  @Test
+  void masksEmailWithNonAsciiLetters() {
+    assertThat(mask("mail nguyễn@example.vn now")).isEqualTo("mail [REDACTED] now");
+    assertThat(mask("mail nguyễn.văn@ví-dụ.vn now")).isEqualTo("mail [REDACTED] now");
+  }
+
+  @Test
+  void emailPatternDoesNotRecurseDeeplyOnLongDomain() {
+    String text = "x@" + "a.b.".repeat(100_000);
+    // the converter is called directly: a Mockito mock inside the timed block would count class
+    // loading
+    String masked =
+        assertTimeoutPreemptively(Duration.ofSeconds(2), () -> PiiMaskingConverter.mask(text));
+    assertThat(masked).startsWith("[REDACTED]").doesNotContain("a.b");
   }
 
   @Test

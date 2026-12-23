@@ -27,17 +27,27 @@ public final class PiiMaskingConverter extends MessageConverter {
           Pattern.compile("(?i)\\bBearer[ \\t]++[A-Za-z0-9._~+/-]+=*"),
           Pattern.compile(
               "(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*+"),
-          // email
-          // the lookbehind starts a match only at the beginning of a run (\b goes quadratic on
-          // "a.b.c...")
-          Pattern.compile("(?<![\\w.+-])[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+\\b"),
+          // email: the whole local part ("o'brien", "user%tag", "nguyễn") is masked.
+          // UNICODE_CHARACTER_CLASS makes \w and \b match Python's Unicode behaviour.
+          // Possessive quantifiers keep the domain from recursing deeply (StackOverflowError
+          // on "x@a.b.a.b...") and from backtracking; the lookbehind starts a match only at the
+          // beginning of a run (\b goes quadratic on "a.b.c...").
+          Pattern.compile(
+              "(?<![\\w.+'%-])[\\w.+'%-]+@[\\w-]++(?:\\.[\\w-]++)++\\b",
+              Pattern.UNICODE_CHARACTER_CLASS),
+          // national id: CCCD 12 digits, CMND 9 digits, also written in groups
+          // (4-4-4 or 3-3-3-3 for CCCD, 3-3-3 for CMND) with one kind of separator
+          // (space, dot or dash), not part of a longer run of numbers (CLN-32 found
+          // "0000 8506 7890" passing). Same expression as shp_platform.pii (NATIONAL_ID).
+          Pattern.compile(
+              "(?<!\\d)(?:\\d{12}|\\d{9})(?!\\d)"
+                  + "|(?<!\\d)(?<!\\d[ .-])(?:\\d{4}([ .-])\\d{4}\\1\\d{4}"
+                  + "|\\d{3}([ .-])\\d{3}\\2\\d{3}\\2\\d{3}|\\d{3}([ .-])\\d{3}\\3\\d{3})(?!\\d)(?![ .-]\\d)"),
           // UUID (record id)
           Pattern.compile(
               "\\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b"),
           // insurance card number (BHYT): 2 letters + 13 digits
           Pattern.compile("\\b[A-Z]{2}\\d{13}\\b"),
-          // national id: CCCD 12 digits, CMND 9 digits
-          Pattern.compile("(?<!\\d)(?:\\d{12}|\\d{9})(?!\\d)"),
           // Vietnamese phone number
           Pattern.compile("(?<![\\w+])(?:\\+?84|0)(?:[\\s.-]?\\d){9}(?!\\d)"),
           // date

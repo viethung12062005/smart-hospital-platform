@@ -25,19 +25,22 @@ _SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 
 # Order matters: longer/specific patterns first so shorter ones do not cut them off.
 _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
-    # the lookbehind starts a match only where a run begins; \b would retry at every dot and go quadratic
-    ("EMAIL", re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+\b")),
+    # the whole local part is masked ("o'brien", "user%tag", "nguyễn"); the lookbehind starts a match only where a run
+    # begins (\b would retry at every dot and go quadratic); possessive quantifiers stop the domain from backtracking
+    ("EMAIL", re.compile(r"(?<![\w.+'%-])[\w.+'%-]+@[\w-]++(?:\.[\w-]++)++\b")),
     ("ID", re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")),
     # Health-insurance card: a real card is 2 letters + 13 digits; the synthetic spec uses TEST + 11 digits
     # (docs/00-synthetic-data.md §3), so both shapes are matched.
     ("INSURANCE", re.compile(r"\b(?:[A-Z]{2}\d{13}|TEST\d{11})\b")),
-    # CCCD 12 digits, CMND 9 digits; also the CCCD as people write it, in groups of 4-4-4 or 3-3-3-3 with one kind of
-    # separator (space, dot or dash), not part of a longer run of numbers (CLN-32 found "0000 8506 7890" passing).
+    # CCCD 12 digits, CMND 9 digits; also written in groups (4-4-4 or 3-3-3-3 for CCCD, 3-3-3 for CMND) with one kind
+    # of separator (space, dot or dash), not part of a longer run of numbers (CLN-32 found "0000 8506 7890" passing).
+    # Mirrored by PiiMaskingConverter (Java): keep the two expressions identical.
     (
         "NATIONAL_ID",
         re.compile(
             r"(?<!\d)(?:\d{12}|\d{9})(?!\d)"
-            r"|(?<!\d)(?<!\d[ .-])(?:\d{4}([ .-])\d{4}\1\d{4}|\d{3}([ .-])\d{3}\2\d{3}\2\d{3})(?!\d)(?![ .-]\d)"
+            r"|(?<!\d)(?<!\d[ .-])(?:\d{4}([ .-])\d{4}\1\d{4}"
+            r"|\d{3}([ .-])\d{3}\2\d{3}\2\d{3}|\d{3}([ .-])\d{3}\3\d{3})(?!\d)(?![ .-]\d)"
         ),
     ),
     ("PHONE", re.compile(r"(?<![\w+])(?:\+?84|0)(?:[\s.-]?\d){9}(?!\d)")),

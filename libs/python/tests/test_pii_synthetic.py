@@ -102,3 +102,58 @@ def test_mask_pii_removes_the_values_it_claims() -> None:
     assert "an.nguyen@example.test" not in masked
     assert "000123456789" not in masked
     assert "+84900012345" not in masked
+
+
+@pytest.mark.parametrize(
+    "number",
+    [
+        "079 085 001 234",
+        "0790.8500.1234",
+        "0790-8500-1234",
+        "079.085.001.234",
+        "012 345 678",
+        "012.345.678",
+        "012-345-678",
+    ],
+)
+def test_national_id_written_in_groups_is_masked(number: str) -> None:
+    # CCCD (12 digits) and CMND (9 digits) as people write them; same cases as the Java PiiMaskingConverterTest
+    assert mask_pii(f"national id {number} end") == "national id [REDACTED] end"
+
+
+def test_numbers_that_are_not_identifiers_stay_readable() -> None:
+    # timestamps, durations, epoch values, trace and span ids, vitals and grouped numbers that are not an ID;
+    # same negatives as the Java PiiMaskingConverterTest
+    for text in [
+        "started at 10:30:15.123, took 1234 ms",
+        "duration 123.456 ms, 12.5 s",
+        "epoch 1763630415123 and 1763630415",
+        "trace 4bf92f3577b34da6a3ce929d0e0e4736 span 00f067aa0ba902b7",
+        "card 1234 5678 9012 3456 is not an ID",
+        "huyết áp 120/80 mmHg, nhiệt độ 37.2 độ",
+        "tổng 1.234.567 đ, mã 12 34 56",
+    ]:
+        assert mask_pii(text) == text, text
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "o'brien@example.org",
+        "user%tag@example.org",
+        "nguyễn@example.vn",
+        "nguyễn.văn@ví-dụ.vn",
+    ],
+)
+def test_whole_email_local_part_is_masked(address: str) -> None:
+    assert mask_pii(f"mail {address} now") == "mail [REDACTED] now"
+    assert "@" not in redact(f"mail {address} now").text
+
+
+def test_email_pattern_stays_linear_on_long_domain() -> None:
+    import time
+
+    text = "x@" + "a.b." * 100_000
+    started = time.perf_counter()
+    assert mask_pii(text).startswith("[REDACTED]")
+    assert time.perf_counter() - started < 2.0

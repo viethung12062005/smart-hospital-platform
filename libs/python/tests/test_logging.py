@@ -97,3 +97,14 @@ def test_access_and_exception_are_masked_json(
     assert record["spanId"] == f"{span.get_span_context().span_id:016x}"
     assert "synthetic@example.com" not in lines[0]
     assert "ValueError" in record["stackTrace"]
+
+
+def test_line_separators_inside_a_message_are_escaped_in_the_json_line() -> None:
+    # U+2028 and U+2029 are not line breaks for JSON, but str.splitlines() treats them as such: a log reader
+    # must still see exactly one line per record, and decode the original message
+    message = "first\u2028second\u2029third"
+    formatter = PiiMaskingFormatter("test")
+    record = logging.LogRecord("shp.test", logging.INFO, __file__, 1, message, (), None)
+    out = formatter.format(record)
+    assert len(out.splitlines()) == 1
+    assert json.loads(out)["message"] == message
