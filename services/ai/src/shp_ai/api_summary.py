@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, FastAPI, Header, Request
 from pydantic import BaseModel
 
 from shp_ai import main, usage
-from shp_ai.deps import Deps, record_audit
+from shp_ai.deps import Deps, record_audit, refusal_hook
 from shp_ai.llm_config import cost_usd
 from shp_ai.summary.clinical import ClinicalReader, Evidence
 from shp_ai.summary.service import AI_LABEL, TASK, TIMELINE_LABEL, summarize
@@ -50,7 +50,9 @@ def ensure_indexes(db: Any) -> None:
 
 def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> None:
     r = APIRouter(prefix="/api/v1/ai")
-    doctor = auth.require_roles("doctor")
+    # Clinical (matrix AI4, contracts/authz/matrix.yaml header line 30: admin/dpo never touch clinical data).
+    # Refusing an admin or dpo account that also holds the doctor role is this service's reading of that rule.
+    doctor = auth.require_roles("doctor", clinical=True, on_deny=refusal_hook(deps, "ai-summary", "Patient"))
 
     @r.post("/patients/{patient_id}/summary")
     def summary(
@@ -113,6 +115,17 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         scope_key = f"summary:{pid}"
         replay = idem.begin(p.subject, scope_key, idempotency_key, request_hash({"p": pid, "from": str(since)}))
         if replay is not None:
+            # the cached answer is still patient data handed to the doctor: it is audited like a fresh one (NFR-SEC5)
+            record_audit(
+                d,
+                p,
+                request,
+                action="ai-summary",
+                resource=f"Patient/{pid}",
+                patient_id=pid,
+                purpose=purpose,
+                reason="idempotent-replay",
+            )
             return dict(replay["body"])
         try:
             exchanger = d.extras["exchanger"]
@@ -155,6 +168,17 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 )
         except Exception:
             idem.abandon(p.subject, scope_key, idempotency_key)
+            record_audit(
+                d,
+                p,
+                request,
+                action="ai-summary",
+                resource=f"Patient/{pid}",
+                outcome="error",
+                patient_id=pid,
+                purpose=purpose,
+                reason="summary-failed",
+            )
             raise
         idem.finish(p.subject, scope_key, idempotency_key, 200, out)
         reason = f"mode={out.get('mode', 'ai')} records={len(ev)} dropped={out['droppedItems']}"

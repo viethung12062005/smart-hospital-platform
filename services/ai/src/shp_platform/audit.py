@@ -43,6 +43,19 @@ RELATIONSHIPS = ("guardian", "proxy")
 _ON_BEHALF_OF = re.compile(r"^(Patient|Practitioner)/[A-Za-z0-9-]+$")
 
 
+def path_resource(kind: str, raw_id: str) -> str:
+    """The audit `resource` for a record about one resource whose id came from a request path.
+
+    A path id is untrusted text. Only a UUID is copied (`Kind/<id>`, canonical form); any other value is dropped and the
+    resource names the type alone, as it does for a search or for a resource without an id. The request is still
+    audited, so a refused or missing id never breaks the record or leaks into it (NFR-SEC5).
+    """
+    try:
+        return f"{kind}/{uuid.UUID(raw_id)}"
+    except ValueError:
+        return kind
+
+
 def mask_ip(ip: str | None) -> str | None:
     if not ip:
         return None

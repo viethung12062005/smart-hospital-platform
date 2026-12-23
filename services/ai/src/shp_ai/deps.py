@@ -1,5 +1,6 @@
 """Runtime dependencies of the ai service, built once at startup; tests replace them with fakes."""
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -13,8 +14,9 @@ from shp_ai.kb.index import SearchIndex
 from shp_ai.kb.service import KnowledgeBase
 from shp_ai.settings import Settings
 from shp_platform import audit, mongo
+from shp_platform.errors import ShpError
 from shp_platform.llm import Router
-from shp_platform.security import Principal
+from shp_platform.security import DenyHook, Principal
 
 
 @dataclass
@@ -77,3 +79,20 @@ def record_audit(
     )
     db = deps.db
     mongo.in_transaction(deps.client, lambda s: mongo.add_to_outbox(db, s, audit.to_event(rec)))
+
+
+def refusal_hook(deps_fn: Callable[[], Deps], action: str, resource: str) -> DenyHook:
+    """The `on_deny` of a route dependency: a role or clinical-barring refusal is audited as denied (NFR-SEC5)."""
+
+    def hook(request: Request, principal: Principal, reason: str) -> None:
+        record_audit(deps_fn(), principal, request, action=action, resource=resource, outcome="denied", reason=reason)
+
+    return hook
+
+
+def audit_miss(
+    d: Deps, principal: Principal, request: Request | None, error: ShpError, *, action: str, resource: str
+) -> None:
+    """Audit a not-found answer to a patient-data request: a 404 is a denial (15 §6)."""
+    if error.info.code == "not-found":
+        record_audit(d, principal, request, action=action, resource=resource, outcome="denied", reason="not-found")

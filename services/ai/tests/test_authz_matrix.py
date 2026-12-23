@@ -7,13 +7,17 @@ AI5 extractions, AI6 review) are never reachable by a non-care doctor, admin or 
 audited (E11 `outcome=denied`) through the outbox.
 """
 
+import json
+import re
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from shp_ai.api_booking import KIND as BOOKING_KIND
@@ -24,6 +28,7 @@ from shp_ai.directory import StaticDirectory
 from shp_ai.extraction.jobs import COLLECTION, DOC_TYPE_LAB_RESULT, JobStatus, create_job
 from shp_ai.kb.service import NewDocument
 from shp_ai.main import build_app
+from shp_platform.errors import ShpError
 
 from .conftest import AUTH, bearer
 
@@ -163,6 +168,20 @@ def _idem(h: dict[str, str]) -> dict[str, str]:
     return {**h, "Idempotency-Key": f"k-{uuid.uuid4()}"}
 
 
+def _put_feedback(c: Ctx, h: dict[str, str], sub: str) -> httpx.Response:
+    """PUT needs an earlier rating by the same caller: the caller's own answer gets one (no audit, it is setup)."""
+    mid = c.message_ids.get(sub)
+    if mid is not None:
+        try:
+            conv.feedback(c.deps.db, sub, mid, "up", None, False)
+        except ShpError:
+            pass  # already rated by this caller
+    res: httpx.Response = c.tc.put(
+        f"/api/v1/ai/messages/{mid or uuid.uuid4()}/feedback", json={"rating": "down"}, headers=h
+    )
+    return res
+
+
 OPS: dict[str, Call] = {
     "AI1-assistant-ask": lambda c, h, _sub: c.tc.post(
         "/api/v1/ai/assistant/ask", json={"question": "Liều paracetamol?"}, headers=h
@@ -172,6 +191,7 @@ OPS: dict[str, Call] = {
         json={"rating": "up"},
         headers=h,
     ),
+    "AI2-feedback-put": lambda c, h, sub: _put_feedback(c, h, sub),
     "AI3-conversations": lambda c, h, _sub: c.tc.get("/api/v1/ai/conversations", headers=h),
     "AI3-conversation-detail": lambda c, h, _sub: c.tc.get(f"/api/v1/ai/conversations/{c.conversation_id}", headers=h),
     "AI4-summary": lambda c, h, _sub: c.tc.post(f"/api/v1/ai/patients/{PID_CARE}/summary", json={}, headers=_idem(h)),
@@ -204,6 +224,7 @@ OPS: dict[str, Call] = {
 EXPECTED_ALLOW_STATUS: dict[str, int] = {
     "AI1-assistant-ask": 200,
     "AI2-feedback": 204,
+    "AI2-feedback-put": 204,
     "AI3-conversations": 200,
     "AI3-conversation-detail": 200,
     "AI4-summary": 200,
@@ -230,6 +251,7 @@ _ADMIN_ONLY = {**{k: DENY for k in ROLES if k != "anonymous"}, "admin": ALLOW}
 MATRIX: dict[str, dict[str, str]] = {
     "AI1-assistant-ask": {**_STAFF, **_DENY_REST},
     "AI2-feedback": _OWNER,
+    "AI2-feedback-put": _OWNER,
     "AI3-conversations": _OWNER,
     "AI3-conversation-detail": {
         "doctor_care": HIDDEN,
@@ -251,19 +273,51 @@ MATRIX: dict[str, dict[str, str]] = {
     "AI9-kb-approve": {"doctor_care": ALLOW, "doctor_noncare": ALLOW, "nurse": DENY, **_DENY_REST, "admin": ALLOW},
     "AI9-kb-retire": _ADMIN_ONLY,
     "AI10-usage-report": _ADMIN_ONLY,
+    # Pure admin keeps the committed matrix row. The rule in contracts/authz/matrix.yaml (header, line 30) and
+    # 15-authorization.md §2 could be read to bar admin here too; that conflict is for the SA.
     "admin-extraction-retry": _ADMIN_ONLY,
 }
 for _row in MATRIX.values():
     _row["anonymous"] = UNAUTH
 
 CLINICAL_OPS = {"AI4-summary", "AI5-1-extraction-list", "AI5-2-extraction-detail", "AI6-extraction-review"}
-# Operations whose every 403 is audited by the handler (role and care checks alike).
-AUDITED_DENIALS = {
-    "AI5-1-extraction-list",
-    "AI5-2-extraction-detail",
-    "AI6-extraction-review",
-    "admin-extraction-retry",
+NON_PATIENT_OPS = {"AI9-kb-list", "AI9-kb-upload", "AI9-kb-approve", "AI9-kb-retire", "AI10-usage-report"}
+PATIENT_DATA_OPS = set(OPS) - NON_PATIENT_OPS
+
+# Every patient-data route (method, path with parameters normalised to "{}") and the operation that exercises it.
+ROUTE_OPS: dict[tuple[str, str], str] = {
+    ("POST", "/api/v1/ai/assistant/ask"): "AI1-assistant-ask",
+    ("POST", "/api/v1/ai/messages/{}/feedback"): "AI2-feedback",
+    ("PUT", "/api/v1/ai/messages/{}/feedback"): "AI2-feedback-put",
+    ("GET", "/api/v1/ai/conversations"): "AI3-conversations",
+    ("GET", "/api/v1/ai/conversations/{}"): "AI3-conversation-detail",
+    ("POST", "/api/v1/ai/patients/{}/summary"): "AI4-summary",
+    ("GET", "/api/v1/ai/extractions"): "AI5-1-extraction-list",
+    ("GET", "/api/v1/ai/extractions/{}"): "AI5-2-extraction-detail",
+    ("POST", "/api/v1/ai/extractions/{}/review"): "AI6-extraction-review",
+    ("POST", "/api/v1/ai/extractions/{}/retry"): "admin-extraction-retry",
+    ("POST", "/api/v1/ai/booking/chat"): "AI7-booking-chat",
+    ("POST", "/api/v1/ai/booking/actions/{}/confirm"): "AI8-booking-confirm",
 }
+# Routes that carry no patient data, each with the reason. The walk below fails on a route that is in neither this list
+# nor ROUTE_OPS, so a new route cannot skip the audit check by its name.
+NO_PATIENT_DATA_ROUTES: dict[tuple[str, str], str] = {
+    ("POST", "/api/v1/ai/kb/documents"): "AI9 upload: a guideline document the admin adds, no patient record",
+    ("GET", "/api/v1/ai/kb/documents"): "AI9 list: guideline metadata, no patient record",
+    ("GET", "/api/v1/ai/kb/documents/{}/content"): "AI9 read: guideline text, no patient record",
+    ("PUT", "/api/v1/ai/kb/documents/{}"): "AI9 replace: a guideline document, no patient record",
+    ("POST", "/api/v1/ai/kb/documents/{}/approve"): "AI9 approve: a guideline document, no patient record",
+    ("POST", "/api/v1/ai/kb/documents/{}/retire"): "AI9 retire: a guideline document, no patient record",
+    ("GET", "/api/v1/ai/usage"): "AI10 usage report: token counts and cost per task, no patient record",
+    ("GET", "/health/live"): "liveness probe: a fixed status, no record",
+    ("GET", "/health/ready"): "readiness probe: database ping and service state, no patient record",
+    ("GET", "/info"): "service name, version and git sha, no patient record",
+    ("GET", "/metrics"): "Prometheus counters and timings, no patient record",
+}
+HTTP_METHODS = {"get", "put", "post", "delete", "patch"}
+
+# A path id the resource pattern refuses: not a UUID, longer than 64 characters, and characters outside the pattern.
+BAD_PATH_IDS = ("not_a_uuid", "a" * 70, "dotted.id")
 
 CASES = [(op, role, MATRIX[op][role]) for op in OPS for role in ROLES]
 
@@ -284,16 +338,25 @@ def _denied_audits(deps: Deps) -> list[dict[str, Any]]:
     ]
 
 
+def _outcomes(deps: Deps) -> list[str]:
+    return [o["payload"]["data"]["outcome"] for o in deps.db.outbox.find({"eventType": AUDIT_TYPE})]
+
+
 @pytest.mark.parametrize(("op", "role", "expected"), CASES, ids=[f"{o}-{r}" for o, r, _ in CASES])
 def test_authz_matrix(ctx: Ctx, op: str, role: str, expected: str) -> None:
     claims = ROLES[role]
     headers = bearer(**claims) if claims is not None else {}
     sub = str(claims["sub"]) if claims is not None else ""
+    before = Counter(_outcomes(ctx.deps))
     with ctx.tc:
         res = OPS[op](ctx, headers, sub)
     if expected == UNAUTH:
         assert res.status_code == 401, res.text
         return
+    # NFR-SEC5: every decision on patient data (allow and deny) writes one audit row.
+    delta = Counter(_outcomes(ctx.deps)) - before
+    if op in PATIENT_DATA_OPS:
+        assert sum(delta.values()) >= 1, f"{op} as {role}: decision not audited ({res.status_code})"
     if expected == ALLOW:
         assert res.status_code == EXPECTED_ALLOW_STATUS[op], (
             f"{op} as {role}: expected {EXPECTED_ALLOW_STATUS[op]}, got {res.status_code} {res.text}"
@@ -301,13 +364,60 @@ def test_authz_matrix(ctx: Ctx, op: str, role: str, expected: str) -> None:
         return
     if expected == HIDDEN:
         assert res.status_code in (403, 404), f"{op} as {role}: {res.status_code} {res.text}"
-        return
-    assert res.status_code == 403, f"{op} as {role}: {res.status_code} {res.text}"
-    assert res.json()["code"] in ("forbidden", "no-care-relationship")
-    if op in AUDITED_DENIALS or (op in CLINICAL_OPS and role == "doctor_noncare"):
+    else:
+        assert res.status_code == 403, f"{op} as {role}: {res.status_code} {res.text}"
+        assert res.json()["code"] in ("forbidden", "no-care-relationship")
+    if op in PATIENT_DATA_OPS:
+        assert delta["denied"] == 1, f"{op} as {role}: expected one denied audit, got {delta}"
         audits = _denied_audits(ctx.deps)
-        assert len(audits) == 1, f"{op} as {role}: expected one denied audit, got {audits}"
-        assert audits[0]["actor"]["subject"] == claims["sub"]  # type: ignore[index]
+        assert audits[-1]["actor"]["subject"] == claims["sub"]  # type: ignore[index]
+
+
+COMBINED_ROLES: dict[str, dict[str, Any]] = {
+    "doctor+admin": {"sub": "dr-cardio", "roles": ["doctor", "admin"]},
+    "doctor+dpo": {"sub": "dr-cardio", "roles": ["doctor", "dpo"]},
+}
+
+
+@pytest.mark.parametrize("role", sorted(COMBINED_ROLES))
+@pytest.mark.parametrize("op", sorted(CLINICAL_OPS))
+def test_combined_admin_or_dpo_account_is_refused_clinical_data(ctx: Ctx, op: str, role: str) -> None:
+    # dr-cardio holds a care relationship, so only the admin/dpo deny can refuse this caller. That denial is this
+    # service's reading of contracts/authz/matrix.yaml (header, line 30), not a rule the Java engine is known to share.
+    claims = COMBINED_ROLES[role]
+    with ctx.tc:
+        res = OPS[op](ctx, bearer(**claims), str(claims["sub"]))
+    assert res.status_code == 403, f"{op} as {role}: {res.status_code} {res.text}"
+    assert res.json()["code"] == "forbidden"
+    assert "glucose" not in res.text and PID_CARE not in res.text
+    audits = _denied_audits(ctx.deps)
+    assert len(audits) == 1, f"{op} as {role}: expected one denied audit, got {audits}"
+    assert audits[0]["actor"]["subject"] == "dr-cardio"
+
+
+def test_every_patient_data_route_has_an_audited_decision_for_every_role(ctx: Ctx) -> None:
+    """Walks every route of the app: a patient-data route must be mapped to a matrix operation, and every role's
+    call to it (allow or refuse) must write at least one audit row."""
+    routes = _walked_routes(ctx.tc)
+    assert set(ROUTE_OPS) <= routes, f"expected routes missing from the app: {sorted(set(ROUTE_OPS) - routes)}"
+    overlap = sorted(set(ROUTE_OPS) & set(NO_PATIENT_DATA_ROUTES))
+    assert not overlap, f"routes listed as both patient-data and no-patient-data: {overlap}"
+    stale = sorted(set(NO_PATIENT_DATA_ROUTES) - routes)
+    assert not stale, f"no-patient-data routes that the app no longer has: {stale}"
+    unclassified = sorted(routes - set(ROUTE_OPS) - set(NO_PATIENT_DATA_ROUTES))
+    assert not unclassified, f"routes that are neither patient-data nor listed as no-patient-data: {unclassified}"
+    problems: list[str] = []
+    for key in sorted(ROUTE_OPS):
+        op = ROUTE_OPS[key]
+        for role, claims in ROLES.items():
+            if claims is None:
+                continue
+            before = Counter(_outcomes(ctx.deps))
+            with ctx.tc:
+                res = OPS[op](ctx, bearer(**claims), str(claims["sub"]))
+            if sum((Counter(_outcomes(ctx.deps)) - before).values()) == 0:
+                problems.append(f"{key[0]} {key[1]} as {role} -> {res.status_code}: no audit row")
+    assert not problems, "\n".join(problems)
 
 
 @pytest.mark.parametrize("op", sorted(CLINICAL_OPS))
@@ -335,3 +445,143 @@ def test_admin_and_dpo_never_get_clinical_ai_data(ctx: Ctx, op: str, role: str) 
     assert res.status_code == 403
     assert res.json()["code"] == "forbidden"
     assert "glucose" not in res.text
+
+
+def _audit_records(deps: Deps) -> list[dict[str, Any]]:
+    return [o["payload"]["data"] for o in deps.db.outbox.find({"eventType": AUDIT_TYPE})]
+
+
+def _walked_routes(tc: TestClient) -> set[tuple[str, str]]:
+    """Every (method, path) of the app, with path parameters written as {}. The OpenAPI document lists every
+    operation, including routers included through `include_router`."""
+    app = tc.app
+    assert isinstance(app, FastAPI)
+    return {
+        (method.upper(), re.sub(r"\{[^}]+\}", "{}", path))
+        for path, operations in app.openapi()["paths"].items()
+        for method in operations
+        if method in HTTP_METHODS
+    }
+
+
+def test_route_outside_both_groups_fails_the_walk(ctx: Ctx) -> None:
+    """A new route whose name has no patient-data marker must not pass the walk unchecked."""
+    app = ctx.tc.app
+    assert isinstance(app, FastAPI)
+
+    async def timeline(patient_id: str) -> dict[str, Any]:
+        return {"patientId": patient_id}
+
+    app.add_api_route("/api/v1/ai/timeline/{patient_id}", timeline, methods=["GET"])
+    with pytest.raises(AssertionError, match="timeline"):
+        test_every_patient_data_route_has_an_audited_decision_for_every_role(ctx)
+
+
+# Operations with a path id, called with a path id that the resource pattern refuses.
+PATH_ID_CALLS: dict[str, Callable[[Ctx, str, dict[str, str]], httpx.Response]] = {
+    "AI2-feedback": lambda c, bad, h: c.tc.post(
+        f"/api/v1/ai/messages/{bad}/feedback", json={"rating": "up"}, headers=h
+    ),
+    "AI2-feedback-put": lambda c, bad, h: c.tc.put(
+        f"/api/v1/ai/messages/{bad}/feedback", json={"rating": "up"}, headers=h
+    ),
+    "AI3-conversation-detail": lambda c, bad, h: c.tc.get(f"/api/v1/ai/conversations/{bad}", headers=h),
+    "AI4-summary": lambda c, bad, h: c.tc.post(f"/api/v1/ai/patients/{bad}/summary", json={}, headers=_idem(h)),
+    "AI5-2-extraction-detail": lambda c, bad, h: c.tc.get(f"/api/v1/ai/extractions/{bad}", headers=h),
+    "AI6-extraction-review": lambda c, bad, h: c.tc.post(
+        f"/api/v1/ai/extractions/{bad}/review", json={"decision": "rejected", "fields": []}, headers=_idem(h)
+    ),
+    "admin-extraction-retry": lambda c, bad, h: c.tc.post(f"/api/v1/ai/extractions/{bad}/retry", headers=h),
+    "AI8-booking-confirm": lambda c, bad, h: c.tc.post(f"/api/v1/ai/booking/actions/{bad}/confirm", headers=_idem(h)),
+    "AI9-kb-approve": lambda c, bad, h: c.tc.post(f"/api/v1/ai/kb/documents/{bad}/approve", headers=h),
+    "AI9-kb-retire": lambda c, bad, h: c.tc.post(f"/api/v1/ai/kb/documents/{bad}/retire", headers=h),
+}
+PATH_ID_ROLES = [role for role in [*ROLES, *COMBINED_ROLES] if role != "anonymous"]
+
+
+@pytest.mark.parametrize("role", PATH_ID_ROLES)
+@pytest.mark.parametrize("op", sorted(PATH_ID_CALLS))
+def test_malformed_path_id_is_refused_or_missing_with_one_audit(ctx: Ctx, op: str, role: str) -> None:
+    """A path id the resource pattern refuses gives 403 or 404, never 500, and one audit record that does not copy the
+    id (NFR-SEC5). AI4 summary is the exception: its path type is a UUID, so the request fails validation before the
+    handler runs (the service answers 400 validation-failed with path.patient_id; FastAPI's own 422 is accepted too)
+    and no decision is made, so no audit record is expected."""
+    claims = COMBINED_ROLES[role] if role in COMBINED_ROLES else ROLES[role]
+    assert claims is not None
+    for bad in BAD_PATH_IDS:
+        seen = {r["eventId"] for r in _audit_records(ctx.deps)}
+        with ctx.tc:
+            res = PATH_ID_CALLS[op](ctx, bad, bearer(**claims))
+        ctx_msg = f"{op} as {role} with id {bad[:12]!r}: {res.status_code} {res.text}"
+        assert res.status_code != 500, ctx_msg
+        if op not in PATIENT_DATA_OPS:
+            continue
+        new = [r for r in _audit_records(ctx.deps) if r["eventId"] not in seen]
+        if op == "AI4-summary" and res.status_code in (400, 422):
+            assert not new, ctx_msg
+            continue
+        assert res.status_code in (403, 404), ctx_msg
+        assert len(new) == 1, f"{ctx_msg}: expected one audit record, got {new}"
+        assert bad not in json.dumps(new[0]), ctx_msg
+
+
+def test_conversations_list_query_failure_writes_one_error_event(ctx: Ctx, monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        raise RuntimeError("query failed")
+
+    monkeypatch.setattr(conv, "list_conversations", failing)
+    before = Counter(_outcomes(ctx.deps))
+    with ctx.tc:
+        res = ctx.tc.get("/api/v1/ai/conversations", headers=bearer(**ROLES["patient_self"]))
+    assert res.status_code == 500
+    assert Counter(_outcomes(ctx.deps)) - before == Counter({"error": 1})
+
+
+def test_conversation_detail_query_failure_writes_one_error_event(ctx: Ctx, monkeypatch: pytest.MonkeyPatch) -> None:
+    def failing(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("query failed")
+
+    monkeypatch.setattr(conv, "get_conversation", failing)
+    before = Counter(_outcomes(ctx.deps))
+    with ctx.tc:
+        res = ctx.tc.get(f"/api/v1/ai/conversations/{ctx.conversation_id}", headers=bearer(**ROLES["patient_self"]))
+    assert res.status_code == 500
+    assert Counter(_outcomes(ctx.deps)) - before == Counter({"error": 1})
+
+
+def test_review_without_idempotency_key_writes_one_refused_event(ctx: Ctx) -> None:
+    seen = {r["eventId"] for r in _audit_records(ctx.deps)}
+    with ctx.tc:
+        res = ctx.tc.post(
+            f"/api/v1/ai/extractions/{ctx.job_id}/review",
+            json={"decision": "rejected", "fields": []},
+            headers=bearer(**ROLES["doctor_care"]),
+        )
+    assert res.status_code == 428, res.text  # the existing contract for a missing Idempotency-Key
+    assert res.json()["code"] == "idempotency-key-required"
+    new = [r for r in _audit_records(ctx.deps) if r["eventId"] not in seen]
+    assert len(new) == 1, new
+    assert new[0]["outcome"] == "error"
+    assert new[0]["reason"] == "idempotency-key-required"
+
+
+def test_retry_of_unknown_job_writes_one_denied_event(ctx: Ctx) -> None:
+    seen = {r["eventId"] for r in _audit_records(ctx.deps)}
+    with ctx.tc:
+        res = ctx.tc.post(f"/api/v1/ai/extractions/{uuid.uuid4()}/retry", headers=bearer(**ROLES["admin"]))
+    assert res.status_code == 404, res.text
+    new = [r for r in _audit_records(ctx.deps) if r["eventId"] not in seen]
+    assert len(new) == 1, new
+    assert new[0]["outcome"] == "denied"
+    assert new[0]["reason"] == "not-found"
+
+
+def test_retry_of_job_in_wrong_state_writes_one_refused_event(ctx: Ctx) -> None:
+    seen = {r["eventId"] for r in _audit_records(ctx.deps)}
+    with ctx.tc:
+        res = ctx.tc.post(f"/api/v1/ai/extractions/{ctx.job_id}/retry", headers=bearer(**ROLES["admin"]))
+    assert res.status_code == 409, res.text
+    new = [r for r in _audit_records(ctx.deps) if r["eventId"] not in seen]
+    assert len(new) == 1, new
+    assert new[0]["outcome"] == "error"
+    assert new[0]["reason"] == "invalid-state-transition"

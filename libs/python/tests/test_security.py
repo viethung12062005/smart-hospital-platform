@@ -4,7 +4,7 @@ from typing import Annotated, Any
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.testclient import TestClient
 
 from shp_platform.errors import ShpError, install_error_handlers
@@ -171,3 +171,54 @@ def test_require_service_checks_azp_and_the_internal_role() -> None:
     assert call(aud=["svc-clinical"], azp="svc-scheduling", roles=["internal.document"]) == 403
     # a user token never passes an internal endpoint, even one whose audience contains shp-api
     assert call(aud=["shp-api"], roles=["doctor"], amr=["mfa"]) == 403
+
+
+def _clinical_app(refusals: list[tuple[str, frozenset[str]]]) -> TestClient:
+    auth = Authenticator(SETTINGS, resolver)
+    app = FastAPI()
+    install_error_handlers(app)
+
+    def record(_request: Request, p: Principal, reason: str) -> None:
+        refusals.append((reason, p.roles))
+
+    @app.get("/clinical")
+    def clinical(
+        p: Annotated[Principal, Depends(auth.require_roles("doctor", clinical=True, on_deny=record))],
+    ) -> dict[str, str]:
+        return {"sub": p.subject}
+
+    @app.get("/plain-admin")
+    def plain_admin(p: Annotated[Principal, Depends(auth.require_roles("admin"))]) -> dict[str, str]:
+        return {"sub": p.subject}
+
+    return TestClient(app)
+
+
+@pytest.mark.parametrize("roles", [["doctor", "admin"], ["doctor", "dpo"], ["doctor", "admin", "dpo"]])
+def test_clinical_route_refuses_a_combined_admin_or_dpo_account(roles: list[str]) -> None:
+    # contracts/authz/matrix.yaml line 30: admin and dpo never receive clinical data;
+    # a second role must not open the route for them
+    refusals: list[tuple[str, frozenset[str]]] = []
+    c = _clinical_app(refusals)
+    r = c.get("/clinical", headers={"Authorization": f"Bearer {token(roles=roles, amr=['mfa'])}"})
+    assert r.status_code == 403 and r.json()["code"] == "forbidden"
+    assert refusals == [("clinical-role-barred", frozenset(roles))]
+
+
+def test_clinical_route_still_serves_a_doctor_and_refuses_other_roles_with_a_reason() -> None:
+    refusals: list[tuple[str, frozenset[str]]] = []
+    c = _clinical_app(refusals)
+    ok = c.get("/clinical", headers={"Authorization": f"Bearer {token(roles=['doctor'], amr=['mfa'])}"})
+    assert ok.status_code == 200
+    patient = c.get("/clinical", headers={"Authorization": f"Bearer {token(roles=['patient'])}"})
+    assert patient.status_code == 403
+    admin = c.get("/clinical", headers={"Authorization": f"Bearer {token(roles=['admin'], amr=['mfa'])}"})
+    assert admin.status_code == 403
+    assert refusals == [("forbidden-role", frozenset({"patient"})), ("forbidden-role", frozenset({"admin"}))]
+
+
+def test_non_clinical_admin_route_is_unchanged() -> None:
+    # the barring applies only where a route is marked clinical; an admin-only operational route keeps working
+    c = _clinical_app([])
+    r = c.get("/plain-admin", headers={"Authorization": f"Bearer {token(roles=['admin'], amr=['mfa'])}"})
+    assert r.status_code == 200
