@@ -160,7 +160,10 @@ class ReminderServiceTest {
     reminders.onBooked(booked(START));
     // No shp.ml.no-show-scored.v1 event: ML is down.
 
-    assertThat(remindersByKind()).containsKeys("t-24h", "t-2h").doesNotContainKey("t-6h-risk");
+    var saved = remindersByKind();
+    assertThat(saved).containsKeys("t-24h", "t-2h").doesNotContainKey("t-6h-risk");
+    assertThat(dueAt(saved.get("t-24h"))).isEqualTo(START.minus(Duration.ofHours(24)));
+    assertThat(dueAt(saved.get("t-2h"))).isEqualTo(START.minus(Duration.ofHours(2)));
   }
 
   /**

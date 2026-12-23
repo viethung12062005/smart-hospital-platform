@@ -202,6 +202,36 @@ def test_confirm_books_with_patients_own_token_and_is_idempotent(api: Any) -> No
         assert tc.post(confirm, headers=bearer(**PATIENT)).status_code == 428  # missing Idempotency-Key
 
 
+def test_proposal_lives_five_minutes_and_one_confirm_books_once_as_chatbot(api: Any) -> None:
+    """TC-AC-14.1: 5-minute proposal, exactly one $book with channel=chatbot, also after a second confirm."""
+    backend = scheduling_mock()
+    book_bodies: list[dict[str, Any]] = []
+
+    def recording(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/fhir/Appointment/$book":
+            book_bodies.append(json.loads(req.content))
+        return backend.send(req)
+
+    tc, deps = api(
+        providers=fake_providers(deepseek=book_model("propose_booking")),
+        scheduling_http=httpx.Client(transport=httpx.MockTransport(recording)),
+    )
+    with tc:
+        r = tc.post(CHAT, json={"message": "đặt giúp mình"}, headers=bearer(**PATIENT))
+        action_id = r.json()["pendingAction"]["actionId"]
+        doc = deps.db.pending_actions.find_one({"_id": action_id})
+        assert doc["expiresAt"] - doc["createdAt"] == timedelta(minutes=5)
+        assert book_bodies == []
+
+        confirm = f"/api/v1/ai/booking/actions/{action_id}/confirm"
+        headers = {**bearer(**PATIENT), "Idempotency-Key": "k-ac141"}
+        assert tc.post(confirm, headers=headers).status_code == 200
+        assert tc.post(confirm, headers=headers).status_code == 422
+        assert len(book_bodies) == 1
+        channels = [p["valueCode"] for p in book_bodies[0]["parameter"] if p["name"] == "channel"]
+        assert channels == ["chatbot"]
+
+
 def test_confirm_rejects_non_owner_and_expired(api: Any) -> None:
     tc, deps = api(providers=fake_providers(deepseek=book_model("propose_booking")), scheduling_http=scheduling_mock())
     with tc:
