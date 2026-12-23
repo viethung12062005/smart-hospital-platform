@@ -232,6 +232,29 @@ def test_list_extractions_filtering_pagination_and_roles(api: Any) -> None:
         assert len(denied_audits) == 4  # 1 non-Care doctor + patient + admin + dpo
 
 
+MALFORMED_PATIENT_VALUES = (
+    "not_a_uuid",
+    "11111111-1111-4111-8111-11111111111",
+    "11111111-1111-4111-8111-11111111111%20",
+    "11111111-1111-4111-8111-1111111_1111",
+    "1111;DROP",
+    "x" * 70,
+)
+
+
+def test_list_extractions_malformed_patient_is_400_for_doctor_and_nurse(api: Any) -> None:
+    """A bad `patient` query value is a 400 (contracts/openapi/ai.yaml, AI5-1). It is refused before any access
+    decision, so it adds no audit event, and the raw value reaches neither the response nor the outbox."""
+    tc, deps, _, _, _, _ = _setup(api)
+    with tc:
+        for value in MALFORMED_PATIENT_VALUES:
+            for claims in (DOCTOR, NURSE):
+                res = tc.get(f"/api/v1/ai/extractions?patient={value}", headers=bearer(**claims))
+                assert res.status_code == 400, (value, claims)
+                assert res.json()["code"] == "validation-failed"
+    assert deps.db.outbox.count_documents({"eventType": "shp.audit.recorded.v1"}) == 0
+
+
 # ---------------------------------------------------------------------------
 # AI5-2: GET /api/v1/ai/extractions/{id}
 # ---------------------------------------------------------------------------

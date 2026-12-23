@@ -79,6 +79,34 @@ def _tail(payload: dict[str, Any]) -> Iterator[bytes]:
     yield _ev("done", {k: v for k, v in payload.items() if k not in ("answer", "citations")})
 
 
+class _Decision:
+    """The one audit event of an assistant ask, shared by its paths (a flag held by the request, not nested try
+    blocks). `settling` is set once `settle` starts; `audited` once `settle` reaches its own audit record, after which a
+    failure adds no event: that record is written, or it is not and the caller gets the failure as before."""
+
+    def __init__(self) -> None:
+        self.settling = False
+        self.audited = False
+
+
+def _audit_failed_ask(d: Deps, p: Principal, request: Request, cid: str, reason: str) -> None:
+    """The error event of an ask that is about to fail. It runs on a path that already raises, so a failure to write
+    it is logged and never replaces the error the caller gets. The log names the exception type only: no question
+    text and no ids."""
+    try:
+        record_audit(
+            d,
+            p,
+            request,
+            action="ai-query",
+            resource=audit.path_resource("Conversation", cid),
+            outcome="error",
+            reason=reason,
+        )
+    except Exception as exc:  # noqa: BLE001 - the original error is the one the caller must see
+        LOG.warning("could not audit a failed assistant request (%s): %s", reason, type(exc).__name__)
+
+
 def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> None:
     r = APIRouter(prefix="/api/v1/ai")
     # Assistant and Chatbot are clinical (matrix.yaml header, line 30: admin/dpo never touch clinical data).
@@ -106,6 +134,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         res: AskResult,
         role: str,
         names: NameLookup,
+        decision: _Decision,
         outcome: str = "",
     ) -> dict[str, Any]:
         """Usage rows, stored messages and the audit record of one ask, whatever the transport. Returns the payload."""
@@ -133,20 +162,47 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             costUsd=round(cost, 6),
             latencyMs=r_.latency_ms if r_ else None,
         )
-        reason = (
-            f"mode={res.mode} guardrail={res.guardrail} provider={r_.provider if r_ else '-'} "
-            f"fallback={r_.fallback_level if r_ else '-'} tokens={(r_.tokens_in + r_.tokens_out) if r_ else 0}"
-        )
+        if res.budget_exceeded:  # refused by the daily budget: no model answered, so this ask is an error
+            outcome, reason = "error", "budget-exceeded"
+        else:
+            outcome = outcome or ("denied" if res.guardrail.startswith("blocked") else "success")
+            reason = (
+                f"mode={res.mode} guardrail={res.guardrail} provider={r_.provider if r_ else '-'} "
+                f"fallback={r_.fallback_level if r_ else '-'} tokens={(r_.tokens_in + r_.tokens_out) if r_ else 0}"
+            )[:200]
+        payload = _payload(res, cid, mid, round(cost, 6))
+        decision.audited = True  # from here a failure adds no event: this record is written, or the failure stands
         record_audit(
             d,
             p,
             request,
             action="ai-query",
             resource=audit.path_resource("Conversation", cid),
-            outcome=outcome or ("denied" if res.guardrail.startswith("blocked") else "success"),
-            reason=reason[:200],
+            outcome=outcome,
+            reason=reason,
         )
-        return _payload(res, cid, mid, round(cost, 6))
+        return payload
+
+    def settle_or_fail(
+        d: Deps,
+        p: Principal,
+        request: Request,
+        body: AskBody,
+        cid: str,
+        res: AskResult,
+        role: str,
+        names: NameLookup,
+        decision: _Decision,
+        outcome: str = "",
+    ) -> dict[str, Any]:
+        """`settle`. A failure before its own audit record is recorded as the one error event of the ask."""
+        decision.settling = True
+        try:
+            return settle(d, p, request, body, cid, res, role, names, decision, outcome)
+        except Exception:
+            if not decision.audited:
+                _audit_failed_ask(d, p, request, cid, "settle-failed")
+            raise
 
     def budget_response(request: Request, res: AskResult) -> JSONResponse:
         resp = problem_response(request, error_info("ai-budget-exceeded"))
@@ -182,19 +238,21 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             d.extras.get("on_first_token", usage.on_first_token),
             names,
         )
+        decision = _Decision()
         try:
             first = next(events)  # blocks until the first token (or the end), so a 503 can still be a status code
-        except BaseException:
+        except BaseException as exc:
             events.close()
             names.cancel()
+            if isinstance(exc, Exception):  # the stream never started: the one decision on this request is an error
+                _audit_failed_ask(d, p, request, cid, "stream-failed-before-first-token")
             raise
         if isinstance(first, FinalEvent) and res.budget_exceeded:
             names.cancel()
-            settle(d, p, request, body, cid, res, role, names)
+            settle_or_fail(d, p, request, body, cid, res, role, names, decision)
             return budget_response(request, res)
 
         def body_iter() -> Iterator[bytes]:
-            finished = False
             shown = False
             try:
                 ev: AskEvent | None = first
@@ -210,8 +268,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                         apply_retired_notice(d, body, scope, res)
                         if not shown and res.answer and res.mode in ("no-context", "guardrail"):
                             yield _ev("token", {"text": res.answer})  # no model ran: the fixed notice
-                        payload = settle(d, p, request, body, cid, res, role, names)
-                        finished = True
+                        payload = settle_or_fail(d, p, request, body, cid, res, role, names, decision)
                         yield from _tail(payload)
                         return
                     ev = next(events, None)
@@ -220,9 +277,9 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 yield _ev("error", {"code": "ai-unavailable"})
             finally:
                 events.close()
-                if not finished:  # client left or the stream broke: the tokens already spent are still accounted
+                if not decision.settling:  # client left or stream broke before settling: tokens spent still count
                     try:
-                        settle(d, p, request, body, cid, res, role, names, outcome="error")
+                        settle_or_fail(d, p, request, body, cid, res, role, names, decision, outcome="error")
                     except Exception as exc:  # noqa: BLE001
                         LOG.warning("could not settle aborted stream: %s", type(exc).__name__)
                 names.cancel()
@@ -257,10 +314,16 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         names = name_lookup.start(d.directory, p)  # after the checks that can refuse the request
         if "text/event-stream" in request.headers.get("accept", ""):
             return sse_response(d, p, request, body, cid, scope, role, names)
+        decision = _Decision()
         try:
             res = ask(d.router, d.index, d.embedder, body.question, scope, names)
             apply_retired_notice(d, body, scope, res)
-            payload = settle(d, p, request, body, cid, res, role, names)
+            payload = settle_or_fail(d, p, request, body, cid, res, role, names, decision)
+        except Exception:
+            # the conversation is already open: a failure before settling is recorded once, as an error
+            if not decision.settling:
+                _audit_failed_ask(d, p, request, cid, "ask-failed")
+            raise
         finally:
             names.cancel()
         if res.budget_exceeded:

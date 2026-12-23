@@ -201,3 +201,42 @@ def test_clinical_denial_is_passed_through(api: Any) -> None:
         assert r.status_code == 403 and r.json()["code"] == "no-care-relationship"
         again = tc.post(URL, json={}, headers={**bearer(**DOCTOR), "Idempotency-Key": "k8"})
         assert again.status_code == 403  # the key was released on error, not stuck in progress
+
+
+def test_missing_idempotency_key_is_428_and_audited_once(api: Any) -> None:
+    tc, deps, _, _ = _api(api)
+    with tc:
+        r = tc.post(URL, json={}, headers=bearer(**DOCTOR))
+        assert r.status_code == 428 and r.json()["code"] == "idempotency-key-required"
+    events = [o["payload"]["data"] for o in deps.db.outbox.find({"eventType": "shp.audit.recorded.v1"})]
+    assert [(e["action"], e["outcome"], e["reason"]) for e in events] == [
+        ("ai-summary", "error", "idempotency-key-required")
+    ]
+
+
+def test_missing_key_for_a_doctor_without_care_is_403_denied_once(api: Any) -> None:
+    """Access is decided before the header: the refusal is the care denial, not a technical error (finding 2)."""
+    tc, deps, seen, _ = _api(api)
+    with tc:
+        other = bearer(sub="dr-other", roles=["doctor"])
+        r = tc.post(URL, json={}, headers=other)
+        assert r.status_code == 403 and r.json()["code"] == "no-care-relationship"
+        assert seen == []  # no clinical call was made for a refused caller
+    events = [o["payload"]["data"] for o in deps.db.outbox.find({"eventType": "shp.audit.recorded.v1"})]
+    assert [(e["action"], e["outcome"], e["purposeOfUse"]) for e in events] == [("ai-summary", "denied", "TREAT")]
+
+
+def test_allowed_caller_without_key_is_428_with_purpose_of_use_and_no_work(api: Any) -> None:
+    ds = FakeProvider("deepseek", reply=llm_summary)
+    tc, deps, seen, _ = _api(api, fake_providers(deepseek=ds))
+    with tc:
+        keyed = {**bearer(**DOCTOR), "Idempotency-Key": "k-guard"}
+        assert tc.post(URL, json={}, headers=keyed).status_code == 200
+        calls_before = (len(ds.received), len(seen))
+        r = tc.post(URL, json={}, headers=bearer(**DOCTOR))
+        assert r.status_code == 428 and r.json()["code"] == "idempotency-key-required"
+        assert (len(ds.received), len(seen)) == calls_before  # no cache replay, no model, no clinical read
+    events = [o["payload"]["data"] for o in deps.db.outbox.find({"eventType": "shp.audit.recorded.v1"})]
+    refused = [e for e in events if e.get("reason") == "idempotency-key-required"]
+    assert [(e["action"], e["outcome"], e["purposeOfUse"]) for e in refused] == [("ai-summary", "error", "TREAT")]
+    assert not [e for e in events if e.get("reason") == "idempotent-replay"]
