@@ -36,6 +36,26 @@ def test_mask_pii_leaves_ordinary_text_intact() -> None:
     assert mask_pii(text) == text
 
 
+def test_mask_pii_removes_bearer_tokens_and_bare_jwts() -> None:
+    # synthetic token: header {"alg":"HS256"}, payload {"sub":"test"}, arbitrary signature
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.c3ludGhldGljLXNpZw"
+    out = mask_pii(f"Calling API with Authorization: Bearer abc.DEF-ghi_jkl+mno/pqr== and token={jwt} end")
+    assert "abc.DEF-ghi_jkl" not in out
+    assert jwt not in out
+    assert out == "Calling API with Authorization: [REDACTED] and token=[REDACTED] end"
+    assert mask_pii("retry with bearer tok123") == "retry with [REDACTED]"
+
+
+def test_mask_pii_credential_patterns_stay_linear_on_long_input() -> None:
+    import time
+
+    adversarial = ["eyJ-" * 50_000, "a." * 50_000, "Bearer" + " " * 100_000 + "!", "Bearer a" * 50_000]
+    for text in adversarial:
+        started = time.perf_counter()
+        mask_pii(text)
+        assert time.perf_counter() - started < 2.0
+
+
 def test_formatter_masks_pii_and_adds_trace_id() -> None:
     formatter = PiiMaskingFormatter("test")
     record = logging.LogRecord("shp.test", logging.INFO, __file__, 1, "email an.nguyen@example.com", (), None)

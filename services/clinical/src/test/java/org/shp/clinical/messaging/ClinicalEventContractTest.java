@@ -2,6 +2,7 @@ package org.shp.clinical.messaging;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.opentelemetry.api.OpenTelemetry;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -53,6 +54,7 @@ class ClinicalEventContractTest {
       new EncounterServiceTest.MemoryEncounters();
   final Consumer<org.springframework.messaging.Message<byte[]>> consumer =
       EventConsumers.idempotent(
+          OpenTelemetry.noop(),
           CareRelationshipService.CONSUMER,
           AppointmentConsumerConfig.types(),
           inbox,

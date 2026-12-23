@@ -43,7 +43,10 @@ Checks performed up front, **before issuing the SAS**:
 | `size` > 20,971,520 bytes or ≤ 0 | 413 `file-too-large` (AC-05.1) |
 | `type` is outside the value set; `fileName` contains path characters | 400 `validation-failed` |
 | The caller has no Care with the patient (D) or `encounterId` does not belong to the patient | 403 `no-care-relationship` / 400 |
-| 429 | more than 30 uploads/hour/user |
+| `Idempotency-Key` is missing | 428 |
+| Replay (same key and body) while the upload session is expired, completed or removed | 409 `invalid-state-transition`; upload again with a new key |
+| More than 30 uploads/hour/user | 429 `rate-limited`, `Retry-After: 300` |
+| So many parallel uploads of one user that the quota guard stays locked after all retries | 429 `rate-limited`, `Retry-After: 1`; nothing is stored, the same key can be sent again |
 
 201:
 ```json
@@ -132,4 +135,4 @@ Cannot be revoked after release (only `entered-in-error`).
 |---|---|
 | Client finishes uploading but does not call `complete` | The blob is cleaned up after `upload_sessions` expires (hourly job deletes orphan blobs + `pending-upload` > 24 hours) |
 | Scanner error/timeout | Retry 3 times; still failing → keep `scanning`, operational alert (OBS-03); the document is **not** given a download link |
-| Upload with the same `Idempotency-Key` twice | Return the same `documentId`/SAS if not expired |
+| Upload with the same `Idempotency-Key` twice | Return the same `documentId` with a freshly signed link while the upload session is open; otherwise 409 `invalid-state-transition` (§2 D1) |

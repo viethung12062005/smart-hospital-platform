@@ -52,6 +52,12 @@ def test_environments_share_roles_and_every_common_client() -> None:
     assert local["roles"] == prod["roles"]
     # ADR-0017: 15 minutes at most
     assert local["accessTokenLifespan"] == prod["accessTokenLifespan"] <= 900
+    # pinned, so a Keycloak upgrade cannot change them: 30 minutes idle, 10 hours at most
+    for limit, seconds in (
+        ("ssoSessionIdleTimeout", 1800),
+        ("ssoSessionMaxLifespan", 36000),
+    ):
+        assert local[limit] == prod[limit] == seconds
     shared = set(clients("local")) & set(clients("prod"))
     assert {"shp-web", "shp-api"} <= shared
     for client_id in shared:

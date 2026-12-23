@@ -1,10 +1,12 @@
 package org.shp.servicedefaults.logging;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import ch.qos.logback.classic.spi.ILoggingEvent;
+import java.time.Duration;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -57,6 +59,34 @@ class PiiMaskingConverterTest {
   @Test
   void masksNineDigitCmnd() {
     assertThat(mask("Legacy CMND 012345678")).doesNotContain("012345678").contains("[REDACTED]");
+  }
+
+  @Test
+  void masksBearerTokenInAnyCase() {
+    String masked = mask("Calling API with Authorization: Bearer abc.DEF-ghi_jkl+mno/pqr==");
+    assertThat(masked)
+        .doesNotContain("abc.DEF-ghi_jkl+mno/pqr")
+        .startsWith("Calling API with Authorization: [REDACTED]");
+    assertThat(mask("retry with bearer tok123")).isEqualTo("retry with [REDACTED]");
+  }
+
+  @Test
+  void masksBareJwtWithoutBearerPrefix() {
+    // synthetic token: header {"alg":"HS256"}, payload {"sub":"test"}, arbitrary signature
+    String jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.c3ludGhldGljLXNpZw";
+    assertThat(mask("token=" + jwt + " rejected")).isEqualTo("token=[REDACTED] rejected");
+  }
+
+  @Test
+  void credentialPatternsStayLinearOnLongInput() {
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(2),
+        () -> {
+          mask("eyJ-".repeat(50_000));
+          mask("a.".repeat(50_000));
+          mask("Bearer" + " ".repeat(100_000) + "!");
+          mask("Bearer a".repeat(50_000));
+        });
   }
 
   @Test

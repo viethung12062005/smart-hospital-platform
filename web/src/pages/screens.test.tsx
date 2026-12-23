@@ -421,7 +421,7 @@ describe('book on behalf (nurse)', () => {
   });
 
   it('clears an expired slot, refetches, and shows a visible message on confirm', async () => {
-    vi.setSystemTime(new Date('2026-11-04T02:00:00Z'));
+    vi.setSystemTime(new Date('2026-11-04T02:10:00Z'));
     let slotCalls = 0;
     let bookCalls = 0;
     server.use(
@@ -511,7 +511,7 @@ describe('book on behalf (nurse)', () => {
   });
 
   it('recomputes Vietnam today on post-midnight refetch instead of sending an invalid range', async () => {
-    vi.setSystemTime(new Date('2026-11-04T16:50:00Z'));
+    vi.setSystemTime(new Date('2026-11-04T16:52:00Z'));
     let slotCalls = 0;
     let bookCalls = 0;
     server.use(

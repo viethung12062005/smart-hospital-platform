@@ -2,6 +2,7 @@ package org.shp.clinical.messaging;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.opentelemetry.api.OpenTelemetry;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -86,6 +87,7 @@ class EncounterIntakeConsumerTest {
   final MemoryInbox inbox = new MemoryInbox();
   final Consumer<Message<byte[]>> consumer =
       org.shp.messaging.EventConsumers.idempotent(
+          OpenTelemetry.noop(),
           CareRelationshipService.CONSUMER,
           AppointmentConsumerConfig.types(),
           inbox,

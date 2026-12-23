@@ -3,6 +3,7 @@ package org.shp.messaging;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import io.opentelemetry.api.OpenTelemetry;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -314,14 +315,19 @@ class RabbitMqQualificationTest {
         InMemoryVersionTracker versionTrackerA,
         @Qualifier("recorderA") Recorder recorderA) {
       return EventConsumers.idempotent(
-          "qual-svc-a", Set.of(BOOKED), inboxA, versionTrackerA, recorderA::handle);
+          OpenTelemetry.noop(),
+          "qual-svc-a",
+          Set.of(BOOKED),
+          inboxA,
+          versionTrackerA,
+          recorderA::handle);
     }
 
     @Bean
     Consumer<org.springframework.messaging.Message<byte[]>> serviceB(
         @Qualifier("inboxB") InMemoryInbox inboxB, @Qualifier("recorderB") Recorder recorderB) {
       return EventConsumers.idempotent(
-          "qual-svc-b", Set.of(BOOKED, CANCELLED), inboxB, recorderB::handle);
+          OpenTelemetry.noop(), "qual-svc-b", Set.of(BOOKED, CANCELLED), inboxB, recorderB::handle);
     }
   }
 

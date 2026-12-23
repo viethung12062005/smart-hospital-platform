@@ -21,8 +21,16 @@ public final class PiiMaskingConverter extends MessageConverter {
 
   private static final List<Pattern> PATTERNS =
       List.of(
+          // credentials first, so that a token is replaced whole before any other pattern sees it:
+          // "Bearer <token>" in any case, and a bare JWT (its header always starts with "eyJ").
+          // Possessive quantifiers and the lookbehind keep the match linear on long input.
+          Pattern.compile("(?i)\\bBearer[ \\t]++[A-Za-z0-9._~+/-]+=*"),
+          Pattern.compile(
+              "(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*+"),
           // email
-          Pattern.compile("\\b[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+\\b"),
+          // the lookbehind starts a match only at the beginning of a run (\b goes quadratic on
+          // "a.b.c...")
+          Pattern.compile("(?<![\\w.+-])[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+\\b"),
           // UUID (record id)
           Pattern.compile(
               "\\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b"),

@@ -2,7 +2,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { signInMock } from '@/auth/session';
 import { server } from '@/mocks/server';
-import { searchAppointments } from './scheduling';
+import { searchAppointments, searchAppointmentsCapped } from './scheduling';
 
 function appt(id: string) {
   return { resource: { resourceType: 'Appointment', id, status: 'booked' } };
@@ -76,5 +76,28 @@ describe('searchAppointments paging bounds', () => {
     const result = await searchAppointments({ patient: 'Patient/p-001' });
     expect(requests).toBe(20);
     expect(result).toHaveLength(2000);
+  });
+});
+
+describe('searchAppointmentsCapped', () => {
+  // `repeatFrom`: the page from which the server keeps answering with the same next cursor.
+  it.each([2, 20])('says the list is incomplete when the cursor repeats on page %i', async (repeatFrom) => {
+    signInMock('nurse');
+    let requests = 0;
+    server.use(
+      http.get('/fhir/Appointment', () => {
+        requests++;
+        const next = Math.min(requests, repeatFrom - 1);
+        return HttpResponse.json({
+          resourceType: 'Bundle',
+          type: 'searchset',
+          link: [{ relation: 'next', url: `/fhir/Appointment?_page_token=${next}` }],
+          entry: [appt(`a-${requests}`)],
+        });
+      }),
+    );
+    const result = await searchAppointmentsCapped({ patient: 'Patient/p-001' });
+    expect(requests).toBe(repeatFrom);
+    expect(result.truncated).toBe(true);
   });
 });

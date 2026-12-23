@@ -221,6 +221,14 @@ def _doc_type_of(job: Doc) -> str | None:
     return str(src) if src else None
 
 
+def _overall_confidence(job: Doc) -> float | None:
+    """The measured score, or None when there is none (the stored 0.0 of a job that read nothing is not a score)."""
+    raw = job.get("overallConfidence")
+    if raw is None or job.get("fallback") or not job.get("fields"):
+        return None
+    return float(raw)
+
+
 def _format_summary(job: Doc) -> dict[str, Any]:
     return {
         "id": str(job["_id"]),
@@ -228,7 +236,7 @@ def _format_summary(job: Doc) -> dict[str, Any]:
         "patientId": str(job["patientId"]),
         "status": str(job["status"]),
         "docType": _doc_type_of(job),
-        "overallConfidence": float(job.get("overallConfidence") or 0.0),
+        "overallConfidence": _overall_confidence(job),
         "suggestedAccept": bool(job.get("suggestedAccept", False)),
         "createdAt": _iso(job.get("createdAt")),
     }

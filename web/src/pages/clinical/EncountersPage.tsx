@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { getMe, getPatient, searchEncounters, searchPatients } from '@/api/clinical';
+import { canSearchPatients, getMe, getPatient, searchEncounters, searchPatients } from '@/api/clinical';
 import { conceptText, formatDateTime, formatName, formatTime, refId } from '@/api/fhir';
 import { participantRef, searchAppointments } from '@/api/scheduling';
 import { specialtyName } from '@/api/terminology';
@@ -88,7 +88,7 @@ export function EncountersPage() {
   const patientMatches = useQuery({
     queryKey: ['encounter-patient-picker', patientQuery],
     queryFn: () => searchPatients(patientQuery.trim()),
-    enabled: patientQuery.trim().length >= 2,
+    enabled: canSearchPatients(patientQuery),
   });
 
   const encounters = useQuery({
@@ -175,7 +175,7 @@ export function EncountersPage() {
               placeholder="Lọc theo tên / SĐT / mã BN..."
               searchable
               clearable
-              nothingFoundMessage={patientQuery.trim().length < 2 ? undefined : t('common.noData')}
+              nothingFoundMessage={canSearchPatients(patientQuery) ? t('common.noData') : undefined}
               searchValue={patientQuery}
               onSearchChange={setPatientQuery}
               value={selectedPatient}

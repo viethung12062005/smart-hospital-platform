@@ -1,6 +1,5 @@
 package org.shp.messaging;
 
-import io.opentelemetry.api.GlobalOpenTelemetry;
 import io.opentelemetry.api.OpenTelemetry;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanKind;
@@ -29,9 +28,10 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <pre>{@code
  * @Bean
- * Consumer<Message<byte[]>> appointmentEvents(PostgresInbox inbox, ReminderService reminders) {
- *   return EventConsumers.idempotent("notification", Set.of("shp.scheduling.appointment-booked.v1"),
- *       inbox::handleOnce, reminders::onBooked);
+ * Consumer<Message<byte[]>> appointmentEvents(OpenTelemetry telemetry, PostgresInbox inbox,
+ *     ReminderService reminders) {
+ *   return EventConsumers.idempotent(telemetry, "notification",
+ *       Set.of("shp.scheduling.appointment-booked.v1"), inbox::handleOnce, reminders::onBooked);
  * }
  * }</pre>
  */
@@ -48,20 +48,10 @@ public final class EventConsumers {
     void recordVersion(String subject, long version);
   }
 
-  public static Consumer<Message<byte[]>> idempotent(
-      String consumer, Set<String> types, Inbox inbox, Consumer<CloudEvent> handler) {
-    return idempotent(consumer, types, inbox, null, handler);
-  }
-
-  public static Consumer<Message<byte[]>> idempotent(
-      String consumer,
-      Set<String> types,
-      Inbox inbox,
-      VersionTracker versionTracker,
-      Consumer<CloudEvent> handler) {
-    return idempotent(GlobalOpenTelemetry.get(), consumer, types, inbox, versionTracker, handler);
-  }
-
+  /**
+   * Builds the consumer. The telemetry is passed explicitly: a consumer must continue the trace of
+   * the publisher through the telemetry the service configured, never through a global default.
+   */
   public static Consumer<Message<byte[]>> idempotent(
       OpenTelemetry telemetry,
       String consumer,
