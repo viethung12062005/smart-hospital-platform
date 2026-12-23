@@ -127,7 +127,7 @@ export function ClaimRecordPage() {
       {me.isLoading ? (
         <Loading />
       ) : claimedPatientId ? (
-        <Alert color="teal" icon={<IconCircleCheck size={18} />} title={t('claim.successTitle')}>
+        <Alert color="shp" icon={<IconCircleCheck size={18} />} title={t('claim.successTitle')}>
           <Text size="sm">{t('claim.successBody')}</Text>
           <Group mt="md">
             <Button component={Link} to="/profile">

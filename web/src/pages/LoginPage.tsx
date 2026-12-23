@@ -6,6 +6,11 @@ import { useAuth } from '@/auth/useAuth';
 import { ROLES } from '@/auth/roles';
 import { MOCK_USERS } from '@/auth/session';
 
+const WRAP_BUTTON_STYLES = {
+  root: { height: 'auto', minHeight: 'var(--button-height)', paddingBlock: 8 },
+  label: { whiteSpace: 'normal', overflow: 'visible', textAlign: 'center', lineHeight: 1.3 },
+} as const;
+
 export function LoginPage() {
   const { t } = useTranslation();
   const { mode, signIn, signUp, signInAs, signInNewPatientMock } = useAuth();
@@ -15,7 +20,7 @@ export function LoginPage() {
 
   return (
     <Center mih="100vh" bg="var(--shp-bg)" p="md">
-      <Paper withBorder radius="lg" p="xl" w={mode === 'mock' ? 640 : 420} maw="100%" shadow="sm">
+      <Paper withBorder radius="lg" p={{ base: 'md', sm: 'xl' }} w={mode === 'mock' ? 640 : 420} maw="100%" shadow="sm">
         <Stack gap="xs" mb="lg">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span
@@ -63,6 +68,7 @@ export function LoginPage() {
               fullWidth
               variant="light"
               leftSection={<IconUserPlus size={18} />}
+              styles={WRAP_BUTTON_STYLES}
               onClick={() => {
                 signInNewPatientMock();
                 navigate('/profile', { replace: true });
@@ -82,6 +88,7 @@ export function LoginPage() {
               size="md"
               variant="light"
               leftSection={<IconUserPlus size={18} />}
+              styles={WRAP_BUTTON_STYLES}
               onClick={() => void signUp('/profile')}
             >
               {t('auth.signUpNewPatient')}

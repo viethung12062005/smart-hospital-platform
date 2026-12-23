@@ -439,7 +439,7 @@ export const en: Messages = {
       'Rescheduling cancels your old appointment and books the new slot atomically; if the new slot is unavailable, your old appointment stays unchanged.',
     loadingDoctor: 'Loading doctor…',
     unknownDoctor: 'Doctor unavailable',
-    examinee: 'Examinee',
+    examinee: 'Patient',
     profileFilter: 'Show appointments for:',
     allFamily: 'All family records',
     bookedForFamilyTitle: 'Appointments booked for relatives and children',
