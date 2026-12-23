@@ -15,14 +15,14 @@ Most activity is **asynchronous via events**; the API only serves user preferenc
 | N5 | `GET /api/v1/notifications/reminders?appointment={id}` | View the reminders for an appointment | N, A |
 | N6 | `GET /api/v1/notifications/dead-letters` | List of permanently failed reminders | A |
 | N7 | `POST /api/v1/notifications/dead-letters/{id}/retry` | Put back in the queue | A |
-| N8 | `POST /internal/v1/otp/send` | Create and send an OTP code (Zalo first, then SMS, or email) | clinical, Keycloak |
+| N8 | `POST /internal/v1/otp/send` | Create and send an OTP code (enabled channels only; default email) | clinical, Keycloak |
 | N9 | `POST /internal/v1/otp/verify` | Verify the OTP code | clinical, Keycloak |
+| N10 | `GET /api/v1/notifications/channels` | View enabled notification channels | P |
 
 ### N8/N9 OTP (internal, called from clinical and from Keycloak's authenticator)
 `N8` accepts `{ purpose: "register"|"claim-record"|"link-relative"|"change-phone", channelHint: "phone"|"email", destination, locale, context }`
 and returns `{ challengeId, channel, expiresAt }`. `N9` accepts `{ challengeId, code }` and returns `{ ok }`.
-- **Channel:** for phone numbers, try **Zalo** (verification message) first; if Zalo fails, the number does not use Zalo, or there is no delivery result after 30 seconds, send
-  **SMS with the same code**. Email uses the email channel. Each channel is an adapter behind the `OtpChannel` interface; there are fakes for dev and test.
+- **Channel:** governed by the shared `shp.notification.enabled-channels` setting (default `email`). When `email` is the only enabled channel, email requests use the email adapter and `channelHint: "phone"` requests are refused with 400 `validation-failed` (never creating a challenge or claiming a code was sent). If phone channels (`zalo`, `sms`) are enabled, phone numbers try **Zalo** first and fall back to **SMS** within 30 seconds. Each channel is an adapter behind the `OtpChannel` interface; fake adapters are restricted to `local` and `test` profiles and refused outside them.
 - **Code:** 6 secure random digits, only the **hash** (HMAC) is stored in the `otp_challenges` collection (TTL 5 minutes), single use; 5 wrong attempts locks it for 15 minutes
   (429 `otp-locked`). Each number receives at most 5 codes/hour, each IP at most 20 codes/hour (429 `otp-rate-limited`).
 - **Message content:** per versioned template; the authorization message (`link-relative`) states clearly **who** (shortened name) is requesting **which scope**. It does not include medical data.
@@ -41,26 +41,29 @@ Returns the body of N4 for the caller (the patient comes from the identity), wit
 
 ### N4 `PUT /api/v1/notifications/preferences`
 ```json
-{ "channels": ["push", "email", "sms"], "locale": "vi", "quietHours": { "start": "22:00", "end": "07:00" } }
+{ "channels": ["email"], "locale": "vi", "quietHours": { "start": "22:00", "end": "07:00" } }
 ```
 `channels` ≥ 1 element without duplicates, order = priority (later elements are fallback); `quietHours` is optional (omit it to clear). Returns 200 with the saved preferences and the new `version`
 (`ETag: W/"<version>"`). **Optimistic concurrency (07 §3):** the preferences carry an integer `version` (1 on the first save, +1 per change); `If-Match` must hold the current version,
-or `W/"0"` for the very first save. A stale or unknown version → 412 `version-conflict` and nothing is written; a missing header → 428 `precondition-required`. The `t-2h` reminder **ignores** quiet hours. 400 if a channel is outside {push, sms, email}.
+or `W/"0"` for the very first save. A stale or unknown version → 412 `version-conflict` and nothing is written; a missing header → 428 `precondition-required`. The `t-2h` reminder **ignores** quiet hours. 400 if a channel is outside the currently enabled channels (`shp.notification.enabled-channels`, default `email`). Previously saved preferences that name only disabled channels are not rewritten; at dispatch time they resolve to no enabled channel and the reminder ends as `not-deliverable` (no unconsented fallback to `email`) until the patient chooses an enabled channel. Without saved preferences, the enabled reminder channels stay the default.
+
+### N10 `GET /api/v1/notifications/channels`
+Returns `{ "enabledChannels": ["email"] }` reflecting `shp.notification.enabled-channels` (permission: `NotificationPreference:read`, patient role) so the web preference screen offers only enabled channels.
 
 ### N6/N7 Dead-letter
 Item: `{ "reminderId", "kind", "subject": "Appointment/...", "attempts": 5, "lastError": "provider-timeout", "deadLetteredAt" }`
-— contains **no** contact information. `retry` sets `status=scheduled`, `attempts=0`; 409 if the appointment is past its start time.
+— contains **no** contact information. `retry` sets `status=scheduled`, `attempts=0`; for appointment reminders, 409 if the appointment is past its start time or already closed; `cancellation` and `result-available` notices may be retried even without a future `appointmentStart`.
 
 Notification content (multilingual) comes from versioned templates in the repo `templates/<kind>.<locale>.txt`, with variables:
 `{doctorName}`, `{startTime}`, `{place}`, `{specialty}`, `{manageLink}` (the SRS, UC send-reminder, lists the visit time, doctor name, specialty, location and a link to manage the appointment); diagnosis or results are not included in the content (only "a new result is available, open the app to view").
 
 ### Channel providers (NTF-12)
-Each channel is an adapter behind the `NotificationChannel` port. Providers (decided by the project owner):
-- **push** — Firebase Cloud Messaging HTTP v1 (`messages:send`) without automatic retries ([ADR-0020](../adr/0020-fcm-http-v1-without-retries.md)), authenticated with a service account JSON (with `project_id`).
-- **email** — Gmail SMTP with an app password through Spring Mail.
-- **sms** — fake (log only, no content) by default; a Twilio trial can be enabled later by configuration alone.
+Each channel is an adapter behind the `NotificationChannel` port. One shared setting, `shp.notification.enabled-channels` (default `email`), governs reminders, DPO alerts and OTP channels. Adapters for `push`, `sms` and `zalo` remain in the codebase but stay disabled unless listed in `enabled-channels`:
+- **email** — Gmail SMTP with an app password through Spring Mail (enabled by default). Delivery is **at-least-once** if the process stops after the mail server accepted a message but before persistence completes (bounded to at most one automatic resend).
+- **push** — Firebase Cloud Messaging HTTP v1 (`messages:send`) without automatic retries ([ADR-0020](../adr/0020-fcm-http-v1-without-retries.md)), authenticated with a service account JSON (with `project_id`). Disabled by default.
+- **sms** — fake (log only, no content) in local/test; disabled by default.
 
-Configuration: `shp.notification.channel.<push|email|sms>.mode=fake|real`, default `fake` (local and test never contact a provider).
+Configuration: `shp.notification.enabled-channels=email` (default), `shp.notification.channel.<push|email|sms>.mode=fake|real`. Fake adapters are restricted to `local` and `test` profiles and refused at startup outside them.
 `real` requires its settings: push `...push.credentials-json` (service account JSON), email `...email.from` and the standard
 `spring.mail.*` properties. Secrets come only from environment variables or a Kubernetes Secret (Key Vault via CSI in the cloud),
 never from a file in the repository. Real adapters never log the recipient or the content and map provider failures to a

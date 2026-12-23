@@ -24,7 +24,7 @@ Permission notation: **P** Patient, **D** Doctor, **N** Nurse, **A** Admin. `own
 | S15 | `POST /fhir/Appointment/{id}/$reschedule` | Reschedule an appointment | P (own), N | UC-03 |
 | S16 | `POST /fhir/Appointment/{id}/$check-in` | Check-in | N | UC-04 |
 | S17 | `GET /fhir/Appointment/{id}/_history` | Version history | N, A | UC-03 |
-| S18 | `GET /internal/v1/appointments/{id}` | Read an appointment (other service) | service `clinical`, `ml` | — |
+| S18 | `GET /internal/v1/appointments/{id}` | Read an appointment (other service) | service `clinical`, `ml`, `notification` | — |
 | S19 | `GET /api/v1/scheduling/leave-requests` | List doctor leave requests | N, A; D (own) | UC-02 |
 | S20 | `POST /api/v1/scheduling/schedules/{id}/leave-requests` | Submit a doctor leave request for coordinator/admin approval | N, A; D (own) | UC-02 |
 | S21 | `POST /api/v1/scheduling/leave-requests/{id}/cancel` | Cancel a pending leave request | N, A; D (own) | UC-02 |
@@ -191,7 +191,8 @@ outside that range → 422 `checkin-out-of-window`. Emits `appointment-checked-i
 ## 5. Internal API
 
 ### S18 `GET /internal/v1/appointments/{id}`
-Returns the full `Appointment`. Only called from `clinical` (Encounter validation) and `ml`. There is no user permission check
+Returns the full `Appointment`. Only called from `clinical` (Encounter validation), `ml` and `notification` (status check
+right before a reminder is sent). There is no user permission check
 (trusted via service identity); every access is audited with `actor.role = system`.
 
 ## 6. State ↔ event mapping

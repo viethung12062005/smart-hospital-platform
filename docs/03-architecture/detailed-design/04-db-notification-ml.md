@@ -34,7 +34,14 @@ Common conventions (same as [03](03-db-clinical-document.md)): `_id` is a UUIDv7
   "appointmentStart": ISODate("2026-12-03T01:15:00Z"),   // null with result-available
   "dueAt": ISODate("2026-12-02T01:15:00Z"),         // next attempt; a retry moves it by the backoff
   "scheduledAt": ISODate("2026-12-02T01:15:00Z"),   // original send time, set once; NFR-P8 latency is measured from it
-  "status": "scheduled",                 // scheduled | sending | sent | cancelled | dead-lettered
+  "slaScheduledAt": ISODate("2026-12-02T01:15:00Z"),// quiet-hours-adjusted SLA baseline (set once from original milestone)
+  "slaOutcome": "met",                   // met | missed | excluded; set once atomically for NFR-P8 counting
+  "status": "scheduled",                 // scheduled | sending | sent | cancelled | dead-lettered | not-deliverable
+  "undeliverableReason": null,           // missing-email | invalid-email | contact-not-found | channel-disabled | no-permitted-destination
+  "cancelReason": null,                  // appointment-cancelled | appointment-rescheduled | appointment-closed | appointment-moved | expired
+  "cancelRequestedAt": null,             // set if appointment closed while sendStartedAt was in flight
+  "manualRetryAt": null,                 // timestamp of latest N7 operator retry
+  "quietHoursDeferrals": 0,              // operational deferrals count
   "attempts": 0, "lockedUntil": null,
   "sendStartedAt": null,                 // set before each provider call, cleared when its result is known
   "sendChannel": "push",                 // channel of the latest provider call
@@ -77,7 +84,7 @@ The validator (`$jsonSchema`) requires `subjectRef`, `patientId`, `kind` ∈ lis
 | Definite transient failure | try the next channel in `channels`; no channel accepted → `status:"scheduled"`, `dueAt = now + backoff` (`attempts` 1 → 1 min, 2 → 5 min, 3 → 15 min, 4 → 60 min) |
 | Exhausted 5 attempts, or a permanent error with no channel left | `status:"dead-lettered"`, `completedAt:now`, metric + alert (OBS-03). Permanent errors are `invalid-number`, `invalid-recipient` and `unregistered-token`; any other error code is retryable |
 
-An unknown provider outcome (including timeout, FCM `UNAVAILABLE` or an unclassified exception) counts in `unknownOutcomes`. At most 2 sends of one reminder may end possibly accepted, so at most one automatic duplicate can occur: the second unknown outcome dead-letters and raises the existing alert. The same counter covers interrupted sends.
+An unknown provider outcome (including timeout, FCM `UNAVAILABLE` or an unclassified exception) counts in `unknownOutcomes`. At most 2 sends of one reminder may end possibly accepted, so at most one automatic duplicate can occur: the second unknown outcome dead-letters and raises the existing alert. The same counter covers interrupted sends. Because SMTP does not provide server-side idempotency, delivery is **at-least-once** (not exactly-once) if the mail server accepts a message and the worker stops before persisting `status: "sent"`.
 
 After an unknown **push** outcome the one remaining send goes to the **email** fallback when email is usable: allowed by the patient's preferences, an address exists, and no earlier delivery rejected that address permanently. The worker first persists `$inc unknownOutcomes`, `unknownChannel:"push"`, `sendStartedAt:null` (same ownership condition) and then calls email in the same claim; if it stops in between, or email rejects explicitly, the next claim starts at email and does not call push. Channels after email in the preference order still follow an explicit email rejection. A permanently rejected email address makes email unusable, so push is retried. Without a usable email, push is retried with the normal backoff. After an unknown outcome on another channel the reminder is retried with the normal backoff. Explicit rejections and failures known to occur before sending use the normal retry and fallback rules. For SMTP, a failed connection (including a rejected greeting) and a well-formed 4xx or 5xx reply (the code followed by a space, a hyphen or the end of the line; multiline replies complete) to a command or to the message data are definite and retryable (`provider-error`); message data without such a reply and without acceptance is unknown. An unknown outcome that ends the fifth attempt dead-letters. A manual N7 retry is an operator decision outside the automatic bound and retains `unknownOutcomes`.
 

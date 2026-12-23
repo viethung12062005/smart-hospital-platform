@@ -2,7 +2,10 @@ package org.shp.notification.app;
 
 import java.util.Optional;
 import org.bson.Document;
+import org.shp.notification.config.NotificationChannelSettings;
 import org.shp.notification.infra.MongoDpoAlertQueue;
+import org.shp.notification.infra.ReminderSlaMetrics;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -12,11 +15,24 @@ public class DpoAlertWorkLoop {
 
   private final MongoDpoAlertQueue queue;
   private final DpoAlertSender sender;
+  private final NotificationChannelSettings channelSettings;
+  private final ReminderSlaMetrics slaMetrics;
 
   public DpoAlertWorkLoop(MongoDpoAlertQueue queue, DpoAlertSender sender) {
+    this(queue, sender, NotificationChannelSettings.emailOnly(), null);
+  }
 
+  @Autowired
+  public DpoAlertWorkLoop(
+      MongoDpoAlertQueue queue,
+      DpoAlertSender sender,
+      NotificationChannelSettings channelSettings,
+      ReminderSlaMetrics slaMetrics) {
     this.queue = queue;
     this.sender = sender;
+    this.channelSettings =
+        channelSettings == null ? NotificationChannelSettings.emailOnly() : channelSettings;
+    this.slaMetrics = slaMetrics;
   }
 
   /**
@@ -49,6 +65,14 @@ public class DpoAlertWorkLoop {
     String recipientRef = claimed.getString("recipientRef");
 
     String channel = claimed.getString("channel");
+
+    if (!channelSettings.isEnabled(channel)) {
+      boolean marked = queue.markNotDeliverable(claimed, "channel-disabled");
+      if (marked && slaMetrics != null) {
+        slaMetrics.recordUndeliverable("dpo-alert", "channel-disabled");
+      }
+      return marked;
+    }
 
     Optional<String> recipient;
 

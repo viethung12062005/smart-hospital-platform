@@ -43,7 +43,7 @@ log lines that contain personal data into issues or chat.
 | Finding | Action |
 |---|---|
 | Pods restarting or not ready | Find the cause in the pod events; if it started with a release, roll back (below) |
-| One channel rejects or times out | Check the provider status and its credential in the secret store; reminders retry with backoff and fall back to email where possible |
+| One channel rejects or times out | Check the provider status and its credential in the secret store; reminders retry with backoff |
 | MongoDB errors | Restore MongoDB health first; due reminders are sent after recovery |
 | All pods healthy, latency high, no provider errors | Due reminders exceed the send rate; add replicas through a `shp-gitops` pull request |
 | Dead letters after the cause is fixed | An admin lists them with `GET /api/v1/notifications/dead-letters` and requeues each with `POST /api/v1/notifications/dead-letters/{id}/retry`; a retry is refused once the appointment has started |
@@ -54,9 +54,9 @@ The query below is back at or above 0.99 (the alert then resolves), and the dead
 
 ```promql
 (
-(sum(increase(shp_notification_send_latency_seconds_bucket{service="notification", namespace="shp-apps", kind=~"t-.*", le=~"300(\\.0)?"}[1h])) or vector(0))
+(sum(increase(shp_notification_reminder_sla_total{service="notification", namespace="shp-apps", kind=~"t-.*", outcome="met"}[1h])) or vector(0))
 /
-((sum(increase(shp_notification_send_latency_seconds_count{service="notification", namespace="shp-apps", kind=~"t-.*"}[1h])) or vector(0)) + (sum(increase(shp_notification_send_failed_total{service="notification", namespace="shp-apps", kind=~"t-.*"}[1h])) or vector(0)))
+(sum(increase(shp_notification_reminder_sla_total{service="notification", namespace="shp-apps", kind=~"t-.*", outcome=~"met|missed"}[1h])) or vector(0))
 )
 ```
 
@@ -74,5 +74,5 @@ patients by another route.
 ## Blind spots
 
 - A stopped sender records nothing, so this alert stays silent. Use the pod and target health alerts for that case.
-- The notification service creates the latency and failure series at zero when it starts. An event in a new pod before
+- The notification service creates the reminder outcome series at zero when it starts. An event in a new pod before
   Prometheus scraped it once is still missed by `increase`.

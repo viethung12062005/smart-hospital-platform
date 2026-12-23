@@ -13,12 +13,13 @@ import { BackBar, Card, Loading, PageHeader, ProblemAlert } from '@/components/u
 import { VN_MOBILE_PHONE_RE } from './registrationForm';
 
 const PHONE = VN_MOBILE_PHONE_RE;
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const RESEND_SECONDS = 30;
 
 /**
  * WEB-36 (US-078 / SCR:claim-record): link an existing hospital record via C27 -> C28.
- * Neutrality (AC-CL.2): C27 always renders the identical neutral banner and OTP step whether or
- * not a record matched, never revealing patient identity or match status before OTP verification.
+ * Verification codes are delivered by email only; phone-only requests are refused with a clear
+ * message and never display "code sent". Neutrality (AC-CL.2) is preserved for valid email requests.
  */
 export function ClaimRecordPage() {
   const { t } = useTranslation();
@@ -28,6 +29,7 @@ export function ClaimRecordPage() {
   const [family, setFamily] = useState('');
   const [given, setGiven] = useState('');
   const [birthDate, setBirthDate] = useState('');
+  const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [otp, setOtp] = useState('');
   const [sent, setSent] = useState(false);
@@ -46,7 +48,14 @@ export function ClaimRecordPage() {
   }, [counting]);
 
   const claimMut = useMutation({
-    mutationFn: () => claimRecord({ family, given, birthDate, phone }),
+    mutationFn: () =>
+      claimRecord({
+        family,
+        given,
+        birthDate,
+        email,
+        phone: phone.trim() || undefined,
+      }),
     onSuccess: () => {
       setSent(true);
       setResendIn(RESEND_SECONDS);
@@ -70,9 +79,19 @@ export function ClaimRecordPage() {
   const birth = dayjs(birthDate);
   const birthInvalid =
     !!birthDate && (!birth.isValid() || birth.isAfter(today) || birth.isBefore(today.subtract(120, 'year')));
-  const phoneInvalid = !!phone.trim() && !PHONE.test(phone.trim());
+  const trimmedEmail = email.trim();
+  const trimmedPhone = phone.trim();
+  const emailInvalid = !!trimmedEmail && !EMAIL_RE.test(trimmedEmail);
+  const phoneInvalid = !!trimmedPhone && !PHONE.test(trimmedPhone);
+  const phoneOnlyError = submittedForm && !trimmedEmail && !!trimmedPhone;
   const formValid =
-    !!family.trim() && !!given.trim() && !!birthDate && !birthInvalid && !!phone.trim() && !phoneInvalid;
+    !!family.trim() &&
+    !!given.trim() &&
+    !!birthDate &&
+    !birthInvalid &&
+    !!trimmedEmail &&
+    !emailInvalid &&
+    !phoneInvalid;
   const otpValid = /^\d{6}$/.test(otp.trim());
 
   function editField(apply: () => void): void {
@@ -96,7 +115,7 @@ export function ClaimRecordPage() {
     claimMut.mutate();
   }
 
-  function resendBySms(): void {
+  function resendCode(): void {
     if (resendIn > 0 || !formValid || claimMut.isPending) return;
     claimMut.mutate();
   }
@@ -114,6 +133,7 @@ export function ClaimRecordPage() {
     'otp-locked': t('claim.err.otp-locked'),
     'otp-rate-limited': t('claim.err.otp-rate-limited'),
     'record-already-linked': t('claim.err.record-already-linked'),
+    'validation-failed': t('claim.err.email-required'),
   };
 
   const alreadyLinkedErr = verifyMut.error instanceof ApiError && verifyMut.error.code === 'record-already-linked';
@@ -194,21 +214,35 @@ export function ClaimRecordPage() {
                   <TextInput
                     required
                     disabled={claimMut.isPending}
+                    type="email"
+                    label={t('claim.emailLabel')}
+                    placeholder="email@example.com"
+                    value={email}
+                    onChange={(e) => {
+                      const v = e.currentTarget.value;
+                      editField(() => setEmail(v));
+                    }}
+                    error={
+                      phoneOnlyError
+                        ? t('claim.err.email-required')
+                        : submittedForm && !trimmedEmail
+                          ? t('profile.errRequired')
+                          : submittedForm && emailInvalid
+                            ? t('profile.errEmail')
+                            : undefined
+                    }
+                  />
+                  <TextInput
+                    disabled={claimMut.isPending}
                     type="tel"
-                    label={t('claim.phoneLabel')}
+                    label={t('claim.phoneOptionalLabel')}
                     placeholder="0901234567"
                     value={phone}
                     onChange={(e) => {
                       const v = e.currentTarget.value;
                       editField(() => setPhone(v));
                     }}
-                    error={
-                      submittedForm && !phone.trim()
-                        ? t('profile.errRequired')
-                        : submittedForm && phoneInvalid
-                          ? t('profile.errPhone')
-                          : undefined
-                    }
+                    error={submittedForm && phoneInvalid ? t('profile.errPhone') : undefined}
                   />
                 </SimpleGrid>
 
@@ -261,9 +295,9 @@ export function ClaimRecordPage() {
                         variant="default"
                         disabled={resendIn > 0 || claimMut.isPending}
                         loading={claimMut.isPending}
-                        onClick={resendBySms}
+                        onClick={resendCode}
                       >
-                        {resendIn > 0 ? t('claim.resendSmsWait', { seconds: resendIn }) : t('claim.resendSms')}
+                        {resendIn > 0 ? t('claim.resendWait', { seconds: resendIn }) : t('claim.resend')}
                       </Button>
                     </Group>
                   </Stack>

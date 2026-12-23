@@ -733,7 +733,8 @@ export interface ClaimRecordInput {
   readonly family: string;
   readonly given: string;
   readonly birthDate: string;
-  readonly phone: string;
+  readonly email: string;
+  readonly phone?: string;
 }
 
 export interface ClaimRecordStatus {
@@ -745,7 +746,7 @@ export interface ClaimRecordLinked {
   readonly patientId: string;
 }
 
-/** C27: find a matching active hospital record and send an OTP to its phone on file (always 200 claim-sent). */
+/** C27: find a matching active hospital record and send an OTP to its email on file (200 claim-sent when accepted). */
 export async function claimRecord(input: ClaimRecordInput): Promise<ClaimRecordStatus> {
   const { data } = await apiRequest<ClaimRecordStatus>('/api/v1/me/claim-record', {
     method: 'POST',
@@ -755,7 +756,8 @@ export async function claimRecord(input: ClaimRecordInput): Promise<ClaimRecordS
         given: input.given.trim().split(/\s+/).filter(Boolean),
       },
       birthDate: input.birthDate,
-      phone: input.phone.trim(),
+      ...(input.email.trim() ? { email: input.email.trim().toLowerCase() } : {}),
+      ...(input.phone?.trim() ? { phone: input.phone.trim() } : {}),
     },
   });
   return data;

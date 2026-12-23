@@ -32,7 +32,7 @@ import org.springframework.web.util.UriUtils;
 /**
  * S18 {@code GET /internal/v1/appointments/{id}} (08-api-scheduling §5, 07-api-conventions §8,
  * 15-authorization §7): returns the full FHIR {@code Appointment} for trusted calling services
- * ({@code clinical} and {@code ml}).
+ * ({@code clinical}, {@code ml} and {@code notification}).
  *
  * <p>Registered as a servlet filter (instead of an MVC controller) because callers authenticate
  * with workload-identity service tokens whose {@code roles} claim carries {@code

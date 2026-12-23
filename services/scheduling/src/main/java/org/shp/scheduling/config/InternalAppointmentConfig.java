@@ -24,7 +24,8 @@ class InternalAppointmentConfig {
       Clock clock,
       @Value("${shp.scheduling.internal-appointments.required-role:internal.scheduling}")
           String requiredRole,
-      @Value("${shp.scheduling.internal-appointments.allowed-clients:svc-clinical,svc-ml}")
+      @Value(
+              "${shp.scheduling.internal-appointments.allowed-clients:svc-clinical,svc-ml,svc-notification}")
           Set<String> allowedClients) {
     var registration =
         new FilterRegistrationBean<>(

@@ -287,7 +287,8 @@
         "basic"
       ],
       "optionalClientScopes": [
-        "call-clinical"
+        "call-clinical",
+        "call-scheduling"
       ],
       "protocolMappers": [
         {
@@ -850,7 +851,8 @@
       "enabled": true,
       "serviceAccountClientId": "svc-notification",
       "realmRoles": [
-        "internal.clinical"
+        "internal.clinical",
+        "internal.scheduling"
       ]
     },
     {

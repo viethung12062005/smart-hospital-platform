@@ -14,10 +14,15 @@ import org.shp.events.CloudEvent;
 import org.shp.events.Uuids;
 import org.shp.notification.domain.Reminder;
 import org.shp.notification.domain.ReminderKind;
+import org.shp.notification.infra.QuietHoursSlaBaseline;
+import org.shp.notification.infra.ReminderSlaMetrics;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 
@@ -52,11 +57,18 @@ public final class ReminderService {
   private final MongoTemplate mongo;
   private final TransactionTemplate tx;
   private final Clock clock;
+  private final ReminderSlaMetrics slaMetrics;
 
   public ReminderService(MongoTemplate mongo, TransactionTemplate tx, Clock clock) {
+    this(mongo, tx, clock, null);
+  }
+
+  public ReminderService(
+      MongoTemplate mongo, TransactionTemplate tx, Clock clock, ReminderSlaMetrics slaMetrics) {
     this.mongo = mongo;
     this.tx = tx;
     this.clock = clock;
+    this.slaMetrics = slaMetrics;
   }
 
   /**
@@ -72,7 +84,8 @@ public final class ReminderService {
             subjectRef(text(data, "appointmentId")),
             text(data, "patientId"),
             instant(data, "start"),
-            now));
+            now),
+        optionalMetadata(data));
   }
 
   /** E2: Cancel outstanding reminders and schedule one cancellation notice. */
@@ -83,22 +96,26 @@ public final class ReminderService {
     Instant appointmentStart = instant(data, "start");
     Instant now = clock.instant();
 
-    MongoMessaging.inTransaction(
-        tx,
-        () -> {
-          recordClosedAppointment(subjectRef, "cancelled", now);
-          cancelOutstanding(subjectRef, now, true);
-          saveNew(
-              List.of(
-                  reminder(
-                      subjectRef,
-                      patientId,
-                      ReminderKind.CANCELLATION,
-                      appointmentStart,
-                      now,
-                      now)));
-          return null;
-        });
+    List<String> missedKinds =
+        MongoMessaging.inTransaction(
+            tx,
+            () -> {
+              recordClosedAppointment(subjectRef, "cancelled", now);
+              List<String> missed =
+                  cancelOutstanding(subjectRef, now, true, "appointment-cancelled");
+              saveNew(
+                  List.of(
+                      reminder(
+                          subjectRef,
+                          patientId,
+                          ReminderKind.CANCELLATION,
+                          appointmentStart,
+                          now,
+                          now)),
+                  optionalMetadata(data));
+              return missed;
+            });
+    recordMissedSla(missedKinds);
   }
 
   /**
@@ -118,28 +135,63 @@ public final class ReminderService {
       throw new IllegalArgumentException("Reschedule requires different appointment IDs");
     }
 
-    MongoMessaging.inTransaction(
-        tx,
+    List<String> missedKinds =
+        MongoMessaging.inTransaction(
+            tx,
+            () -> {
+              recordClosedAppointment(oldSubject, "rescheduled", now);
+              List<String> missed =
+                  cancelOutstanding(oldSubject, now, false, "appointment-rescheduled");
+              saveNew(
+                  bookingReminders(newSubject, patientId, newStart, now), optionalMetadata(data));
+
+              mongo.updateFirst(
+                  Query.query(
+                      Criteria.where("subjectRef")
+                          .is(newSubject)
+                          .and("kind")
+                          .is(ReminderKind.BOOKING_CONFIRMATION.value())
+                          .and("status")
+                          .is(Reminder.STATUS_SCHEDULED)),
+                  new Update()
+                      .set("noticeType", "reschedule")
+                      .set("previousStart", Date.from(oldStart)),
+                  COLLECTION);
+
+              return missed;
+            });
+    recordMissedSla(missedKinds);
+  }
+
+  /**
+   * Increments missed-SLA counters only after the outermost transaction commits, so a rolled-back
+   * and retried inbox event is never double-counted. Increments directly when no transaction is
+   * active. A process crash between MongoDB commit and the after-commit callback may lose one
+   * metric count; no reconciliation job is maintained.
+   */
+  private void recordMissedSla(List<String> missedKinds) {
+    if (slaMetrics == null || missedKinds == null || missedKinds.isEmpty()) {
+      return;
+    }
+    List<String> snapshot = List.copyOf(missedKinds);
+    Runnable increment =
         () -> {
-          recordClosedAppointment(oldSubject, "rescheduled", now);
-          cancelOutstanding(oldSubject, now, false);
-          saveNew(bookingReminders(newSubject, patientId, newStart, now));
-
-          mongo.updateFirst(
-              Query.query(
-                  Criteria.where("subjectRef")
-                      .is(newSubject)
-                      .and("kind")
-                      .is(ReminderKind.BOOKING_CONFIRMATION.value())
-                      .and("status")
-                      .is(Reminder.STATUS_SCHEDULED)),
-              new Update()
-                  .set("noticeType", "reschedule")
-                  .set("previousStart", Date.from(oldStart)),
-              COLLECTION);
-
-          return null;
-        });
+          for (String kind : snapshot) {
+            slaMetrics.recordSla(kind, "missed");
+          }
+        };
+    if (TransactionSynchronizationManager.isSynchronizationActive()
+        && TransactionSynchronizationManager.isActualTransactionActive()) {
+      TransactionSynchronizationManager.registerSynchronization(
+          new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+              increment.run();
+            }
+          });
+    } else {
+      increment.run();
+    }
   }
 
   private List<Reminder> bookingReminders(
@@ -178,24 +230,131 @@ public final class ReminderService {
     mongo.upsert(query, update, APPOINTMENT_STATES);
   }
 
-  private void cancelOutstanding(
-      String subjectRef, Instant now, boolean preserveCancellationNotice) {
-    Query query =
+  private List<String> cancelOutstanding(
+      String subjectRef, Instant now, boolean preserveCancellationNotice, String cancelReason) {
+    Date slaCutoff =
+        Date.from(now.minus(org.shp.notification.infra.MongoReminderWorkQueue.SLA_WINDOW));
+
+    // Quiet hours move the SLA deadline even when no worker has claimed the reminder yet.
+    new QuietHoursSlaBaseline(mongo).freezeDue(Criteria.where("subjectRef").is(subjectRef), now);
+
+    // 1. Classify eligible not-in-flight reminders: before the 5-minute SLA deadline -> excluded;
+    //    at or past the deadline with slaOutcome absent -> missed (counted once after tx commit).
+    Criteria notInFlight =
+        new Criteria()
+            .orOperator(
+                Criteria.where("status").is("scheduled"),
+                Criteria.where("status").is("sending").and("sendStartedAt").is(null));
+    Criteria withinSla =
+        new Criteria()
+            .orOperator(
+                Criteria.where("slaScheduledAt").gt(slaCutoff),
+                Criteria.where("slaScheduledAt").exists(false).and("scheduledAt").gt(slaCutoff),
+                Criteria.where("slaScheduledAt")
+                    .exists(false)
+                    .and("scheduledAt")
+                    .exists(false)
+                    .and("dueAt")
+                    .gt(slaCutoff));
+    Criteria pastSla =
+        new Criteria()
+            .orOperator(
+                Criteria.where("slaScheduledAt").lte(slaCutoff),
+                Criteria.where("slaScheduledAt").exists(false).and("scheduledAt").lte(slaCutoff),
+                Criteria.where("slaScheduledAt")
+                    .exists(false)
+                    .and("scheduledAt")
+                    .exists(false)
+                    .and("dueAt")
+                    .lte(slaCutoff));
+
+    Query cancelQuery =
         Query.query(
-            Criteria.where("subjectRef").is(subjectRef).and("status").in("scheduled", "sending"));
+            new Criteria().andOperator(Criteria.where("subjectRef").is(subjectRef), notInFlight));
+    Query excludeSlaQuery =
+        Query.query(
+            new Criteria()
+                .andOperator(
+                    Criteria.where("subjectRef").is(subjectRef),
+                    notInFlight,
+                    Criteria.where("slaOutcome").exists(false),
+                    withinSla));
+    Query missedSlaQuery =
+        Query.query(
+            new Criteria()
+                .andOperator(
+                    Criteria.where("subjectRef").is(subjectRef),
+                    notInFlight,
+                    Criteria.where("slaOutcome").exists(false),
+                    pastSla));
+    Query inFlightQuery =
+        Query.query(
+            Criteria.where("subjectRef")
+                .is(subjectRef)
+                .and("status")
+                .is("sending")
+                .and("sendStartedAt")
+                .ne(null));
 
     if (preserveCancellationNotice) {
-      query.addCriteria(Criteria.where("kind").ne(ReminderKind.CANCELLATION.value()));
+      Criteria notCancelNotice = Criteria.where("kind").ne(ReminderKind.CANCELLATION.value());
+      cancelQuery.addCriteria(notCancelNotice);
+      excludeSlaQuery.addCriteria(notCancelNotice);
+      missedSlaQuery.addCriteria(notCancelNotice);
+      inFlightQuery.addCriteria(notCancelNotice);
     }
 
-    Update update =
+    mongo.updateMulti(
+        excludeSlaQuery,
+        new Update().set("slaOutcome", "excluded").set("slaEvaluatedAt", Date.from(now)),
+        COLLECTION);
+
+    Update cancelAndMiss =
         new Update()
             .set("status", "cancelled")
+            .set("cancelReason", cancelReason)
+            .set("cancelRequestedAt", Date.from(now))
+            .set("lockedUntil", null)
+            .set("updatedAt", Date.from(now))
+            .set("completedAt", Date.from(now))
+            .set("slaOutcome", "missed")
+            .set("slaEvaluatedAt", Date.from(now));
+    List<String> missedKinds = new ArrayList<>();
+    while (true) {
+      Document missed =
+          mongo.findAndModify(
+              missedSlaQuery,
+              cancelAndMiss,
+              FindAndModifyOptions.options().returnNew(true),
+              Document.class,
+              COLLECTION);
+      if (missed == null) {
+        break;
+      }
+      missedKinds.add(missed.getString("kind"));
+    }
+
+    Update cancelUpdate =
+        new Update()
+            .set("status", "cancelled")
+            .set("cancelReason", cancelReason)
+            .set("cancelRequestedAt", Date.from(now))
             .set("lockedUntil", null)
             .set("updatedAt", Date.from(now))
             .set("completedAt", Date.from(now));
 
-    mongo.updateMulti(query, update, COLLECTION);
+    mongo.updateMulti(cancelQuery, cancelUpdate, COLLECTION);
+
+    // 2. Preserve in-flight provider sends (sendStartedAt != null) so the worker can still persist
+    //    the truthful delivery outcome; mark cancelRequestedAt so a failed send does not retry.
+    Update markInFlight =
+        new Update()
+            .set("cancelRequestedAt", Date.from(now))
+            .set("cancelReason", cancelReason)
+            .set("updatedAt", Date.from(now));
+
+    mongo.updateMulti(inFlightQuery, markInFlight, COLLECTION);
+    return missedKinds;
   }
 
   /**
@@ -350,11 +509,18 @@ public final class ReminderService {
         null);
   }
 
+  private void saveNew(List<Reminder> candidates) {
+    saveNew(candidates, java.util.Map.of());
+  }
+
   /**
    * Insert the milestones that the appointment does not have yet. Checked in the same transaction
    * as the insert; the unique index is the final guard when two deliveries race.
+   *
+   * <p>Uses {@link #APPOINTMENT_STATES} as the authoritative closed-appointment indicator; an
+   * expired reminder ({@code cancelReason = "expired"}) never suppresses later valid milestones.
    */
-  private void saveNew(List<Reminder> candidates) {
+  private void saveNew(List<Reminder> candidates, java.util.Map<String, String> metadata) {
     if (candidates.isEmpty()) {
       return;
     }
@@ -373,7 +539,8 @@ public final class ReminderService {
                   || stored.stream()
                       .anyMatch(document ->
                           ReminderKind.CANCELLATION.value().equals(document.getString("kind"))
-                              || "cancelled".equals(document.getString("status")));
+                              || ("cancelled".equals(document.getString("status"))
+                                  && !"expired".equals(document.getString("cancelReason"))));
 
           if (appointmentCancelled
               && candidates.stream()
@@ -387,9 +554,27 @@ public final class ReminderService {
                   .collect(Collectors.toSet());
           candidates.stream()
               .filter(reminder -> !existing.contains(reminder.kind().value()))
-              .forEach(reminder -> mongo.insert(toDocument(reminder), COLLECTION));
+              .forEach(reminder -> {
+                Document doc = toDocument(reminder);
+                metadata.forEach(doc::append);
+                mongo.insert(doc, COLLECTION);
+              });
           return null;
         });
+  }
+
+  private static java.util.Map<String, String> optionalMetadata(JsonNode data) {
+    java.util.Map<String, String> meta = new java.util.LinkedHashMap<>();
+    for (String field : List.of("doctorName", "place", "specialty")) {
+      JsonNode node = data.get(field);
+      if (node != null && node.isString()) {
+        String val = node.asString().strip();
+        if (!val.isEmpty()) {
+          meta.put(field, val);
+        }
+      }
+    }
+    return meta;
   }
 
   private static Document toDocument(Reminder reminder) {

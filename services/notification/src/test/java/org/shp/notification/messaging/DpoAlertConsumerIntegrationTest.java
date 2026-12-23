@@ -35,6 +35,7 @@ import org.shp.notification.app.NotificationMessage;
 import org.shp.notification.app.NotificationResult;
 import org.shp.notification.config.DpoAlertProperties;
 import org.shp.notification.config.DpoAlertScheduling;
+import org.shp.notification.config.NotificationChannelSettings;
 import org.shp.notification.infra.MongoDpoAlertQueue;
 import org.springframework.data.mongodb.MongoTransactionManager;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -87,7 +88,8 @@ class DpoAlertConsumerIntegrationTest {
     if (DB.collectionExists(MongoDpoAlertQueue.COLLECTION)) {
       DB.dropCollection(MongoDpoAlertQueue.COLLECTION);
     }
-    queue = new MongoDpoAlertQueue(DB, CLOCK);
+    var bothChannels = new NotificationChannelSettings(List.of("email", "push"));
+    queue = new MongoDpoAlertQueue(DB, CLOCK, bothChannels);
     queue.ensureCollections();
     inbox = new MongoInbox(DB, TX, CLOCK);
     alertService = new DpoAlertService(queue, TX);
@@ -124,7 +126,12 @@ class DpoAlertConsumerIntegrationTest {
           }
         };
 
-    workLoop = new DpoAlertWorkLoop(queue, new DpoAlertSender(List.of(email, push)));
+    workLoop =
+        new DpoAlertWorkLoop(
+            queue,
+            new DpoAlertSender(List.of(email, push), bothChannels, true),
+            bothChannels,
+            null);
   }
 
   @Test

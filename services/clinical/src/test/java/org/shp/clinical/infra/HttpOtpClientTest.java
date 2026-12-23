@@ -78,6 +78,42 @@ class HttpOtpClientTest {
   }
 
   @Test
+  void sendRefusedWith400DisabledChannelIsChannelUnsupported() {
+    server
+        .expect(requestTo("http://notification/internal/v1/otp/send"))
+        .andRespond(
+            withStatus(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(
+                    """
+                    { "title": "validation-failed",
+                      "status": 400,
+                      "detail": "Phone verification codes are not enabled; please use an email address." }
+                    """));
+    assertThatThrownBy(() -> client.send("claim-record", "+84901000061", "vi"))
+        .isInstanceOf(OtpClient.ChannelUnsupported.class)
+        .hasMessageContaining("not enabled");
+  }
+
+  @Test
+  void sendRefusedWith400EmailValidationFailureIsNotChannelUnsupported() {
+    server
+        .expect(requestTo("http://notification/internal/v1/otp/send"))
+        .andRespond(
+            withStatus(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(
+                    """
+                    { "title": "validation-failed",
+                      "status": 400,
+                      "detail": "Invalid email address" }
+                    """));
+    assertThatThrownBy(() -> client.send("claim-record", "bad@invalid", "vi"))
+        .isInstanceOf(IllegalStateException.class)
+        .isNotInstanceOf(OtpClient.ChannelUnsupported.class);
+  }
+
+  @Test
   void sendFailureIsAnError() {
     server
         .expect(requestTo("http://notification/internal/v1/otp/send"))

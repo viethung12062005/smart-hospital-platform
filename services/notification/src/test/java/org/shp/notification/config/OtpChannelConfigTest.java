@@ -36,19 +36,28 @@ class OtpChannelConfigTest {
 
   @Test
   void defaultsToFakeZaloSmsAndEmailAdapters() {
-    runner.run(context -> {
-      assertThat(context).hasNotFailed();
+    runner
+        .withPropertyValues("spring.profiles.active=test")
+        .run(context -> {
+          assertThat(context).hasNotFailed();
 
-      var channels = context.getBeansOfType(OtpChannel.class).values();
+          var channels = context.getBeansOfType(OtpChannel.class).values();
 
-      assertThat(channels)
-          .extracting(OtpChannel::name)
-          .containsExactlyInAnyOrder("zalo", "sms", "email");
+          assertThat(channels)
+              .extracting(OtpChannel::name)
+              .containsExactlyInAnyOrder("zalo", "sms", "email");
 
-      assertThat(channels)
-          .allMatch(FakeOtpChannel.class::isInstance)
-          .allMatch(OtpChannel::simulated);
-    });
+          assertThat(channels)
+              .allMatch(FakeOtpChannel.class::isInstance)
+              .allMatch(OtpChannel::simulated);
+        });
+  }
+
+  @Test
+  void omitsFakeOtpAdaptersOutsideLocalAndTestProfiles() {
+    runner
+        .withPropertyValues("spring.profiles.active=prod")
+        .run(context -> assertThat(context.getBeansOfType(OtpChannel.class)).isEmpty());
   }
 
   @Test

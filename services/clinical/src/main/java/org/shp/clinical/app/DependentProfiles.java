@@ -196,7 +196,7 @@ public class DependentProfiles {
     given.forEach(name::addGiven);
     p.addTelecom()
         .setSystem(ContactPointSystem.PHONE)
-        .setValue(guardianPhone); // reached through the guardian
+        .setValue(guardianPhone); // reached through the guardian; email is resolved at lookup time
     p.setGender(AdministrativeGender.fromCode(r.gender()));
     p.setBirthDateElement(new DateType(birth.toString()));
     p.addCommunication()

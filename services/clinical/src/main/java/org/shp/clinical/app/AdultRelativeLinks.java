@@ -27,6 +27,8 @@ import org.shp.web.auth.IdentityResolver;
 import org.shp.web.errors.ShpException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -100,6 +102,7 @@ public class AdultRelativeLinks {
   private final Clock clock;
   private final IdentityResolver identityResolver;
   private final ProfileLinkNotifier profileLinkNotifier;
+  private final boolean phoneOtpEnabled;
 
   public AdultRelativeLinks(
       MongoTemplate mongo,
@@ -109,6 +112,19 @@ public class AdultRelativeLinks {
       Clock clock,
       IdentityResolver identityResolver,
       ProfileLinkNotifier profileLinkNotifier) {
+    this(mongo, attempts, otp, audit, clock, identityResolver, profileLinkNotifier, "email");
+  }
+
+  @Autowired
+  public AdultRelativeLinks(
+      MongoTemplate mongo,
+      LinkAttempts attempts,
+      OtpClient otp,
+      AuditSink audit,
+      Clock clock,
+      IdentityResolver identityResolver,
+      ProfileLinkNotifier profileLinkNotifier,
+      @Value("${shp.notification.enabled-channels:email}") String enabledChannels) {
     this.mongo = mongo;
     this.attempts = attempts;
     this.otp = otp;
@@ -116,6 +132,7 @@ public class AdultRelativeLinks {
     this.clock = clock;
     this.identityResolver = identityResolver;
     this.profileLinkNotifier = profileLinkNotifier;
+    this.phoneOtpEnabled = RecordClaims.isPhoneOtpEnabled(enabledChannels);
   }
 
   /** C24: returns the {@code requestId}, whether or not a code was sent. */
@@ -142,6 +159,12 @@ public class AdultRelativeLinks {
     }
     String rawPhone = r.phone() == null ? "" : r.phone().strip();
     String rawEmail = r.email() == null ? "" : r.email().strip().toLowerCase(Locale.ROOT);
+    if (!phoneOtpEnabled && rawEmail.isEmpty()) {
+      throw new ShpException(
+          "validation-failed",
+          "Email is required to receive a verification code; phone verification codes are not"
+              + " enabled.");
+    }
     if (rawPhone.isEmpty() && rawEmail.isEmpty()) {
       throw new ShpException("validation-failed", "phone or email is required.");
     }
@@ -204,12 +227,20 @@ public class AdultRelativeLinks {
       if (!candidate.equals(ownPatientId) && !alreadyLinked(subject, candidate, now)) {
         String storedEmail = extractStoredEmail(matchedDoc);
         String otpTarget =
-            !rawEmail.isEmpty() ? rawEmail : (storedEmail != null ? storedEmail : phone);
-        try {
-          challengeId = otp.send(PURPOSE, otpTarget, "vi");
-          patientId = candidate;
-        } catch (RuntimeException e) {
-          LOG.warn("No code sent for a profile link: {}", e.getClass().getSimpleName());
+            !rawEmail.isEmpty()
+                ? rawEmail
+                : (storedEmail != null ? storedEmail : (phoneOtpEnabled ? phone : null));
+        if (otpTarget != null) {
+          try {
+            challengeId = otp.send(PURPOSE, otpTarget, "vi");
+            patientId = candidate;
+          } catch (OtpClient.ChannelUnsupported e) {
+            throw new ShpException(
+                "validation-failed",
+                "Phone verification codes are not enabled; please use an email address.");
+          } catch (RuntimeException e) {
+            LOG.warn("No code sent for a profile link: {}", e.getClass().getSimpleName());
+          }
         }
       }
     }

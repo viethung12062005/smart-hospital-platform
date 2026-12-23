@@ -31,7 +31,7 @@ ntf.device_tokens.createIndex({ ownerRef: 1 });
 ensureCollection(ntf, "reminders", { $jsonSchema: { bsonType: "object", required: ["_id", "subjectRef", "patientId", "kind", "dueAt", "status", "attempts", "createdAt", "updatedAt"], properties: {
   subjectRef: { bsonType: "string", pattern: "^(Appointment|DocumentReference)/[0-9a-f-]{36}$" },
   kind: { enum: ["booking-confirmation", "t-24h", "t-6h-risk", "t-2h", "cancellation", "result-available"] },
-  status: { enum: ["scheduled", "sending", "sent", "cancelled", "dead-lettered"] },
+  status: { enum: ["scheduled", "sending", "sent", "cancelled", "dead-lettered", "not-deliverable"] },
   attempts: { bsonType: "int", minimum: 0, maximum: 5 },
   dueAt: { bsonType: "date" },
   deliveries: { bsonType: "array", maxItems: 15, items: { bsonType: "object", required: ["attemptNo", "channel", "outcome", "attemptedAt"], properties: {

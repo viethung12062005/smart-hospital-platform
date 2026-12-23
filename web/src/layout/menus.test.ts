@@ -9,6 +9,7 @@ describe('menu by role', () => {
     expect(hrefs(['patient'])).toEqual([
       '/',
       '/profile',
+      '/notifications/preferences',
       '/documents',
       '/privacy',
       '/my-access-log',

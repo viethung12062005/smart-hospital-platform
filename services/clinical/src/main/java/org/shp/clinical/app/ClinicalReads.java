@@ -27,6 +27,15 @@ public interface ClinicalReads {
   /** A non-deleted Patient by id. */
   Optional<PatientFacts> patient(String patientId);
 
+  /**
+   * Current email of an authorised (active, non-expired) guardian of {@code patientId}, resolved
+   * dynamically at lookup time. Empty when no authorised guardian with an email exists. Never
+   * logged.
+   */
+  default Optional<String> activeGuardianEmail(String patientId, Instant now) {
+    return Optional.empty();
+  }
+
   /** Whether a non-deleted Practitioner exists. */
   boolean practitionerExists(String practitionerId);
 

@@ -192,7 +192,10 @@ export function createDb(now: Dayjs = dayjs()): MockDb {
     name: [{ family, given: [given] }],
     gender,
     birthDate,
-    telecom: [{ system: 'phone', value: `09000${String(10001 + i * 37).padStart(5, '0')}` }],
+    telecom: [
+      { system: 'phone', value: `09000${String(10001 + i * 37).padStart(5, '0')}` },
+      { system: 'email', value: `${id}@synthetic.example.test` },
+    ],
   }));
 
   // Slots: from this Monday to 21 days later, workdays (Mon–Fri), 13 slots per doctor per day.
