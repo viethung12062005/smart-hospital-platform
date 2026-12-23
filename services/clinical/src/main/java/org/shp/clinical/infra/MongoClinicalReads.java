@@ -59,6 +59,99 @@ public class MongoClinicalReads implements ClinicalReads {
   }
 
   @Override
+  public Optional<PractitionerSummary> practitionerSummary(String practitionerId) {
+    return live(practitionerId, PRACTITIONERS)
+        .map(d -> d.get("resource", Document.class))
+        .map(resource -> {
+          String displayName = practitionerName(resource);
+          String department = primaryDepartment(practitionerId);
+          return new PractitionerSummary(displayName, department);
+        });
+  }
+
+  private String primaryDepartment(String practitionerId) {
+    Query q =
+        Query.query(
+                Criteria.where("search.practitionerId").is(practitionerId).and("deleted").ne(true))
+            .with(Sort.by("_id"));
+    List<Document> roleDocs = mongo.find(q, Document.class, PRACTITIONER_ROLES);
+    return roleDocs.stream()
+        .filter(d -> {
+          Document search = d.get("search", Document.class);
+          return search != null && Boolean.TRUE.equals(search.getBoolean("active"));
+        })
+        .map(MongoClinicalReads::roleDepartment)
+        .filter(Objects::nonNull)
+        .findFirst()
+        .orElseGet(() ->
+            roleDocs.stream()
+                .map(MongoClinicalReads::roleDepartment)
+                .filter(Objects::nonNull)
+                .findFirst()
+                .orElse(null));
+  }
+
+  static String practitionerName(Document resource) {
+    if (resource == null) {
+      return null;
+    }
+    for (Document name : resource.getList("name", Document.class, List.of())) {
+      String text = name.getString("text");
+      if (text != null && !text.isBlank()) {
+        return text.strip();
+      }
+      String family = name.getString("family");
+      List<String> given = name.getList("given", String.class, List.of());
+      StringBuilder sb = new StringBuilder();
+      if (family != null && !family.isBlank()) {
+        sb.append(family.strip());
+      }
+      for (String g : given) {
+        if (g != null && !g.isBlank()) {
+          if (!sb.isEmpty()) {
+            sb.append(' ');
+          }
+          sb.append(g.strip());
+        }
+      }
+      if (!sb.isEmpty()) {
+        return sb.toString();
+      }
+    }
+    return null;
+  }
+
+  static String roleDepartment(Document roleDoc) {
+    Document resource = roleDoc.get("resource", Document.class);
+    if (resource != null) {
+      for (Document spec : resource.getList("specialty", Document.class, List.of())) {
+        String text = spec.getString("text");
+        if (text != null && !text.isBlank()) {
+          return text.strip();
+        }
+        for (Document coding : spec.getList("coding", Document.class, List.of())) {
+          String display = coding.getString("display");
+          if (display != null && !display.isBlank()) {
+            return display.strip();
+          }
+          String code = coding.getString("code");
+          if (code != null && !code.isBlank()) {
+            return code.strip();
+          }
+        }
+      }
+    }
+    Document search = roleDoc.get("search", Document.class);
+    if (search != null) {
+      String specialty = search.getString("specialty");
+      if (specialty != null && !specialty.isBlank()) {
+        return specialty.strip();
+      }
+    }
+    return null;
+  }
+
+  @Override
   public Optional<CareRow> careRelationship(String practitionerId, String patientId, Instant now) {
     Query q =
         Query.query(

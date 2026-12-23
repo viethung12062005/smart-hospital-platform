@@ -52,6 +52,7 @@ class InternalLookupFilterTest {
           Map.of(
               Route.CARE, Set.of("svc-document", "svc-ai", "svc-notification"),
               Route.ROLES, Set.of("svc-scheduling"),
+              Route.SUMMARY, Set.of("svc-audit"),
               Route.CONTACT, Set.of("svc-notification"),
               Route.AGE_BAND, Set.of("svc-scheduling")));
 
@@ -289,5 +290,31 @@ class InternalLookupFilterTest {
     signIn("svc-scheduling", "internal.clinical");
     when(lookups.ageBand(PAT)).thenReturn(Optional.empty());
     assertThat(get("/internal/v1/patients/" + PAT + "/age-band").getStatus()).isEqualTo(404);
+  }
+
+  // ---------- practitioner summary (A7 / A8) ----------
+
+  @Test
+  void practitionerSummaryIsReturnedForAuditService() throws Exception {
+    signIn("svc-audit", "internal.clinical");
+    when(lookups.practitionerSummary(PRAC))
+        .thenReturn(
+            Optional.of(
+                new org.shp.clinical.app.ClinicalReads.PractitionerSummary(
+                    "BS. Nguyen Minh Anh", "Cardiology")));
+    var res = get("/internal/v1/practitioners/" + PRAC + "/summary");
+    assertThat(res.getStatus()).isEqualTo(200);
+    assertThat(res.getContentAsString())
+        .isEqualTo("{\"displayName\":\"BS. Nguyen Minh Anh\",\"department\":\"Cardiology\"}");
+  }
+
+  @Test
+  void practitionerSummaryRejectsUnauthorizedCallerAndReturns404WhenUnknown() throws Exception {
+    signIn("svc-scheduling", "internal.clinical");
+    assertThat(get("/internal/v1/practitioners/" + PRAC + "/summary").getStatus()).isEqualTo(403);
+
+    signIn("svc-audit", "internal.clinical");
+    when(lookups.practitionerSummary(PRAC)).thenReturn(Optional.empty());
+    assertThat(get("/internal/v1/practitioners/" + PRAC + "/summary").getStatus()).isEqualTo(404);
   }
 }

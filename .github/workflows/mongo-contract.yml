@@ -1,6 +1,6 @@
 # Runs the MongoDB contract scripts (docs/03-architecture/detailed-design/04-db-notification-ml.md §2) against a
 # real MongoDB 8 replica set, so the collection validators and indexes cannot drift from the design (NTF-01, ML-11).
-# The scripts are idempotent, so the job runs the init script twice and then the 15 checks.
+# The scripts are idempotent, so the job runs the init script twice and then the 16 checks.
 name: mongo-contract
 on:
   pull_request:

@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://shp.example.org/schemas/clinical/data-request-submitted/v1.json",
+  "title": "shp.clinical.data-request-submitted.v1",
+  "description": "E14: patient submitted a personal data export request. IDs/codes/timestamps/status only, no PII. Only optional fields may be added within the same version.",
+  "type": "object",
+  "required": [
+    "requestId",
+    "patientId",
+    "requestedAt"
+  ],
+  "properties": {
+    "requestId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "patientId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "requestedAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}
