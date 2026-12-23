@@ -17,9 +17,12 @@ export const NOW = new Date('2026-11-04T09:00:00+07:00');
  * Open the web app in mock-data mode and sign in with the chosen role. The mock session lives in page memory, so later steps
  * must navigate client-side (goClient) instead of reloading the page.
  */
-export async function loginAs(page: Page, role: Role, now: Date = NOW) {
-  await page.clock.setFixedTime(now);
+export async function loginAs(page: Page, role: Role, now: Date = NOW, signInAt?: Date) {
+  await page.clock.install({ time: now }); // Date.now and timers both controlled; fastForward moves them together
   await page.goto('/login');
+  // Mock data is built at `now`; signing in at a later time avoids a clock jump inside the session, which the idle
+  // sign-out (NFR-SEC14, wall clock) correctly treats as inactivity.
+  if (signInAt) await page.clock.setFixedTime(signInAt);
   await page.locator('.shp-kpi', { hasText: ROLE_LABEL[role] }).first().click();
   await expect(page.getByRole('navigation').or(page.locator('header')).first()).toBeVisible();
 }

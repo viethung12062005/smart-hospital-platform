@@ -10,9 +10,12 @@ permissions:
   contents: read
 jobs:
   ci:
-    uses: viethung12062005/shp-platform-templates/.github/workflows/python-ci.yml@v0.2.0
+    uses: viethung12062005/shp-platform-templates/.github/workflows/python-ci.yml@v0.2.1
     with:
       working-directory: services/ml
+      # Reviewed, dated exceptions; reason and removal condition: docs/04-devops/dependency-check-suppressions.md
+      pip-audit-exceptions: |
+        GHSA-fhjh-xqqj-cjf5 2027-01-31
   container:
     needs: ci
     uses: viethung12062005/shp-platform-templates/.github/workflows/container.yml@v0.2.0
