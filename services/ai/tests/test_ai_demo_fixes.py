@@ -16,6 +16,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -425,9 +426,13 @@ def test_bug1_kb_retry_indexing_via_approve_clears_index_error_and_reindexes() -
 # ===========================================================================
 
 
-def test_bug4_cancel_fetches_real_weak_etag_and_enriches_cancel_summary() -> None:
+def test_bug4_cancel_fetches_real_weak_etag_and_enriches_cancel_summary(monkeypatch: pytest.MonkeyPatch) -> None:
     appt_id = "33333333-3333-4333-8333-333333333333"
     seen_if_match: list[str] = []
+    # Pin the hospital clock before the fixed appointment start (2026-12-23T01:30Z), so the appointment stays
+    # upcoming whenever the suite runs. The date text asserted below comes from the appointment start, not from now.
+    fixed_now = datetime(2026, 12, 20, 10, 0, tzinfo=ZoneInfo("Asia/Ho_Chi_Minh"))
+    monkeypatch.setattr("shp_ai.booking.service.hospital_now", lambda: fixed_now)
 
     def sched_handler(req: httpx.Request) -> httpx.Response:
         if req.method == "GET" and req.url.path == "/fhir/Appointment":
