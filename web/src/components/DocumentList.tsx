@@ -238,10 +238,10 @@ function DocumentLink({ documentId, name }: { readonly documentId: string; reado
         variant="light"
         leftSection={<IconEye size={14} />}
         loading={link.isPending}
-        aria-label={`Xem tài liệu ${name}`}
+        aria-label={t('documents.viewDocumentNamed', { name })}
         onClick={handleInlineView}
       >
-        Xem tài liệu
+        {t('documents.viewDocument')}
       </Button>
       <ProblemAlert error={displayError} messages={{ 'invalid-state-transition': t('documents.notAvailable') }} />
 
@@ -279,7 +279,7 @@ function DocumentLink({ documentId, name }: { readonly documentId: string; reado
                   }
                 }}
               >
-                Mở trong tab mới
+                {t('documents.openNewTab')}
               </Button>
               <Button
                 component="a"
@@ -289,7 +289,7 @@ function DocumentLink({ documentId, name }: { readonly documentId: string; reado
                 variant="default"
                 leftSection={<IconDownload size={14} />}
               >
-                Tải xuống máy
+                {t('documents.downloadFile')}
               </Button>
             </Group>
             <div
