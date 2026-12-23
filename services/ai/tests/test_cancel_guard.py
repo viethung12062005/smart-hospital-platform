@@ -231,7 +231,11 @@ def test_rule_b_just_booked_with_extra_details_fails_closed(message: str) -> Non
     assert not is_plain_just_booked_cancel(message)
     result = _run_cancel_turn(message, [APPT_1, APPT_2], last_booked_appointment_id=APPT_2_ID)
     assert result.proposal is None
-    assert "1." in result.reply and "2." in result.reply
+    if "24/12" in message:  # the named day narrows the list to the one visit on that day: still no card
+        assert "1. 14:00 ngày 24/12/2026" in result.reply
+        assert "2." not in result.reply
+    else:
+        assert "1." in result.reply and "2." in result.reply
 
 
 # ---------------------------------------------------------------------------

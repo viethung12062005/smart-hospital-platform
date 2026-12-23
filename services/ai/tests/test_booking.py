@@ -971,7 +971,7 @@ def test_a_date_not_tied_to_the_wanted_visit_is_ignored(message: str) -> None:
         ("Đặt lịch khám cho con tôi ngày 25/12", date(2026, 12, 25)),
         ("Đặt lịch giúp tôi ngày 25/12", date(2026, 12, 25)),
         ("Dat lich cho toi ngay 25/12", date(2026, 12, 25)),
-        ("Thứ năm ngày 25/12 có lịch khám không?", date(2026, 12, 25)),
+        ("Thứ sáu ngày 25/12 có lịch khám không?", date(2026, 12, 25)),  # 25/12/2026 is a Friday
         ("Đặt lịch khám thứ 6 ngày 25/12", date(2026, 12, 25)),
         ("Bác sĩ Mai có lịch ngày 25/12 không?", date(2026, 12, 25)),
         # Relative dates tied to a booking clause resolve over unrelated dates in other clauses.
@@ -2065,3 +2065,127 @@ def test_spaced_hour_minute_before_comma_locks_the_date(message: str, expected: 
 )
 def test_multiline_duration_after_day_month_is_not_a_date(message: str, expected: date | None) -> None:
     assert requested_date(message, date(2026, 12, 22)) == expected
+
+
+# AIP-15: the requested-date rules of the booking assistant.
+_OTHER_ID = "77777777-7777-4777-8777-777777777777"
+# 09:00 on 24 December in the hospital's zone, the second of two upcoming bookings.
+_OTHER_APPOINTMENT = {
+    "id": _OTHER_ID,
+    "start": "2026-12-24T02:00:00Z",
+    "specialty": [{"coding": [{"code": "cardiology"}]}],
+    "participant": [{"actor": {"reference": "Practitioner/doc-2", "display": "BS. Trần Văn Nam"}}],
+}
+
+
+class _NeverCalledRouter:
+    def complete(self, *a: Any, **kw: Any) -> Any:
+        raise AssertionError("the model must not be called for an unusable date")
+
+
+class _UnusedScheduling:
+    def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
+        return []
+
+    def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
+        return []
+
+    def search_slots(self, *a: Any) -> list[Any]:
+        raise AssertionError("no slot search for an unusable date")
+
+
+@pytest.mark.parametrize(
+    ("message", "typed"),
+    [
+        ("Đặt lịch khám tim mạch ngày 05/12/2026 giúp tôi", "05/12/2026"),  # past, two days ago
+        ("Đặt lịch khám tim mạch ngày 06/12/2026 giúp tôi", "06/12/2026"),  # yesterday in VN, still today in UTC
+        ("Đặt lịch khám tim mạch ngày 01/12 giúp tôi", "01/12"),  # past, a year-less date with no near next year
+        ("Đặt lịch khám tim mạch ngày 31/02/2027 giúp tôi", "31/02/2027"),  # impossible day
+        ("Đặt lịch khám tim mạch ngày 20/12/2027 giúp tôi", "20/12/2027"),  # beyond the 366-day horizon
+    ],
+)
+def test_unusable_requested_date_is_answered_without_searching(message: str, typed: str) -> None:
+    """Item 1: the patient gets the typed date back with a clear answer; no other day is searched in its place."""
+    from shp_ai.booking import service
+
+    result = service.run_turn(_NeverCalledRouter(), _UnusedScheduling(), "patient-1", [], message)  # type: ignore[arg-type]
+    assert result.options == [] and result.proposal is None
+    assert typed in result.reply and "không hợp lệ" in result.reply
+
+
+def test_typed_date_still_drives_the_search_when_the_mask_replaces_it(api: Any) -> None:
+    """Item 2: the model sees the date masked, yet the search runs on the date the patient typed."""
+    seen: list[list[str]] = []
+    http = _slots_by_start(["2026-12-25T02:00:00Z"], seen)  # 09:00 on Friday 25 December
+    model_inputs: list[str] = []
+
+    def reply(msgs: Sequence[ChatMessage]) -> tuple[ToolCall, ...] | None:
+        model_inputs.extend(m.content for m in msgs if m.role == "user")
+        if [m for m in msgs if m.role == "tool"]:
+            return None
+        # The model picks a week that does not contain the typed day.
+        return _call(SEARCH_SLOTS, {"specialty": "cardiology", "from": "2026-12-30", "to": "2027-01-06"})
+
+    model = FakeProvider("deepseek", tool_reply=reply, reply=lambda msgs: "Đây là kết quả.")
+    tc, _ = api(providers=fake_providers(deepseek=model), scheduling_http=http)
+    with tc:
+        message = "Đặt lịch khám Tim mạch ngày 25/12/2026 buổi sáng giúp tôi"
+        body = tc.post(CHAT, json={"message": message}, headers=bearer(**PATIENT)).json()
+    assert not any("25/12/2026" in text for text in model_inputs)  # the mask did replace it
+    assert seen == [["ge2026-12-25", "lt2026-12-26"]]
+    assert [o["label"] for o in body["options"]] == ["Thứ Sáu, 25/12, 09:00"]
+
+
+def test_cancel_narrows_to_the_named_day_when_several_bookings_exist() -> None:
+    """Item 3: the list offered for cancelling holds only the booking on the named day."""
+    from shp_ai.booking import service
+    from shp_platform.llm.router import RouterResult
+
+    class TextOnlyRouter:
+        def complete(self, *a: Any, **kw: Any) -> RouterResult:
+            return RouterResult(answered=True, text="Bạn muốn hủy lịch nào?", tool_calls=())
+
+    class TwoBookings(_UnusedScheduling):
+        def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
+            return [OWN_APPOINTMENT, _OTHER_APPOINTMENT]
+
+    result = service.run_turn(TextOnlyRouter(), TwoBookings(), "patient-1", [], "Hủy lịch ngày 24/12 giúp tôi")  # type: ignore[arg-type]
+    assert result.proposal is None
+    assert result.cancel_choices == [_OTHER_ID]
+    assert "24/12/2026" in result.reply and "23/12/2026" not in result.reply
+
+    # A named day without a booking says so, and then lists the upcoming bookings as before.
+    result = service.run_turn(TextOnlyRouter(), TwoBookings(), "patient-1", [], "Hủy lịch ngày 25/12 giúp tôi")  # type: ignore[arg-type]
+    assert result.proposal is None
+    assert "25/12/2026" in result.reply and "không có lịch hẹn" in result.reply
+    assert result.cancel_choices == [OWN_ID, _OTHER_ID]
+
+
+def test_slots_never_come_from_another_day_than_the_one_requested() -> None:
+    """Item 4: a requested day that has no free slot is never filled with another day's slots."""
+    from shp_ai.booking import service
+    from shp_platform.llm.router import RouterResult
+
+    class SearchThenText:
+        def __init__(self) -> None:
+            self.rounds = 0
+
+        def complete(self, *a: Any, **kw: Any) -> RouterResult:
+            self.rounds += 1
+            if self.rounds == 1:
+                return RouterResult(answered=True, text="", tool_calls=_call(*_search("all")))
+            return RouterResult(answered=True, text="Bạn chọn ngày khác nhé.", tool_calls=())
+
+    class OnlyNextDay(_UnusedScheduling):
+        def search_slots(self, *a: Any) -> list[dict[str, Any]]:
+            return [{"id": SLOT_ID, "start": "2026-12-26T03:00:00Z"}]  # 10:00 on 26 December, any range asked
+
+    result = service.run_turn(
+        SearchThenText(),  # type: ignore[arg-type]
+        OnlyNextDay(),  # type: ignore[arg-type]
+        "patient-1",
+        [],
+        "Đặt lịch khám Tim mạch ngày 25/12/2026",
+    )
+    assert result.options == [] and result.proposal is None
+    assert "26/12" not in result.reply
