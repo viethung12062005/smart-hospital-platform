@@ -4,7 +4,7 @@
 
 | Topic | Convention |
 |---|---|
-| Format | **CloudEvents 1.0**, JSON (`application/cloudevents+json`) |
+| Format | **CloudEvents 1.0**, structured JSON; the message declares content-type `application/json` (not `application/cloudevents+json`, see Publishing). The Python bus publishes the same way; `EventConsumers` also rebuilds the envelope from `ce_*` headers for old messages that still carry `application/cloudevents+json` |
 | Name (`type`) | `shp.<context>.<event>.v<N>`; breaking changes → `v2`, published in parallel with `v1` for at least one sprint |
 | Publishing | **Transactional outbox** (`outbox` table/collection in the same transaction as the data change); the relay polls every 1 second and publishes to the bus, marking `publishedAt` |
 | Delivery | **At least once**; consumers **must be idempotent** using the `inbox` table (`consumer`, `messageId` = CloudEvents `id`) |
@@ -19,12 +19,12 @@
 
 | Topic | Implementation |
 |---|---|
-| Publishing | `StreamEventPublisher` (implements `EventPublisher`) sends via `StreamBridge` to the binding `shp-events-out-0` (destination `shp-events`); the body is the full CloudEvent JSON (structured) but declares content-type `application/json`, because with `application/cloudevents+json` Spring Cloud Function extracts the envelope into headers. The service's outbox relay calls this publisher |
+| Publishing | `StreamEventPublisher` (implements `EventPublisher`) sends via `StreamBridge` to the binding `shp-events-out-0` (destination `shp-events`); the body is the full CloudEvent JSON (structured) but declares content-type `application/json`, because with `application/cloudevents+json` Spring Cloud Function extracts the envelope into headers. The service's outbox relay calls this publisher. A `PoisonEventException` is not retried (`retryable-exceptions` in `messaging.properties`): one attempt, then the DLQ |
 | Headers on publish | `type` = CloudEvents `type` (Service Bus: application property used in the SQL filter `type IN (...)`; RabbitMQ: routing key); Service Bus: `MessageId` = CloudEvents `id` (the topic enables duplicate detection for 10 minutes), `SessionId` = `subject` |
 | Binder | Both binders are available in the library, selected by `SHP_MESSAGING_BINDER`: `rabbit` (default, local) or `servicebus` (uat/prod, sign in with Workload Identity, no connection string; `SHP_SERVICEBUS_NAMESPACE` is the namespace name, not the host). Service Bus consumer defaults: entity type topic, `session-enabled`, `requeue-rejected` ([ADR-0019](../adr/0019-service-bus-binder-wiring.md)) |
 | Receiving | A service declares a `Consumer<Message<byte[]>>` bean built with `EventConsumers.idempotent(consumer, types, inbox, handler)`: parse + validate the schema, skip unregistered `type`s, process inside `inbox.handleOnce` (duplicate → skip). Binding `<name>-in-0`, destination `shp-events`, `group` = service name (RabbitMQ: queue `shp-events.<service>`; Service Bus: subscription with the same name, `session-enabled`) |
 | Retry/DLQ | Handler throws an exception → no ack. Service Bus: no in-process retry (`max-attempts` follows the binder: rabbit 5, servicebus 1); the broker redelivers up to `max_delivery_count = 5` then dead-letters. RabbitMQ: 5 in-process attempts (backoff 1 → 10 seconds, local does not need to wait 15 minutes) then moves to `shp-events.<service>.dlq` |
-| Schema-invalid event | Treated as a permanent failure: throws `PoisonEventException`, enters the DLQ after 5 attempts as above; the log contains only `id`, `type`, and the failing field name (does not log `data`) |
+| Schema-invalid event | Treated as a permanent failure: throws `PoisonEventException`, not retried (`retryable-exceptions` in `messaging.properties`), one attempt then the DLQ (other errors keep 5 attempts); the log contains only `id`, `type`, and the failing field name (does not log `data`) |
 
 ### Sample envelope
 ```json
