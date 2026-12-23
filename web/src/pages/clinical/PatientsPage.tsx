@@ -5,7 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import { getPatient, searchPatients } from '@/api/clinical';
+import { canSearchPatients, getPatient, searchPatients } from '@/api/clinical';
 import { formatBirthDate, formatName, refId } from '@/api/fhir';
 import { participantRef, searchAppointments } from '@/api/scheduling';
 import { vnToday } from '@/api/vnTime';
@@ -47,7 +47,7 @@ export function PatientsPage() {
   const patients = useQuery({
     queryKey: ['patients', query],
     queryFn: () => searchPatients(query),
-    enabled: query.length >= 2,
+    enabled: canSearchPatients(query),
   });
 
   function submit(e: FormEvent): void {
@@ -87,7 +87,7 @@ export function PatientsPage() {
             onChange={(e) => setInput(e.currentTarget.value)}
             aria-label={t('common.search')}
           />
-          <Button type="submit" disabled={input.trim().length < 2}>
+          <Button type="submit" disabled={!canSearchPatients(input)}>
             {t('common.search')}
           </Button>
           {query && (
