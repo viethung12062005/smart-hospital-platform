@@ -279,6 +279,29 @@ def internal_lookup(description: str, schema: dict, examples: dict[str, object],
 def fhir_id() -> dict:
     return string(pattern="^[A-Za-z0-9-]{1,64}$")  # a new dict each time, so the YAML dump writes no anchors
 
+
+DOCUMENT_UPLOAD_SESSION_SCHEMA = {
+    "type": "object",
+    "required": ["uploadId", "documentId", "upload"],
+    "properties": {
+        "uploadId": string(format="uuid"),
+        "documentId": string(format="uuid"),
+        "upload": {
+            "type": "object",
+            "required": ["method", "url", "headers", "expiresAt"],
+            "properties": {
+                "method": {"const": "PUT"},
+                "url": string(format="uri-reference"),
+                "headers": {
+                    "type": "object",
+                    "additionalProperties": string(),
+                },
+                "expiresAt": string(format="date-time"),
+            },
+        },
+    },
+}
+
 OPERATIONS = {
     ("clinical", "C30"): internal_lookup(
         "The account's link, always read from the database", ref("InternalIdentity"),
@@ -343,8 +366,85 @@ OPERATIONS = {
 
     ("document", "D1"): {
         "success_status": "201",
+        "parameters": [{
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": True,
+            "schema": string(minLength=8, maxLength=128, pattern="^[\\x21-\\x7E]{8,128}$"),
+            "description": "Stable key for idempotent upload creation and replay: 8-128 printable ASCII "
+                           "characters, no whitespace.",
+        }],
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": {
+                "type": "object",
+                "required": [
+                    "patientId", "type", "fileName",
+                    "contentType", "size", "sha256",
+                ],
+                "properties": {
+                    "patientId": string(format="uuid"),
+                    # Optional fields may be omitted or null (UploadRequest.text).
+                    "encounterId": {"type": ["string", "null"], "format": "uuid"},
+                    # LOINC document types accepted by UploadRequest.TYPES.
+                    "type": enum(["11502-2", "18748-4", "57833-6", "57133-1", "34133-9", "51851-4"]),
+                    "title": {"type": ["string", "null"], "minLength": 1, "maxLength": 200},
+                    "description": {"type": ["string", "null"], "minLength": 1, "maxLength": 1000},
+                    "fileName": string(minLength=1, maxLength=255),
+                    "contentType": enum([
+                        "application/pdf",
+                        "image/jpeg",
+                        "image/png",
+                    ]),
+                    "size": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20971520,
+                    },
+                    "sha256": string(
+                        pattern="^[0-9a-f]{64}$",
+                        description="SHA-256 checksum, 64 lowercase hexadecimal characters",
+                    ),
+                },
+            }}},
+        },
         "responses": {
-            "200": {"description": "Same Idempotency-Key and body as an earlier request: same ids, new link"},
+            "201": {
+                "description": "New upload session created",
+                "content": {"application/json": {"schema": {
+                    "$ref": "#/components/schemas/DocumentUploadSession"
+                }}},
+            },
+            "200": {
+                "description": "Idempotent replay: same ids, freshly signed upload link",
+                "content": {"application/json": {"schema": {
+                    "$ref": "#/components/schemas/DocumentUploadSession"
+                }}},
+            },
+            "409": {
+                "description": "Key reused with a different body, or invalid-state-transition: the upload session of this key is expired, completed or removed; start again with a new key",
+                "content": {"application/problem+json": {"schema": {
+                    "$ref": "#/components/schemas/Problem"
+                }}},
+            },
+            "413": {
+                "description": "Declared file size outside the allowed range",
+                "content": {"application/problem+json": {"schema": {
+                    "$ref": "#/components/schemas/Problem"
+                }}},
+            },
+            "415": {
+                "description": "Unsupported file content type",
+                "content": {"application/problem+json": {"schema": {
+                    "$ref": "#/components/schemas/Problem"
+                }}},
+            },
+            "428": {
+                "description": "Required Idempotency-Key is missing",
+                "content": {"application/problem+json": {"schema": {
+                    "$ref": "#/components/schemas/Problem"
+                }}},
+            },
         },
     },
     ("document", "D2"): {
@@ -597,7 +697,11 @@ def build(service: str, ops: list[dict]) -> dict:
         "servers": [{"url": "https://api.{env}.shp.example.org", "variables": {"env": {"default": "uat"}}}],
         "security": [{"oidc": []}],
         "paths": paths,
-        "components": {"schemas": SCHEMAS | SERVICE_SCHEMAS.get(service, {}), "securitySchemes": {
+        "components": {"schemas": SCHEMAS | (
+            SERVICE_SCHEMAS.get(service, {})
+            | ({"DocumentUploadSession": DOCUMENT_UPLOAD_SESSION_SCHEMA}
+               if service == "document" else {})
+        ), "securitySchemes": {
             "oidc": {"type": "openIdConnect", "openIdConnectUrl": "https://login.example.org/.well-known/openid-configuration"},
             "workloadIdentity": {"type": "http", "scheme": "bearer", "description": "Workload identity token of the calling service (internal)"}}},
     }

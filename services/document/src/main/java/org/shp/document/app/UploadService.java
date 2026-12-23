@@ -1,5 +1,6 @@
 package org.shp.document.app;
 
+import com.mongodb.MongoException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -16,9 +17,11 @@ import org.shp.document.domain.BlobStore;
 import org.shp.document.domain.SignedUrl;
 import org.shp.events.Uuids;
 import org.shp.web.errors.ShpException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -36,8 +39,11 @@ public class UploadService {
   public static final int MAX_UPLOADS_PER_HOUR = 30;
 
   static final Duration SESSION_TTL = Duration.ofMinutes(15);
+  static final Duration CONTENTION_RETRY = Duration.ofSeconds(1);
+  private static final int WRITE_CONFLICT = 112;
   static final String DOCUMENTS = "document_references";
   static final String SESSIONS = "upload_sessions";
+  static final String QUOTA_GUARDS = "upload_quota_guards";
 
   /** What the caller asked for, already validated. */
   public record Command(
@@ -82,7 +88,16 @@ public class UploadService {
   }
 
   public Result start(Command c) {
-    Created created = MongoMessaging.inTransaction(tx, () -> claimAndCreate(c));
+    Created created;
+    try {
+      created = MongoMessaging.inTransaction(tx, () -> claimAndCreate(c));
+    } catch (RuntimeException e) {
+      if (!contention(e)) {
+        throw e;
+      }
+      // Too many parallel uploads of one user: nothing was written, the client may retry.
+      throw new ShpException("rate-limited", null, CONTENTION_RETRY);
+    }
     SignedUrl link =
         props.sameOriginProxy()
             ? new SignedUrl(
@@ -91,6 +106,17 @@ public class UploadService {
             : blobs.uploadUrl(props.documentsContainer(), created.blobPath(), c.contentType());
     return new Result(
         created.uploadId(), created.documentId(), link, c.contentType(), created.replay());
+  }
+
+  /** Whether the transaction retries ended while other uploads still held the quota guard. */
+  private static boolean contention(Throwable e) {
+    for (Throwable t = e; t != null; t = t.getCause()) {
+      if (t instanceof DuplicateKeyException
+          || (t instanceof MongoException m && m.getCode() == WRITE_CONFLICT)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private record Created(UUID uploadId, UUID documentId, String blobPath, boolean replay) {}
@@ -102,6 +128,13 @@ public class UploadService {
     if (claim.replay()) {
       return replay(documentId, c, now);
     }
+    // Serialize new uploads for one subject across all application instances.
+    // The guard is updated in the same transaction as quota checking and creation.
+    mongo.upsert(
+        Query.query(Criteria.where("_id").is(c.subject())),
+        new Update().inc("version", 1L).set("updatedAt", Date.from(now)),
+        QUOTA_GUARDS);
+
     long recent =
         mongo.count(
             Query.query(
@@ -136,9 +169,15 @@ public class UploadService {
             SESSIONS);
     UUID uploadId;
     if (s == null) {
-      uploadId = Uuids.v7(clock);
-      mongo.insert(session(uploadId, documentId, c, path, now), SESSIONS);
+      throw new ShpException("invalid-state-transition");
     } else {
+      Date expiresAt = s.getDate("expiresAt");
+      String state = s.getString("state");
+
+      if (!"open".equals(state) || expiresAt == null || !expiresAt.toInstant().isAfter(now)) {
+        throw new ShpException("invalid-state-transition");
+      }
+
       uploadId = UUID.fromString(s.getString("_id"));
     }
     return new Created(uploadId, documentId, path, true);
