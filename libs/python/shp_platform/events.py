@@ -10,7 +10,8 @@ Schemas live in shp_platform/schemas (tools/pylib/sync.py copies them from contr
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
@@ -167,6 +168,22 @@ class PermanentError(Exception):
     """A handler throws this when a retry is pointless (bad business data): move to the DLQ immediately."""
 
 
+@contextmanager
+def consumer_span(evt: dict[str, Any], tracer: trace.Tracer) -> Iterator[trace.Span]:
+    """CONSUMER span for one parsed event, child of its `traceparent`. A missing or malformed traceparent starts a new
+    root span, so a trace continues only when the producer sent a valid one (NFR-O1)."""
+    carrier = {"traceparent": evt["traceparent"]} if "traceparent" in evt else {}
+    parent = TraceContextTextMapPropagator().extract(carrier, context=Context())
+    with tracer.start_as_current_span(
+        "event.consume",
+        context=parent,
+        kind=trace.SpanKind.CONSUMER,
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as span:
+        yield span
+
+
 def consume(
     raw: bytes | str,
     consumer: str,
@@ -175,22 +192,15 @@ def consume(
     delivery_count: int,
     version_tracker: VersionTracker | None = None,
     *,
-    tracer: trace.Tracer | None = None,
+    tracer: trace.Tracer,
 ) -> Result:
-    """Process one message. `delivery_count` starts at 1 (Service Bus DeliveryCount, RabbitMQ x-delivery-count + 1)."""
+    """Process one message. `delivery_count` starts at 1 (Service Bus DeliveryCount, RabbitMQ x-delivery-count + 1).
+    `tracer` is required: the caller passes its app's tracer, so a consumer never runs untraced by accident."""
     try:
         evt = parse(raw)
     except EventError as exc:
         return Result(Outcome.DEAD_LETTER, str(exc))
-    carrier = {"traceparent": evt["traceparent"]} if "traceparent" in evt else {}
-    parent = TraceContextTextMapPropagator().extract(carrier, context=Context())
-    with (tracer or trace.get_tracer(__name__)).start_as_current_span(
-        "event.consume",
-        context=parent,
-        kind=trace.SpanKind.CONSUMER,
-        record_exception=False,
-        set_status_on_exception=False,
-    ) as span:
+    with consumer_span(evt, tracer) as span:
         result = _consume_valid(evt, consumer, handler, inbox, delivery_count, version_tracker)
         if result.outcome in (Outcome.RETRY, Outcome.DEAD_LETTER):
             span.set_status(trace.StatusCode.ERROR)

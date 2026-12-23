@@ -6,6 +6,7 @@ import threading
 from datetime import datetime
 from typing import Any
 
+from opentelemetry import trace
 from pymongo import MongoClient
 from pymongo.client_session import ClientSession
 from pymongo.database import Database
@@ -54,14 +55,32 @@ def ingest_document_uploaded(
     raw_event: bytes | str,
     delivery_count: int = 1,
     *,
+    tracer: trace.Tracer,
     now: datetime | None = None,
 ) -> tuple[Result, str | None]:
-    """Consume an E8 `document-uploaded` CloudEvent idempotently via Mongo inbox + `extraction_jobs`."""
+    """Consume an E8 `document-uploaded` CloudEvent idempotently via Mongo inbox + `extraction_jobs`, in a CONSUMER span
+    that continues the producer's trace. The inbox and the job share one Mongo transaction (`mongo.handle_once`), which
+    is why this path does not use `events.consume` (its inbox is not in that transaction)."""
     try:
         evt = events.parse(raw_event)
     except EventError as exc:
         return Result(Outcome.DEAD_LETTER, str(exc)), None
+    with events.consumer_span(evt, tracer) as span:
+        result, job_id = _ingest_valid(client, db, consumer, evt, delivery_count, now=now)
+        if result.outcome in (Outcome.RETRY, Outcome.DEAD_LETTER):
+            span.set_status(trace.StatusCode.ERROR)
+    return result, job_id
 
+
+def _ingest_valid(
+    client: MongoClient[Doc],
+    db: Database[Doc],
+    consumer: str,
+    evt: dict[str, Any],
+    delivery_count: int,
+    *,
+    now: datetime | None,
+) -> tuple[Result, str | None]:
     if evt.get("type") != EVENT_TYPE:
         return Result(Outcome.DEAD_LETTER, "unexpected event type"), None
 
@@ -98,10 +117,15 @@ def ingest_document_uploaded(
 
 
 def make_consumer_handler(deps: Deps) -> Handler:
-    """Build a bus handler for E8 `shp.document.document-uploaded.v1`."""
+    """Build a bus handler for E8 `shp.document.document-uploaded.v1`, traced with the app's tracer."""
+    if deps.tracer is None:
+        raise RuntimeError("extraction consumer needs the app tracer: build_app sets deps.tracer before startup")
+    tracer = deps.tracer
 
     def _on_message(body: bytes, attempt: int) -> Outcome:
-        result, _ = ingest_document_uploaded(deps.client, deps.db, deps.settings.consumer_name, body, attempt)
+        result, _ = ingest_document_uploaded(
+            deps.client, deps.db, deps.settings.consumer_name, body, attempt, tracer=tracer
+        )
         return result.outcome
 
     return _on_message

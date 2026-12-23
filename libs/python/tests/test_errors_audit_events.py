@@ -7,6 +7,10 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import BaseModel
 
 from shp_platform import audit, events
@@ -14,6 +18,8 @@ from shp_platform.errors import ShpError, all_errors, install_error_handlers
 from shp_platform.ids import uuid7
 
 ROOT = Path(__file__).resolve().parents[3]
+# A real provider, so a consumer span is recorded and never a silent NoOp.
+TRACER = TracerProvider().get_tracer("test")
 
 
 def test_every_python_error_code_is_documented_in_07() -> None:
@@ -146,22 +152,31 @@ def test_consume_is_idempotent_retries_then_dead_letters() -> None:
     raw = json.dumps(_booked())
     inbox = events.InMemoryInbox()
     calls: list[str] = []
-    assert events.consume(raw, "ml", lambda e: calls.append(e["id"]), inbox, 1).outcome is events.Outcome.PROCESSED
-    assert events.consume(raw, "ml", lambda e: calls.append(e["id"]), inbox, 1).outcome is events.Outcome.DUPLICATE
+    assert (
+        events.consume(raw, "ml", lambda e: calls.append(e["id"]), inbox, 1, tracer=TRACER).outcome
+        is events.Outcome.PROCESSED
+    )
+    assert (
+        events.consume(raw, "ml", lambda e: calls.append(e["id"]), inbox, 1, tracer=TRACER).outcome
+        is events.Outcome.DUPLICATE
+    )
     assert len(calls) == 1
 
     def fail(_: dict[str, Any]) -> None:
         raise TimeoutError
 
     other = json.dumps(_booked())
-    assert events.consume(other, "ml", fail, inbox, 1).outcome is events.Outcome.RETRY
-    assert events.consume(other, "ml", fail, inbox, events.MAX_ATTEMPTS).outcome is events.Outcome.DEAD_LETTER
+    assert events.consume(other, "ml", fail, inbox, 1, tracer=TRACER).outcome is events.Outcome.RETRY
+    assert (
+        events.consume(other, "ml", fail, inbox, events.MAX_ATTEMPTS, tracer=TRACER).outcome
+        is events.Outcome.DEAD_LETTER
+    )
 
     def permanent(_: dict[str, Any]) -> None:
         raise events.PermanentError
 
-    assert events.consume(other, "ml", permanent, inbox, 1).outcome is events.Outcome.DEAD_LETTER
-    assert events.consume("{bad", "ml", fail, inbox, 1).outcome is events.Outcome.DEAD_LETTER
+    assert events.consume(other, "ml", permanent, inbox, 1, tracer=TRACER).outcome is events.Outcome.DEAD_LETTER
+    assert events.consume("{bad", "ml", fail, inbox, 1, tracer=TRACER).outcome is events.Outcome.DEAD_LETTER
 
 
 def test_extension_members_are_added_to_the_problem_body() -> None:
@@ -184,10 +199,6 @@ def test_extension_members_cannot_replace_standard_members() -> None:
 
 
 def test_event_trace_continues_through_relay() -> None:
-    from opentelemetry import trace
-    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-
     from shp_platform.telemetry import install_tracing
 
     exporter = InMemorySpanExporter()
@@ -218,5 +229,30 @@ def test_consumer_accepts_bad_or_missing_traceparent(parent: str | int | None) -
     evt = _booked()
     if parent is not None:
         evt["traceparent"] = parent
-    result = events.consume(json.dumps(evt), "ml", lambda _: None, events.InMemoryInbox(), 1)
+    result = events.consume(json.dumps(evt), "ml", lambda _: None, events.InMemoryInbox(), 1, tracer=TRACER)
     assert result.outcome is events.Outcome.PROCESSED
+
+
+def test_consume_requires_an_explicit_tracer() -> None:
+    # No tracer argument means no CONSUMER span: the caller must pass the app's tracer, never a silent NoOp.
+    with pytest.raises(TypeError):
+        events.consume(json.dumps(_booked()), "ml", lambda _: None, events.InMemoryInbox(), 1)  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize("parent", [None, "invalid", "00-" + "0" * 32 + "-" + "0" * 16 + "-01", 42])
+def test_consume_without_a_valid_parent_starts_a_new_root_consumer_span(parent: Any) -> None:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    evt = _booked()
+    if parent is not None:
+        evt["traceparent"] = parent
+    result = events.consume(
+        json.dumps(evt), "ml", lambda _: None, events.InMemoryInbox(), 1, tracer=provider.get_tracer("test")
+    )
+    assert result.outcome is events.Outcome.PROCESSED
+    (span,) = exporter.get_finished_spans()
+    assert span.kind is trace.SpanKind.CONSUMER
+    assert span.parent is None
+    assert span.context.is_valid
+    provider.shutdown()

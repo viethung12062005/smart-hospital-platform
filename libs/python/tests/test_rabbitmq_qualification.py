@@ -37,6 +37,7 @@ from shp_platform.events import InMemoryInbox, InMemoryVersionTracker, Outcome
 from shp_platform.testing import docker_available
 
 ROOT = Path(__file__).resolve().parents[3]
+TRACER = TracerProvider().get_tracer("qualification")
 DEFAULT_RABBITMQ_IMAGE = "mirror.gcr.io/library/rabbitmq:4.1"
 APPOINTMENT_BOOKED_TYPE = "shp.scheduling.appointment-booked.v1"
 NO_SHOW_SCORED_TYPE = "shp.ml.no-show-scored.v1"
@@ -312,7 +313,7 @@ def test_04_retry_to_dlq_on_persistent_handler_error(rabbit_cluster: RabbitClust
 
     def bus_handler(body: bytes, attempt: int) -> Outcome:
         attempts.append(attempt)
-        res = events.consume(body, consumer, failing_handler, inbox, attempt)
+        res = events.consume(body, consumer, failing_handler, inbox, attempt, tracer=TRACER)
         outcomes.append(res.outcome)
         return res.outcome
 
@@ -371,7 +372,7 @@ def test_05_inbox_deduplication_and_version_tracker(rabbit_cluster: RabbitCluste
         processed_versions.append(int(evt["data"]["version"]))
 
     def bus_handler(body: bytes, attempt: int) -> Outcome:
-        res = events.consume(body, consumer, handle_event, inbox, attempt, version_tracker=tracker)
+        res = events.consume(body, consumer, handle_event, inbox, attempt, version_tracker=tracker, tracer=TRACER)
         results.append((json.loads(body)["id"], res.outcome, res.reason))
         return res.outcome
 

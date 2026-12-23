@@ -18,7 +18,6 @@ import org.hl7.fhir.r4.model.Bundle;
 import org.hl7.fhir.r4.model.Bundle.BundleType;
 import org.hl7.fhir.r4.model.Bundle.HTTPVerb;
 import org.hl7.fhir.r4.model.ContactPoint;
-import org.hl7.fhir.r4.model.ContactPoint.ContactPointSystem;
 import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.Patient;
 import org.shp.authz.AuthzDecision;
@@ -229,11 +228,13 @@ public class PatientService {
     return bundle;
   }
 
+  /**
+   * Every value is personal whatever its system: a url or "other" can identify the patient as well,
+   * and a legacy snapshot may hold a point with no system at all.
+   */
   private static void maskHistoryTelecom(List<ContactPoint> telecom) {
     for (ContactPoint point : telecom) {
-      if (point.hasValue()
-          && (point.getSystem() == ContactPointSystem.PHONE
-              || point.getSystem() == ContactPointSystem.EMAIL)) {
+      if (point.hasValue()) {
         point.setValue(PiiMaskingConverter.REDACTED);
       }
     }

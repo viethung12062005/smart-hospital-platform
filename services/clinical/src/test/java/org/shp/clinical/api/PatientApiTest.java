@@ -529,6 +529,50 @@ class PatientApiTest extends ClinicalApiTestBase {
   }
 
   @Test
+  void legacyHistoryTelecomIsRedactedWhateverItsSystem() throws Exception {
+    String patient = token(subAn, "patient");
+    put(an, patient, "W/\"1\"", edited(an, p -> setPhone(p, "+84901000060")));
+    put(an, patient, "W/\"2\"", edited(an, p -> setPhone(p, "+84901000061")));
+    // Snapshots written before the telecom rules held points with no system, or with sms/other/url.
+    Document first =
+        mongo.findOne(
+            Query.query(Criteria.where("id").is(an).and("versionId").is(1)),
+            Document.class,
+            "resource_history");
+    Document resource = first.get("resource", Document.class);
+    resource.put(
+        "telecom",
+        List.of(
+            new Document("value", "+84901000062"),
+            new Document("system", "sms").append("value", "+84901000063"),
+            new Document("system", "other").append("value", "+84901000064"),
+            new Document("system", "url").append("value", "https://example.test/an-profile")));
+    resource.put(
+        "contact",
+        List.of(new Document("telecom", List.of(new Document("value", "+84901000065")))));
+    mongo.save(first, "resource_history");
+
+    var r = call("GET", "/fhir/Patient/" + an + "/_history", token(subNurse, "nurse"), null);
+    assertThat(r.statusCode()).isEqualTo(200);
+    assertThat(r.body())
+        .doesNotContain(
+            "+84901000060",
+            "+84901000062",
+            "+84901000063",
+            "+84901000064",
+            "+84901000065",
+            "example.test/an-profile");
+    JsonNode legacy = JSON.readTree(r.body()).get("entry").get(2).get("resource");
+    assertThat(legacy.get("meta").get("versionId").asString()).isEqualTo("1");
+    assertThat(legacy.get("telecom")).hasSize(4);
+    for (JsonNode point : legacy.get("telecom")) {
+      assertThat(point.get("value").asString()).isEqualTo("[REDACTED]");
+    }
+    assertThat(legacy.get("contact").get(0).get("telecom").get(0).get("value").asString())
+        .isEqualTo("[REDACTED]");
+  }
+
+  @Test
   void historyIsForNursesOnly() throws Exception {
     String path = "/fhir/Patient/" + an + "/_history";
     assertThat(call("GET", path, token(subAn, "patient"), null).statusCode()).isEqualTo(403);

@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import Request
+from opentelemetry import trace
 
 from shp_ai.blobstore import BlobStore
 from shp_ai.directory import Directory
@@ -26,6 +27,8 @@ class Deps:
     directory: Directory
     router: Router
     extras: dict[str, Any] = field(default_factory=dict)  # client clinical/scheduling, token exchange...
+    # The app's tracer, set by build_app before startup; consumers refuse to start without it (NFR-O1).
+    tracer: trace.Tracer | None = None
 
     @property
     def db(self) -> Any:
