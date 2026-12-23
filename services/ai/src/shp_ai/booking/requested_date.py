@@ -86,6 +86,7 @@ _FILLER_WORDS = (
 )
 _FILLER_PHRASES = [
     _WEEKDAY,
+    r"tuan nay",
     r"cho (?:cha|bo|vo|chong|anh|chi|ong|ba)",
     r"(?:noi|ngoai) tru",
     r"(?:luc )?\d{1,2} ?(?:h|gio)(?:\d{2})?",
@@ -113,6 +114,9 @@ _POSSESSIVE_RE = re.compile(r"(?<!\w)(?:cua (?:toi|minh|em|chau|anh|chi|ong|ba|m
 _ALT_OR_CORRECTION_RE = re.compile(
     r"(?<!\w)(?:hoac|hay|or|nham|cung duoc|thi sao|khong thi|neu khong|khong duoc thi)(?!\w)"
 )
+# A child's birth date is written right after "con", "bé" or "cháu" ("cho con 12/03/2020"), and "và" joins two days.
+_BIRTH_BEFORE_RE = re.compile(r"(?<!\w)(?:con|be|chau) $")
+_JOINED_DAYS_RE = re.compile(r"(?<!\w)(?:va|and)(?!\w)")
 
 # Negation, bounds, alternatives, the past and births: any of these in the date's clause leaves the range alone.
 _DOUBT_FOLDED_RE = re.compile(
@@ -427,6 +431,29 @@ def _asks_visit(folded: str, text: str, start: int, end: int, answering: bool) -
     return answering or bool(_TRIGGER_RE.search(clause))
 
 
+def _without_birth_dates(
+    folded: str, start: int, end: int, dates: list[re.Match[str]], today: date
+) -> list[re.Match[str]]:
+    """Set aside an unusable date written as a child's birth date beside a usable day of the same clause.
+
+    "Đặt lịch khám tim mạch 25/12/2026 cho con 12/03/2020" asks for 25/12 only. The birth date is not a day to book
+    and is not refused. It is set aside only when the clause joins no other day with "và", "hoặc" or "hay".
+    """
+    if len(dates) < 2 or not any(_to_date(m, today) is not None for m in dates):
+        return dates
+    if _JOINED_DAYS_RE.search(folded[start:end]) or _ALT_OR_CORRECTION_RE.search(folded[start:end]):
+        return dates
+    return [
+        m
+        for m in dates
+        if not (
+            m["rel"] is None
+            and _to_date(m, today) is None
+            and _BIRTH_BEFORE_RE.search(folded[max(start, m.start() - 12) : m.start()])
+        )
+    ]
+
+
 def _new_date_marked(text: str, folded: str, start: int, pos: int) -> bool:
     """True when a change marker ("sang", "qua", "thành", "to") directly precedes `pos`."""
     marker = _NEW_DATE_RE.search(folded[start:pos])
@@ -457,6 +484,9 @@ def _resolve(message: str, today: date, answering: bool = False) -> tuple[date |
     bare_refusals: list[tuple[str, str]] = []
 
     for start, end, prev_delim, next_delim, clause_dates in _clauses_with_dates(folded, matches):
+        clause_dates = _without_birth_dates(folded, start, end, clause_dates, today)
+        if not clause_dates:
+            continue
         found_start, found_end = clause_dates[0].start(), clause_dates[-1].end()
         parsed = _to_date(clause_dates[0], today)
         asked = _QUESTION_END_RE.search(folded[found_end:end])

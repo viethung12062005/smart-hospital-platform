@@ -98,6 +98,37 @@ ROWS: list[tuple[str, date, bool, dict[str, Any]]] = [
     ("Đặt lịch khám ngày 01/04", date(2026, 12, 23), False, {"requested": None, "unusable": "01/04"}),
     ("Đặt lịch khám tim mạch hôm qua", D, False, {"requested": None, "unusable": "hôm qua"}),
     ("Đặt lịch khám tim mạch hôm nay", D, False, {"requested": D, "unusable": None}),
+    # Review 7 (B1-b): a birth date in the same clause as the requested day must not discard the booking.
+    (
+        "Đặt lịch khám tim mạch 25/12/2026 cho con 12/03/2020",
+        D,
+        False,
+        {"requested": date(2026, 12, 25), "unusable": None},
+    ),
+    (
+        "Dat lich kham tim mach 25/12/2026 cho con 12/03/2020",
+        D,
+        False,
+        {"requested": date(2026, 12, 25), "unusable": None},
+    ),
+    (
+        "Cho con 12/03/2020 đặt lịch khám tim mạch 25/12/2026",
+        D,
+        False,
+        {"requested": date(2026, 12, 25), "unusable": None},
+    ),
+    (
+        "Cho con 12/03/2020 dat lich kham tim mach 25/12/2026",
+        D,
+        False,
+        {"requested": date(2026, 12, 25), "unusable": None},
+    ),
+    # ...but an impossible day that is the requested one, next to a valid day, is still refused.
+    ("Đặt lịch khám ngày 12/03/2020 cho con 25/12/2026", D, False, {"requested": None, "unusable": "12/03/2020"}),
+    ("Đặt lịch khám cho con 12/03/2020", D, False, {"requested": None, "unusable": "12/03/2020"}),
+    ("Dat lich kham cho con 12/03/2020", D, False, {"requested": None, "unusable": "12/03/2020"}),
+    # Review 7 (N3): "tuần này" before the day is a filler word, so the day is still the one asked for.
+    ("Đặt lịch khám tim mạch tuần này ngày 25/12", D, False, {"requested": date(2026, 12, 25), "unusable": None}),
     # Minor 5: yesterday in Asia/Ho_Chi_Minh is a past day for the caller's "today".
     ("Đặt lịch khám tim mạch ngày 06/12/2026", D, False, {"requested": None, "unusable": "06/12/2026"}),
     # Review 3 and 4: the day a cancel message names, with its existing-booking words and lists.

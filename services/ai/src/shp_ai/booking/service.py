@@ -413,11 +413,17 @@ def _prior_option_date(summary: str, label: str, today: date) -> date | None:
 
 
 def _normalize_llm_tool_args(
-    name: str, raw: dict[str, Any], user_message: str = "", *, requested: date | None = None
+    name: str,
+    raw: dict[str, Any],
+    user_message: str = "",
+    *,
+    requested: date | None = None,
+    today: date | None = None,
 ) -> dict[str, Any]:
     if name != SEARCH_SLOTS:
         return raw
-    today = hospital_now().date()
+    if today is None:
+        today = hospital_now().date()
     out = dict(raw)
     # The patient's own date wins over whatever range the model chose. The caller passes the day it resolved for
     # this turn (which may come from an earlier message); without one, the day is read from this message.
@@ -539,10 +545,12 @@ def _resolve_cancel_outcome(
     last_booked_appointment_id: str | None = None,
     prior_cancel_choices: Sequence[str] = (),
     proposed_id: str | None = None,
+    now: datetime | None = None,
 ) -> tuple[PendingProposal | None, str, list[str]]:
     """Fail-closed cancel resolution: return a proposal only when the target is positively identified.
 
     In every other case, return no proposal and a deterministic numbered list asking which appointment to cancel.
+    `now` is the turn's instant; it is read from the hospital clock only when a caller does not pass one.
     """
     if is_question_or_negation(message) or is_reschedule(message):
         return None, NO_CARD_REPLY, []
@@ -550,7 +558,8 @@ def _resolve_cancel_outcome(
         appts = scheduling.my_appointments(patient_id)
     except ShpError:
         return None, NO_CARD_REPLY, []
-    now = hospital_now()
+    if now is None:
+        now = hospital_now()
     upcoming = _upcoming_appointments(appts, now)
     own_ids = [str(a["id"]) for a in appts if a.get("id")]
     if names_foreign_appointment(message, own_ids):
@@ -602,7 +611,9 @@ def run_turn(
     if not inp.ok and not (inp.reason == "length" and is_short_list_pick):
         return TurnResult("Mình chỉ hỗ trợ đặt lịch khám; bạn hỏi lại theo hướng đó giúp mình nhé.")
 
-    today = hospital_now().date()
+    # One reading of the clock per turn: every date and cancel decision of this turn uses the same instant.
+    turn_now = hospital_now()
+    today = turn_now.date()
     prior_slot_ids: set[str] = set()
     option_summaries: dict[str, str] = {}
     option_dates: dict[str, date] = {}
@@ -634,6 +645,7 @@ def run_turn(
             message,
             last_booked_appointment_id=last_booked_appointment_id,
             prior_cancel_choices=active_cancel_choices,
+            now=turn_now,
         )
         return TurnResult(
             reply_text,
@@ -742,6 +754,7 @@ def run_turn(
                     message,
                     last_booked_appointment_id=last_booked_appointment_id,
                     prior_cancel_choices=active_cancel_choices,
+                    now=turn_now,
                 )
             if auto_proposal is None and claims_card(reply_text):
                 # Never claim a card that is not shown; slots that were found still answer the message.
@@ -782,6 +795,7 @@ def run_turn(
                     raw if isinstance(raw, dict) else {},
                     user_message=message,
                     requested=requested,
+                    today=today,
                 )
                 args = validate_args(call.name, normalized)
             except (ToolValidationError, json.JSONDecodeError) as exc:
@@ -937,6 +951,7 @@ def run_turn(
                     last_booked_appointment_id=last_booked_appointment_id,
                     prior_cancel_choices=active_cancel_choices,
                     proposed_id=args["appointmentId"],
+                    now=turn_now,
                 )
                 return TurnResult(
                     reply_text,
