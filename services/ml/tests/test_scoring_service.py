@@ -276,3 +276,22 @@ def test_api_m1_m2_m3_permissions_audit_and_latency(mongo_uri: str, registry: Fi
         assert sorted(times)[int(0.95 * len(times)) - 1] < 0.1  # p95 ≤ 100 ms (M3)
         metrics = tc.get("/metrics").text
         assert 'shp_ml_predict_seconds_count{model_version="1"}' in metrics
+
+
+def test_api_m1_refusals_are_audited_as_denied(mongo_uri: str, registry: FileRegistry) -> None:
+    """NFR-SEC5: a refused read of a prediction is an audited decision too, with the reason and no appointment data."""
+    tc, db = _client(mongo_uri, registry)
+    appt = str(uuid.uuid4())
+    with tc:
+        for roles in (["patient"], ["doctor"], ["dpo"]):
+            r = tc.get(f"/api/v1/ml/predictions?appointment={appt}", headers=bearer(roles=roles, amr=["mfa"]))
+            assert r.status_code == 403, r.text
+    denied = [
+        o["payload"]["data"]
+        for o in db.outbox.find({"eventType": "shp.audit.recorded.v1"})
+        if o["payload"]["data"]["outcome"] == "denied"
+    ]
+    assert len(denied) == 3, denied
+    assert all(d["resource"] == "Appointment" and d["reason"] == "forbidden-role" for d in denied)
+    assert all(d["action"] == "read" and d["actor"]["subject"] for d in denied)
+    assert appt not in str(denied)

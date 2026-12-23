@@ -25,10 +25,11 @@ from shp_ai.assistant.service import (
     ask,
     ask_stream,
 )
-from shp_ai.deps import Deps, record_audit
+from shp_ai.deps import Deps, audit_miss, record_audit, refusal_hook
 from shp_ai.kb.index import HOSPITAL_WIDE, Scope
 from shp_ai.llm_config import cost_usd
 from shp_ai.name_lookup import QUESTION_WITHHELD, NameLookup
+from shp_platform import audit
 from shp_platform.errors import ShpError, error_info, problem_response
 from shp_platform.pii import redact
 from shp_platform.security import Authenticator, Principal
@@ -80,8 +81,15 @@ def _tail(payload: dict[str, Any]) -> Iterator[bytes]:
 
 def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> None:
     r = APIRouter(prefix="/api/v1/ai")
-    staff = auth.require_roles("doctor", "nurse")
-    owner = auth.require_roles("doctor", "nurse", "patient")
+    # Assistant and Chatbot are clinical (matrix.yaml header, line 30: admin/dpo never touch clinical data).
+    # Refusing admin/dpo that also hold a clinical role is this service's reading of that rule (see api_extraction).
+    staff = auth.require_roles("doctor", "nurse", clinical=True, on_deny=refusal_hook(deps, "ai-query", "Assistant"))
+    owner_read = auth.require_roles(
+        "doctor", "nurse", "patient", clinical=True, on_deny=refusal_hook(deps, "read", "Conversation")
+    )
+    owner_write = auth.require_roles(
+        "doctor", "nurse", "patient", clinical=True, on_deny=refusal_hook(deps, "update", "Message")
+    )
 
     def masked(question: str, names: NameLookup) -> str:
         """The question as it is stored: never with a name that could not be masked, and without waiting for the lookup
@@ -134,7 +142,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             p,
             request,
             action="ai-query",
-            resource=f"Conversation/{cid}",
+            resource=audit.path_resource("Conversation", cid),
             outcome=outcome or ("denied" if res.guardrail.startswith("blocked") else "success"),
             reason=reason[:200],
         )
@@ -232,6 +240,15 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         d = deps()
         own = d.directory.departments(p)
         if body.department and body.department != HOSPITAL_WIDE and body.department not in own:
+            record_audit(
+                d,
+                p,
+                request,
+                action="ai-query",
+                resource="Assistant",
+                outcome="denied",
+                reason="department-not-permitted",
+            )
             raise ShpError("forbidden")
         departments = (body.department,) if body.department else own
         role = "doctor" if "doctor" in p.roles else "nurse"
@@ -250,27 +267,61 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             return budget_response(request, res)
         return payload
 
-    def _feedback(message_id: str, body: FeedbackBody, p: Principal, replace: bool) -> Response:
-        conv.feedback(deps().db, p.subject, message_id, body.rating, body.comment, replace)
+    def _feedback(request: Request, message_id: str, body: FeedbackBody, p: Principal, replace: bool) -> Response:
+        d = deps()
+        try:
+            conv.feedback(d.db, p.subject, message_id, body.rating, body.comment, replace)
+        except ShpError as exc:
+            audit_miss(d, p, request, exc, action="update", resource="Message")
+            if exc.info.code != "not-found":
+                record_audit(d, p, request, action="update", resource="Message", outcome="error", reason=exc.info.code)
+            raise
+        record_audit(d, p, request, action="update", resource="Message")
         return Response(status_code=204)
 
     @r.post("/messages/{message_id}/feedback", status_code=204)
-    def feedback(message_id: str, body: FeedbackBody, p: Annotated[Principal, Depends(owner)]) -> Response:
-        return _feedback(message_id, body, p, False)
+    def feedback(
+        request: Request, message_id: str, body: FeedbackBody, p: Annotated[Principal, Depends(owner_write)]
+    ) -> Response:
+        return _feedback(request, message_id, body, p, False)
 
     @r.put("/messages/{message_id}/feedback", status_code=204)
-    def feedback_update(message_id: str, body: FeedbackBody, p: Annotated[Principal, Depends(owner)]) -> Response:
-        return _feedback(message_id, body, p, True)
+    def feedback_update(
+        request: Request, message_id: str, body: FeedbackBody, p: Annotated[Principal, Depends(owner_write)]
+    ) -> Response:
+        return _feedback(request, message_id, body, p, True)
 
     @r.get("/conversations")
     def conversations(
-        p: Annotated[Principal, Depends(owner)], kind: Literal["assistant", "booking-bot"] | None = None
+        request: Request,
+        p: Annotated[Principal, Depends(owner_read)],
+        kind: Literal["assistant", "booking-bot"] | None = None,
     ) -> dict[str, Any]:
-        return {"items": conv.list_conversations(deps().db, p.subject, kind)}
+        d = deps()
+        try:
+            items = conv.list_conversations(d.db, p.subject, kind)
+        except Exception:
+            # One decision, one event: a failed read is recorded as an error and not as a success.
+            record_audit(d, p, request, action="read", resource="Conversation", outcome="error", reason="query-failed")
+            raise
+        record_audit(d, p, request, action="read", resource="Conversation")
+        return {"items": items}
 
     @r.get("/conversations/{conversation_id}")
-    def conversation(conversation_id: str, p: Annotated[Principal, Depends(owner)]) -> dict[str, Any]:
-        return conv.get_conversation(deps().db, p.subject, conversation_id)
+    def conversation(
+        request: Request, conversation_id: str, p: Annotated[Principal, Depends(owner_read)]
+    ) -> dict[str, Any]:
+        d = deps()
+        try:
+            found = conv.get_conversation(d.db, p.subject, conversation_id)
+        except ShpError as exc:
+            audit_miss(d, p, request, exc, action="read", resource="Conversation")
+            raise
+        except Exception:
+            record_audit(d, p, request, action="read", resource="Conversation", outcome="error", reason="query-failed")
+            raise
+        record_audit(d, p, request, action="read", resource="Conversation")
+        return found
 
     @r.get("/usage")
     def usage_report(

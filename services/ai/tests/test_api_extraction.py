@@ -318,11 +318,14 @@ def test_review_accept_uses_obo_records_edits_and_idempotency_rechecks_authz(api
         assert posted[0]["valueQuantity"]["unit"] == "mmol/L"
 
         # Audit recorded
-        audit_ev = deps.db.outbox.find_one({"eventType": "shp.audit.recorded.v1"})
-        assert audit_ev is not None
-        assert audit_ev["payload"]["data"]["action"] == "update"
-        assert "ai-extraction-review" in audit_ev["payload"]["data"]["reason"]
-        assert audit_ev["payload"]["data"]["patientId"] == PID_CARE
+        # The missing-key refusal is audited too (one error event); the accept is the success event.
+        audits = [e["payload"]["data"] for e in deps.db.outbox.find({"eventType": "shp.audit.recorded.v1"})]
+        refused = [a for a in audits if a.get("reason") == "idempotency-key-required"]
+        assert len(refused) == 1 and refused[0]["outcome"] == "error"
+        accepted = [a for a in audits if "ai-extraction-review" in (a.get("reason") or "")]
+        assert len(accepted) == 1
+        assert accepted[0]["action"] == "update"
+        assert accepted[0]["patientId"] == PID_CARE
 
         # Replay with same Idempotency-Key returns identical response without calling Clinical again
         r2 = tc.post(f"/api/v1/ai/extractions/{job_id}/review", json=review_payload, headers=h)

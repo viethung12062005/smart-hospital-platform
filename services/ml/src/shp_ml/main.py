@@ -176,10 +176,14 @@ def build_app(
     def metrics() -> Response:
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
+    def refused(request: Request, principal: Principal, reason: str) -> None:
+        """A role refusal on a prediction is an audited decision (NFR-SEC5); the appointment id is not in the record."""
+        _audit(state(), principal, request, "Appointment", None, "denied", reason=reason)
+
     @app.get("/api/v1/ml/predictions")
     def get_prediction(
         request: Request,
-        principal: Annotated[Principal, Depends(auth.require_roles("nurse", "admin"))],
+        principal: Annotated[Principal, Depends(auth.require_roles("nurse", "admin", on_deny=refused))],
         appointment: Annotated[uuid.UUID, Query()],
     ) -> dict[str, Any]:
         st = state()
@@ -252,7 +256,15 @@ class _NoInbox:
         return None
 
 
-def _audit(st: State, p: Principal, request: Request, resource: str, patient_id: str | None, outcome: str) -> None:
+def _audit(
+    st: State,
+    p: Principal,
+    request: Request,
+    resource: str,
+    patient_id: str | None,
+    outcome: str,
+    reason: str | None = None,
+) -> None:
     if st.client is None or st.db is None:
         return
     rec = audit.build(
@@ -264,6 +276,7 @@ def _audit(st: State, p: Principal, request: Request, resource: str, patient_id:
         resource=resource,
         patient_id=uuid.UUID(patient_id) if patient_id else None,
         purpose_of_use="HOPERAT",
+        reason=reason,
         trace_id=request.headers.get("x-request-id"),
         client_ip=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),

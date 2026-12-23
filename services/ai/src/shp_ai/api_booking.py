@@ -12,9 +12,10 @@ from shp_ai.assistant import conversations as conv
 from shp_ai.booking import pending, service
 from shp_ai.booking.scheduling import SchedulingClient, SlotConflictError
 from shp_ai.booking.service import TASK, BookingUnavailableError, format_slot, run_turn
-from shp_ai.deps import Deps, record_audit
+from shp_ai.deps import Deps, record_audit, refusal_hook
 from shp_ai.llm_config import cost_usd
 from shp_ai.name_lookup import NameLookup
+from shp_platform import audit
 from shp_platform.errors import ShpError
 from shp_platform.llm import ChatMessage
 from shp_platform.security import Authenticator, Principal
@@ -48,7 +49,12 @@ def _resolve_patient_id(d: Deps, p: Principal) -> tuple[str, bool]:
 
 def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> None:
     r = APIRouter(prefix="/api/v1/ai/booking")
-    patient = auth.require_roles("patient")
+    # Chatbot and Appointment are clinical (matrix.yaml header, line 30: admin/dpo never touch clinical data).
+    # Refusing admin/dpo that also hold the patient role is this service's reading of that rule (see api_extraction).
+    patient = auth.require_roles("patient", clinical=True, on_deny=refusal_hook(deps, "ai-query", "Chatbot"))
+    patient_confirm = auth.require_roles(
+        "patient", clinical=True, on_deny=refusal_hook(deps, "update", "PendingAction")
+    )
 
     @r.post("/chat")
     def chat(request: Request, body: ChatBody, p: Annotated[Principal, Depends(patient)]) -> dict[str, Any]:
@@ -105,7 +111,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 p,
                 request,
                 action="ai-query",
-                resource=f"Conversation/{cid}",
+                resource=audit.path_resource("Conversation", cid),
                 outcome="error",
                 reason="all models unavailable",
             )
@@ -147,7 +153,12 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 "expiresAt": action["expiresAt"].isoformat().replace("+00:00", "Z"),
             }
         record_audit(
-            d, p, request, action="ai-query", resource=f"Conversation/{cid}", reason=f"rounds={turn.rounds_used}"
+            d,
+            p,
+            request,
+            action="ai-query",
+            resource=audit.path_resource("Conversation", cid),
+            reason=f"rounds={turn.rounds_used}",
         )
         return {
             "conversationId": cid,
@@ -160,7 +171,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
     def confirm(
         request: Request,
         action_id: str,
-        p: Annotated[Principal, Depends(patient)],
+        p: Annotated[Principal, Depends(patient_confirm)],
         idempotency_key: Annotated[str | None, Header()] = None,
     ) -> dict[str, Any]:
         if not idempotency_key:
@@ -171,8 +182,30 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         own_convo_ids = {c["_id"] for c in d.db.conversations.find({"userSubject": p.subject, "kind": KIND})}
         action = d.db.pending_actions.find_one({"_id": action_id})
         if action is None or action["conversationId"] not in own_convo_ids:
+            # refused without touching the action: audited as denied (15 §6), the id is not put in the audit
+            record_audit(
+                d,
+                p,
+                request,
+                action="update",
+                resource="PendingAction",
+                outcome="denied",
+                reason="not-owner" if action else "not-found",
+            )
             raise ShpError("forbidden" if action else "not-found")
-        action = pending.get_for_confirm(d.db, action_id, action["conversationId"])
+        try:
+            action = pending.get_for_confirm(d.db, action_id, action["conversationId"])
+        except ShpError as exc:
+            record_audit(
+                d,
+                p,
+                request,
+                action="update",
+                resource="PendingAction",
+                outcome="denied",
+                reason=exc.info.code,
+            )
+            raise
         patient_id, _ = _resolve_patient_id(d, p)
         scheduling = SchedulingClient(
             d.settings.scheduling_url,
@@ -191,13 +224,27 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 etag = request.headers.get("if-match")
                 result = scheduling.cancel(action["arguments"]["appointmentId"], etag, idempotency_key)
         except SlotConflictError as exc:
-            record_audit(d, p, request, action="update", resource=f"PendingAction/{action_id}", outcome="denied")
+            record_audit(
+                d,
+                p,
+                request,
+                action="update",
+                resource=audit.path_resource("PendingAction", action_id),
+                outcome="denied",
+            )
             return {
                 "status": "conflict",
                 "options": [{"slotId": s.get("id"), "label": format_slot(s).label} for s in exc.suggestions[:3]],
             }
         except ShpError:
-            record_audit(d, p, request, action="update", resource=f"PendingAction/{action_id}", outcome="error")
+            record_audit(
+                d,
+                p,
+                request,
+                action="update",
+                resource=audit.path_resource("PendingAction", action_id),
+                outcome="error",
+            )
             raise
         pending.mark_confirmed(d.db, action_id)
         if action["tool"] == pending.BOOK:
@@ -214,7 +261,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                     {"_id": action["conversationId"], "lastBookedAppointmentId": cancelled_id},
                     {"$unset": {"lastBookedAppointmentId": ""}},
                 )
-        record_audit(d, p, request, action="update", resource=f"PendingAction/{action_id}")
+        record_audit(d, p, request, action="update", resource=audit.path_resource("PendingAction", action_id))
         return {"status": "done", "result": result}
 
     app.include_router(r)

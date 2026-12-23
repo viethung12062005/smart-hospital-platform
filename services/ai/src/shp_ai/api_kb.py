@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from shp_ai.deps import Deps, record_audit
 from shp_ai.kb.parsers import MAX_BYTES
 from shp_ai.kb.service import NewDocument
+from shp_platform import audit
 from shp_platform.errors import ShpError
 from shp_platform.security import Authenticator, Principal
 
@@ -111,7 +112,7 @@ def router(deps: Callable[[], Deps], auth: Authenticator) -> APIRouter:
             p.subject,
             filename=file.filename or "",
         )
-        record_audit(d, p, request, action="update", resource=f"KnowledgeDocument/{doc_id}")
+        record_audit(d, p, request, action="update", resource=audit.path_resource("KnowledgeDocument", doc_id))
         return public(doc)
 
     @r.post("/documents/{doc_id}/approve")
@@ -119,7 +120,9 @@ def router(deps: Callable[[], Deps], auth: Authenticator) -> APIRouter:
         d = deps()
         is_admin = "admin" in p.roles
         doc = d.kb.approve(doc_id, p.subject, () if is_admin else d.directory.departments(p), is_admin)
-        record_audit(d, p, request, action="update", resource=f"KnowledgeDocument/{doc_id}", reason="approve")
+        record_audit(
+            d, p, request, action="update", resource=audit.path_resource("KnowledgeDocument", doc_id), reason="approve"
+        )
         index_in_background(doc_id)
         return public(doc)
 
@@ -127,7 +130,9 @@ def router(deps: Callable[[], Deps], auth: Authenticator) -> APIRouter:
     def retire(request: Request, doc_id: str, p: Annotated[Principal, Depends(admin)]) -> dict[str, Any]:
         d = deps()
         doc = d.kb.retire(doc_id, p.subject)
-        record_audit(d, p, request, action="delete", resource=f"KnowledgeDocument/{doc_id}", reason="retire")
+        record_audit(
+            d, p, request, action="delete", resource=audit.path_resource("KnowledgeDocument", doc_id), reason="retire"
+        )
         return public(doc)
 
     return r
