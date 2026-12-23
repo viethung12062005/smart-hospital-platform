@@ -20,7 +20,7 @@ session was persisted for a user to read clinical data outside their normal role
 | Finding | Action |
 |---|---|
 | Grant has a valid reason and was expected | Close the alert with the DPO; no change |
-| Grant has no reason, or the user was not on duty | Revoke the session, inform the DPO and open an incident |
+| Grant has no valid reason, or the user was not on duty | Inform the DPO and open an incident. There is no revoke call: the session ends at its expiry; if access must stop sooner, disable the account in Keycloak |
 | Grant repeats without a clinical event | Treat as an incident; review the user's access |
 
 ## Verify
