@@ -200,7 +200,7 @@ main a:not([class*='mantine-']):focus-visible,
 }
 .shp-chip--warn {
   background: var(--shp-warn-soft);
-  color: var(--shp-warn);
+  color: var(--shp-ink);
 }
 .shp-chip--err {
   background: var(--shp-err-soft);

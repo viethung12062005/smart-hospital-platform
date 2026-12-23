@@ -175,7 +175,7 @@ modules:
                 title: Data package rules
                 lines:
                   - "Includes administrative record, appointments, finished encounters, vital signs, diagnoses, released documents, consent history and access history; excludes unreleased internal notes."
-                  - "The package is encrypted with a one-time password sent via a separate channel (SMS); the link can be opened only by the patient after logging in."
+                  - "The package is encrypted with a one-time password sent via email; the link can be opened only by the patient after logging in."
               - step: "(4)"
                 title: Deadline rules
                 lines: ["Processing deadlines follow current regulations; the system reminds the DPO when a request has been pending for more than 48 hours."]

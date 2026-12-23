@@ -257,6 +257,38 @@ describe('WEB-32 patient AI summary', () => {
     expect(card.queryByText(AI_LABEL)).not.toBeInTheDocument();
   });
 
+  it('explains consent-required refusal clearly while keeping the structured timeline available', async () => {
+    const user = userEvent.setup();
+
+    server.use(
+      http.post(URL, () =>
+        HttpResponse.json(
+          {
+            type: 'about:blank',
+            title: 'Consent required',
+            status: 403,
+            code: 'consent-required',
+            detail: 'Bệnh nhân chưa đồng ý hoặc đã rút lại sự đồng ý xử lý dữ liệu bằng AI.',
+          },
+          { status: 403 },
+        ),
+      ),
+    );
+
+    renderApp('/patients/p-002', 'doctor');
+
+    const card = await summaryCard();
+    await user.click(card.getByRole('button', { name: 'Tạo tóm tắt' }));
+
+    const alert = await card.findByRole('alert');
+    expect(within(alert).getByText('Bệnh nhân chưa đồng ý xử lý dữ liệu bằng AI')).toBeInTheDocument();
+    expect(within(alert).getByText(/Bệnh nhân chưa cấp hoặc đã rút lại sự đồng ý/)).toBeInTheDocument();
+    expect(alert).not.toHaveTextContent('consent-required');
+    expect(card.queryByText(AI_LABEL)).not.toBeInTheDocument();
+    // The structured timeline on the patient detail page remains visible
+    expect(screen.getByRole('heading', { name: 'Dòng thời gian' })).toBeInTheDocument();
+  });
+
   it('opens the source of an inline numbered citation', async () => {
     const user = userEvent.setup();
 

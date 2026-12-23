@@ -177,6 +177,31 @@ SERVICE_SCHEMAS = {"audit": {
             "nextCursor": {"type": ["string", "null"], "description": "Opaque; null on the last page"},
         },
     },
+    # 05-storage-audit-blob §1.3, A7 and A8.
+    "PatientAccessLogItem": {
+        "type": "object",
+        "required": ["occurredAt", "actorRole", "actorName", "department", "action", "purposeOfUse", "emergencyAccess",
+                     "dpoReviewStatus"],
+        "properties": {
+            "occurredAt": string(format="date-time"),
+            "actorRole": enum(["doctor", "nurse"]),
+            "actorName": {"type": ["string", "null"], "description": "Display name; null when it cannot be resolved"},
+            "department": {"type": ["string", "null"]},
+            "action": enum(AUDIT_ACTIONS),
+            "purposeOfUse": enum(PURPOSES_OF_USE),
+            "emergencyAccess": {"type": "boolean"},
+            "dpoReviewStatus": {"type": ["string", "null"], "enum": ["pending", "reviewed", None],
+                                "description": "Null for a row that is not an emergency access"},
+        },
+    },
+    "PatientAccessLogPage": {
+        "type": "object",
+        "required": ["items", "nextCursor"],
+        "properties": {
+            "items": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/PatientAccessLogItem"}},
+            "nextCursor": {"type": ["string", "null"], "description": "Opaque; null on the last page"},
+        },
+    },
 }, "clinical": {
     "BreakGlassSessionList": {
         "type": "object",
@@ -502,6 +527,18 @@ OPERATIONS = {
             "application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}}
             for code, description in (("412", "If-Match version conflict"), ("428", "Required precondition missing"))},
     },
+} | {
+    ("audit", op): {
+        "parameters": [
+            query_param("limit", {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}, "Page size"),
+            query_param("cursor", string(minLength=1, maxLength=2048), "nextCursor of the previous page"),
+        ],
+        "responses": {
+            "200": {"description": "Accesses of the last 12 months, newest first",
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PatientAccessLogPage"}}}},
+        },
+    }
+    for op in ("A7", "A8")
 }
 
 

@@ -403,6 +403,24 @@ def test_oci_realm_uses_client_secret_placeholders_without_k8s_idp() -> None:
     assert "Browser - Staff MFA" in flows
 
 
+def test_ml_may_call_clinical_with_single_target_policy() -> None:
+    """Consent C34: svc-ml calls clinical with call-clinical scope and internal.clinical role."""
+    for env in ("local", "prod", "oci"):
+        built = realm.build(env)
+        ml_client = clients(env)["svc-ml"]
+        assert set(ml_client["optionalClientScopes"]) == {
+            "call-scheduling",
+            "call-clinical",
+        }, env
+        roles = {u["username"]: u["realmRoles"] for u in built["users"]}
+        assert set(roles["service-account-svc-ml"]) == {
+            "internal.scheduling",
+            "internal.clinical",
+        }, env
+        policy_names = {p["name"] for p in built["clientPolicies"]["policies"]}
+        assert "shp-reject-call-clinical-plus-call-scheduling" in policy_names, env
+
+
 def load_tests(
     loader: unittest.TestLoader, tests: unittest.TestSuite, pattern: str | None
 ) -> unittest.TestSuite:

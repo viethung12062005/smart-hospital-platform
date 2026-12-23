@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     mongodb_db: str = "ml"
     rabbitmq_url: str = ""  # local
     consumer_name: str = "ml"
+    clinical_url: str = ""  # internal clinical API for real-time AI-processing consent checks (09 C34)
 
     registry_dir: str = ""  # FileRegistry (local/CI)
     mlflow_tracking_uri: str = ""  # cluster

@@ -5,7 +5,7 @@ let failures = 0;
 function check(name, ok) { print((ok ? "PASS " : "FAIL ") + name); if (!ok) failures++; }
 function rejects(fn) { try { fn(); return false; } catch (e) { return e.code === 121 || e.code === 11000; } }
 function accepts(fn) { try { fn(); return true; } catch (e) { print("  unexpected: " + e.codeName); return false; } }
-["patients", "practitioners", "encounters", "observations", "conditions", "care_relationships", "identity_links", "resource_history", "outbox", "break_glass_sessions"]
+["patients", "practitioners", "encounters", "observations", "conditions", "care_relationships", "identity_links", "resource_history", "outbox", "break_glass_sessions", "consents"]
   .forEach(n => c.getCollection(n).deleteMany({}));
 
 const now = new Date();
@@ -51,6 +51,21 @@ function practitioner(code) { return { _id: id(), versionId: NumberInt(1), lastU
 c.practitioners.insertOne(practitioner("NV-0042"));
 check("staff code is unique", rejects(() => c.practitioners.insertOne(practitioner("NV-0042"))));
 
+// ---------------- 03 §2.2: data processing consent (AC-CS.1) ----------------
+function consent(over) {
+  return Object.assign({ _id: id(), patientId: P, purpose: "ai-processing", version: NumberInt(1), status: "granted", termsVersion: "v1",
+    actorSubject: "sub-1", actorRole: "patient", relationship: null, recordedAt: now }, over || {});
+}
+check("a valid consent is accepted", accepts(() => c.consents.insertOne(consent())));
+check("a second consent with the same patient, purpose and version is rejected (11000)", rejects(() => c.consents.insertOne(consent({ status: "withdrawn" }))));
+check("the next consent version is accepted", accepts(() => c.consents.insertOne(consent({ version: NumberInt(2), status: "withdrawn" }))));
+check("consent version 0 is rejected", rejects(() => c.consents.insertOne(consent({ version: NumberInt(0) }))));
+check("consent status outside the value set is rejected", rejects(() => c.consents.insertOne(consent({ version: NumberInt(3), status: "pending" }))));
+check("consent for an unknown purpose is rejected", rejects(() => c.consents.insertOne(consent({ purpose: "marketing" }))));
+check("consent by a proxy is rejected", rejects(() => c.consents.insertOne(consent({ version: NumberInt(3), relationship: "proxy" }))));
+check("consent without termsVersion is rejected", rejects(() => { const x = consent({ version: NumberInt(3) }); delete x.termsVersion; c.consents.insertOne(x); }));
+check("the consent version index is unique", c.consents.getIndexes().some(i => i.name === "ux_consents_patient_purpose_version" && i.unique === true));
+
 // ---------------- 03 §2.5: optimistic concurrency, transaction ----------------
 check("update with the right version matches 1", c.encounters.updateOne({ _id: first._id, versionId: 1 }, { $inc: { versionId: 1 } }).matchedCount === 1);
 check("update with a stale version matches 0 (412)", c.encounters.updateOne({ _id: first._id, versionId: 1 }, { $inc: { versionId: 1 } }).matchedCount === 0);
@@ -77,10 +92,10 @@ check("the indexes the search executor hints exist by name", Object.keys(hinted)
 check("a name search can use the hinted index", (() => {
   try { c.patients.find({ "search.nameTokens": "an" }).hint("ix_patients_name_tokens_birthdate").toArray(); return true; } catch (e) { return false; } })());
 check("every collection of 03 §2.2 exists", ["patients", "practitioners", "practitioner_roles", "encounters", "observations", "conditions", "allergy_intolerances",
-  "resource_history", "identity_links", "profile_links", "link_attempts", "care_relationships", "break_glass_sessions", "mrn_counters", "outbox", "inbox"]
+  "resource_history", "identity_links", "profile_links", "link_attempts", "care_relationships", "break_glass_sessions", "mrn_counters", "outbox", "inbox", "consents"]
   .every(x => c.getCollectionNames().includes(x)));
 
-["patients", "practitioners", "encounters", "observations", "conditions", "care_relationships", "identity_links", "resource_history", "outbox", "break_glass_sessions"]
+["patients", "practitioners", "encounters", "observations", "conditions", "care_relationships", "identity_links", "resource_history", "outbox", "break_glass_sessions", "consents"]
   .forEach(x => c.getCollection(x).deleteMany({}));
 print(failures === 0 ? "ALL PASSED" : failures + " FAILED");
 if (failures) quit(1);

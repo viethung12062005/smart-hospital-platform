@@ -76,6 +76,10 @@ def _seed_recent(db: Any, holder: ModelHolder, facts: pd.DataFrame, n: int) -> N
         )
     db.predictions.insert_many(preds)
     db.appointment_facts.insert_many(outs)
+    # The training export reads only patients with active AI-processing consent (AC-CS.1).
+    db.patient_consents.insert_one(
+        {"_id": "p", "aiProcessing": True, "version": 1, "termsVersion": "test-v1", "recordedAt": NOW}
+    )
 
 
 def test_stable_traffic_does_not_trigger_retrain(mongo_uri: str, prod_registry: FileRegistry) -> None:
@@ -127,6 +131,12 @@ def test_drift_creates_request_and_retrain_registers_candidate_only(
             }
         )
     db.appointment_facts.insert_many(docs)
+    db.patient_consents.insert_many(
+        [
+            {"_id": p, "aiProcessing": True, "version": 1, "termsVersion": "test-v1", "recordedAt": NOW}
+            for p in {d["patientId"] for d in docs}
+        ]
+    )
     prod_before = prod_registry.alias_version("production")
     done = run_pending(client, db, prod_registry, tmp_path, NOW)
     assert done is not None and done["status"] in ("registered", "rejected"), done

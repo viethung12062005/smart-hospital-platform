@@ -44,6 +44,16 @@ class ClinicalResourceIndexes {
         new Document("search.encounterId", 1),
         "search.encounterId_1");
     index(mongo, MongoAllergies.COLLECTION, new Document("patientId", 1), "patientId_1");
+    uniqueIndex(
+        mongo,
+        org.shp.clinical.app.ConsentService.COLLECTION,
+        new Document("patientId", 1).append("purpose", 1).append("version", -1),
+        "ux_consents_patient_purpose_version");
+    index(
+        mongo,
+        org.shp.clinical.app.ConsentService.COLLECTION,
+        new Document("patientId", 1).append("recordedAt", -1),
+        "ix_consents_patient_recorded_at");
   }
 
   private static void index(MongoTemplate mongo, String collection, Document keys, String name) {
@@ -51,5 +61,13 @@ class ClinicalResourceIndexes {
       mongo.createCollection(collection);
     }
     mongo.indexOps(collection).createIndex(new CompoundIndexDefinition(keys).named(name));
+  }
+
+  private static void uniqueIndex(
+      MongoTemplate mongo, String collection, Document keys, String name) {
+    if (!mongo.collectionExists(collection)) {
+      mongo.createCollection(collection);
+    }
+    mongo.indexOps(collection).createIndex(new CompoundIndexDefinition(keys).named(name).unique());
   }
 }
