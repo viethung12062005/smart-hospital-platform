@@ -42,8 +42,13 @@ Notation: **P** Patient, **D** Doctor, **N** Nurse, **A** Admin, **DPO**. **Care
 | C32 | `GET /api/v1/clinical/patients/{id}/consents` | View current consent state and versioned consent history | P (own, guardian) | UC-39 |
 | C33 | `POST /api/v1/clinical/patients/{id}/consents` | Grant or withdraw data processing consent (appends a new version) | P (own, guardian) | UC-39 |
 | C34 | `GET /internal/v1/patients/{id}/consents/check` | Check whether a patient has active consent for a processing purpose | services with the `internal.clinical` role (`svc-ai`, `svc-ml`) | UC-39 |
-| C35 | `POST /api/v1/me/data-requests`, `GET /api/v1/me/data-requests`, `GET /api/v1/me/data-requests/{id}/download` | Request a copy of personal data, list own requests, download encrypted package | P (own) | UC-40 |
-| C36 | `GET /api/v1/admin/data-requests`, `PUT /api/v1/admin/data-requests/{id}` | List and approve/reject patient data export requests | DPO | UC-44 |
+| C35 | `POST /api/v1/me/data-requests`, `GET /api/v1/me/data-requests`, `GET /api/v1/me/data-requests/{id}/download` | Request a copy of personal data, list own requests, download encrypted package. Operations: C35-1 create (POST), C35-2 list (GET), C35-3 download (GET). Contract only; no code yet | P (own) | UC-40 |
+| C36 | `GET /api/v1/admin/data-requests`, `PUT /api/v1/admin/data-requests/{id}` | List and approve/reject patient data export requests. Operations: C36-1 list (GET), C36-2 decide (PUT). Contract only; no code yet | DPO | UC-44 |
+| C37 | `GET /internal/v1/care-relationships/check` | Check whether a practitioner has care of a patient | services `document`, `ai`, `notification` (§4) | — |
+| C38 | `GET /internal/v1/practitioners/{id}/roles` | Roles and specialties of a practitioner | service `scheduling` (§4) | — |
+| C39 | `GET /internal/v1/patients/{id}/contact` | Contact information of a patient | service `notification` (§4) | — |
+| C40 | `GET /internal/v1/patients/{id}/age-band` | Ten-year age band of a patient | service `scheduling` (§4) | — |
+| C41 | `GET /internal/v1/practitioners/{id}/summary` | Display name and primary specialty of a practitioner for `patient_access_log` (A7 / A8) | audit (`svc-audit` with `internal.clinical`) (§4) | — |
 
 ## 2. Patient
 
@@ -166,12 +171,15 @@ not notify the DPO. Rule `BG-READ-DOC`.
 | Endpoint | Called by | Returns |
 |---|---|---|
 | `GET /internal/v1/identity/{subject}` (C30) | every service | `{ "fhirUser": "Patient/...", "roles": [...], "disabled": false, "linkedProfiles": [...] }` (`linkedProfiles` as in [§5 C2](#c2-get-apiv1me)); 404 if not linked. Requires a workload-identity token whose `roles` claim holds `internal.clinical` (the role of the target service, 15 §7) and whose `azp` is a known caller client (`svc-scheduling`, `svc-document`, `svc-notification`, `svc-ai`; the same list as `identity/realm/services.json`, configurable). Both are checked by the shared guard `ShpJwt.requireService(jwt, "clinical", callers...)`, the Java twin of `require_service`; a user token, even an Admin's, gets 403, a missing token 401. Always reads the current database row (no cache in clinical): the 60-second cache is on the caller's side. `roles` is empty for a link written before roles were stored |
-| `GET /internal/v1/care-relationships/check?practitioner={id}&patient={id}` | document, ai, notification | `{ "care": true, "via": "appointment|encounter|break-glass", "validUntil": "..." }` |
-| `GET /internal/v1/practitioners/{id}/roles` | scheduling | list of `PractitionerRole` (specialty, active) |
-| `GET /internal/v1/practitioners/{id}/summary` | audit (`svc-audit` with `internal.clinical`) | `{ "displayName", "department" }` — clinical staff display name and primary active specialty/department for `patient_access_log` display (A7 / A8); 404 if not found |
-| `GET /internal/v1/patients/{id}/contact` | notification | `{ "phone", "email", "locale" }` — **the only endpoint that returns contact information**; only the `internal.notification` role, every call has a `read` audit record |
-| `GET /internal/v1/patients/{id}/age-band` | scheduling (when creating the `appointment-booked` event) | `{ "ageBand": "30-39" }` |
-| `GET /internal/v1/patients/{id}/consents/check?purpose={purpose}` (C34) | ai, ml (`svc-ai`, `svc-ml` with `internal.clinical`) | `{ "patientId", "purpose", "granted": true\|false, "version": 0, "termsVersion": null, "recordedAt": null }` — always reads the current database state (never cached in clinical); absence of a record returns `granted: false, version: 0`; callers must **fail closed** when this endpoint is unreachable |
+| `GET /internal/v1/care-relationships/check?practitioner={id}&patient={id}` (C37) | document, ai, notification | `{ "care": true, "via": "...", "validUntil": "..." }`, `via` is `appointment`, `encounter` or `break-glass`; `{ "care": false }` alone when there is none; 400 without two valid ids |
+| `GET /internal/v1/practitioners/{id}/roles` (C38) | scheduling | `[{ "id", "specialty", "code", "active" }]`, inactive roles included; 404 for an unknown practitioner |
+| `GET /internal/v1/practitioners/{id}/summary` (C41) | audit (`svc-audit` with `internal.clinical`) | `{ "displayName", "department" }` — clinical staff display name and primary active specialty/department for `patient_access_log` display (A7 / A8); 404 if not found; any other caller gets 403 |
+| `GET /internal/v1/patients/{id}/contact` (C39) | notification | `{ "phone", "email", "locale" }` — **the only endpoint that returns contact information**; only the caller client `svc-notification`; every authenticated call, including a 403 denial, has a `read` audit record (an unauthenticated request gets 401 before auditing and is not audited); 404 for an unknown patient |
+| `GET /internal/v1/patients/{id}/age-band` (C40) | scheduling (when creating the `appointment-booked` event) | `{ "ageBand": "30-39" }`, `unknown` without a birth date; 404 for an unknown patient |
+| `GET /internal/v1/patients/{id}/consents/check?purpose=ai-processing` (C34) | ai, ml (`svc-ai`, `svc-ml` with `internal.clinical`) | `{ "patientId", "purpose", "granted": true\|false, "version": 0, "termsVersion": null, "recordedAt": null }` — always reads the current database state (never cached in clinical); absence of a record returns `granted: false, version: 0`; callers must **fail closed** when this endpoint is unreachable |
+
+C37 to C41 follow the same rules as C30: a workload-identity token with the role `internal.clinical` whose `azp` is one of the callers listed for that
+endpoint (configurable); another caller gets 403, a missing token 401. C34 is listed in the same table with its own callers.
 
 ## 5. Identity: `/me` (C2) and user administration (C21)
 
@@ -225,7 +233,7 @@ The same person matching multiple shared phone numbers (family) is distinguished
 candidates, do not send a code and instruct them to go to the counter. The phone number and date of birth entered **never** appear in logs or audit
 (only a keyed hash is recorded).
 
-## 10. Privacy: consents and data subject requests (C32 to C36 — needs SA agreement)
+## 10. Privacy: consents and data subject requests (C32 to C34 agreed and merged in #1041; C35 and C36 still open, need SA agreement)
 
 Implements Personal Data Protection Law No. 91/2025/QH15 use cases `manage-consent` (AC-CS.1), `export-my-data` (AC-EX.1) and `process-data-request` (AC-DR.1). National-ID consent (C5) and relative authorization declarations (C23, C29) are unchanged.
 
@@ -261,7 +269,7 @@ Appends a new immutable consent version in `consents` (never overwrites prior ve
 - Returns `201` with the created record and `ETag: W/"<newVersion>"`. Takes effect immediately for all new AI/ML requests.
 
 ### C34 `GET /internal/v1/patients/{id}/consents/check?purpose=ai-processing`
-Internal service-to-service endpoint (`svc-ai`, `svc-ml` with `internal.clinical` role; `ShpJwt.requireService`). Always reads the latest version from `consents` (no cache). Returns `200 { "patientId", "purpose", "granted": true|false, "version", "termsVersion", "recordedAt" }`. Returns `granted: false, version: 0` when no record exists or the patient id is unknown. Callers must **fail closed** if this endpoint fails or times out (and log + increment error metrics so out-of-order rollout is visible; see `docs/04-devops/runbooks/consent-rollout.md`). `clinical` is granted in `ml.calls` in `identity/realm/services.json` (apply `tools/identity/grant-ml-clinical.sh` on existing live realms).
+Internal service-to-service endpoint (`svc-ai`, `svc-ml` with `internal.clinical` role; `ShpJwt.requireService`). Always reads the latest version from `consents` (no cache). Returns `200 { "patientId", "purpose", "granted": true|false, "version", "termsVersion", "recordedAt" }`. Returns `granted: false, version: 0` when no record exists or the patient id is unknown. `purpose` accepts only `ai-processing` (any other value → **400 `validation-failed`**); the endpoint never returns 404. A call from a caller outside `svc-ai`/`svc-ml`, or without the role, gets **403 `forbidden`** and that refusal is **currently not audited**: `InternalLookupFilter` writes audit records only for the contact route (C39). Callers must **fail closed** if this endpoint fails or times out (and log + increment error metrics so out-of-order rollout is visible; see `docs/04-devops/runbooks/consent-rollout.md`). `clinical` is granted in `ml.calls` in `identity/realm/services.json` (apply `tools/identity/grant-ml-clinical.sh` on existing live realms).
 
 ### C35 `/api/v1/me/data-requests` (`export-my-data`, AC-EX.1 — design only in Part 1)
 - `POST /api/v1/me/data-requests`: Permission `DataRequest:create` (`P (own)`). Requires OIDC `auth_time` within the last 15 minutes (else **403 `reauth-required`**). Enforces at most one `pending` request per patient via unique partial index on `data_requests`: if a `pending` request already exists, returns `200` with that existing request and creates no duplicate (AC-EX.1). Otherwise inserts `status=pending`, emits `shp.clinical.data-request-submitted.v1` (E14) in outbox, writes `create` audit, returns `201`.

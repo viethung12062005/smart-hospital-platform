@@ -32,12 +32,14 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * The internal lookups of 09 §4 other than the identity lookup (CLN-11): care check, practitioner
- * roles, patient contact and age band. Like {@code InternalIdentityFilter}, the caller is a service
- * with a workload-identity token ({@code roles} holds {@code internal.clinical}, {@code azp} =
- * {@code svc-<caller>}, 15 §7), already validated by the security filter chain; each route has its
- * own list of allowed callers. The contact route is the only one that returns contact data: every
- * call, allowed or denied, writes a {@code read} audit record.
+ * The internal lookups of 09 §4 other than the identity lookup (CLN-11): care check (C37),
+ * practitioner roles (C38), patient contact (C39), age band (C40), practitioner summary (C41) and
+ * the AI/ML consent check (C34). Like {@code InternalIdentityFilter}, the caller is a service with
+ * a workload-identity token ({@code roles} holds {@code internal.clinical}, {@code azp} = {@code
+ * svc-<caller>}, 15 §7), already validated by the security filter chain; each route has its own
+ * list of allowed callers. The contact route is the only one that writes an audit record for every
+ * call, allowed or denied; a refused consent check (C34) is not audited yet. Requests for the
+ * data-request operations (C35-1..3, C36-1..2) are not routed here: they are contract only.
  */
 public final class InternalLookupFilter extends OncePerRequestFilter {
 

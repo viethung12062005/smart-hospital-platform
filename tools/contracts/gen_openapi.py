@@ -213,7 +213,97 @@ SERVICE_SCHEMAS = {"audit": {
             "additionalProperties": False,
         }}},
     },
+    # Internal lookups (09 §4). The examples are the bodies the consumers' contract tests read.
+    "InternalIdentity": {
+        "type": "object",
+        "required": ["fhirUser", "roles", "disabled", "linkedProfiles"],
+        "properties": {
+            "fhirUser": string(pattern="^(Patient|Practitioner)/[A-Za-z0-9-]{1,64}$"),
+            "roles": {"type": "array", "items": string(), "description": "Empty for a link written before roles were stored"},
+            "disabled": {"type": "boolean"},
+            "linkedProfiles": {"type": "array", "items": {
+                "type": "object",
+                "required": ["patientId", "relationship", "scope"],
+                "properties": {
+                    "patientId": string(),
+                    "relationship": enum(["guardian", "proxy"]),
+                    "scope": enum(["booking", "records", "full"]),
+                    "expiresAt": {"type": ["string", "null"], "format": "date-time"},
+                },
+            }},
+        },
+    },
+    "CareCheck": {
+        "type": "object",
+        "required": ["care"],
+        "properties": {
+            "care": {"type": "boolean"},
+            "via": string(enum=["appointment", "encounter", "break-glass"], description="Only when care is true"),
+            "validUntil": string(format="date-time", description="Only when care is true"),
+        },
+        "if": {"properties": {"care": {"const": True}}, "required": ["care"]},
+        "then": {"required": ["via", "validUntil"]},
+        "else": {"not": {"anyOf": [{"required": ["via"]}, {"required": ["validUntil"]}]}},
+        "additionalProperties": False,
+    },
+    "PractitionerRoleSummary": {
+        "type": "object",
+        "required": ["id", "specialty", "code", "active"],
+        "properties": {
+            "id": string(),
+            "specialty": {"type": ["string", "null"], "description": "Code of the specialty code system"},
+            "code": {"type": ["string", "null"], "description": "Code of the practitioner-role code system"},
+            "active": {"type": "boolean"},
+        },
+        "additionalProperties": False,
+    },
+    "PatientContact": {
+        "type": "object",
+        "required": ["phone", "email", "locale"],
+        "properties": {
+            "phone": {"type": ["string", "null"], "description": "E.164"},
+            "email": {"type": ["string", "null"]},
+            "locale": enum(["vi", "en"]),
+        },
+        "additionalProperties": False,
+    },
+    "PatientAgeBand": {
+        "type": "object",
+        "required": ["ageBand"],
+        "properties": {"ageBand": string(pattern=r"^(\d{1,3}-\d{1,3}|unknown)$", description="unknown without a birth date")},
+        "additionalProperties": False,
+    },
 }}
+
+
+def ref(name: str) -> dict:
+    return {"$ref": f"#/components/schemas/{name}"}
+
+
+def internal_lookup(description: str, schema: dict, examples: dict[str, object], *, drop: tuple[str, ...] = ("400",),
+                    parameters: tuple[dict, ...] = (), audited: bool = False) -> dict:
+    """An internal read: no conflict, body or rate-limit errors; the answer is not to be stored by HTTP caches."""
+    responses: dict[str, dict] = {"200": {
+        "description": description,
+        "headers": {"Cache-Control": {"required": True, "schema": {"const": "no-store"}}},
+        "content": {"application/json": {
+            "schema": schema, "examples": {name: {"value": value} for name, value in examples.items()}}},
+    }}
+    if not audited:
+        responses["403"] = {
+            "description": "Insufficient permission",
+            "content": {"application/problem+json": {"schema": ref("Problem")}},
+        }
+    return {
+        "parameters": list(parameters),
+        "drop_responses": ["409", "422", "429", *drop],
+        "responses": responses,
+    }
+
+
+def fhir_id() -> dict:
+    return string(pattern="^[A-Za-z0-9-]{1,64}$")  # a new dict each time, so the YAML dump writes no anchors
+
 
 DOCUMENT_UPLOAD_SESSION_SCHEMA = {
     "type": "object",
@@ -238,6 +328,51 @@ DOCUMENT_UPLOAD_SESSION_SCHEMA = {
 }
 
 OPERATIONS = {
+    ("clinical", "C30"): internal_lookup(
+        "The account's link, always read from the database", ref("InternalIdentity"),
+        {"patient": {"fhirUser": "Patient/0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e01", "roles": ["patient"], "disabled": False,
+                     "linkedProfiles": [{"patientId": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02", "relationship": "proxy",
+                                         "scope": "booking", "expiresAt": "2027-11-01T00:00:00Z"}]}}),
+    ("clinical", "C34"): internal_lookup(
+        "The patient's current consent for the purpose, read from the database on every call", {
+            "type": "object", "required": ["patientId", "purpose", "granted", "version", "termsVersion", "recordedAt"],
+            "additionalProperties": False,
+            "properties": {"patientId": string(format="uuid"), "purpose": string(minLength=1, maxLength=64),
+                           "granted": {"type": "boolean"}, "version": {"type": "integer", "minimum": 0},
+                           "termsVersion": {"type": ["string", "null"]},
+                           "recordedAt": {"type": ["string", "null"], "format": "date-time"}}},
+        {"granted": {"patientId": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02", "purpose": "ai-processing", "granted": True,
+                     "version": 2, "termsVersion": "2026-06", "recordedAt": "2026-11-20T02:15:00Z"},
+         "absent": {"patientId": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02", "purpose": "ai-processing", "granted": False,
+                    "version": 0, "termsVersion": None, "recordedAt": None}},
+        drop=("404",),  # the handler never returns 404: an unknown patient is granted: false
+        parameters=(query_param("purpose", {"type": "string", "enum": ["ai-processing"]},
+                                "Processing purpose; ai-processing is the only value", required=True),)),
+    ("clinical", "C37"): internal_lookup(
+        "Whether the practitioner has care of the patient now", ref("CareCheck"),
+        {"care": {"care": True, "via": "appointment", "validUntil": "2026-12-31T00:00:00Z"}, "none": {"care": False}},
+        drop=("404",),  # an unknown practitioner or patient is care: false
+        parameters=(query_param("practitioner", fhir_id(), "Practitioner id", required=True),
+                    query_param("patient", fhir_id(), "Patient id", required=True))),
+    ("clinical", "C38"): internal_lookup(
+        "The practitioner's roles, inactive ones included; empty when there are none",
+        {"type": "array", "items": ref("PractitionerRoleSummary")},
+        {"roles": [{"id": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e03", "specialty": "cardiology", "code": "doctor", "active": True},
+                   {"id": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e04", "specialty": "dermatology", "code": "doctor", "active": False}],
+         "none": []}),
+    ("clinical", "C39"): internal_lookup(
+        "Contact information; every call is audited", ref("PatientContact"),
+        {"contact": {"phone": "+84900000001", "email": "synthetic.patient@example.org", "locale": "vi"},
+         "noEmail": {"phone": "+84900000002", "email": None, "locale": "en"}},
+        audited=True),
+    ("clinical", "C40"): internal_lookup(
+        "The ten-year age band, counted in Vietnam time", ref("PatientAgeBand"),
+        {"band": {"ageBand": "30-39"}, "unknown": {"ageBand": "unknown"}}),
+    ("clinical", "C41"): internal_lookup(
+        "The practitioner's display name and primary active department, for the access log", {
+            "type": "object", "required": ["displayName", "department"], "additionalProperties": False,
+            "properties": {"displayName": string(), "department": string()}},
+        {"summary": {"displayName": "BS. Nguyen Minh Anh", "department": "Cardiology"}}),
     ("clinical", "C20"): {
         "drop_responses": ["200"],  # a session is created: 201, never 200
         "responses": {
