@@ -2,6 +2,7 @@
 #   trace      requirement <-> test-case traceability: every AC/NFR has a test case, references exist, automation ratio never drops
 #   e2e        web UI E2E in fake-data mode (Playwright) + WCAG AA accessibility (axe) + mobile viewport
 #   dast-web   build the web image, check security headers and scan with OWASP ZAP baseline (NFR-SEC15)
+#   dast-live  on demand only (workflow_dispatch with dast-base-url): passive OWASP ZAP baseline of a live https:// site
 #   k6-check   validate the performance-script syntax; run for real on UAT when provided (workflow_dispatch with BASE_URL)
 #   synthetic  fake-data generator (DAT-01): ruff, mypy strict and tests per 00-synthetic-data §7
 # Results are aggregated into pr-gate (workflow_run), so these jobs block a merge when red.
@@ -18,6 +19,7 @@ on:
     inputs:
       perf-base-url: { description: "UAT URL to run k6 (empty: syntax check only)", required: false, default: "" }
       perf-scenario: { description: "smoke | load | x5 | x10", required: false, default: "smoke" }
+      dast-base-url: { description: "https:// URL of the live site for a passive ZAP baseline scan (empty: job skipped)", required: false, default: "" }
 permissions:
   contents: read
 env:
@@ -156,6 +158,51 @@ jobs:
           path: |
             web/zap
             web/test-results
+          retention-days: 14
+
+  # Passive ZAP baseline against a live site, on demand only (NFR-SEC15). No login, no active scan.
+  dast-live:
+    if: github.event_name == 'workflow_dispatch' && inputs.dast-base-url != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check the target URL
+        env:
+          DAST_BASE_URL: ${{ inputs.dast-base-url }}
+        run: |
+          case "$DAST_BASE_URL" in
+            https://*) echo "target accepted: $DAST_BASE_URL" ;;
+            *) echo "dast-base-url must start with https://"; exit 1 ;;
+          esac
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: OWASP ZAP passive baseline on the live site (spider at most 2 minutes)
+        env:
+          DAST_BASE_URL: ${{ inputs.dast-base-url }}
+        working-directory: web
+        run: |
+          # ZAP runs as its own user: the working directory (including the rules file) must be writable
+          mkdir -p zap && cp zap-rules.conf zap/ && chmod 777 zap
+          set +e
+          docker run --rm -v "$PWD/zap:/zap/wrk:rw" "$ZAP_IMAGE" \
+            zap-baseline.py -t "$DAST_BASE_URL" -m 2 -c zap-rules.conf -r zap-report.html -J zap-report.json -I
+          code=$?
+          echo "zap-baseline exit code: $code"
+          # Fail on any High (riskcode 3) alert, and on any ZAP exit code other than 0 (2 = warnings only, -I makes it 0)
+          high=$(jq '[.site[]?.alerts[]? | select(.riskcode == "3")] | length' zap/zap-report.json)
+          echo "alerts by risk (ZAP riskcode): High=$high" \
+            "Medium=$(jq '[.site[]?.alerts[]? | select(.riskcode == "2")] | length' zap/zap-report.json)" \
+            "Low=$(jq '[.site[]?.alerts[]? | select(.riskcode == "1")] | length' zap/zap-report.json)" \
+            "Informational=$(jq '[.site[]?.alerts[]? | select(.riskcode == "0")] | length' zap/zap-report.json)"
+          [ "$high" -eq 0 ] || { echo "::error::$high High-risk ZAP alert(s)"; exit 1; }
+          [ "$code" -eq 0 ] || exit "$code"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: zap-report-live
+          path: web/zap
           retention-days: 14
 
   k6-check:
