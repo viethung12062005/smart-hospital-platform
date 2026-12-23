@@ -38,14 +38,14 @@ public final class PiiMaskingConverter extends MessageConverter {
               Pattern.UNICODE_CHARACTER_CLASS),
           // national id: CCCD 12 digits, CMND 9 digits, also written in groups
           // (4-4-4 or 3-3-3-3 for CCCD) with one kind of separator (space, dot or dash), not part
-          // of a longer run of numbers (CLN-32 found "0000 8506 7890" passing). A 12-digit CCCD
-          // starts with 0, so a grouped form must start with 0: "120 130 140" or "123.456.789 đ"
-          // are readings and amounts, not IDs. Same rule as shp_platform.pii (NATIONAL_ID); the
-          // 3-3-3 form of a 9-digit CMND is not matched in either language.
+          // of a longer run of numbers (CLN-32 found "0000 8506 7890" passing). The grouped form
+          // is the same rule as shp_platform.pii (NATIONAL_ID): any first digit. The 3-3-3 form of
+          // a 9-digit CMND is not matched in either language, so "120 130 140" or "123.456.789 đ"
+          // stay readable.
           Pattern.compile(
               "(?<!\\d)(?:\\d{12}|\\d{9})(?!\\d)"
-                  + "|(?<!\\d)(?<!\\d[ .-])(?:0\\d{3}([ .-])\\d{4}\\1\\d{4}"
-                  + "|0\\d{2}([ .-])\\d{3}\\2\\d{3}\\2\\d{3})(?!\\d)(?![ .-]\\d)"),
+                  + "|(?<!\\d)(?<!\\d[ .-])(?:\\d{4}([ .-])\\d{4}\\1\\d{4}"
+                  + "|\\d{3}([ .-])\\d{3}\\2\\d{3}\\2\\d{3})(?!\\d)(?![ .-]\\d)"),
           // UUID (record id)
           Pattern.compile(
               "\\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b"),
