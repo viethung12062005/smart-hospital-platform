@@ -2,6 +2,10 @@ package org.shp.servicedefaults;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
+import io.opentelemetry.api.trace.TraceFlags;
+import io.opentelemetry.api.trace.TraceState;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -12,11 +16,17 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.json.JsonParserFactory;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.core.env.Environment;
 
+@ExtendWith(OutputCaptureExtension.class)
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = {"spring.application.name=demo", "GIT_SHA=abc123"})
@@ -32,6 +42,52 @@ class ServiceDefaultsTest {
     try (var client = HttpClient.newHttpClient()) {
       return client.send(HttpRequest.newBuilder(uri).build(), HttpResponse.BodyHandlers.ofString());
     }
+  }
+
+  @Test
+  void logsOneMaskedJsonRecord(CapturedOutput output) {
+    SpanContext context =
+        SpanContext.create(
+            "4bf92f3577b34da6a3ce929d0e0e4736",
+            "00f067aa0ba902b7",
+            TraceFlags.getSampled(),
+            TraceState.getDefault());
+    var scope = Span.wrap(context).makeCurrent();
+    try {
+      LoggerFactory.getLogger("test.json")
+          .error(
+              "structured probe email synthetic@example.com",
+              new IllegalStateException("exception email synthetic@example.com"));
+    } finally {
+      scope.close();
+    }
+    String line =
+        output
+            .getAll()
+            .lines()
+            .filter(l -> l.contains("structured probe"))
+            .findFirst()
+            .orElseThrow();
+    var json = JsonParserFactory.getJsonParser().parseMap(line);
+    assertThat(json)
+        .containsKeys(
+            "timestamp",
+            "level",
+            "service",
+            "logger",
+            "message",
+            "traceId",
+            "spanId",
+            "stackTrace");
+    assertThat(json.get("traceId")).isEqualTo(context.getTraceId());
+    assertThat(json.get("trace_id")).isEqualTo(context.getTraceId());
+    assertThat(json.get("spanId")).isEqualTo(context.getSpanId());
+    assertThat(json.get("service")).isEqualTo("demo");
+    assertThat(json.get("logger")).isEqualTo("test.json");
+    assertThat(line)
+        .contains("[REDACTED]", "IllegalStateException")
+        .doesNotContain("synthetic@example.com");
+    assertThat(output.getAll()).doesNotContain("exception email synthetic@example.com");
   }
 
   @Test

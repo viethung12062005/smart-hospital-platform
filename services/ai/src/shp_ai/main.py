@@ -13,6 +13,7 @@ from shp_ai import api_kb
 from shp_ai.deps import Deps
 from shp_ai.settings import Settings
 from shp_platform.errors import ShpError, install_error_handlers
+from shp_platform.logging import configure_logging
 from shp_platform.security import Authenticator, AuthSettings
 from shp_platform.telemetry import install_tracing
 
@@ -98,4 +99,5 @@ def _create() -> Any:
     return build_app(_default_deps, Authenticator(AuthSettings.from_env()), _start)
 
 
+configure_logging(service="ai")
 app = _create()

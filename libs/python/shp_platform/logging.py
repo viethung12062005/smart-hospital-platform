@@ -1,33 +1,49 @@
-"""Standard logging for Python services (NFR-O4, NFR-SEC13): trace-id in logs, PII masked.
+"""One-line JSON logs with trace context and PII masking (NFR-O4, NFR-SEC13)."""
 
-Mirrors Java ``shp-service-defaults/logback-spring.xml`` + ``PiiMaskingConverter``.
-The formatter wraps ``logging.Formatter`` to inject the current trace-id (from the active span) and
-mask PII in the message before it is written. Services call ``configure_logging()`` at startup.
-"""
-
+import json
 import logging
+from datetime import UTC, datetime
+
+from opentelemetry import trace
 
 from .pii import mask_pii
-from .telemetry import current_trace_id
-
-_FORMAT = "%(asctime)s %(levelname)s [%(name)s] [%(trace_id)s] %(message)s"
 
 
 class PiiMaskingFormatter(logging.Formatter):
-    """Masks PII in the message and injects the current trace-id."""
+    """Format the interpolated message and exception with the same PII filter."""
+
+    def __init__(self, service: str = "unknown") -> None:
+        super().__init__()
+        self.service = service
 
     def format(self, record: logging.LogRecord) -> str:
-        # Mask the final message (after args interpolation), which is what actually gets written.
-        record.msg = mask_pii(record.getMessage())
-        record.args = ()
-        record.trace_id = current_trace_id() or "-"
-        return super().format(record)
+        context = trace.get_current_span().get_span_context()
+        fields = {
+            "timestamp": datetime.fromtimestamp(record.created, UTC).isoformat(),
+            "level": record.levelname,
+            "service": self.service,
+            "logger": record.name,
+            "message": mask_pii(record.getMessage()),
+            "traceId": f"{context.trace_id:032x}" if context.is_valid else "",
+            "spanId": f"{context.span_id:016x}" if context.is_valid else "",
+        }
+        # Grafana Loki derivedFields still extracts this spelling.
+        fields["trace_id"] = fields["traceId"]
+        if record.exc_info:
+            fields["stackTrace"] = mask_pii(self.formatException(record.exc_info))
+        if record.stack_info:
+            fields["stackTrace"] = fields.get("stackTrace", "") + mask_pii(record.stack_info)
+        return json.dumps(fields, ensure_ascii=False)
 
 
-def configure_logging(level: int = logging.INFO) -> None:
-    """Attach the PII-masking, trace-id formatter to the root handler; replace old handlers."""
+def configure_logging(level: int = logging.INFO, *, service: str = "unknown") -> None:
+    """Route application and uvicorn logs through the same formatter."""
     handler = logging.StreamHandler()
-    handler.setFormatter(PiiMaskingFormatter(_FORMAT))
+    handler.setFormatter(PiiMaskingFormatter(service))
     root = logging.getLogger()
     root.handlers = [handler]
     root.setLevel(level)
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        logger = logging.getLogger(name)
+        logger.handlers = []
+        logger.propagate = True

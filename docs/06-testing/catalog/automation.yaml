@@ -597,12 +597,16 @@ automation:
       - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::smsFallbackDoesNotLogTheCode
       - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::providerExceptionDoesNotLeakOtpIntoLogs
       - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::failedOtpDeliveryDoesNotLogTheCode
+      - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/ServiceDefaultsTest.java::logsOneMaskedJsonRecord
+      - libs/python/tests/test_logging.py::test_access_and_exception_are_masked_json
     gap: "Only outbox/audit non-disclosure and the application logs of the OTP send/verify flow (code, phone, client IP) are checked; need to scan logs, traces and events of the other real flows (tools/qa/pii_scan script once a service is running)."
   TC-NFR-O4:
     status: partial
     refs:
       - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/ServiceDefaultsTest.java::healthDoesNotLeakDetails
-    gap: "Logs not yet scanned for PII."
+      - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/ServiceDefaultsTest.java::logsOneMaskedJsonRecord
+      - libs/python/tests/test_logging.py::test_access_and_exception_are_masked_json
+    gap: "JSON format, trace correlation and PII masking of messages and exceptions verified locally; deployed flow log scan remains outstanding."
   TC-NFR-O1:
     status: partial
     refs:

@@ -1,6 +1,10 @@
 """NFR-O4 / TC-SEC-11: logs must not contain PII and must carry a trace-id."""
 
+import json
 import logging
+
+import pytest
+from opentelemetry.sdk.trace import TracerProvider
 
 from shp_platform.logging import PiiMaskingFormatter
 from shp_platform.pii import mask_pii
@@ -33,11 +37,43 @@ def test_mask_pii_leaves_ordinary_text_intact() -> None:
 
 
 def test_formatter_masks_pii_and_adds_trace_id() -> None:
-    formatter = PiiMaskingFormatter("%(trace_id)s|%(message)s")
+    formatter = PiiMaskingFormatter("test")
     record = logging.LogRecord("shp.test", logging.INFO, __file__, 1, "email an.nguyen@example.com", (), None)
     out = formatter.format(record)
     assert "an.nguyen@example.com" not in out
     assert "[REDACTED]" in out
-    # trace-id is injected: 32 hex chars when in a span, else "-"
-    trace_id = out.split("|", 1)[0]
-    assert trace_id == "-" or len(trace_id) == 32
+    data = json.loads(out)
+    assert data["service"] == "test"
+    assert data["traceId"] == "" or len(data["traceId"]) == 32
+
+
+def test_access_and_exception_are_masked_json(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from shp_platform.logging import configure_logging
+
+    root = logging.getLogger()
+    access = logging.getLogger("uvicorn.access")
+    monkeypatch.setattr(root, "handlers", root.handlers[:])
+    monkeypatch.setattr(root, "level", root.level)
+    monkeypatch.setattr(access, "handlers", [logging.StreamHandler()])
+    monkeypatch.setattr(access, "propagate", False)
+    for name in ("uvicorn", "uvicorn.error"):
+        logger = logging.getLogger(name)
+        monkeypatch.setattr(logger, "handlers", logger.handlers[:])
+        monkeypatch.setattr(logger, "propagate", logger.propagate)
+    configure_logging(service="test")
+    with TracerProvider().get_tracer("test").start_as_current_span("request") as span:
+        try:
+            raise ValueError("synthetic@example.com")
+        except ValueError:
+            access.exception("access synthetic@example.com")
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1
+    record = json.loads(lines[0])
+    assert {"timestamp", "level", "service", "logger", "message", "traceId", "spanId", "stackTrace"} <= record.keys()
+    assert record["logger"] == "uvicorn.access"
+    assert record["traceId"] == record["trace_id"] == f"{span.get_span_context().trace_id:032x}"
+    assert record["spanId"] == f"{span.get_span_context().span_id:016x}"
+    assert "synthetic@example.com" not in lines[0]
+    assert "ValueError" in record["stackTrace"]

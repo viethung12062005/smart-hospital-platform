@@ -27,6 +27,7 @@ from shp_ml.store import ensure_schema
 from shp_platform import audit, events, mongo
 from shp_platform.bus import Bus, RabbitBus, start_consumer
 from shp_platform.errors import ShpError, install_error_handlers
+from shp_platform.logging import configure_logging
 from shp_platform.security import Authenticator, AuthSettings, Principal
 from shp_platform.telemetry import install_tracing
 
@@ -276,4 +277,5 @@ def _default_state() -> State:
     return State(s, client, holder, registry)
 
 
+configure_logging(service="ml")
 app = build_app(_default_state, Authenticator(AuthSettings.from_env()), Settings().callers())

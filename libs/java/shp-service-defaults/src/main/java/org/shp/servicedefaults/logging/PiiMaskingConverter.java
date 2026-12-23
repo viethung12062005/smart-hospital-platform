@@ -17,7 +17,7 @@ import java.util.regex.Pattern;
 public final class PiiMaskingConverter extends MessageConverter {
 
   /** Common replacement token — does not reveal which kind of value was masked. */
-  static final String REDACTED = "[REDACTED]";
+  public static final String REDACTED = "[REDACTED]";
 
   private static final List<Pattern> PATTERNS =
       List.of(
@@ -37,7 +37,10 @@ public final class PiiMaskingConverter extends MessageConverter {
 
   @Override
   public String convert(ILoggingEvent event) {
-    String message = event.getFormattedMessage();
+    return mask(event.getFormattedMessage());
+  }
+
+  public static String mask(String message) {
     if (message == null) {
       return null;
     }
