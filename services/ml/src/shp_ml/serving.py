@@ -35,6 +35,7 @@ from shp_ml.metrics import (
     SHADOW_SCORE_PSI,
 )
 from shp_ml.model import NoShowModel
+from shp_ml.model_text import InvalidModelTextError
 from shp_ml.registry import Registry
 
 LOG = logging.getLogger("shp.ml.serving")
@@ -103,6 +104,9 @@ class ModelHolder:
                 self._reset_pairs()
                 changed = True
             return changed
+        except InvalidModelTextError as exc:
+            LOG.error("rejected a registered model, keeping the running one: %s", exc)
+            return False
         except Exception as exc:  # noqa: BLE001 - registry error: keep the running model
             LOG.warning("cannot read registry: %s", type(exc).__name__)
             return False
