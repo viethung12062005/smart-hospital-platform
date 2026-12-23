@@ -33,6 +33,8 @@ def clinical_with_number_in_free_text() -> httpx.Client:
 
     def handler(req: httpx.Request) -> httpx.Response:
         path = req.url.path
+        if path == f"/fhir/Patient/{PID}":
+            return httpx.Response(200, json={"id": PID, "name": [{"family": "Nguyễn", "given": ["Thị", "Hoà"]}]})
         if path.endswith("/Condition"):
             return bundle(
                 {
