@@ -181,3 +181,42 @@ def test_extension_members_are_added_to_the_problem_body() -> None:
 def test_extension_members_cannot_replace_standard_members() -> None:
     with pytest.raises(ValueError, match="code"):
         ShpError("ai-unavailable", extensions={"code": "something-else"})
+
+
+def test_event_trace_continues_through_relay() -> None:
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from shp_platform.telemetry import install_tracing
+
+    exporter = InMemorySpanExporter()
+    provider = install_tracing(FastAPI(), "test", processors=[SimpleSpanProcessor(exporter)])
+    with provider.get_tracer("test").start_as_current_span("producer") as producer:
+        evt = _booked()
+    seen = []
+    result = events.consume(
+        json.dumps(evt),
+        "ml",
+        lambda _: seen.append(trace.get_current_span()),
+        events.InMemoryInbox(),
+        1,
+        tracer=provider.get_tracer("test"),
+    )
+    assert result.outcome is events.Outcome.PROCESSED
+    assert evt["traceparent"].split("-")[1] == f"{producer.get_span_context().trace_id:032x}"
+    child = exporter.get_finished_spans()[-1]
+    assert child.kind is trace.SpanKind.CONSUMER
+    assert child.parent is not None
+    assert child.parent.span_id == producer.get_span_context().span_id
+    assert seen[0].get_span_context() == child.context
+    provider.shutdown()
+
+
+@pytest.mark.parametrize("parent", [None, "invalid", "00-" + "0" * 32 + "-" + "0" * 16 + "-01", 42])
+def test_consumer_accepts_bad_or_missing_traceparent(parent: str | int | None) -> None:
+    evt = _booked()
+    if parent is not None:
+        evt["traceparent"] = parent
+    result = events.consume(json.dumps(evt), "ml", lambda _: None, events.InMemoryInbox(), 1)
+    assert result.outcome is events.Outcome.PROCESSED

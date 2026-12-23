@@ -101,7 +101,14 @@ def build_app(
                     st.settings.consumer_name,
                     TYPES,
                     lambda raw, n: (
-                        events.consume(raw, st.settings.consumer_name, consumer.handle, _NoInbox(), n).outcome
+                        events.consume(
+                            raw,
+                            st.settings.consumer_name,
+                            consumer.handle,
+                            _NoInbox(),
+                            n,
+                            tracer=tracing.get_tracer(__name__),
+                        ).outcome
                     ),
                     stop,
                 )
@@ -111,7 +118,7 @@ def build_app(
 
     app = FastAPI(title="shp-ml", version="0.1.0", lifespan=lifespan)
     install_error_handlers(app)
-    install_tracing(app, "ml")
+    tracing = install_tracing(app, "ml")
 
     def state() -> State:
         return holder_box["state"]

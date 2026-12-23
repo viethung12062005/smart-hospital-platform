@@ -1,5 +1,6 @@
 package org.shp.audit.messaging;
 
+import io.opentelemetry.api.OpenTelemetry;
 import java.time.Clock;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -53,9 +54,14 @@ class AuditConsumerConfig {
   }
 
   @Bean
-  Consumer<Message<byte[]>> auditEvents(MongoInbox inbox, AuditIntake intake) {
+  Consumer<Message<byte[]>> auditEvents(
+      OpenTelemetry telemetry, MongoInbox inbox, AuditIntake intake) {
     return EventConsumers.idempotent(
-        AuditIntake.CONSUMER, Set.of(AuditIntake.TYPE), inbox::handleOnce, intake::onRecorded);
+        telemetry,
+        AuditIntake.CONSUMER,
+        Set.of(AuditIntake.TYPE),
+        inbox::handleOnce,
+        intake::onRecorded);
   }
 
   @Bean

@@ -1,7 +1,17 @@
 package org.shp.messaging;
 
+import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
+import io.opentelemetry.context.propagation.TextMapGetter;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import org.shp.events.CloudEvent;
@@ -49,6 +59,26 @@ public final class EventConsumers {
       Inbox inbox,
       VersionTracker versionTracker,
       Consumer<CloudEvent> handler) {
+    return idempotent(GlobalOpenTelemetry.get(), consumer, types, inbox, versionTracker, handler);
+  }
+
+  public static Consumer<Message<byte[]>> idempotent(
+      OpenTelemetry telemetry,
+      String consumer,
+      Set<String> types,
+      Inbox inbox,
+      Consumer<CloudEvent> handler) {
+    return idempotent(telemetry, consumer, types, inbox, null, handler);
+  }
+
+  public static Consumer<Message<byte[]>> idempotent(
+      OpenTelemetry telemetry,
+      String consumer,
+      Set<String> types,
+      Inbox inbox,
+      VersionTracker versionTracker,
+      Consumer<CloudEvent> handler) {
+    var tracer = telemetry.getTracer("org.shp.messaging");
     Set<String> accepted = Set.copyOf(types);
     return message -> {
       CloudEvent event = parse(message);
@@ -62,24 +92,70 @@ public final class EventConsumers {
       if (!errors.isEmpty()) {
         throw new PoisonEventException(event.id(), event.type(), locations(errors));
       }
-      inbox.handleOnce(
-          consumer,
-          event,
-          () -> {
-            if (versionTracker != null && event.subject() != null) {
-              Long version = extractVersion(event);
-              if (version != null) {
-                if (version <= versionTracker.lastProcessedVersion(event.subject())) {
+      Context parent =
+          W3CTraceContextPropagator.getInstance()
+              .extract(
+                  Context.root(),
+                  event.traceParent() == null
+                      ? Map.of()
+                      : Map.of("traceparent", event.traceParent()),
+                  TRACE_GETTER);
+      Span span =
+          tracer
+              .spanBuilder("event.consume")
+              .setParent(parent)
+              .setSpanKind(SpanKind.CONSUMER)
+              .startSpan();
+      Scope scope = span.makeCurrent();
+      try {
+        inbox.handleOnce(
+            consumer,
+            event,
+            () -> {
+              if (versionTracker != null && event.subject() != null) {
+                Long version = extractVersion(event);
+                if (version != null) {
+                  if (version <= versionTracker.lastProcessedVersion(event.subject())) {
+                    return;
+                  }
+                  handler.accept(event);
+                  versionTracker.recordVersion(event.subject(), version);
                   return;
                 }
-                handler.accept(event);
-                versionTracker.recordVersion(event.subject(), version);
-                return;
               }
-            }
-            handler.accept(event);
-          });
+              handler.accept(event);
+            });
+      } catch (RuntimeException | Error e) {
+        span.setStatus(StatusCode.ERROR);
+        throw e;
+      } finally {
+        scope.close();
+        span.end();
+      }
     };
+  }
+
+  private static final TextMapGetter<Map<String, String>> TRACE_GETTER =
+      new TextMapGetter<>() {
+        @Override
+        public Iterable<String> keys(Map<String, String> carrier) {
+          return carrier.keySet();
+        }
+
+        @Override
+        public String get(Map<String, String> carrier, String key) {
+          return carrier == null ? null : carrier.get(key);
+        }
+      };
+
+  private static CloudEvent parseEnvelope(ObjectNode envelope) {
+    JsonNode trace = envelope.get("traceparent");
+    if (trace != null
+        && (!trace.isString()
+            || !trace.asString().matches("00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}"))) {
+      envelope.remove("traceparent");
+    }
+    return CloudEvents.parse(CloudEvents.JSON.writeValueAsString(envelope));
   }
 
   private static Long extractVersion(CloudEvent event) {
@@ -103,14 +179,14 @@ public final class EventConsumers {
           && node.hasNonNull("specversion")
           && node.hasNonNull("id")
           && node.hasNonNull("type")) {
-        return CloudEvents.parse(body);
+        return parseEnvelope((ObjectNode) node);
       }
       // Messages published with content type application/cloudevents+json (older Python
       // publishers): Spring Cloud Function has already moved the envelope attributes into
       // ce_* headers and left only the data as payload. Rebuild the envelope from them.
       ObjectNode rebuilt = rebuildEnvelope(message.getHeaders(), node);
       if (rebuilt != null) {
-        return CloudEvents.parse(CloudEvents.JSON.writeValueAsString(rebuilt));
+        return parseEnvelope(rebuilt);
       }
       return CloudEvents.parse(body);
     } catch (RuntimeException e) {

@@ -19,11 +19,15 @@ from importlib import resources
 from typing import Any, Protocol
 
 from jsonschema import Draft202012Validator, FormatChecker
+from opentelemetry import trace
+from opentelemetry.context import Context
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from shp_platform.ids import uuid7
 
 MAX_BYTES = 64 * 1024
 MAX_ATTEMPTS = 5  # after the 5th failure, move to the DLQ (13-events §1)
+_TRACE_PARENT = re.compile(r"00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}")
 _TYPE = re.compile(r"^shp\.([a-z]+)\.([a-z-]+)\.v([0-9]+)$")
 
 
@@ -63,7 +67,11 @@ def create(
         "dataschema": f"https://shp.example.org/schemas/{m.group(1)}/{m.group(2)}/v{m.group(3)}.json",
         "data": data,
     }
-    if traceparent:
+    if traceparent is None:
+        carrier: dict[str, str] = {}
+        TraceContextTextMapPropagator().inject(carrier)
+        traceparent = carrier.get("traceparent")
+    if traceparent and _TRACE_PARENT.fullmatch(traceparent):
         evt["traceparent"] = traceparent
     validate(evt)
     return evt
@@ -91,6 +99,12 @@ def parse(raw: bytes | str) -> dict[str, Any]:
         raise EventError("not JSON") from exc
     if not isinstance(evt, dict):
         raise EventError("event must be an object")
+    if len(json.dumps(evt, ensure_ascii=False).encode()) > MAX_BYTES:
+        raise EventError(f"Event exceeds {MAX_BYTES} bytes")
+    # Trace metadata is optional and must never turn a valid delivery into a poison event.
+    parent = evt.get("traceparent")
+    if not isinstance(parent, str) or not _TRACE_PARENT.fullmatch(parent):
+        evt.pop("traceparent", None)
     validate(evt)
     return evt
 
@@ -160,12 +174,37 @@ def consume(
     inbox: Inbox,
     delivery_count: int,
     version_tracker: VersionTracker | None = None,
+    *,
+    tracer: trace.Tracer | None = None,
 ) -> Result:
     """Process one message. `delivery_count` starts at 1 (Service Bus DeliveryCount, RabbitMQ x-delivery-count + 1)."""
     try:
         evt = parse(raw)
     except EventError as exc:
         return Result(Outcome.DEAD_LETTER, str(exc))
+    carrier = {"traceparent": evt["traceparent"]} if "traceparent" in evt else {}
+    parent = TraceContextTextMapPropagator().extract(carrier, context=Context())
+    with (tracer or trace.get_tracer(__name__)).start_as_current_span(
+        "event.consume",
+        context=parent,
+        kind=trace.SpanKind.CONSUMER,
+        record_exception=False,
+        set_status_on_exception=False,
+    ) as span:
+        result = _consume_valid(evt, consumer, handler, inbox, delivery_count, version_tracker)
+        if result.outcome in (Outcome.RETRY, Outcome.DEAD_LETTER):
+            span.set_status(trace.StatusCode.ERROR)
+        return result
+
+
+def _consume_valid(
+    evt: dict[str, Any],
+    consumer: str,
+    handler: Callable[[dict[str, Any]], None],
+    inbox: Inbox,
+    delivery_count: int,
+    version_tracker: VersionTracker | None,
+) -> Result:
     if inbox.seen(consumer, evt["id"]):
         return Result(Outcome.DUPLICATE)
     subject: str | None = None

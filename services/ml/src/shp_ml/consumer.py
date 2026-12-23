@@ -85,7 +85,7 @@ class NoShowConsumer:
         if not self._newer(s, fact["_id"], fact["version"]):
             return
         self.db.appointment_facts.replace_one({"_id": fact["_id"]}, fact, upsert=True, session=s)
-        self._score(s, fact, evt.get("traceparent"))
+        self._score(s, fact)
 
     # ---------------- E3 ----------------
     def _rescheduled(self, s: ClientSession, evt: dict[str, Any]) -> None:
@@ -110,7 +110,7 @@ class NoShowConsumer:
         }
         if self._newer(s, fact["_id"], fact["version"]):
             self.db.appointment_facts.replace_one({"_id": fact["_id"]}, fact, upsert=True, session=s)
-            self._score(s, fact, evt.get("traceparent"))
+            self._score(s, fact)
 
     # ---------------- E2 ----------------
     def _cancelled(self, s: ClientSession, evt: dict[str, Any]) -> None:
@@ -184,7 +184,7 @@ class NoShowConsumer:
             last_noshow_at=_aware(last) if last else None,
         )
 
-    def _score(self, s: ClientSession, fact: dict[str, Any], traceparent: str | None) -> None:
+    def _score(self, s: ClientSession, fact: dict[str, Any]) -> None:
         feats = features_for(
             fact["bookedAt"],
             fact["startAt"],
@@ -218,7 +218,6 @@ class NoShowConsumer:
                     "modelVersion": result.model_version,
                     "scoredAt": iso(now),
                 },
-                traceparent,
             ),
         )
         shadow = self.holder.shadow(feats, result)

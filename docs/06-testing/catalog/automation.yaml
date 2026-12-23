@@ -607,7 +607,13 @@ automation:
     status: partial
     refs:
       - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/ServiceDefaultsTest.java::otlpExportIsOffUnlessClusterEnablesIt
-    gap: "Cross-service traces not yet checked."
+      - libs/java/shp-messaging/src/test/java/org/shp/messaging/ConsumerContentTypeTest.java::consumerContinuesEnvelopeTrace
+      - libs/java/shp-messaging/src/test/java/org/shp/messaging/ConsumerContentTypeTest.java::invalidTraceParentDoesNotRejectMessage
+      - libs/python/tests/test_errors_audit_events.py::test_event_trace_continues_through_relay
+      - libs/python/tests/test_errors_audit_events.py::test_consumer_accepts_bad_or_missing_traceparent
+      - libs/java/shp-messaging/src/test/java/org/shp/messaging/MessagingRabbitTest.java::envelopeTraceSurvivesRabbitMqOutsideProducerScope
+      - libs/python/tests/test_rabbitmq_qualification.py::test_trace_context_survives_rabbitmq
+    gap: "Java and Python consumer propagation tested locally; verify a complete gateway-to-broker-to-consumer trace in Tempo."
   TC-NFR-I1:
     status: partial
     refs:

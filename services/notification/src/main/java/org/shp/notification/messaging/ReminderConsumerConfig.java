@@ -1,5 +1,6 @@
 package org.shp.notification.messaging;
 
+import io.opentelemetry.api.OpenTelemetry;
 import java.time.Clock;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -31,8 +32,10 @@ class ReminderConsumerConfig {
   }
 
   @Bean
-  Consumer<Message<byte[]>> appointmentEvents(MongoInbox inbox, ReminderService reminders) {
+  Consumer<Message<byte[]>> appointmentEvents(
+      OpenTelemetry telemetry, MongoInbox inbox, ReminderService reminders) {
     return EventConsumers.idempotent(
+        telemetry,
         ReminderService.CONSUMER,
         Set.of(
             ReminderService.BOOKED_TYPE,

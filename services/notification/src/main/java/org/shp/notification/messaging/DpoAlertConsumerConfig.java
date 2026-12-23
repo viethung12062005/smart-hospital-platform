@@ -1,5 +1,6 @@
 package org.shp.notification.messaging;
 
+import io.opentelemetry.api.OpenTelemetry;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.List;
@@ -68,8 +69,12 @@ public class DpoAlertConsumerConfig {
 
   @Bean
   Consumer<Message<byte[]>> breakGlassAlertEvents(
-      MongoInbox inbox, DpoAlertService alertService, DpoRecipientDirectory directory) {
+      OpenTelemetry telemetry,
+      MongoInbox inbox,
+      DpoAlertService alertService,
+      DpoRecipientDirectory directory) {
     return EventConsumers.idempotent(
+        telemetry,
         CONSUMER,
         Set.of(BREAK_GLASS_ALERT_TYPE),
         inbox::handleOnce,

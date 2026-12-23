@@ -26,6 +26,10 @@ from typing import Any
 
 import pika
 import pytest
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from shp_platform import events
 from shp_platform.bus import DLX, EXCHANGE, RabbitBus, start_consumer
@@ -455,3 +459,35 @@ def test_06_broker_restart_reconnects_publisher_and_consumer(rabbit_cluster: Rab
         stop.set()
         thread.join(timeout=10)
         bus.close()
+
+
+def test_trace_context_survives_rabbitmq(rabbit_cluster: RabbitCluster) -> None:
+    bus = RabbitBus(rabbit_cluster.url)
+    consumer = f"trace-{uuid.uuid4().hex[:8]}"
+    stop = threading.Event()
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("test")
+    inbox = InMemoryInbox()
+
+    def handle(body: bytes, attempt: int) -> Outcome:
+        return events.consume(body, consumer, lambda _: None, inbox, attempt, tracer=tracer).outcome
+
+    thread = start_consumer(bus, consumer, [APPOINTMENT_BOOKED_TYPE], handle, stop, reconnect_delay=0.2)
+    try:
+        _wait_for_binding(rabbit_cluster, consumer, APPOINTMENT_BOOKED_TYPE)
+        with tracer.start_as_current_span("producer") as producer:
+            evt = _booked_event()
+        bus.publish(evt)
+        _wait_until(lambda: len(exporter.get_finished_spans()) == 2)
+        child = exporter.get_finished_spans()[-1]
+        assert child.kind is trace.SpanKind.CONSUMER
+        assert child.parent is not None
+        assert child.parent.span_id == producer.get_span_context().span_id
+        assert child.context.trace_id == producer.get_span_context().trace_id
+    finally:
+        stop.set()
+        thread.join(timeout=10)
+        bus.close()
+        provider.shutdown()

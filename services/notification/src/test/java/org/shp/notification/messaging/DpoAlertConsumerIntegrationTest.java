@@ -133,7 +133,8 @@ class DpoAlertConsumerIntegrationTest {
     DpoRecipientDirectory directory = consumerConfig.dpoRecipientDirectory(props);
     DpoContactResolver resolver = consumerConfig.dpoContactResolver(props);
     Consumer<Message<byte[]>> consumer =
-        consumerConfig.breakGlassAlertEvents(inbox, alertService, directory);
+        consumerConfig.breakGlassAlertEvents(
+            io.opentelemetry.api.OpenTelemetry.noop(), inbox, alertService, directory);
     DpoAlertScheduling scheduling = new DpoAlertScheduling(workLoop, resolver);
 
     UUID reviewId = Uuids.v7(CLOCK);
@@ -159,7 +160,8 @@ class DpoAlertConsumerIntegrationTest {
     DpoAlertProperties emptyProps = new DpoAlertProperties();
     DpoRecipientDirectory directory = consumerConfig.dpoRecipientDirectory(emptyProps);
     Consumer<Message<byte[]>> consumer =
-        consumerConfig.breakGlassAlertEvents(inbox, alertService, directory);
+        consumerConfig.breakGlassAlertEvents(
+            io.opentelemetry.api.OpenTelemetry.noop(), inbox, alertService, directory);
 
     CloudEvent alert = breakGlassAlert(Uuids.v7(CLOCK));
     consumer.accept(message(alert));
@@ -175,7 +177,8 @@ class DpoAlertConsumerIntegrationTest {
     DpoRecipientDirectory directory = consumerConfig.dpoRecipientDirectory(props);
     DpoContactResolver resolver = consumerConfig.dpoContactResolver(props);
     Consumer<Message<byte[]>> consumer =
-        consumerConfig.breakGlassAlertEvents(inbox, alertService, directory);
+        consumerConfig.breakGlassAlertEvents(
+            io.opentelemetry.api.OpenTelemetry.noop(), inbox, alertService, directory);
     DpoAlertScheduling scheduling = new DpoAlertScheduling(workLoop, resolver);
 
     consumer.accept(message(breakGlassAlert(Uuids.v7(CLOCK))));
@@ -195,7 +198,10 @@ class DpoAlertConsumerIntegrationTest {
     DpoAlertProperties props = propertiesWith("dpo-primary", "dpo@example.test", "fcm-dpo-token");
     Consumer<Message<byte[]>> consumer =
         consumerConfig.breakGlassAlertEvents(
-            inbox, alertService, consumerConfig.dpoRecipientDirectory(props));
+            io.opentelemetry.api.OpenTelemetry.noop(),
+            inbox,
+            alertService,
+            consumerConfig.dpoRecipientDirectory(props));
 
     CloudEvent invalid =
         CloudEvents.create(
