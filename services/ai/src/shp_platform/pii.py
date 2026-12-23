@@ -32,15 +32,17 @@ _PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     # Health-insurance card: a real card is 2 letters + 13 digits; the synthetic spec uses TEST + 11 digits
     # (docs/00-synthetic-data.md §3), so both shapes are matched.
     ("INSURANCE", re.compile(r"\b(?:[A-Z]{2}\d{13}|TEST\d{11})\b")),
-    # CCCD 12 digits, CMND 9 digits; also written in groups (4-4-4 or 3-3-3-3 for CCCD, 3-3-3 for CMND) with one kind
-    # of separator (space, dot or dash), not part of a longer run of numbers (CLN-32 found "0000 8506 7890" passing).
-    # Mirrored by PiiMaskingConverter (Java): keep the two expressions identical.
+    # CCCD 12 digits, CMND 9 digits; also written in groups (4-4-4 or 3-3-3-3 for CCCD) with one kind of separator
+    # (space, dot or dash), not part of a longer run of numbers (CLN-32 found "0000 8506 7890" passing).
+    # The 3-3-3 form of a 9-digit CMND is deliberately NOT matched here: clinical text is sent to the LLM, and
+    # "120 130 140" (three readings) or "123.456.789 đ" would be redacted. The Java log converter does match it
+    # (logs carry no clinical readings), so the two expressions differ on purpose.
     (
         "NATIONAL_ID",
         re.compile(
             r"(?<!\d)(?:\d{12}|\d{9})(?!\d)"
             r"|(?<!\d)(?<!\d[ .-])(?:\d{4}([ .-])\d{4}\1\d{4}"
-            r"|\d{3}([ .-])\d{3}\2\d{3}\2\d{3}|\d{3}([ .-])\d{3}\3\d{3})(?!\d)(?![ .-]\d)"
+            r"|\d{3}([ .-])\d{3}\2\d{3}\2\d{3})(?!\d)(?![ .-]\d)"
         ),
     ),
     ("PHONE", re.compile(r"(?<![\w+])(?:\+?84|0)(?:[\s.-]?\d){9}(?!\d)")),

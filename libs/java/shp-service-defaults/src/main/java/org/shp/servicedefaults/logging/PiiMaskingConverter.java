@@ -38,7 +38,9 @@ public final class PiiMaskingConverter extends MessageConverter {
           // national id: CCCD 12 digits, CMND 9 digits, also written in groups
           // (4-4-4 or 3-3-3-3 for CCCD, 3-3-3 for CMND) with one kind of separator
           // (space, dot or dash), not part of a longer run of numbers (CLN-32 found
-          // "0000 8506 7890" passing). Same expression as shp_platform.pii (NATIONAL_ID).
+          // "0000 8506 7890" passing). Differs from shp_platform.pii (NATIONAL_ID) on
+          // purpose: that one drops the 3-3-3 form, because clinical text sent to the LLM
+          // contains readings such as "120 130 140"; log lines carry no such readings.
           Pattern.compile(
               "(?<!\\d)(?:\\d{12}|\\d{9})(?!\\d)"
                   + "|(?<!\\d)(?<!\\d[ .-])(?:\\d{4}([ .-])\\d{4}\\1\\d{4}"

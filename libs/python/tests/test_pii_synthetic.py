@@ -111,14 +111,20 @@ def test_mask_pii_removes_the_values_it_claims() -> None:
         "0790.8500.1234",
         "0790-8500-1234",
         "079.085.001.234",
-        "012 345 678",
-        "012.345.678",
-        "012-345-678",
     ],
 )
 def test_national_id_written_in_groups_is_masked(number: str) -> None:
-    # CCCD (12 digits) and CMND (9 digits) as people write them; same cases as the Java PiiMaskingConverterTest
+    # CCCD (12 digits) as people write them; same cases as the Java PiiMaskingConverterTest. The 3-3-3 CMND form is
+    # not matched here on purpose (see the comment on NATIONAL_ID in shp_platform/pii.py).
     assert mask_pii(f"national id {number} end") == "national id [REDACTED] end"
+
+
+@pytest.mark.parametrize("text", ["120 130 140", "123.456.789 đ"])
+def test_three_group_clinical_numbers_stay_readable(text: str) -> None:
+    # a 3-3-3 reading or amount in clinical text must reach the LLM readable
+    sentence = f"kết quả {text} ghi nhận"
+    assert mask_pii(sentence) == sentence
+    assert redact(sentence).text == sentence
 
 
 def test_numbers_that_are_not_identifiers_stay_readable() -> None:

@@ -80,21 +80,30 @@ class PiiMaskingConverterTest {
 
   @Test
   void credentialPatternsStayLinearOnLongInput() {
+    // The converter is called directly: a Mockito mock inside the timed block would count class
+    // loading and make the check depend on machine load. The inputs are short enough to finish in
+    // milliseconds with linear patterns, but long enough that a quadratic one exceeds the limit
+    // (the email pattern with a \b start needs about 8 s for "a." repeated 20_000 times).
+    List<String> inputs =
+        List.of(
+            "eyJ-".repeat(20_000),
+            "a.".repeat(20_000),
+            "Bearer" + " ".repeat(40_000) + "!",
+            "Bearer a".repeat(20_000));
+    // warm up on short prefixes: the first calls run interpreted and would otherwise eat the budget
+    for (String input : inputs) {
+      PiiMaskingConverter.mask(input.substring(0, 2_000));
+    }
     assertTimeoutPreemptively(
-        Duration.ofSeconds(2),
-        () -> {
-          mask("eyJ-".repeat(50_000));
-          mask("a.".repeat(50_000));
-          mask("Bearer" + " ".repeat(100_000) + "!");
-          mask("Bearer a".repeat(50_000));
-        });
+        Duration.ofSeconds(2), () -> inputs.forEach(PiiMaskingConverter::mask));
   }
 
   @Test
   void masksNationalIdWrittenInGroups() {
     // CCCD (12 digits) and CMND (9 digits) as people write them: groups separated by a space, a dot
-    // or a dash
-    // (same cases as shp_platform.pii, test_pii_synthetic.py)
+    // or a dash. The 3-3-3 CMND cases are Java-only: shp_platform.pii does not match them, so that
+    // clinical readings such as "120 130 140" stay readable for the LLM (see
+    // test_pii_synthetic.py).
     for (String id :
         List.of(
             "079 085 001 234",
