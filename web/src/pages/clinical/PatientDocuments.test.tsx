@@ -266,6 +266,53 @@ describe('documents of a patient (WEB-25; D1, D2, D4, D5, D6)', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:http://localhost/doc-blob-1');
   });
 
+  it.each([
+    { refusals: 1, status: 403, links: 2, opens: true },
+    { refusals: 2, status: 403, links: 2, opens: false },
+    { refusals: 1, status: 404, links: 1, opens: false },
+  ])(
+    'asks for a new same-origin link once, and only on 403 ($refusals x $status)',
+    async ({ refusals, status, links, opens }) => {
+      const user = userEvent.setup();
+      Object.defineProperty(URL, 'createObjectURL', {
+        configurable: true,
+        writable: true,
+        value: vi.fn(() => 'blob:http://localhost/doc-blob-retry'),
+      });
+      Object.defineProperty(URL, 'revokeObjectURL', { configurable: true, writable: true, value: vi.fn() });
+      let issued = 0;
+      const fetched: (string | null)[] = [];
+      server.use(
+        http.post('/api/v1/documents/:id/download-url', ({ params }) => {
+          issued += 1;
+          return HttpResponse.json({
+            url: `/api/v1/documents/${String(params['id'])}/content?exp=1&sig=link-${issued}`,
+            expiresAt: new Date(Date.now() + 300_000).toISOString(),
+            fileName: 'original.pdf',
+            contentType: 'application/pdf',
+          });
+        }),
+        http.get('/api/v1/documents/:id/content', ({ request }) => {
+          fetched.push(new URL(request.url).searchParams.get('sig'));
+          if (fetched.length <= refusals) return HttpResponse.json({ code: 'forbidden' }, { status });
+          return new HttpResponse('%PDF-1.4\n%%EOF', { headers: { 'Content-Type': 'application/pdf' } });
+        }),
+      );
+      renderApp('/patients/p-002', 'doctor');
+      const name = 'Kết quả xét nghiệm máu (mẫu)';
+      await user.click(await screen.findByRole('button', { name: `Xem tài liệu ${name}` }));
+      if (opens) {
+        const dialog = await screen.findByRole('dialog');
+        expect(within(dialog).getByTitle(name)).toHaveAttribute('src', 'blob:http://localhost/doc-blob-retry');
+      } else {
+        expect(await screen.findByRole('alert')).toBeInTheDocument();
+        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+      }
+      expect(issued).toBe(links);
+      expect(fetched).toEqual(['link-1', 'link-2'].slice(0, links));
+    },
+  );
+
   it('does not call URL.createObjectURL or leak a PHI blob when unmounted while fetchDocumentBlob is pending', async () => {
     const user = userEvent.setup();
     const createSpy = vi.fn(() => 'blob:http://localhost/doc-blob-leaked');

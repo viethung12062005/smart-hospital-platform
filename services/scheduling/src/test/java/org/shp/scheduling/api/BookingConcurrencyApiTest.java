@@ -246,7 +246,16 @@ class BookingConcurrencyApiTest {
         .asString();
   }
 
-  private record Outcome(int status, String code) {}
+  private static List<String> suggestedSlots(HttpResponse<String> res) {
+    var ext = JSON.readTree(res.body()).path("extension").path(0);
+    assertThat(ext.path("url").asString()).isEqualTo(BookingController.SUGGESTED_SLOTS_URL);
+    return ext.path("extension")
+        .valueStream()
+        .map(s -> s.path("extension").path(0).path("valueReference").path("reference").asString())
+        .toList();
+  }
+
+  private record Outcome(int status, String code, List<String> suggestions) {}
 
   @Test
   @DisplayName(
@@ -254,6 +263,12 @@ class BookingConcurrencyApiTest {
   void fiftyConcurrentBookingsOfOneSlotCreateOneAppointment() throws Exception {
     int n = 50;
     UUID slot = freeSlot(3);
+    // Four other free slots: every loser must be offered exactly the 3 soonest of them.
+    List<String> expectedSuggestions = new ArrayList<>();
+    for (long day = 4; day <= 7; day++) {
+      expectedSuggestions.add("Slot/" + freeSlot(day));
+    }
+    expectedSuggestions.removeLast();
     List<String> tokens = new ArrayList<>();
     List<UUID> patients = new ArrayList<>();
     for (int i = 0; i < n; i++) {
@@ -277,7 +292,10 @@ class BookingConcurrencyApiTest {
             ready.countDown();
             go.await();
             var res = book(bearer, key, body);
-            return new Outcome(res.statusCode(), res.statusCode() == 201 ? null : errorCode(res));
+            if (res.statusCode() == 201) {
+              return new Outcome(201, null, List.of());
+            }
+            return new Outcome(res.statusCode(), errorCode(res), suggestedSlots(res));
           }));
     }
     ready.await();
@@ -294,6 +312,9 @@ class BookingConcurrencyApiTest {
         .filteredOn(o -> o.status() == 409)
         .extracting(Outcome::code)
         .containsOnly("slot-unavailable");
+    assertThat(results)
+        .filteredOn(o -> o.status() == 409)
+        .allSatisfy(o -> assertThat(o.suggestions()).isEqualTo(expectedSuggestions));
 
     // No duplicate appointment: one appointment, one history row, one event, a busy slot.
     assertThat(count("SELECT count(*) FROM scheduling.appointment")).isEqualTo(1);

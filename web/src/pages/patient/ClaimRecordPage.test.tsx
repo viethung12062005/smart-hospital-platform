@@ -153,6 +153,9 @@ describe('ClaimRecordPage (WEB-36)', () => {
 
     expect((await screen.findAllByText('Đã liên kết hồ sơ bệnh nhân')).length).toBeGreaterThan(0);
     const main = screen.getByRole('main');
+    const successAlert = within(main).getByRole('alert');
+    expect(successAlert.style.getPropertyValue('--alert-color')).toContain('--mantine-color-shp-');
+    expect(successAlert.style.getPropertyValue('--alert-color')).not.toContain('teal');
     expect(within(main).getByRole('link', { name: 'Xem hồ sơ của tôi' })).toHaveAttribute('href', '/profile');
     expect(within(main).getByRole('link', { name: 'Đặt lịch khám' })).toHaveAttribute('href', '/book');
     expect(mockDb().patients).toHaveLength(beforeCount);

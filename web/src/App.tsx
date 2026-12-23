@@ -53,6 +53,10 @@ const MyAppointmentsPage = lazy(() =>
 const MyDocumentsPage = lazy(() =>
   import('@/pages/patient/MyDocumentsPage').then((m) => ({ default: m.MyDocumentsPage })),
 );
+const PrivacyPage = lazy(() => import('@/pages/patient/PrivacyPage').then((m) => ({ default: m.PrivacyPage })));
+const MyAccessLogPage = lazy(() =>
+  import('@/pages/patient/MyAccessLogPage').then((m) => ({ default: m.MyAccessLogPage })),
+);
 const ExtractionReviewPage = lazy(() =>
   import('@/pages/staff/ExtractionReviewPage').then((m) => ({ default: m.ExtractionReviewPage })),
 );
@@ -113,6 +117,8 @@ export function AppRoutes() {
               <Route path="booking" element={<Navigate to="/book" replace />} />
               <Route path="appointments" element={route(['patient'], <MyAppointmentsPage />)} />
               <Route path="documents" element={route(['patient'], <MyDocumentsPage />)} />
+              <Route path="privacy" element={route(['patient'], <PrivacyPage />)} />
+              <Route path="my-access-log" element={route(['patient'], <MyAccessLogPage />)} />
               <Route path="relatives" element={route(['patient'], <RelativesPage />)} />
               <Route path="queue" element={route(['nurse', 'doctor'], <QueuePage />)} />
               <Route path="schedule" element={route(['doctor', 'nurse', 'admin'], <SchedulePage />)} />

@@ -18,6 +18,9 @@ public interface ClinicalReads {
   /** A stored PractitionerRole, reduced to what scheduling checks. */
   record RoleView(String id, String specialty, String code, boolean active) {}
 
+  /** Display name and primary department/specialty of a Practitioner for patient access logs. */
+  record PractitionerSummary(String displayName, String department) {}
+
   /** A non-expired care relationship: its validity and the type of its most recent source. */
   record CareRow(Instant validUntil, String via) {}
 
@@ -38,6 +41,11 @@ public interface ClinicalReads {
 
   /** Every non-deleted PractitionerRole of the practitioner, active or not. */
   List<RoleView> roles(String practitionerId);
+
+  /** Display name and primary department of a non-deleted Practitioner. */
+  default Optional<PractitionerSummary> practitionerSummary(String practitionerId) {
+    return Optional.empty();
+  }
 
   /** The care relationship of the pair when {@code validUntil > now} (15 §4). */
   Optional<CareRow> careRelationship(String practitionerId, String patientId, Instant now);

@@ -1,6 +1,7 @@
 package org.shp.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -255,6 +256,7 @@ class WebTest {
     assertThat(json(denied).get("code").asString()).isEqualTo("no-care-relationship");
     TestApp.CARE.add(DOCTOR + "|" + PATIENT);
     assertThat(get("/api/v1/patients/" + PATIENT, doctor()).statusCode()).isEqualTo(200);
+    awaitRecords(2);
     assertThat(audit.records())
         .extracting(AuditRecord::outcome)
         .containsExactly("denied", "success");
@@ -333,8 +335,15 @@ class WebTest {
   }
 
   private AuditRecord single() {
-    assertThat(audit.records()).hasSize(1);
+    awaitRecords(1);
     return audit.records().getFirst();
+  }
+
+  /**
+   * The record is written after the handler completes, so the client may have the response first.
+   */
+  private void awaitRecords(int count) {
+    await().untilAsserted(() -> assertThat(audit.records()).hasSize(count));
   }
 
   @Test

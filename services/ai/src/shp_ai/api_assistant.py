@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from shp_ai import main, usage
+from shp_ai import main, name_lookup, usage
 from shp_ai.assistant import conversations as conv
 from shp_ai.assistant.service import (
     DISCLAIMER,
@@ -28,6 +28,7 @@ from shp_ai.assistant.service import (
 from shp_ai.deps import Deps, record_audit
 from shp_ai.kb.index import HOSPITAL_WIDE, Scope
 from shp_ai.llm_config import cost_usd
+from shp_ai.name_lookup import QUESTION_WITHHELD, NameLookup
 from shp_platform.errors import ShpError, error_info, problem_response
 from shp_platform.pii import redact
 from shp_platform.security import Authenticator, Principal
@@ -82,8 +83,22 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
     staff = auth.require_roles("doctor", "nurse")
     owner = auth.require_roles("doctor", "nurse", "patient")
 
+    def masked(question: str, names: NameLookup) -> str:
+        """The question as it is stored: never with a name that could not be masked, and without waiting for the lookup
+        (it has finished whenever a model was called)."""
+        known = names.ready()
+        return QUESTION_WITHHELD if known is None else redact(question, {"PERSON": known}).text
+
     def settle(
-        d: Deps, p: Principal, request: Request, body: AskBody, cid: str, res: AskResult, role: str, outcome: str = ""
+        d: Deps,
+        p: Principal,
+        request: Request,
+        body: AskBody,
+        cid: str,
+        res: AskResult,
+        role: str,
+        names: NameLookup,
+        outcome: str = "",
     ) -> dict[str, Any]:
         """Usage rows, stored messages and the audit record of one ask, whatever the transport. Returns the payload."""
         cfg = d.extras["llm_config"]
@@ -93,7 +108,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             cost += c
             usage.record(d.db, TASK, attempt, c, role)
         r_ = res.router
-        conv.add_message(d.db, cid, "user", redact(body.question).text)
+        conv.add_message(d.db, cid, "user", masked(body.question, names))
         mid = conv.add_message(
             d.db,
             cid,
@@ -144,7 +159,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             )
 
     def sse_response(
-        d: Deps, p: Principal, request: Request, body: AskBody, cid: str, scope: Scope, role: str
+        d: Deps, p: Principal, request: Request, body: AskBody, cid: str, scope: Scope, role: str, names: NameLookup
     ) -> Response:
         res = AskResult(False, NO_ANSWER, [])
         clock = d.extras.get("clock", time.monotonic)
@@ -157,14 +172,17 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             res,
             clock,
             d.extras.get("on_first_token", usage.on_first_token),
+            names,
         )
         try:
             first = next(events)  # blocks until the first token (or the end), so a 503 can still be a status code
         except BaseException:
             events.close()
+            names.cancel()
             raise
         if isinstance(first, FinalEvent) and res.budget_exceeded:
-            settle(d, p, request, body, cid, res, role)
+            names.cancel()
+            settle(d, p, request, body, cid, res, role, names)
             return budget_response(request, res)
 
         def body_iter() -> Iterator[bytes]:
@@ -184,7 +202,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                         apply_retired_notice(d, body, scope, res)
                         if not shown and res.answer and res.mode in ("no-context", "guardrail"):
                             yield _ev("token", {"text": res.answer})  # no model ran: the fixed notice
-                        payload = settle(d, p, request, body, cid, res, role)
+                        payload = settle(d, p, request, body, cid, res, role, names)
                         finished = True
                         yield from _tail(payload)
                         return
@@ -196,9 +214,10 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 events.close()
                 if not finished:  # client left or the stream broke: the tokens already spent are still accounted
                     try:
-                        settle(d, p, request, body, cid, res, role, outcome="error")
+                        settle(d, p, request, body, cid, res, role, names, outcome="error")
                     except Exception as exc:  # noqa: BLE001
                         LOG.warning("could not settle aborted stream: %s", type(exc).__name__)
+                names.cancel()
 
         return StreamingResponse(
             body_iter(),
@@ -218,11 +237,15 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         role = "doctor" if "doctor" in p.roles else "nurse"
         cid = conv.open_conversation(d.db, p.subject, body.conversationId, "assistant")
         scope = Scope(role, departments)
+        names = name_lookup.start(d.directory, p)  # after the checks that can refuse the request
         if "text/event-stream" in request.headers.get("accept", ""):
-            return sse_response(d, p, request, body, cid, scope, role)
-        res = ask(d.router, d.index, d.embedder, body.question, scope)
-        apply_retired_notice(d, body, scope, res)
-        payload = settle(d, p, request, body, cid, res, role)
+            return sse_response(d, p, request, body, cid, scope, role, names)
+        try:
+            res = ask(d.router, d.index, d.embedder, body.question, scope, names)
+            apply_retired_notice(d, body, scope, res)
+            payload = settle(d, p, request, body, cid, res, role, names)
+        finally:
+            names.cancel()
         if res.budget_exceeded:
             return budget_response(request, res)
         return payload

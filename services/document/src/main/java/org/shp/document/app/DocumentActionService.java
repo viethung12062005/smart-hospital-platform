@@ -58,6 +58,7 @@ public class DocumentActionService {
   private final MongoOutbox outbox;
   private final Clock clock;
   private final BlobStoreProperties props;
+  private final ContentLinkSigner contentLinkSigner;
 
   @Autowired
   public DocumentActionService(
@@ -66,13 +67,25 @@ public class DocumentActionService {
       BlobStore blobs,
       MongoOutbox outbox,
       Clock clock,
-      BlobStoreProperties props) {
+      BlobStoreProperties props,
+      ContentLinkSigner contentLinkSigner) {
     this.mongo = mongo;
     this.tx = tx;
     this.blobs = blobs;
     this.outbox = outbox;
     this.clock = clock;
     this.props = props;
+    this.contentLinkSigner = contentLinkSigner;
+  }
+
+  public DocumentActionService(
+      MongoTemplate mongo,
+      TransactionTemplate tx,
+      BlobStore blobs,
+      MongoOutbox outbox,
+      Clock clock,
+      BlobStoreProperties props) {
+    this(mongo, tx, blobs, outbox, clock, props, ContentLinkSigner.ephemeral());
   }
 
   public DocumentActionService(
@@ -81,11 +94,18 @@ public class DocumentActionService {
       BlobStore blobs,
       MongoOutbox outbox,
       Clock clock) {
-    this(mongo, tx, blobs, outbox, clock, new BlobStoreProperties(null, null, null, false));
+    this(
+        mongo,
+        tx,
+        blobs,
+        outbox,
+        clock,
+        new BlobStoreProperties(null, null, null, false),
+        ContentLinkSigner.ephemeral());
   }
 
   /** D5: a read-only link for exactly one blob; 409 unless the document is available. */
-  public Download downloadLink(String id) {
+  public Download downloadLink(String id, String subject) {
     Document stored = require(id);
     if (!downloadable(stored)) {
       throw new ShpException("invalid-state-transition");
@@ -93,16 +113,21 @@ public class DocumentActionService {
     Document blob = stored.get("blob", Document.class);
     String path = blob.getString("path");
     String fileName = path.substring(path.lastIndexOf('/') + 1);
-    SignedUrl link =
-        props.sameOriginProxy()
-            ? new SignedUrl(
-                "/api/v1/documents/" + id + "/content", clock.instant().plus(DOWNLOAD_TTL))
-            : blobs.downloadUrl(blob.getString("container"), path, fileName, DOWNLOAD_TTL);
+    SignedUrl link;
+    if (props.sameOriginProxy()) {
+      Instant expiresAt = clock.instant().plus(DOWNLOAD_TTL).truncatedTo(ChronoUnit.MILLIS);
+      link = new SignedUrl(contentLinkSigner.signPath(id, subject, expiresAt), expiresAt);
+    } else {
+      link = blobs.downloadUrl(blob.getString("container"), path, fileName, DOWNLOAD_TTL);
+    }
     return new Download(link, fileName, blob.getString("contentType"));
   }
 
   /** Opens a read stream for an available document (same-origin {@code GET /content}). */
-  public StreamedContent openContent(String id) {
+  public StreamedContent openContent(String id, String subject, String exp, String sig) {
+    if (!contentLinkSigner.verify(id, subject, exp, sig, clock.instant())) {
+      throw new ShpException("forbidden", "Download link expired or invalid.");
+    }
     Document stored = require(id);
     if (!downloadable(stored)) {
       throw new ShpException("invalid-state-transition");

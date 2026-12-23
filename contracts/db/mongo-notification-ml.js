@@ -55,6 +55,11 @@ ensureCollection(ml, "appointment_facts", { $jsonSchema: { bsonType: "object", r
   bookedAt: { bsonType: "date" }, startAt: { bsonType: "date" } } } });
 ml.appointment_facts.createIndex({ startAt: 1 });
 ml.appointment_facts.createIndex({ patientId: 1, startAt: -1 });
+// AI-processing consent projected from E13 (AC-CS.1). No document means not granted; the training export reads only aiProcessing: true.
+ensureCollection(ml, "patient_consents", { $jsonSchema: { bsonType: "object", required: ["_id", "aiProcessing", "version", "termsVersion", "recordedAt"], properties: {
+  _id: { bsonType: "string" }, aiProcessing: { bsonType: "bool" }, version: { bsonType: ["int", "long"], minimum: 1 },
+  termsVersion: { bsonType: "string" }, recordedAt: { bsonType: "date" } } } });
+ml.patient_consents.createIndex({ aiProcessing: 1 });
 // predictions: time-series if the engine supports it (MongoDB 5+; Cosmos vCore: verify when building UAT), otherwise a regular collection.
 // The validator keeps a probability where it belongs (ML-11): score in [0, 1], and the identity fields always present.
 const predictionValidator = { $jsonSchema: { bsonType: "object", required: ["appointmentId", "score", "predictedAt", "modelVersion"], properties: {

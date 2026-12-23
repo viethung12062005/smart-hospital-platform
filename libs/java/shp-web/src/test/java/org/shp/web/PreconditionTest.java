@@ -2,6 +2,7 @@ package org.shp.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -152,10 +153,12 @@ class PreconditionTest {
     assertThat(r.headers().firstValue("ETag")).hasValue("W/\"4\"");
     assertThat(CloudEvents.JSON.readTree(r.body()).get("idempotencyKey").asString())
         .isEqualTo(IDEM);
-    assertThat(audit.records())
-        .singleElement()
-        .extracting(AuditRecord::outcome)
-        .isEqualTo("success");
+    await()
+        .untilAsserted(() ->
+            assertThat(audit.records())
+                .singleElement()
+                .extracting(AuditRecord::outcome)
+                .isEqualTo("success"));
   }
 
   @Test
@@ -191,6 +194,8 @@ class PreconditionTest {
     var list = send("GET", "/api/v1/patients", WebTest.nurse());
     assertThat(list.statusCode()).isEqualTo(200);
     assertThat(list.headers().firstValue("ETag")).isEmpty();
+    // Written after the response: wait, or it lands in the next test.
+    await().untilAsserted(() -> assertThat(audit.records()).hasSize(1));
   }
 
   // ---------- unit ----------

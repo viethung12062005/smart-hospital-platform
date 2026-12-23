@@ -39,6 +39,13 @@ store (such as OCI Object Storage), configured via `shp.blob.*`:
 | `SHP_BLOB_DOCUMENTS_CONTAINER` | `documents` | Private bucket for clean clinical documents |
 | `SHP_BLOB_QUARANTINE_CONTAINER` | `quarantine` | Private bucket for uploads awaiting malware scan |
 | `SHP_BLOB_KB_CONTAINER` | `kb` | Bucket for knowledge-base files |
+| `SHP_BLOB_SAME_ORIGIN_PROXY` | `false` | Serve uploads and downloads through the API instead of presigned URLs |
+| `SHP_BLOB_CONTENT_LINK_KEY` | blank | Secret: HMAC key of the same-origin download links, at least 32 bytes, the same on every replica. Blank: `SHP_PAGE_TOKEN_KEY` is used |
+| `SHP_BLOB_CONTENT_LINK_EPHEMERAL` | `false` | `true` allows a random per-process key when both keys are blank; single replica only, links stop working on a restart |
+
+Outside the `dev` and `test` profiles the service refuses to start when `SHP_BLOB_CONTENT_LINK_KEY` and
+`SHP_PAGE_TOKEN_KEY` are both blank and `SHP_BLOB_CONTENT_LINK_EPHEMERAL` is not `true`, whether or not the same-origin
+proxy is on. Starting with a random key logs a warning.
 
 The AWS default credential chain obtains credentials from the environment or workload identity; inject secrets from the
 secret store and never commit them. A presigned upload URL cannot enforce the upload `Content-Type`; the complete step

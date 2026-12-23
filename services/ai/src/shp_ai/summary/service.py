@@ -9,6 +9,7 @@ model fails or the output is broken → `structured-timeline` mode built directl
 import html
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -92,7 +93,7 @@ def parse_sections(raw: str, ev: list[Evidence]) -> tuple[dict[str, list[dict[st
     return out, dropped
 
 
-def summarize(router: Router, ev: list[Evidence], practitioner_names: list[str]) -> SummaryResult:
+def summarize(router: Router, ev: list[Evidence], names: Sequence[str]) -> SummaryResult:
     if not ev:
         return SummaryResult("structured-timeline", structured(ev))
     version, system = prompts.load(TASK)
@@ -100,7 +101,7 @@ def summarize(router: Router, ev: list[Evidence], practitioner_names: list[str])
     attempts: list[RouterResult] = []
     level = 0
     for _ in range(2):
-        r = router.complete(TASK, messages, known_pii={"PERSON": practitioner_names}, start_level=level)
+        r = router.complete(TASK, messages, known_pii={"PERSON": names}, start_level=level, json_reply=True)
         attempts.append(r)
         if not r.answered:
             break

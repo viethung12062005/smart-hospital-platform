@@ -65,6 +65,13 @@ export async function getMe(): Promise<Me> {
   return data;
 }
 
+/** C6: the API refuses a name shorter than this, counted in composed letters (AC-SP.1). */
+const MIN_SEARCH_LENGTH = 3;
+
+export function canSearchPatients(text: string): boolean {
+  return text.normalize('NFC').trim().length >= MIN_SEARCH_LENGTH;
+}
+
 /**
  * C6: find patients with POST _search, form-urlencoded (parameters are not in the URL so PII does not leak into logs).
  * An all-digit string is treated as a phone number, a BN-... form as a patient ID, anything else as a name.
