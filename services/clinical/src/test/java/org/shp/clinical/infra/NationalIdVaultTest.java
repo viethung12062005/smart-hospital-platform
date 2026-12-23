@@ -3,8 +3,14 @@ package org.shp.clinical.infra;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.Base64;
+import javax.crypto.AEADBadTagException;
+import javax.crypto.Cipher;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.env.MockEnvironment;
 
@@ -56,6 +62,38 @@ class NationalIdVaultTest {
     NationalIdVault vault = new NationalIdVault(KEY, KEY, env("prod"));
     assertThat(vault.decrypt(vault.encrypt("012345678901"))).isEqualTo("012345678901");
     assertThat(vault.hash("012345678901")).isEqualTo(vault.hash("012345678901"));
+  }
+
+  /** AC-ID.1: the stored value really is AES-256-GCM (checked with plain JCE, not the vault). */
+  @Test
+  void theStoredValueIsAes256GcmAndATamperedTagIsRefused() throws Exception {
+    NationalIdVault vault = new NationalIdVault(KEY_V1, KEY_V1, env("prod"));
+    byte[] stored = Base64.getDecoder().decode(vault.encrypt("012345678901"));
+    byte[] key = Base64.getDecoder().decode(KEY_V1);
+    assertThat(key).hasSize(32);
+    // 12-byte IV, 12 bytes of ciphertext, 16-byte tag.
+    assertThat(stored).hasSize(12 + 12 + 16);
+
+    assertThat(new String(gcmOpen(key, stored), StandardCharsets.UTF_8)).isEqualTo("012345678901");
+
+    byte[] tampered = stored.clone();
+    tampered[tampered.length - 1] ^= 1;
+    assertThatThrownBy(() -> gcmOpen(key, tampered)).isInstanceOf(AEADBadTagException.class);
+    assertThatThrownBy(() -> vault.decrypt(Base64.getEncoder().encodeToString(tampered)))
+        .isInstanceOf(IllegalStateException.class);
+
+    assertThatThrownBy(() -> new NationalIdVault(SHORT_KEY, KEY_V1, env("prod")))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("enc-key must be 32 bytes");
+  }
+
+  private static byte[] gcmOpen(byte[] key, byte[] stored) throws GeneralSecurityException {
+    Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+    cipher.init(
+        Cipher.DECRYPT_MODE,
+        new SecretKeySpec(key, "AES"),
+        new GCMParameterSpec(128, stored, 0, 12));
+    return cipher.doFinal(stored, 12, stored.length - 12);
   }
 
   @Test

@@ -2,3 +2,7 @@
 shp:
   jobs:
     enabled: false
+# The test profile allows a random content link key (ContentLinkConfig).
+spring:
+  profiles:
+    active: test

@@ -15,3 +15,6 @@ env:
   SHP_BLOB_DOCUMENTS_CONTAINER: documents
   SHP_BLOB_QUARANTINE_CONTAINER: quarantine
   SHP_BLOB_KB_CONTAINER: kb
+  # The service does not start without a content link key outside the dev/test profiles. The dev profile lets the local
+  # pod use a random per-process key. uat/prod set SHP_BLOB_CONTENT_LINK_KEY or SHP_PAGE_TOKEN_KEY from the secret store.
+  SPRING_PROFILES_ACTIVE: dev

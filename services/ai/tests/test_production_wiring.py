@@ -15,7 +15,7 @@ from shp_ai.assistant import conversations
 from shp_ai.blobstore import MemoryBlobStore
 from shp_ai.extraction import jobs as extraction_jobs
 from shp_ai.kb.index import OpenSearchIndex
-from shp_ai.llm_config import providers_from
+from shp_ai.llm_config import build_router, providers_from
 from shp_ai.settings import Settings
 from shp_ai.wiring import validate_production_settings
 from shp_platform import idempotency, mongo
@@ -254,6 +254,46 @@ def test_from_settings_passes_opensearch_credentials_and_ca(monkeypatch: pytest.
         "password": "s3cr3t",
         "ca_cert": "/etc/ssl/certs/internal-ca.crt",
     }
+
+
+def test_the_daily_token_budget_defaults_to_two_million_and_reaches_the_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TC-AC-11.3: the configured daily limit is 2,000,000 tokens and it is the one the budget enforces."""
+    monkeypatch.delenv("SHP_DAILY_TOKEN_LIMIT", raising=False)
+    monkeypatch.delenv("DAILY_TOKEN_LIMIT", raising=False)
+    assert Settings().daily_token_limit == 2_000_000
+
+    limits: list[int] = []
+    budget = object()
+    routed: list[object] = []
+
+    def fake_budget(db: Any, limit: int) -> object:
+        limits.append(limit)
+        return budget
+
+    def spy_router(config: Any, providers: Any, used: Any, *args: Any) -> Any:
+        routed.append(used)
+        return build_router(config, providers, used, *args)
+
+    class FakeMongoClient:
+        def __init__(self, uri: str, **kwargs: Any) -> None:
+            pass
+
+        def __getitem__(self, item: str) -> Any:
+            return object()
+
+    monkeypatch.setattr(wiring, "OpenSearchIndex", lambda *args, **kwargs: object())
+    monkeypatch.setattr(wiring, "build_blob_store", lambda s: object())
+    monkeypatch.setattr(wiring, "MongoTokenBudget", fake_budget)
+    monkeypatch.setattr(wiring, "build_router", spy_router)
+    import pymongo
+
+    monkeypatch.setattr(pymongo, "MongoClient", FakeMongoClient)
+
+    wiring.from_settings(_valid_prod_settings(opensearch_ca_cert="/etc/ssl/certs/internal-ca.crt"))
+    assert limits == [2_000_000]
+    assert routed == [budget]
 
 
 def test_from_settings_rejects_memory_blob_store_outside_dev(monkeypatch: pytest.MonkeyPatch) -> None:
