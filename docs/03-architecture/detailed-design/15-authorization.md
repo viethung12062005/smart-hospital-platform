@@ -32,11 +32,14 @@ Decision        = Allow(purpose) | Deny(code)       purpose ∈ TREAT | ETREAT |
 **Deny by default.** A request is allowed only when **exactly one rule** matches and all of its conditions hold.
 
 **Combined admin/dpo roles (decided by the project owner).** On a resource with `clinical: true`, a caller who holds
-`admin` or `dpo` together with any other role is refused: the rules of the other roles are not evaluated, and when one of
-them would have matched the decision is `Deny(clinical-role-barred)`, answered as `403 forbidden`. Rules that the matrix
+`admin` or `dpo` together with any other role is refused: the rules of the other roles are not evaluated, and when a rule of
+one of them names the action the decision is `Deny(clinical-role-barred)`, whether or not the conditions of that rule
+hold, answered as `403 forbidden`. Rules that the matrix
 gives to `admin` or `dpo` themselves still apply, and a caller with only one of them is handled as before. In
-either case `clinical` answers `403 forbidden` for `Patient/{id}` and its history whether or not the record exists, so
-the answer never reveals which ids exist, and the refusal is audited. Non-clinical resources are unchanged. The same rule is enforced in the Python libraries and in the Java `AuthorizationEngine`. The
+either case the clinical service answers `403 forbidden` for `Patient/{id}` and its history whether or not the record exists, so
+the answer never reveals which ids exist, and the refusal is audited. Non-clinical resources are unchanged.
+The Java `AuthorizationEngine` enforces this rule for every clinical resource. The Python library refuses the same
+callers on routes that declare `require_roles(..., clinical=True)`; the deny reason there may be `forbidden-role`. The
 matrix (`contracts/authz/matrix.yaml`) is not changed by it. Consequence: a nurse who is also `admin` loses access to
 clinical resources that the nurse role alone allows, for example the nurse's appointment operations; `AppointmentHistory`
 stays `clinical: false`, so the combined admin and nurse keep it.
@@ -199,8 +202,8 @@ Keycloak separates the `calls` and `exchange` lists into disjoint client scopes.
 | Patient cancels with 90 minutes left | 422 `cancellation-too-late`; a Nurse can cancel |
 | Doctor without Care opens a record | 403 `break-glass-required` → break-glass → can read, DPO receives an alert within ≤ 5 minutes |
 | Admin reads `Encounter` | 403 |
-| Nurse who is also `admin` reads or cancels an `Appointment`; reads `AppointmentHistory` | 403 `forbidden` (`clinical-role-barred`) for the appointment; `AppointmentHistory` allowed (section 3) |
-| Patient or doctor who is also `admin`/`dpo` reads `Patient/{id}` for an existing and for a missing id | Both 403 `forbidden`, the same answer (section 3) |
+| Nurse who is also `admin` reads or cancels an `Appointment`; reads `AppointmentHistory` | 403 `forbidden` (`clinical-role-barred`) for the appointment; `AppointmentHistory` allowed (sections 2 and 3) |
+| Patient or doctor who is also `admin`/`dpo` reads `Patient/{id}` for an existing and for a missing id | Both 403 `forbidden`, the same answer (sections 2 and 6) |
 | Doctor writes `Condition` for a patient without Care (even during break-glass) | 403 |
 | Expired token / missing MFA (staff) | 401 / 403 |
 | Locked account, unexpired token | 403 within ≤ 60 seconds |
