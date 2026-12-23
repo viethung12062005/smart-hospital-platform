@@ -22,6 +22,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.DoubleSupplier;
 import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -193,7 +194,7 @@ class ReminderEmailOnlyAndFindingsIntegrationTest {
     assertThat(SMTP.messages().get(0).rawData()).doesNotContain("N/A");
 
     // Finding 2: SLA met counted exactly once.
-    assertThat(slaCount("t-24h", "met")).isEqualTo(metBefore + 1.0);
+    awaitCount(() -> slaCount("t-24h", "met"), metBefore + 1.0);
   }
 
   @Test
@@ -222,8 +223,8 @@ class ReminderEmailOnlyAndFindingsIntegrationTest {
     assertThat(stored.getInteger("attempts")).isEqualTo(1);
     assertThat(stored.getString("slaOutcome")).isEqualTo("missed");
     assertThat(SMTP.count()).isZero();
-    assertThat(undeliverableCount("t-2h", "missing-email")).isEqualTo(undeliverableBefore + 1.0);
-    assertThat(slaCount("t-2h", "missed")).isEqualTo(missedBefore + 1.0);
+    awaitCount(() -> undeliverableCount("t-2h", "missing-email"), undeliverableBefore + 1.0);
+    awaitCount(() -> slaCount("t-2h", "missed"), missedBefore + 1.0);
   }
 
   @Test
@@ -245,7 +246,7 @@ class ReminderEmailOnlyAndFindingsIntegrationTest {
     Document missingStored = awaitStatus(missingId, "not-deliverable");
     assertThat(missingStored.getString("undeliverableReason")).isEqualTo("contact-not-found");
     assertThat(missingStored.getInteger("attempts")).isEqualTo(1);
-    assertThat(undeliverableCount("t-24h", "contact-not-found")).isEqualTo(notFoundBefore + 1.0);
+    awaitCount(() -> undeliverableCount("t-24h", "contact-not-found"), notFoundBefore + 1.0);
 
     // 2. Temporary clinical 503 -> requeues with contact-unavailable, then sends when clinical
     // recovers
@@ -325,8 +326,8 @@ class ReminderEmailOnlyAndFindingsIntegrationTest {
     Document resultDoc = awaitStatus(resultId, "sent");
     assertThat(cancelDoc.getString("slaOutcome")).isEqualTo("missed");
     assertThat(resultDoc.getString("slaOutcome")).isEqualTo("missed");
-    assertThat(slaCount("cancellation", "missed")).isEqualTo(cancelMissedBefore + 1.0);
-    assertThat(slaCount("result-available", "missed")).isEqualTo(resultMissedBefore + 1.0);
+    awaitCount(() -> slaCount("cancellation", "missed"), cancelMissedBefore + 1.0);
+    awaitCount(() -> slaCount("result-available", "missed"), resultMissedBefore + 1.0);
   }
 
   @Test
@@ -452,7 +453,7 @@ class ReminderEmailOnlyAndFindingsIntegrationTest {
 
     // Re-running after a simulated restart does not count it again.
     assertThat(workLoop.evaluateOverdueSla()).isZero();
-    assertThat(slaCount("t-6h-risk", "missed")).isEqualTo(missedBefore + 1.0);
+    awaitCount(() -> slaCount("t-6h-risk", "missed"), missedBefore + 1.0);
     Document doc = mongo.findById(id, Document.class, "reminders");
     assertThat(doc.getString("slaOutcome")).isEqualTo("missed");
   }
@@ -674,6 +675,16 @@ class ReminderEmailOnlyAndFindingsIntegrationTest {
             .append("completedAt", "dead-lettered".equals(status) ? Date.from(now) : null);
     mongo.insert(doc, "reminders");
     return id;
+  }
+
+  /** The dispatcher stores the final status first and counts it afterwards. */
+  private static void awaitCount(DoubleSupplier count, double expected)
+      throws InterruptedException {
+    Instant deadline = Instant.now().plusSeconds(5);
+    while (count.getAsDouble() < expected && Instant.now().isBefore(deadline)) {
+      Thread.sleep(20);
+    }
+    assertThat(count.getAsDouble()).isEqualTo(expected);
   }
 
   private Document awaitStatus(String id, String expected) throws InterruptedException {
