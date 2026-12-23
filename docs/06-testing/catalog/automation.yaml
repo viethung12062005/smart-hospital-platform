@@ -957,6 +957,39 @@ automation:
       - dev/scripts/deploy.sh
     gap: "Proven on kind (a Kubernetes); AKS and a non-kind Kubernetes are still to be verified."
 
+  # ---- Privacy: AI-processing consent (manage-consent, AC-CS.1, AC-SM.1) ----
+  TC-AC-CS.1:
+    status: automated
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/ConsentApiTest.java::defaultNotGranted_thenVersionedGrantAndWithdraw_neverOverwritten
+      - services/clinical/src/test/java/org/shp/clinical/api/ConsentApiTest.java::concurrentChanges_exactlyOneWins_otherGets412
+      - services/clinical/src/test/java/org/shp/clinical/api/ConsentApiTest.java::authorization_guardianAllowedWithOnBehalfOf_proxyAndStaffDenied_otherPatient404_allAudited
+      - services/ai/tests/test_consent.py::test_summary_consent_lifecycle_cache_idempotency_and_fail_closed
+      - services/ai/tests/test_consent.py::test_extraction_withdrawal_between_queueing_and_processing_retry_and_fail_closed
+      - services/ml/tests/test_consent.py::test_no_show_scoring_requires_consent_and_fails_closed
+      - services/ml/tests/test_consent.py::test_training_export_contains_only_patients_with_active_consent
+      - web/src/pages/patient/PrivacyPage.test.tsx
+  TC-AC-SM.1:
+    status: automated
+    refs:
+      - services/ai/tests/test_consent.py::test_summary_consent_lifecycle_cache_idempotency_and_fail_closed
+      - web/src/pages/clinical/PatientAiSummary.test.tsx
+  TC-AC-AL.1:
+    status: automated
+    refs:
+      - services/audit/src/test/java/org/shp/audit/PatientAccessLogApiTest.java::doctorAccessAppearsForPatientThroughRealMessagePathAndIsIdempotent
+      - services/audit/src/test/java/org/shp/audit/PatientAccessLogApiTest.java::emergencyAccessShowsPendingThenReviewedAfterDpoAcknowledges
+      - services/audit/src/test/java/org/shp/audit/PatientAccessLogApiTest.java::rejectsPatientIdOverrideAndNonPatientRoles
+      - services/audit/src/test/java/org/shp/audit/PatientAccessLogApiTest.java::supportsKeysetPagingAndFiltersOlderThan365Days
+      - services/audit/src/test/java/org/shp/audit/PatientAccessLogApiTest.java::internalEndpointAllowsSvcClinicalAndRejectsOthers
+      - services/audit/src/test/java/org/shp/audit/app/PatientAccessLogBackfillTest.java::readsSpoolAndEveryWormBlobOnceAndNeverRepeatsACompletedRun
+      - services/audit/src/test/java/org/shp/audit/app/PatientAccessLogBackfillTest.java::resumesAtTheFirstUnfinishedDayAfterAFailure
+      - services/audit/src/test/java/org/shp/audit/app/PatientAccessLogBackfillTest.java::onlyOneReplicaWorksUntilTheLeaseExpires
+      - services/audit/src/test/java/org/shp/audit/app/AuditIntakeProjectionTest.java::projectsAfterTheCommitAndSwallowsAProjectionFailure
+      - services/audit/src/test/java/org/shp/audit/app/AuditIntakeProjectionTest.java::aRedeliveredEventIsProjectedAgainAndItsPendingMarkerRemoved
+      - services/audit/src/test/java/org/shp/audit/app/PatientAccessLogRepairTest.java::aFailedProjectionIsRepairedEvenAfterItsRecordLeftTheSpool
+      - web/src/pages/patient/MyAccessLogPage.test.tsx
+
 
 review_policy: >-
   Test cases with `level: review`, `monitoring` or `manual` are checked by document/dashboard review; the traceability

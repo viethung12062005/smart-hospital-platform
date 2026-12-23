@@ -103,6 +103,21 @@ c.link_attempts.createIndex({ accountSub: 1, at: 1 });
 c.link_attempts.createIndex({ phoneHash: 1, at: 1 });
 c.link_attempts.createIndex({ at: 1 }, { name: "ttl_link_attempts_24h", expireAfterSeconds: 24 * 3600 });
 
+// ---------------- data processing consent (03 §2.2, AC-CS.1) ----------------
+// Append-only versions; a patient without a document has not consented.
+ensureCollection(c, "consents", { $jsonSchema: { bsonType: "object",
+  required: ["_id", "patientId", "purpose", "version", "status", "termsVersion", "actorSubject", "actorRole", "recordedAt"], properties: {
+    _id: { bsonType: "string", pattern: UUID },
+    patientId: { bsonType: "string", pattern: UUID },
+    purpose: { enum: ["ai-processing"] },
+    version: { bsonType: ["int", "long"], minimum: 1 },
+    status: { enum: ["granted", "withdrawn"] },
+    termsVersion: { bsonType: "string", minLength: 1, maxLength: 64 },
+    relationship: { enum: ["guardian", null] },
+    recordedAt: { bsonType: "date" } } } });
+c.consents.createIndex({ patientId: 1, purpose: 1, version: -1 }, { unique: true, name: "ux_consents_patient_purpose_version" });
+c.consents.createIndex({ patientId: 1, recordedAt: -1 }, { name: "ix_consents_patient_recorded_at" });
+
 // ---------------- care and break-glass ----------------
 ensureCollection(c, "care_relationships", { $jsonSchema: { bsonType: "object", required: ["_id", "practitionerId", "patientId", "sources"], properties: {
   _id: { bsonType: "string", pattern: "^[A-Za-z0-9-]{1,64}\\|[A-Za-z0-9-]{1,64}$" },

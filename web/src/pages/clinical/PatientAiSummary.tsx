@@ -8,7 +8,7 @@ import { summarizePatient, SUMMARY_SECTIONS, type PatientAiSummaryResult, type P
 
 import { getPatientSummary, searchEncounters } from '@/api/clinical';
 
-import { isClientError, newIdempotencyKey } from '@/api/client';
+import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
 
 import {
   parseSummarySource,
@@ -73,6 +73,8 @@ export function PatientAiSummary({ patientId }: { readonly patientId: string }) 
     summary.mutate(requestKey.current);
   }
 
+  const consentRefused =
+    summary.isError && summary.error instanceof ApiError && summary.error.code === 'consent-required';
   const outage = summary.isError && !isClientError(summary.error);
 
   const structured = useQuery({
@@ -86,7 +88,7 @@ export function PatientAiSummary({ patientId }: { readonly patientId: string }) 
 
   const result = outage ? structured.data : summary.data;
   const showResult = Boolean(result) && !summary.isPending && (!summary.isError || outage);
-  const problem = outage ? structured.error : summary.error;
+  const problem = consentRefused ? null : outage ? structured.error : summary.error;
 
   const fallback = result?.mode === 'structured-timeline';
 
@@ -112,6 +114,11 @@ export function PatientAiSummary({ patientId }: { readonly patientId: string }) 
       }
     >
       <Stack gap="md">
+        {consentRefused && (
+          <Alert color="yellow" role="alert" title={t('aiSummary.consentRequiredTitle')}>
+            {t('aiSummary.consentRequiredBody')}
+          </Alert>
+        )}
         <ProblemAlert error={problem} />
 
         {!result && !summary.isPending && !summary.isError && (

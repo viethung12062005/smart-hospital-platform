@@ -60,6 +60,20 @@ _CATALOG: dict[str, ErrorInfo] = {
             "Cần truy cập khẩn cấp (break-glass) và nêu lý do.",
             "Break-glass access is required.",
         ),
+        ErrorInfo(
+            "consent-required",
+            403,
+            "forbidden",
+            "Bệnh nhân chưa đồng ý hoặc đã rút lại sự đồng ý xử lý dữ liệu bằng AI.",
+            "The patient has not granted or has withdrawn consent for AI data processing.",
+        ),
+        ErrorInfo(
+            "reauth-required",
+            403,
+            "forbidden",
+            "Cần xác thực lại trong vòng 15 phút trước khi thực hiện thao tác này.",
+            "Recent reauthentication (within 15 minutes) is required.",
+        ),
         ErrorInfo("not-found", 404, "not-found", "Không tìm thấy.", "Not found."),
         ErrorInfo(
             "invalid-state-transition",

@@ -393,6 +393,7 @@ def record_failure(
     *,
     stage: str,
     lease_token: str,
+    terminal: bool = False,
     now: datetime | None = None,
 ) -> Doc:
     """Record a step failure under a valid `lease_token`, scheduling 1/5/15m retry or dead-letter `failed`."""
@@ -408,7 +409,7 @@ def record_failure(
     current = JobStatus(existing["status"])
     attempts = int(existing.get("attempts", 0)) + 1
     trimmed_error = error[:500]
-    is_dead_letter = attempts > MAX_RETRIES
+    is_dead_letter = terminal or attempts > MAX_RETRIES
 
     if not is_dead_letter:
         delay = timedelta(minutes=RETRY_BACKOFF_MINUTES[attempts - 1])

@@ -57,7 +57,7 @@ describe('slot search screen (single-day grouped by doctor)', () => {
 
   /** Opens the single-day picker, moves to December 2026 and returns the button of a December day. */
   async function decemberDay(user: ReturnType<typeof userEvent.setup>, day: number) {
-    await user.click(await screen.findByRole('button', { name: 'Ngày khám' }));
+    await user.click(await screen.findByRole('button', { name: /^Ngày khám/ }));
     const dialog = await screen.findByRole('dialog');
     await user.click(dialog.querySelector<HTMLButtonElement>('[data-direction="next"]')!);
     await within(dialog).findByText(/12\/2026|tháng 12|December/i);
@@ -86,6 +86,6 @@ describe('slot search screen (single-day grouped by doctor)', () => {
     // 18:30 UTC on 04/11 is already 05/11 01:30 in Vietnam, so tomorrow in Vietnam is 06/11/2026.
     vi.setSystemTime(new Date('2026-11-04T18:30:00Z'));
     renderApp('/slots', 'patient');
-    expect(await screen.findByRole('button', { name: 'Ngày khám' })).toHaveTextContent('06/11/2026');
+    expect(await screen.findByRole('button', { name: /^Ngày khám/ })).toHaveTextContent('06/11/2026');
   });
 });

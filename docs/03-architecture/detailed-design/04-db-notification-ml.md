@@ -105,6 +105,7 @@ After an unknown **push** outcome the one remaining send goes to the **email** f
 |---|---|---|
 | `patient_stats` | `_id` = patientId; `bookedTotal`, `fulfilledTotal`, `noshowTotal`, `lateCancelTotal`; `lastNoshowAt`, `lastVisitAt`, `updatedAt` | updated atomically with `$inc`/`$max` and `upsert` — no lock needed |
 | `appointment_facts` | `_id` = appointmentId; `patientId`, `practitionerId`, `specialty`, `channel`, `ageBand` (`^\d{1,3}-\d{1,3}$` or `unknown`), `bookedAt`, `startAt`, `outcome` (`pending`\|`fulfilled`\|`noshow`\|`cancelled`), `outcomeAt` | `{startAt:1}`; `{patientId:1, startAt:-1}`; validator for `ageBand`, `outcome` |
+| `patient_consents` | `_id` = patientId; `aiProcessing` (bool), `version` (int ≥ 1), `termsVersion`, `recordedAt` — projection of E13; absence of a document means **not granted** | `{aiProcessing:1}`; validator; the training export reads only patients with `aiProcessing: true` |
 | `predictions` | `appointmentId`, `modelName`, `modelVersion`, `score` 0..1, `threshold` 0..1, `highRisk`, `features` (features used — traceability AC-15.2), `predictedAt`, `latencyMs` | **time-series collection** (`timeField: predictedAt`, `metaField: modelVersion`, `granularity: minutes`) if Cosmos DB vCore supports it; otherwise: regular collection + `{modelVersion:1, predictedAt:1}` + unique `{appointmentId:1}`. TTL 400 days |
 | `inbox`, `outbox` | as in [03](03-db-clinical-document.md) §2.7 (no `idempotency_keys`) | as in 03 §2.7 |
 

@@ -1,25 +1,33 @@
 package org.shp.audit.messaging;
 
+import com.azure.storage.blob.BlobContainerClient;
 import io.opentelemetry.api.OpenTelemetry;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.Set;
 import java.util.function.Consumer;
 import org.shp.audit.app.AuditBatchFlusher;
 import org.shp.audit.app.AuditIntake;
 import org.shp.audit.app.AuditSinkShipper;
 import org.shp.audit.app.BreakGlassReviewService;
+import org.shp.audit.app.PatientAccessLogBackfill;
+import org.shp.audit.app.PatientAccessLogRepairJob;
+import org.shp.audit.app.PatientAccessLogService;
 import org.shp.audit.config.AuditBatchProperties;
 import org.shp.audit.config.AuditBlobProperties;
 import org.shp.audit.config.AuditSinkProperties;
 import org.shp.audit.infra.AuditSink;
 import org.shp.audit.infra.AuditSpool;
 import org.shp.audit.infra.MongoBreakGlassReviewStore;
+import org.shp.audit.infra.MongoPatientAccessLogStore;
 import org.shp.audit.infra.WormAuditLog;
 import org.shp.data.mongo.MongoInbox;
 import org.shp.messaging.EventConsumers;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -40,6 +48,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 @EnableConfigurationProperties(AuditBatchProperties.class)
 class AuditConsumerConfig {
 
+  private static final Duration BACKFILL_RETRY = Duration.ofMinutes(5);
+  private static final Duration REPAIR_INTERVAL = Duration.ofSeconds(5);
   private static final Logger log = LoggerFactory.getLogger(AuditConsumerConfig.class);
 
   @Bean
@@ -49,8 +59,11 @@ class AuditConsumerConfig {
 
   @Bean
   AuditIntake auditIntake(
-      AuditSpool spool, AuditBlobProperties blob, BreakGlassReviewService reviews) {
-    return new AuditIntake(spool, blob.instance(), reviews);
+      AuditSpool spool,
+      AuditBlobProperties blob,
+      BreakGlassReviewService reviews,
+      PatientAccessLogService accessLog) {
+    return new AuditIntake(spool, blob.instance(), reviews, accessLog);
   }
 
   @Bean
@@ -60,22 +73,73 @@ class AuditConsumerConfig {
         telemetry,
         AuditIntake.CONSUMER,
         Set.of(AuditIntake.TYPE),
-        inbox::handleOnce,
+        (consumer, event, handler) ->
+            intake.handleOnce(inbox::handleOnce, consumer, event, handler),
         intake::onRecorded);
   }
 
   @Bean
+  PatientAccessLogBackfill patientAccessLogBackfill(
+      MongoTemplate mongo,
+      PatientAccessLogService accessLog,
+      AuditBlobProperties blob,
+      @Qualifier("auditContainerClient") ObjectProvider<BlobContainerClient> container,
+      @Value("${shp.patient-access-log.backfill-run-id:initial}") String runId,
+      Clock clock) {
+    // The container client is resolved inside run(): creating it may call the storage account.
+    return new PatientAccessLogBackfill(
+        mongo, accessLog, blob.configured() ? container::getObject : null, runId, clock);
+  }
+
+  @Bean
+  PatientAccessLogRepairJob patientAccessLogRepairJob(PatientAccessLogService accessLog) {
+    return new PatientAccessLogRepairJob(accessLog, REPAIR_INTERVAL);
+  }
+
+  @Bean
   ApplicationRunner auditCollections(
-      AuditSpool spool, AuditBlobProperties blob, MongoBreakGlassReviewStore reviews) {
+      AuditSpool spool,
+      AuditBlobProperties blob,
+      MongoBreakGlassReviewStore reviews,
+      MongoPatientAccessLogStore accessLogStore,
+      PatientAccessLogBackfill backfill,
+      PatientAccessLogRepairJob repair,
+      @Value("${shp.patient-access-log.backfill-enabled:false}") boolean backfillEnabled) {
     return args -> {
       spool.ensureCollections();
       reviews.ensureCollections();
+      accessLogStore.ensureCollections();
+      repair.start();
       if (!blob.configured()) {
         log.warn(
             "Audit blob storage is not configured: records are kept in the spool but no batch is"
                 + " written to the WORM log");
       }
+      if (backfillEnabled) {
+        Thread.ofVirtual().name("patient-access-log-backfill").start(() -> runBackfill(backfill));
+      }
     };
+  }
+
+  /** Until the run is finished, by this replica or another one; readiness never waits for it. */
+  private static void runBackfill(PatientAccessLogBackfill backfill) {
+    try {
+      while (true) {
+        try {
+          var result = backfill.run();
+          log.info("Patient access log backfill: {}", result);
+          if (result.finished()) {
+            return;
+          }
+        } catch (RuntimeException e) {
+          log.warn(
+              "Patient access log backfill failed, will retry: {}", e.getClass().getSimpleName());
+        }
+        Thread.sleep(BACKFILL_RETRY);
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    }
   }
 
   @Bean

@@ -3,6 +3,7 @@
 import json
 import logging
 import threading
+import uuid
 from datetime import datetime
 from typing import Any
 
@@ -40,12 +41,14 @@ from shp_ai.extraction.ocr import (
     TesseractOcrEngine,
 )
 from shp_ai.llm_config import DEFAULT, cost_usd
-from shp_platform import events, mongo
+from shp_platform import audit, events, mongo
 from shp_platform.bus import Bus, Handler, start_consumer
+from shp_platform.errors import ShpError
 from shp_platform.events import EventError, Outcome, Result
 from shp_platform.service_token import StaticToken
 
 LOG = logging.getLogger("shp.ai.extraction")
+CONSENT_EVENT_TYPE = "shp.clinical.consent-changed.v1"
 
 
 def ingest_document_uploaded(
@@ -116,13 +119,51 @@ def _ingest_valid(
     return Result(Outcome.PROCESSED), created_id[0]
 
 
+def ingest_consent_changed(
+    client: MongoClient[Doc],
+    db: Database[Doc],
+    consumer: str,
+    raw_event: bytes | str,
+    delivery_count: int = 1,
+) -> Result:
+    """Consume E13 `consent-changed` idempotently: purge cached summaries immediately on withdrawal."""
+    try:
+        evt = events.parse(raw_event)
+    except EventError as exc:
+        return Result(Outcome.DEAD_LETTER, str(exc))
+
+    if evt.get("type") != CONSENT_EVENT_TYPE:
+        return Result(Outcome.DEAD_LETTER, "unexpected event type")
+
+    data = evt["data"]
+
+    def _handle(session: ClientSession) -> None:
+        if data.get("purpose") == "ai-processing" and data.get("status") == "withdrawn":
+            db.summary_cache.delete_many({"patientId": str(data["patientId"])}, session=session)
+
+    try:
+        processed = mongo.handle_once(client, db, consumer, evt, _handle)
+    except Exception as exc:  # noqa: BLE001
+        if delivery_count >= events.MAX_ATTEMPTS:
+            return Result(Outcome.DEAD_LETTER, type(exc).__name__)
+        return Result(Outcome.RETRY, type(exc).__name__)
+
+    return Result(Outcome.PROCESSED if processed else Outcome.DUPLICATE)
+
+
 def make_consumer_handler(deps: Deps) -> Handler:
-    """Build a bus handler for E8 `shp.document.document-uploaded.v1`, traced with the app's tracer."""
+    """Build a bus handler for E8 `document-uploaded` and E13 `consent-changed`, traced with the app's tracer."""
     if deps.tracer is None:
         raise RuntimeError("extraction consumer needs the app tracer: build_app sets deps.tracer before startup")
     tracer = deps.tracer
 
     def _on_message(body: bytes, attempt: int) -> Outcome:
+        try:
+            evt = events.parse(body)
+        except EventError:
+            return Outcome.DEAD_LETTER
+        if evt.get("type") == CONSENT_EVENT_TYPE:
+            return ingest_consent_changed(deps.client, deps.db, deps.settings.consumer_name, body, attempt).outcome
         result, _ = ingest_document_uploaded(
             deps.client, deps.db, deps.settings.consumer_name, body, attempt, tracer=tracer
         )
@@ -230,6 +271,10 @@ class ExtractionPipeline:
                 raise StaleLeaseError(f"stale lease token for job {job_id}")
             raise InvalidStateTransitionError(f"cannot process job in status {status.value}")
 
+        denied = self._check_consent(db, job, active_lease, stage="consent-pre-ocr", now=now)
+        if denied is not None:
+            return denied
+
         try:
             ocr_text, ocr_meta, ocr_boxes, ocr_page_sizes = self._run_ocr(job)
         except (OcrError, BlobStoreError, KeyError, Exception) as exc:  # noqa: BLE001
@@ -238,6 +283,10 @@ class ExtractionPipeline:
             )
 
         job = transition_to_extracting(db, job_id, lease_token=active_lease, ocr=ocr_meta, now=now)
+
+        denied = self._check_consent(db, job, active_lease, stage="consent-pre-extract", now=now)
+        if denied is not None:
+            return denied
 
         try:
             output = extract_document(
@@ -281,6 +330,58 @@ class ExtractionPipeline:
                 db, job_id, str(exc) or type(exc).__name__, stage="extract", lease_token=active_lease, now=now
             )
 
+    def _check_consent(
+        self, db: Database[Doc], job: Doc, lease_token: str, *, stage: str, now: datetime | None
+    ) -> Doc | None:
+        """Fail-closed AI-processing consent gate for extraction jobs (AC-CS.1)."""
+        job_id = str(job["_id"])
+        pid = str(job["patientId"])
+        try:
+            consented = self._deps.directory.has_ai_consent(pid)
+        except (ShpError, Exception) as exc:  # noqa: BLE001
+            self._audit_consent_refusal(pid, outcome="error", reason="consent-check-unavailable")
+            return record_failure(
+                db,
+                job_id,
+                f"consent-check-unavailable:{type(exc).__name__}",
+                stage=stage,
+                lease_token=lease_token,
+                now=now,
+            )
+        if not consented:
+            self._audit_consent_refusal(pid, outcome="denied", reason="consent-required")
+            return record_failure(
+                db,
+                job_id,
+                "consent-required",
+                stage=stage,
+                lease_token=lease_token,
+                terminal=True,
+                now=now,
+            )
+        return None
+
+    def _audit_consent_refusal(self, patient_id: str, *, outcome: str, reason: str) -> None:
+        try:
+            pid_uuid: uuid.UUID | None = uuid.UUID(patient_id)
+        except ValueError:
+            pid_uuid = None
+        rec = audit.build(
+            service="ai",
+            action="ai-query",
+            outcome=outcome,
+            actor_subject="svc-ai",
+            actor_role="system",
+            resource=f"Patient/{patient_id}",
+            patient_id=pid_uuid,
+            purpose_of_use="HOPERAT",
+            reason=reason,
+        )
+        evt = events.create("ai", audit.EVENT_TYPE, f"Patient/{patient_id}", rec)
+        with self._deps.client.start_session() as s:
+            with s.start_transaction():
+                mongo.add_to_outbox(self._deps.db, s, evt)
+
     def process_next_job(self, *, now: datetime | None = None) -> Doc | None:
         """Claim the earliest due queued job and run it through the pipeline."""
         claimed = claim_next_job(self._deps.db, now=now)
@@ -290,8 +391,14 @@ class ExtractionPipeline:
 
 
 def start_extraction_consumer(deps: Deps, bus: Bus, stop: threading.Event) -> None:  # pragma: no cover
-    """Register the E8 document-uploaded consumer and background extraction worker."""
-    start_consumer(bus, deps.settings.consumer_name, [EVENT_TYPE], make_consumer_handler(deps), stop)
+    """Register the E8 document-uploaded and E13 consent-changed consumer and background extraction worker."""
+    start_consumer(
+        bus,
+        deps.settings.consumer_name,
+        [EVENT_TYPE, CONSENT_EVENT_TYPE],
+        make_consumer_handler(deps),
+        stop,
+    )
     pipeline = ExtractionPipeline(deps)
 
     def _worker() -> None:

@@ -146,7 +146,9 @@ export function SlotSearchPage() {
       const resolvedName =
         (pid ? doctorNameById.get(pid) : undefined) ??
         s.schedule?.display ??
-        (specialty ? `Bác sĩ ${specialtyName(specialty)}` : 'Bác sĩ chuyên khoa');
+        (specialty
+          ? t('slotSearch.doctorOfSpecialty', { name: specialtyName(specialty) })
+          : t('slotSearch.doctorGeneric'));
       const entry = byDoc.get(key) ?? { pid, name: resolvedName, slots: [] };
       entry.slots.push(s);
       byDoc.set(key, entry);
@@ -168,7 +170,7 @@ export function SlotSearchPage() {
         };
       })
       .sort((a, b) => a.doctorName.localeCompare(b.doctorName, 'vi'));
-  }, [filteredSlots, practitioner, doctorNameById, specialty]);
+  }, [filteredSlots, practitioner, doctorNameById, specialty, t]);
 
   function renderTimeChips(group: DoctorSlotGroup, items: readonly Slot[], bandLabel: string) {
     if (items.length === 0 || !specialty) return null;
@@ -220,10 +222,7 @@ export function SlotSearchPage() {
 
   return (
     <div className="shp-page">
-      <PageHeader
-        title={t('slotSearch.title')}
-        sub="Chọn ngày khám và chuyên khoa để xem lịch trống theo từng bác sĩ"
-      />
+      <PageHeader title={t('slotSearch.title')} sub={t('slotSearch.pickHint')} />
       <Card>
         <Stack gap="sm">
           <SimpleGrid cols={{ base: 1, sm: 3 }}>
@@ -241,7 +240,9 @@ export function SlotSearchPage() {
             <Select
               label={t('book.doctor')}
               placeholder={
-                doctorOptions.length > 0 ? `Tất cả bác sĩ (${doctorOptions.length})` : t('slotSearch.doctorAny')
+                doctorOptions.length > 0
+                  ? t('slotSearch.allDoctors', { count: doctorOptions.length })
+                  : t('slotSearch.doctorAny')
               }
               data={doctorOptions}
               value={practitioner}
@@ -252,13 +253,13 @@ export function SlotSearchPage() {
             />
             <div>
               <Text size="sm" fw={500} mb={4}>
-                Ngày khám
+                {t('slotSearch.dateLabel')}
               </Text>
               <Group gap={6} wrap="nowrap">
                 <ActionIcon
                   variant="default"
                   size="lg"
-                  aria-label="Ngày trước"
+                  aria-label={t('slotSearch.prevDay')}
                   disabled={!canGoPrev}
                   onClick={() => canGoPrev && setSelectedDate(activeDay.subtract(1, 'day').toDate())}
                 >
@@ -266,7 +267,7 @@ export function SlotSearchPage() {
                 </ActionIcon>
                 <DatePickerInput
                   style={{ flex: 1 }}
-                  aria-label="Ngày khám"
+                  aria-label={t('slotSearch.dateAria', { date: activeDay.format('DD/MM/YYYY') })}
                   value={selectedDate}
                   onChange={setSelectedDate}
                   minDate={today.toDate()}
@@ -276,7 +277,7 @@ export function SlotSearchPage() {
                 <ActionIcon
                   variant="default"
                   size="lg"
-                  aria-label="Ngày tiếp theo"
+                  aria-label={t('slotSearch.nextDay')}
                   disabled={!canGoNext}
                   onClick={() => canGoNext && setSelectedDate(activeDay.add(1, 'day').toDate())}
                 >
@@ -299,7 +300,7 @@ export function SlotSearchPage() {
                     variant={selected ? 'filled' : 'light'}
                     onClick={() => setSelectedDate(d.toDate())}
                   >
-                    {isTodayChip ? `Hôm nay (${d.format('DD/MM')})` : d.format('ddd DD/MM')}
+                    {isTodayChip ? t('slotSearch.todayChip', { date: d.format('DD/MM') }) : d.format('ddd DD/MM')}
                   </Button>
                 );
               })}
@@ -309,10 +310,10 @@ export function SlotSearchPage() {
               value={shift}
               onChange={(v) => setShift(v as ShiftFilter)}
               data={[
-                { value: 'all', label: 'Cả ngày' },
-                { value: 'morning', label: 'Ca sáng (< 12:00)' },
-                { value: 'afternoon', label: 'Ca chiều (12:00–17:00)' },
-                { value: 'evening', label: 'Ca tối (≥ 17:00)' },
+                { value: 'all', label: t('slotSearch.shiftAll') },
+                { value: 'morning', label: t('slotSearch.shiftMorning') },
+                { value: 'afternoon', label: t('slotSearch.shiftAfternoon') },
+                { value: 'evening', label: t('slotSearch.shiftEvening') },
               ]}
             />
           </Group>
@@ -324,8 +325,10 @@ export function SlotSearchPage() {
         actions={
           specialty && !daySlotsQuery.isLoading ? (
             <Group gap={6}>
-              <Badge variant="light">{doctorGroups.length} bác sĩ có lịch trống</Badge>
-              <span className="shp-chip shp-chip--teal">{filteredSlots.length} khung giờ</span>
+              <Badge variant="light">{t('slotSearch.doctorsFree', { count: doctorGroups.length })}</Badge>
+              <span className="shp-chip shp-chip--teal">
+                {t('slotSearch.slotsCount', { count: filteredSlots.length })}
+              </span>
             </Group>
           ) : undefined
         }
@@ -337,7 +340,7 @@ export function SlotSearchPage() {
           ) : daySlotsQuery.isLoading ? (
             <Loading />
           ) : doctorGroups.length === 0 ? (
-            <EmptyState title="Không còn khung giờ khám trống trong ngày này — hãy chọn ngày kế tiếp ở thanh ngày phía trên" />
+            <EmptyState title={t('slotSearch.noSlotsDay')} />
           ) : (
             <Stack gap="sm">
               {doctorGroups.map((group) => (
@@ -358,16 +361,16 @@ export function SlotSearchPage() {
                           {group.doctorName}
                         </Text>
                         <Text size="xs" c="dimmed">
-                          Chuyên khoa {specialtyName(specialty)}
+                          {t('slotSearch.specialistOf', { name: specialtyName(specialty) })}
                         </Text>
                       </div>
                     </Group>
-                    <span className="shp-chip shp-chip--teal">{group.total} khung giờ trống</span>
+                    <span className="shp-chip shp-chip--teal">{t('slotSearch.slotsFree', { count: group.total })}</span>
                   </Group>
                   <Stack gap="xs">
-                    {renderTimeChips(group, group.morning, 'Ca sáng')}
-                    {renderTimeChips(group, group.afternoon, 'Ca chiều')}
-                    {renderTimeChips(group, group.evening, 'Ca tối')}
+                    {renderTimeChips(group, group.morning, t('slotSearch.bandMorning'))}
+                    {renderTimeChips(group, group.afternoon, t('slotSearch.bandAfternoon'))}
+                    {renderTimeChips(group, group.evening, t('slotSearch.bandEvening'))}
                   </Stack>
                 </Box>
               ))}
