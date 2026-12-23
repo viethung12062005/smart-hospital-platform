@@ -62,6 +62,21 @@ class DocumentAuthzMatrixTest {
     }
   }
 
+  /** Document is clinical data: an account holding admin or dpo is refused on every cell. */
+  @ParameterizedTest(name = "{0} with admin/dpo added")
+  @MethodSource("generated")
+  void combinedAdminOrDpoIsRefusedOnEveryDocumentCell(AuthzTestCase c) {
+    for (var staff : AuthzTestGenerator.staffCombinations()) {
+      var decision =
+          ENGINE.decide(
+              AuthzTestGenerator.principal(c, staff),
+              c.resource(),
+              c.action(),
+              AuthzTestGenerator.context(c, NOW));
+      assertThat(decision.allowed()).as("%s with %s", c.description(), staff).isFalse();
+    }
+  }
+
   @Test
   void theMatrixDeclaresExactlyTheDocumentActionsThisServiceUses() {
     assertThat(MATRIX.actionsByResource().get("Document"))
