@@ -232,6 +232,43 @@ def test_proposal_lives_five_minutes_and_one_confirm_books_once_as_chatbot(api: 
         assert channels == ["chatbot"]
 
 
+def _audit_rows(deps: Any) -> list[tuple[Any, ...]]:
+    events = [o["payload"]["data"] for o in deps.db.outbox.find({"eventType": "shp.audit.recorded.v1"})]
+    return [(e["action"], e["outcome"], e.get("reason"), e["resource"]) for e in events]
+
+
+def test_confirm_without_idempotency_key_by_the_owner_is_428_and_audited_once(api: Any) -> None:
+    tc, deps = api(providers=fake_providers(deepseek=book_model("propose_booking")), scheduling_http=scheduling_mock())
+    with tc:
+        r = tc.post(CHAT, json={"message": "đặt giúp mình"}, headers=bearer(**PATIENT))
+        action_id = r.json()["pendingAction"]["actionId"]
+        r2 = tc.post(f"/api/v1/ai/booking/actions/{action_id}/confirm", headers=bearer(**PATIENT))
+        assert r2.status_code == 428 and r2.json()["code"] == "idempotency-key-required"
+        assert deps.db.pending_actions.find_one({"_id": action_id})["confirmedAt"] is None  # nothing booked
+    assert _audit_rows(deps)[-1:] == [("update", "error", "idempotency-key-required", f"PendingAction/{action_id}")]
+
+
+def test_confirm_without_key_for_an_unknown_action_is_the_keyed_refusal_without_the_id(api: Any) -> None:
+    """The ownership decision comes first: no key gives the same 404 and the same event as a key, and no id."""
+    tc, deps = api()
+    with tc:
+        url = f"/api/v1/ai/booking/actions/{APPOINTMENT_ID}/confirm"
+        r = tc.post(url, headers=bearer(**PATIENT))
+        assert r.status_code == 404 and r.json()["code"] == "not-found"
+    assert _audit_rows(deps) == [("update", "denied", "not-found", "PendingAction")]
+
+
+def test_confirm_without_key_for_a_foreign_action_is_the_keyed_refusal_without_the_id(api: Any) -> None:
+    tc, deps = api(providers=fake_providers(deepseek=book_model("propose_booking")), scheduling_http=scheduling_mock())
+    with tc:
+        r = tc.post(CHAT, json={"message": "đặt giúp mình"}, headers=bearer(**PATIENT))
+        action_id = r.json()["pendingAction"]["actionId"]
+        other = bearer(sub="patient-2", roles=["patient"])
+        r2 = tc.post(f"/api/v1/ai/booking/actions/{action_id}/confirm", headers=other)
+        assert r2.status_code == 403 and r2.json()["code"] == "forbidden"
+    assert _audit_rows(deps)[-1:] == [("update", "denied", "not-owner", "PendingAction")]
+
+
 def test_confirm_rejects_non_owner_and_expired(api: Any) -> None:
     tc, deps = api(providers=fake_providers(deepseek=book_model("propose_booking")), scheduling_http=scheduling_mock())
     with tc:

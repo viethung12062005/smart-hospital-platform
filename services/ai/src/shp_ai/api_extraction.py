@@ -902,19 +902,31 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         if status not in VALID_STATUSES:
             raise ShpError("validation-failed", f"Invalid status: {status}")
 
+        # A malformed patient id is refused before any access decision (contract: 400), so it is never sent to the
+        # clinical care check or into an audit record, and a nurse gets the same answer as a doctor.
+        patient_uuid: uuid.UUID | None = None
+        if patient:
+            try:
+                patient_uuid = uuid.UUID(patient)
+                # uuid.UUID also reads 31 digits plus a space or "_" as a number, which would name another patient.
+                if not patient.lower().replace("-", "").rstrip("}").endswith(patient_uuid.hex):
+                    raise ValueError(patient)
+            except ValueError:
+                raise ShpError("validation-failed", "Invalid patient: expected a UUID.") from None
+
         query: dict[str, Any] = {"status": status}
         is_nurse = "nurse" in p.roles
-        if patient:
+        if patient_uuid is not None:
             if not is_nurse:
                 _require_care_if_doctor(
                     d,
                     p,
                     request,
-                    patient,
+                    str(patient_uuid),
                     action="search",
-                    resource=f"Patient/{patient}",
+                    resource=f"Patient/{patient_uuid}",
                 )
-            query["patientId"] = patient
+            query["patientId"] = str(patient_uuid)
 
         if cursor:
             c_dt, c_id = _decode_cursor(cursor)

@@ -63,8 +63,6 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         body: SummaryBody | None = None,
     ) -> dict[str, Any]:
         d = deps()
-        if not idempotency_key:
-            raise ShpError("idempotency-key-required")
         pid = str(patient_id)
         via = d.directory.care_via(p, pid)
         if via is None:
@@ -110,6 +108,20 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 reason="consent-required",
             )
             raise ShpError("consent-required")
+        if not idempotency_key:
+            # the access decisions above come first; a caller allowed to read gets the header answer with its purpose
+            record_audit(
+                d,
+                p,
+                request,
+                action="ai-summary",
+                resource=f"Patient/{pid}",
+                outcome="error",
+                patient_id=pid,
+                purpose=purpose,
+                reason="idempotency-key-required",
+            )
+            raise ShpError("idempotency-key-required")
         since = (body.since() if body else None) or (datetime.now(UTC) - timedelta(days=30 * DEFAULT_MONTHS)).date()
         idem = Idempotency(d.db)
         scope_key = f"summary:{pid}"

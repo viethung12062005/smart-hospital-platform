@@ -174,8 +174,6 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         p: Annotated[Principal, Depends(patient_confirm)],
         idempotency_key: Annotated[str | None, Header()] = None,
     ) -> dict[str, Any]:
-        if not idempotency_key:
-            raise ShpError("idempotency-key-required")
         d = deps()
         # the conversation owner is identified by the conversationId stored in the action; find the patient's
         # existing conversation with the bot
@@ -193,6 +191,17 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 reason="not-owner" if action else "not-found",
             )
             raise ShpError("forbidden" if action else "not-found")
+        if not idempotency_key:  # after ownership, so a refusal to a stranger never carries the id
+            record_audit(
+                d,
+                p,
+                request,
+                action="update",
+                resource=audit.path_resource("PendingAction", action_id),
+                outcome="error",
+                reason="idempotency-key-required",
+            )
+            raise ShpError("idempotency-key-required")
         try:
             action = pending.get_for_confirm(d.db, action_id, action["conversationId"])
         except ShpError as exc:
