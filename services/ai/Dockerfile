@@ -23,4 +23,6 @@ RUN pip uninstall -y pip setuptools wheel
 COPY --from=build /install /usr/local
 USER 10001
 EXPOSE 8080
-ENTRYPOINT ["uvicorn", "shp_ai.main:app", "--host", "0.0.0.0", "--port", "8080"]
+# Shutdown budget: the chart gives the pod a 10 s preStop sleep and a 60 s grace period. uvicorn waits at most 20 s for
+# in-flight requests after SIGTERM, then runs the lifespan shutdown; the rest of the grace period covers that step.
+ENTRYPOINT ["uvicorn", "shp_ai.main:app", "--host", "0.0.0.0", "--port", "8080", "--timeout-graceful-shutdown", "20"]
