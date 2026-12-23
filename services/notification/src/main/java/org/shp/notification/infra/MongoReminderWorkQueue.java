@@ -72,6 +72,7 @@ public class MongoReminderWorkQueue {
 
   private final MongoTemplate mongoTemplate;
   private final Clock clock;
+  private final QuietHoursSlaBaseline quietHoursBaseline;
 
   public MongoReminderWorkQueue(MongoTemplate mongoTemplate) {
     this(mongoTemplate, Clock.systemUTC());
@@ -81,6 +82,7 @@ public class MongoReminderWorkQueue {
   public MongoReminderWorkQueue(MongoTemplate mongoTemplate, Clock clock) {
     this.mongoTemplate = mongoTemplate;
     this.clock = clock;
+    this.quietHoursBaseline = new QuietHoursSlaBaseline(mongoTemplate);
   }
 
   /**
@@ -114,6 +116,9 @@ public class MongoReminderWorkQueue {
             Document.class,
             COLLECTION);
 
+    if (claimed != null) {
+      quietHoursBaseline.freeze(claimed);
+    }
     return Optional.ofNullable(claimed);
   }
 
@@ -209,6 +214,11 @@ public class MongoReminderWorkQueue {
     return reminder.get("dueAt") instanceof Date due ? due.toInstant() : null;
   }
 
+  /** A cancellation requested before the SLA deadline is excluded; a later one is a miss. */
+  private static String cancellationSla(Instant baseline, Instant cancelledAt) {
+    return cancelledAt.isBefore(baseline.plus(SLA_WINDOW)) ? "excluded" : "missed";
+  }
+
   /**
    * Atomically transitions {@code slaOutcome} from absent to {@code outcome} on one reminder.
    *
@@ -227,11 +237,13 @@ public class MongoReminderWorkQueue {
 
   /**
    * Sweeps eligible reminders whose 5-minute NFR-P8 deadline has passed without an {@code
-   * slaOutcome}, atomically classifying each as {@code missed} and recording the metric once.
+   * slaOutcome}, atomically classifying each as {@code missed} and recording the metric once. A
+   * reminder whose cancellation was requested before the deadline is {@code excluded} instead.
    */
   public int evaluateOverdueSla(ReminderSlaMetrics slaMetrics) {
     Instant now = clock.instant();
     Date cutoff = Date.from(now.minus(SLA_WINDOW));
+    quietHoursBaseline.freezeDue(Criteria.where("slaOutcome").exists(false), now);
 
     Criteria eligibleStatus =
         new Criteria()
@@ -252,15 +264,42 @@ public class MongoReminderWorkQueue {
                     .and("dueAt")
                     .lte(cutoff));
 
+    Criteria unclassified = Criteria.where("slaOutcome").exists(false);
+    int classified = 0;
+
+    // Cancellation already requested (the provider call may still be running): the request time
+    // decides, exactly as in finishAttempt.
+    Query cancelRequested =
+        Query.query(
+            new Criteria()
+                .andOperator(
+                    unclassified,
+                    eligibleStatus,
+                    deadlinePassed,
+                    Criteria.where("cancelRequestedAt").ne(null)));
+    for (Document doc : mongoTemplate.find(cancelRequested, Document.class, COLLECTION)) {
+      String outcome =
+          cancellationSla(slaBaseline(doc), doc.getDate("cancelRequestedAt").toInstant());
+      if (recordSlaOutcomeOnce(doc.getString("_id"), outcome, now)) {
+        classified++;
+        if ("missed".equals(outcome) && slaMetrics != null) {
+          slaMetrics.recordSla(doc.getString("kind"), outcome);
+        }
+      }
+    }
+
+    // The null check is part of the atomic update, so a cancellation arriving now is not missed.
     Query query =
         Query.query(
             new Criteria()
                 .andOperator(
-                    Criteria.where("slaOutcome").exists(false), eligibleStatus, deadlinePassed));
+                    unclassified,
+                    eligibleStatus,
+                    deadlinePassed,
+                    Criteria.where("cancelRequestedAt").is(null)));
 
     Update update = new Update().set("slaOutcome", "missed").set("slaEvaluatedAt", Date.from(now));
 
-    int classified = 0;
     while (true) {
       Document updated =
           mongoTemplate.findAndModify(
@@ -312,6 +351,7 @@ public class MongoReminderWorkQueue {
     //    (slaScheduledAt) when present, falling back to scheduledAt then dueAt.
     if (expired < limit && maxLateness != null && !maxLateness.isNegative()) {
       Date latenessCutoff = Date.from(now.minus(maxLateness));
+      quietHoursBaseline.freezeDue(Criteria.where("status").is("scheduled"), now);
       Criteria staleOrigin =
           new Criteria()
               .orOperator(
@@ -753,6 +793,10 @@ public class MongoReminderWorkQueue {
       Instant baseline = slaBaseline(claimed);
       targetSla =
           baseline == null || !finishedAt.isAfter(baseline.plus(SLA_WINDOW)) ? "met" : "missed";
+      // Accepted late, but cancelled before the deadline: same outcome as the overdue sweep.
+      if ("missed".equals(targetSla) && current.get("cancelRequestedAt") instanceof Date req) {
+        targetSla = cancellationSla(baseline, req.toInstant());
+      }
     } else if (cancelRequested) {
       Instant baseline = slaBaseline(claimed);
       if (baseline != null) {

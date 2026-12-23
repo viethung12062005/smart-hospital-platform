@@ -14,6 +14,7 @@ import org.shp.events.CloudEvent;
 import org.shp.events.Uuids;
 import org.shp.notification.domain.Reminder;
 import org.shp.notification.domain.ReminderKind;
+import org.shp.notification.infra.QuietHoursSlaBaseline;
 import org.shp.notification.infra.ReminderSlaMetrics;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -233,6 +234,9 @@ public final class ReminderService {
       String subjectRef, Instant now, boolean preserveCancellationNotice, String cancelReason) {
     Date slaCutoff =
         Date.from(now.minus(org.shp.notification.infra.MongoReminderWorkQueue.SLA_WINDOW));
+
+    // Quiet hours move the SLA deadline even when no worker has claimed the reminder yet.
+    new QuietHoursSlaBaseline(mongo).freezeDue(Criteria.where("subjectRef").is(subjectRef), now);
 
     // 1. Classify eligible not-in-flight reminders: before the 5-minute SLA deadline -> excluded;
     //    at or past the deadline with slaOutcome absent -> missed (counted once after tx commit).

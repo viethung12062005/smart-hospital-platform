@@ -38,7 +38,7 @@ Common conventions (same as [03](03-db-clinical-document.md)): `_id` is a UUIDv7
   "slaOutcome": "met",                   // met | missed | excluded; set once atomically for NFR-P8 counting
   "status": "scheduled",                 // scheduled | sending | sent | cancelled | dead-lettered | not-deliverable
   "undeliverableReason": null,           // missing-email | invalid-email | contact-not-found | channel-disabled | no-permitted-destination
-  "cancelReason": null,                  // appointment-cancelled | appointment-rescheduled | appointment-closed | expired
+  "cancelReason": null,                  // appointment-cancelled | appointment-rescheduled | appointment-closed | appointment-moved | expired
   "cancelRequestedAt": null,             // set if appointment closed while sendStartedAt was in flight
   "manualRetryAt": null,                 // timestamp of latest N7 operator retry
   "quietHoursDeferrals": 0,              // operational deferrals count

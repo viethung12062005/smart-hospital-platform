@@ -246,10 +246,6 @@ public class ReminderSender {
           if (preparation.failure() != null) {
             result = preparation.failure();
           } else {
-            // Revalidate appointment state immediately before provider transmission (Finding 5).
-            if (preTransmitCheck != null && !preTransmitCheck.getAsBoolean()) {
-              return false;
-            }
             if (!rateLimiter.acquire()) {
               boolean wasInterrupted = Thread.interrupted();
               try {
@@ -264,6 +260,11 @@ public class ReminderSender {
                   Thread.currentThread().interrupt();
                 }
               }
+              return false;
+            }
+            // Revalidate only after the permit wait, so a cancellation that arrives while this
+            // worker is throttled is still seen before the message leaves.
+            if (preTransmitCheck != null && !preTransmitCheck.getAsBoolean()) {
               return false;
             }
             // Persisted first: if this worker stops from here on, recovery knows the provider may
