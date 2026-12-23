@@ -1,0 +1,447 @@
+"""The visit day a patient wrote, read only when the message positively ties a date to the wanted visit.
+
+The result overrides the model's search range, so every doubt returns None: a missed lock leaves the model's own range
+in place, while a wrong lock searches a day the patient never asked for.
+"""
+
+import re
+import unicodedata
+from datetime import date, timedelta
+
+from shp_ai.booking.cancel_guard import has_cancel_intent, is_reschedule
+from shp_ai.booking.tools import SPECIALTY_LABELS_VI
+
+
+def _lower(text: str) -> str:
+    """Lower-case one character for one ("İ" lower-cases to two), so positions match the original text."""
+    return "".join(c.lower()[0] for c in text)
+
+
+def _fold(text: str) -> str:
+    """Strip Vietnamese diacritics one character for one, so positions match the accented text."""
+    return "".join(unicodedata.normalize("NFD", c)[0] for c in text).replace("đ", "d")
+
+
+_HORIZ_SPACE_RE = re.compile(r"[^\S\n]+")
+_NEWLINE_RE = re.compile(r"\n+")
+
+_UNIT_SEP = r"(?: ?\n ?| )"
+
+# Explicit calendar dates in a patient message: 25/12[/2026], 25-12-2026, 2026-12-25, "25 tháng 12 [năm 2026]".
+# "3 tháng 1 tuần tuổi" is a baby's age, not 3 January.
+# A dash needs a year ("8-10 giờ" is a time range) and "24/7" alone is not a date.
+# All patterns below run after collapsing whitespace runs to a single space, keeping every match linear.
+_DATE_RE = re.compile(
+    r"(?<![\d/-])(?:(?P<iso>\d{4}-\d{2}-\d{2})"
+    r"|(?!24/7(?![/\d]))(?P<dmy>\d{1,2}/\d{1,2}(?:/\d{4})?|\d{1,2}-\d{1,2}-\d{4})"
+    r"|(?P<d>\d{1,2}) thang (?P<m>\d{1,2})(?: nam (?P<y>\d{4}))?"
+    rf"(?!{_UNIT_SEP}(?:tuan(?!{_UNIT_SEP}nay(?!\w))|ngay|tuoi)(?!\w)))(?![\d/-])"
+    r"|(?<!\w)(?P<rel>(?:hom|sang|chieu|toi|trua) nay|day after tomorrow|tomorrow|today"
+    r"|(?<=ngay )(?:kia|mot)|mai)(?!\w)"
+)
+_PERSON_BEFORE_MAI_RE = re.compile(
+    r"(?<!\w)(?:(?:bac si|bs\.?|dr\.?|ts\.?|pgs\.?|gs\.?|anh|chi|chu|co|ong|ba)(?: [a-z]+){0,3}"
+    r"|be|em|chau|con|me|bo|vo|chong|cho|voi|cua|giup|gium|dum|ho) $"
+)
+_ALLOWED_NAY_HEADS = frozenset({"hôm", "hom", "sáng", "sang", "chiều", "chieu", "tối", "toi", "trưa", "trua"})
+# "3 tháng 1 tuần nay" is a duration ("for a week now"), whereas "tuần này" means "this week".
+# Unaccented "tuan nay" is ambiguous, so require the grave accent on "này" to avoid locking a wrong date.
+_TUAN_NAY_AFTER_RE = re.compile(rf"{_UNIT_SEP}tuan{_UNIT_SEP}nay(?!\w)")
+_TUAN_THIS_WEEK_AFTER_RE = re.compile(rf"{_UNIT_SEP}(?:tuần|tuan){_UNIT_SEP}này(?!\w)")
+# A title or "cho" and the capitalised name after it are masked: "bác sĩ Tú" is not "từ", "chị Mai" is not tomorrow.
+_MASK = "¤"
+_NAME_TITLE_RE = re.compile(r"(?<!\w)(?:bác s[ĩỹ]|bac si|bs\.?|dr\.?|anh|chị|chi|chú|cô|ông|bà|bé|cho)(?= )")
+_NAME_WORD_RE = re.compile(r" (\w+)")
+_MAX_NAME_WORDS = 4
+_NOT_NAME_WORDS = frozenset(
+    "ngay thu hom sang toi em con chau me bac anh chi hoi dat kham lich muon khoa cancel".split()
+)
+_CLAUSE_BREAK_RE = re.compile(r"[,.;!?\n？]|(?<!\w)nhung(?!\w)")
+# A bare day before a comma: "25, 26/12" names two days, but "thứ 6, 25/12" and "8h 30, 25/12" name one.
+_BARE_DAY_BEFORE_RE = re.compile(r"(?<![\w/:.-])(?<!thang )(?<!thu )(?<!gio )\d{1,2} ?$")
+_HOUR_MIN_BEFORE_RE = re.compile(r"(?<!\w)\d{1,2} ?(?:h|gio) \d{1,2} ?$")
+_QUESTION_END_RE = re.compile(r"(?:^| )(?:duoc )?(?:khong|ko|hong|chua)(?: a)? ?$")
+
+# Booking, visit and slot words that govern the date after them ("đặt lịch khám ... ngày D").
+_TRIGGER = (
+    r"(?:(?<!co )dat (?:lich|kham|hen|cho)|(?:muon|can|dinh|xin|dang ky) (?:di )?(?:tai )?(?:kham|dat)"
+    r"|tim (?:lich|gio|khung gio|slot)|khung gio|gio trong|lich trong"
+    r"|con (?:lich|khung gio|gio|cho|slot)|book|(?:is there|any|free|available)(?: an?)? slots?)"
+)
+_SPECIALTY_WORDS = {w for label in SPECIALTY_LABELS_VI.values() for w in _fold(label.lower()).split()}
+_FILLER_WORDS = (
+    "kham benh lich hen tai gio khung slot cho trong khoa chuyen bac si vao buoi sang chieu toi hom ngay "
+    "duoc giup minh em be con voi a an the for on visit appointment me my"
+)
+_FILLER_PHRASES = [
+    r"thu (?:hai|ba|tu|nam|sau|bay|[2-7])",
+    r"cho (?:cha|bo|vo|chong|anh|chi|ong|ba)",
+    r"(?:noi|ngoai) tru",
+    r"(?:luc )?\d{1,2} ?(?:h|gio)(?:\d{2})?",
+    r"(?:be|con|chau) \d{1,2} thang(?: \d{1,2} (?:tuan|ngay))?(?: tuoi)?",
+    f"{_MASK}+",
+]
+_WEEKDAY = _FILLER_PHRASES[0]
+_FILLER = "|".join(
+    [
+        *sorted(set(_FILLER_WORDS.split()) | _SPECIALTY_WORDS | {re.escape(code) for code in SPECIALTY_LABELS_VI}),
+        *_FILLER_PHRASES,
+    ]
+)
+_BEFORE_DATE_RE = re.compile(rf"(?<!\w){_TRIGGER}(?: (?:{_FILLER})){{0,20}} ?$")
+_TRIGGER_RE = re.compile(rf"(?<!\w){_TRIGGER}(?!\w)")
+# "Có lịch ... ngày D" only asks for a visit when it is a question.
+_HAS_SLOT_RE = re.compile(rf"(?<!\w)co (?:lich|khung gio|slot|cho)(?: (?:{_FILLER})){{0,20}} ?$")
+# The other word order: "ngày D có lịch ... không?", "ngày D tôi muốn khám".
+_LEAD_IN_TOKEN = rf"(?:cho(?: toi)? hoi|sang|chieu|toi|buoi|hom|vao|ngay|{_WEEKDAY}|on|{_MASK}+)"
+_LEAD_IN_RE = re.compile(rf"^ ?(?:{_LEAD_IN_TOKEN}(?: {_LEAD_IN_TOKEN}){{0,10}} ?)?$")
+_AFTER_DATE_QUESTION_RE = re.compile(
+    rf"^ ?(?:{_MASK}+ ){{0,6}}(?:(?:thi )?(?:co|con) (?:lich|khung gio|gio|cho|slot))(?!\w)"
+)
+_AFTER_DATE_INTENT_RE = re.compile(r"^ ?(?:(?:toi|minh|em|chau) (?:muon|can|dinh) (?:dat|di kham|tai kham|kham))(?!\w)")
+_POSSESSIVE_RE = re.compile(r"(?<!\w)(?:cua (?:toi|minh|em|chau|anh|chi|ong|ba|me|bo)|my)(?!\w)")
+_ALT_OR_CORRECTION_RE = re.compile(
+    r"(?<!\w)(?:hoac|hay|or|nham|cung duoc|thi sao|khong thi|neu khong|khong duoc thi)(?!\w)"
+)
+
+# Negation, bounds, alternatives, the past and births: any of these in the date's clause leaves the range alone.
+_DOUBT_FOLDED_RE = re.compile(
+    r"(?<!\w)(?:khong|ko|dung|chang|chua|cha|not|no|never|don't|dont|can't"
+    r"|(?<!thu )sau|truoc|hoac|or|tro (?:di|ve|len|lai)|do di|after|before|from|until|except"
+    r"|ket qua|hom qua|da (?:kham|dat|di)|roi"
+    r"|sinh|born|birth\w*|dob)(?!\w)"
+)
+# Matched before folding. A literal "toi ngay" is unaccented and may mean "until", except after "cho", "con" or "giup".
+_DOUBT_ACCENTED_RE = re.compile(
+    r"(?<!\w)(?:từ|đến|tới|trừ|ngoài|hay|đã|rồi|vừa|từng|(?<!cho )(?<!con )(?<!giup )(?<!giúp )"
+    r"(?<!bo )(?<!me )(?<!vo )(?<!chong )toi(?= ngay))(?!\w)"
+)
+
+# Accented words that fold to a doubt word but mean something else ("father", "correct", "use").
+_NOT_DOUBT_WORDS = frozenset({"cha", "đúng", "dùng"})
+# Unaccented bounds just before the date (accented ones are in _DOUBT_ACCENTED_RE), or opening the text after it.
+_BOUND_BEFORE_RE = re.compile(r"(?<!\w)(?:(?<!thu )tu|den|(?<!noi )(?<!ngoai )tru|(?<!khoa )ngoai)(?= (?:ngay )?$|$)")
+_BOUND_AFTER_RE = re.compile(r"^ ?den(?!\w)")
+# Two days joined by one of these are a range, a held or past visit, or a birth: not a choice to ask about.
+_NOT_A_CHOICE_RE = re.compile(
+    r"(?<!\w)(?:from|until|before|after|truoc|(?<!thu )sau|tro (?:di|ve|len|lai)|do di|ket qua|roi"
+    r"|sinh|born|birth\w*|dob|(?<!thu )tu|den|da (?:kham|dat|di))(?!\w)"
+)
+_NOT_A_CHOICE_ACCENTED_RE = re.compile(r"(?<!\w)(?:từ|đến|tới|đã|rồi|vừa|từng)(?!\w)")
+
+_CANCEL_EXACT_RE = re.compile(r"(?<!\w)(?:hủy|huỷ|cancel)(?!\w)")
+_HUY_WORD_RE = re.compile(r"(?<!\w)huy(?!\w)")
+_TITLE_BEFORE_HUY_RE = re.compile(r"(?<!\w)(?:bac si|bs\.?|dr\.?|ts\.?|pgs\.?|gs\.?|anh|chi|chu|co|ong|ba|be) $")
+_CANCEL_AFTER_HUY_RE = re.compile(
+    r"^ (?:lich|hen|cuoc|kham|giup|gium|dum|ho|cho|ca|bo|di|nhe|nha|voi|a|ban|oi|cai|so|muc|dong|ma|no"
+    r"|vua|moi|sap|hien|da|dang|cua)(?!\w)"
+)
+_CANCEL_ADVERB_AFTER_HUY_RE = re.compile(r"^ (?:ngay|luon|thoi|het|tat ca)(?!\w)")
+_CANCEL_LINK_BEFORE_HUY_RE = re.compile(r"(?<!\w)(?:thi|va|roi) $")
+_CANCEL_BEFORE_HUY_RE = re.compile(
+    r"(?<!\w)(?:toi|minh|em|chau|muon|can|xin|nho|vui long|lam on|giup|gium|dum|ho|thoi) $"
+)
+_CLAUSE_BEFORE_RE = re.compile(r"(?:^|[,.;!?\n？:()–—-]|(?<!\w)nhung) ?$")
+_CLAUSE_AFTER_RE = re.compile(r"^ ?(?:$|[,.;!?\n？:()–—-]|nhung(?!\w))")
+
+_CHANGE_RE = re.compile(
+    r"(?<!\w)(?:đổi|dời|chuyển(?! khoa)|hoãn|reschedule|postpone|move|change"
+    r"|(?:doi|chuyen|hoan) (?:lich|hen|ngay|gio|cuoc|sang|qua))(?!\w)"
+)
+# When changing a booking, a date names the old one unless it follows "sang", "qua", "thành" or "to".
+_NEW_DATE_RE = re.compile(r"(?<!\w)(?<!hom )(?P<marker>sang|qua|thanh|to)(?: ngay)? ?$")
+_NEW_DATE_MARKERS = {"sang", "qua", "thành", "thanh", "to"}  # not "sáng" (morning)
+
+# A date without a year that has passed means next year only this close to it; otherwise it is a past day.
+_NEXT_YEAR_HORIZON = timedelta(days=90)
+_MAX_AHEAD = timedelta(days=366)
+
+
+def _has_cancel(collapsed: str, text: str, folded: str) -> bool:
+    """True when the message expresses cancel intent, excluding a person named Huy."""
+    if _CANCEL_EXACT_RE.search(text):
+        return True
+    huy_matches = list(_HUY_WORD_RE.finditer(folded))
+    if not huy_matches:
+        return False
+    if has_cancel_intent(collapsed):
+        return True
+    for match in huy_matches:
+        if text[match.start() : match.end()] != "huy":
+            continue
+        before = folded[max(0, match.start() - 16) : match.start()]
+        if _TITLE_BEFORE_HUY_RE.search(before):
+            continue
+        after = folded[match.end() : match.end() + 16]
+        if (
+            _CANCEL_AFTER_HUY_RE.search(after)
+            or _CANCEL_BEFORE_HUY_RE.search(before)
+            or (_CLAUSE_BEFORE_RE.search(before) and _CLAUSE_AFTER_RE.search(after))
+            or (
+                _CANCEL_ADVERB_AFTER_HUY_RE.search(after)
+                and (_CLAUSE_BEFORE_RE.search(before) or _CANCEL_LINK_BEFORE_HUY_RE.search(before))
+            )
+        ):
+            return True
+    return False
+
+
+def _is_valid_date_match(found: re.Match[str], collapsed: str, text: str, folded: str) -> bool:
+    """Exclude false-positive date hits (e.g. 'tuần nay' duration, a person named Mai, 'mãi', 'này', 'một')."""
+    rel = found["rel"]
+    if rel is None:
+        if found["d"] is not None and _TUAN_NAY_AFTER_RE.match(folded, found.end()):
+            return bool(_TUAN_THIS_WEEK_AFTER_RE.match(text, found.end()))
+        return True
+    raw_low = text[found.start() : found.end()]
+    if rel == "mai":
+        if raw_low != "mai":
+            return False
+        before = folded[max(0, found.start() - 40) : found.start()]
+        if _PERSON_BEFORE_MAI_RE.search(before):
+            return False
+        if collapsed[found.start()].isupper() and not before.endswith("ngay ") and not _CLAUSE_BEFORE_RE.search(before):
+            return False
+        return True
+    if rel.endswith(" nay"):
+        head_word, tail_word = raw_low.split(" ", 1)
+        return tail_word == "nay" and head_word in _ALLOWED_NAY_HEADS
+    if rel == "mot":
+        return raw_low in {"mốt", "mot"}
+    if rel == "kia":
+        return raw_low == "kia"
+    return True
+
+
+def _clauses_with_dates(
+    folded: str, dates: list[re.Match[str]]
+) -> list[tuple[int, int, str, str, list[re.Match[str]]]]:
+    """Group date matches by clause `(start, end, prev_delim, next_delim, dates)` in one linear pass."""
+    clauses: list[tuple[int, int, str, str, list[re.Match[str]]]] = []
+    pos = 0
+    prev_delim = ""
+    date_idx = 0
+    total_dates = len(dates)
+    for brk in _CLAUSE_BREAK_RE.finditer(folded):
+        end = brk.start()
+        next_delim = brk.group(0)
+        in_clause: list[re.Match[str]] = []
+        while date_idx < total_dates and dates[date_idx].start() < end:
+            if dates[date_idx].start() >= pos:
+                in_clause.append(dates[date_idx])
+            date_idx += 1
+        if in_clause:
+            clauses.append((pos, end, prev_delim, next_delim, in_clause))
+        pos = brk.end()
+        prev_delim = next_delim
+    tail_dates = [d for d in dates[date_idx:] if d.start() >= pos]
+    if tail_dates:
+        clauses.append((pos, len(folded), prev_delim, "", tail_dates))
+    return clauses
+
+
+def _normalize(message: str) -> tuple[str, str, str]:
+    """The message with collapsed spaces, its lower-cased text and the folded text, all aligned by position."""
+    collapsed = _NEWLINE_RE.sub("\n", _HORIZ_SPACE_RE.sub(" ", unicodedata.normalize("NFC", message)))
+    text = _mask_names(collapsed, _lower(collapsed))
+    return collapsed, text, _fold(text)
+
+
+def _mask_names(collapsed: str, text: str) -> str:
+    """Replace each title and the name after it with mask characters, keeping spaces and length."""
+    out: list[str] = []
+    pos = 0
+    for title in _NAME_TITLE_RE.finditer(text):
+        if title.start() < pos:
+            continue
+        end = title.end()
+        for _ in range(_MAX_NAME_WORDS):
+            word = _NAME_WORD_RE.match(text, end)
+            if word is None or _fold(word[1]) in _NOT_NAME_WORDS or _CANCEL_EXACT_RE.fullmatch(word[1]):
+                break
+            raw = collapsed[word.start(1) : word.end(1)]
+            if not (raw[0].isupper() and raw[1:].islower()) and word[1] not in {"tú", "tư"}:
+                break
+            end = word.end()
+        if end > title.end():
+            out.append(text[pos : title.start()])
+            out.append(re.sub(r"[^ ]", _MASK, text[title.start() : end]))
+            pos = end
+    return "".join(out) + text[pos:]
+
+
+def mentions_cancel(message: str) -> bool:
+    """True when the message mentions cancelling, even next to a booking request; a person named Huy does not count."""
+    return _has_cancel(*_normalize(message))
+
+
+def requested_date(message: str, today: date) -> date | None:
+    """The one day the patient wants to visit, or None when the message does not clearly say so."""
+    return _resolve(message, today)[0]
+
+
+def conflicting_dates(message: str, today: date) -> tuple[date, ...]:
+    """The different days a booking message names without saying which is wanted, or an empty tuple."""
+    return _resolve(message, today)[1]
+
+
+def _has_doubt(folded: str, text: str, start: int, found_start: int, found_end: int, end: int) -> bool:
+    """True when the clause text around the date negates, bounds or questions it."""
+    head, tail = folded[start:found_start], folded[found_end:end]
+    if _BOUND_BEFORE_RE.search(head) or _BOUND_AFTER_RE.search(tail):
+        return True
+    if _DOUBT_ACCENTED_RE.search(text[start:end]):
+        return True
+    return any(
+        text[offset + m.start() : offset + m.end()] not in _NOT_DOUBT_WORDS
+        for part, offset in ((head, start), (tail, found_end))
+        for m in _DOUBT_FOLDED_RE.finditer(part)
+    )
+
+
+def _follows_request(head: str, tail: str, is_question: bool) -> bool:
+    """True when booking words, or a question about free slots, lead up to the date."""
+    return bool(
+        _BEFORE_DATE_RE.search(head) or (is_question and _HAS_SLOT_RE.search(head) and not _POSSESSIVE_RE.search(tail))
+    )
+
+
+def _resolve(message: str, today: date) -> tuple[date | None, tuple[date, ...]]:
+    """Return `(wanted day, ())`, `(None, conflicting days)`, or `(None, ())` when nothing is clearly asked."""
+    nothing: tuple[None, tuple[date, ...]] = (None, ())
+    collapsed, text, folded = _normalize(message)
+    matches = [m for m in _DATE_RE.finditer(folded) if _is_valid_date_match(m, collapsed, text, folded)]
+    if not matches or _has_cancel(collapsed, text, folded):
+        return nothing
+
+    is_change = bool(_CHANGE_RE.search(text) or is_reschedule(collapsed))
+    wanted: list[date] = []
+    bare: list[tuple[int, date]] = []  # a clause holding only a date, with the number of wanted days before it
+    unclear: list[date] = []
+
+    for start, end, prev_delim, next_delim, clause_dates in _clauses_with_dates(folded, matches):
+        found_start, found_end = clause_dates[0].start(), clause_dates[-1].end()
+        parsed = _to_date(clause_dates[0], today)
+        asked = _QUESTION_END_RE.search(folded[found_end:end])
+        tail_end = found_end + asked.start() if asked else end
+        is_question = bool(asked) or next_delim in ("?", "？")
+
+        if len(clause_dates) > 1:
+            days = [day for m in clause_dates if (day := _to_date(m, today)) is not None]
+            if not days:
+                return nothing
+            last = clause_dates[-1]
+            seg_start = clause_dates[-2].end()
+            others = [m for m in clause_dates if _to_date(m, today) not in (None, days[-1])]
+            if others or len(days) < len(clause_dates):
+                if is_change:
+                    return nothing
+                # "Hôm nay tôi muốn đặt lịch ngày D": today or a past day only frames the request for the last date.
+                framed = all(_to_date(m, today) == today for m in others) and not _follows_request(
+                    folded[start:found_start], "", is_question
+                )
+                if (
+                    framed
+                    and _to_date(last, today) is not None
+                    and _follows_request(folded[seg_start : last.start()], folded[found_end:tail_end], is_question)
+                    and not _has_doubt(folded, text, seg_start, last.start(), found_end, tail_end)
+                ):
+                    wanted.append(days[-1])
+                    continue
+                if _NOT_A_CHOICE_RE.search(folded[start:end]) or _NOT_A_CHOICE_ACCENTED_RE.search(text[start:end]):
+                    return nothing
+                if len(set(days)) < 2:
+                    return nothing
+                unclear.extend(days)
+                continue
+            # The same day written twice ("ngày mai 23/12") is one date.
+            parsed = days[-1]
+
+        head = folded[start:found_start]
+        tail = folded[found_end:tail_end]
+        if _has_doubt(folded, text, start, found_start, found_end, tail_end) or _DOUBT_ACCENTED_RE.search(
+            text[start:end]
+        ):
+            if _ALT_OR_CORRECTION_RE.search(folded[start:end]) or prev_delim == "nhung":
+                if parsed is None:
+                    return nothing
+                unclear.append(parsed)
+            continue
+
+        lead_in = bool(_LEAD_IN_RE.search(head))
+        if is_change:
+            marker = _NEW_DATE_RE.search(head)
+            tied = bool(
+                marker and text[start + marker.start("marker") : start + marker.end("marker")] in _NEW_DATE_MARKERS
+            )
+        else:
+            tied = _follows_request(head, tail, is_question) or bool(
+                lead_in
+                and (
+                    _AFTER_DATE_INTENT_RE.search(tail)
+                    or (is_question and _AFTER_DATE_QUESTION_RE.search(tail) and not _POSSESSIVE_RE.search(tail))
+                )
+            )
+        is_bare = lead_in and not tail.strip()
+        if not tied and not is_bare and not _ALT_OR_CORRECTION_RE.search(folded[start:end]) and prev_delim != "nhung":
+            continue
+        if parsed is None:
+            return nothing
+        before_comma = folded[max(0, start - 16) : start - 1] if prev_delim == "," else ""
+        if (
+            not (is_change and tied)
+            and lead_in
+            and prev_delim == ","
+            and _BARE_DAY_BEFORE_RE.search(before_comma)
+            and not _HOUR_MIN_BEFORE_RE.search(before_comma)
+        ):
+            return nothing
+        if tied:
+            wanted.append(parsed)
+        elif is_bare and prev_delim != "nhung":
+            bare.append((len(wanted), parsed))
+        else:
+            unclear.append(parsed)
+
+    if not wanted and not unclear and not is_change and len({day for _, day in bare}) == 1:
+        # "Đặt lịch khám, ngày D": the date stands alone beside a booking clause. A lone "hôm nay" may only frame it.
+        day = bare[0][1]
+        doubtful = _has_doubt(folded, text, 0, len(folded), len(folded), len(folded))
+        if day != today and _TRIGGER_RE.search(folded) and not doubtful:
+            return day, ()
+
+    days_wanted = set(wanted)
+    # "Hôm nay, tôi muốn đặt lịch ngày D" and "ngày mai, 23/12" name no other day.
+    unclear.extend(
+        day for before, day in bare if day not in days_wanted and not (day == today and before == 0 and days_wanted)
+    )
+    if len(days_wanted) == 1 and not unclear:
+        return wanted[0], ()
+    named = tuple(sorted(days_wanted.union(unclear)))
+    if len(named) > 1 and not is_change and (days_wanted or _TRIGGER_RE.search(folded)):
+        return None, named
+    return nothing
+
+
+def _to_date(found: re.Match[str], today: date) -> date | None:
+    rel = found["rel"]
+    if rel is not None:
+        if rel == "today" or rel.endswith(" nay"):
+            return today
+        if rel in ("mai", "tomorrow"):
+            return today + timedelta(days=1)
+        return today + timedelta(days=2)
+    try:
+        if found["iso"]:
+            day, year_written = date.fromisoformat(found["iso"]), True
+        else:
+            parts = re.split("[/-]", found["dmy"]) if found["dmy"] else [found["d"], found["m"], found["y"]]
+            year = parts[2] if len(parts) > 2 else None
+            day, year_written = date(int(year or today.year), int(parts[1]), int(parts[0])), bool(year)
+            if not year_written and day < today:
+                day = day.replace(year=today.year + 1)
+                if day - today > _NEXT_YEAR_HORIZON:
+                    return None
+    except ValueError:
+        return None
+    return day if today <= day <= today + _MAX_AHEAD else None

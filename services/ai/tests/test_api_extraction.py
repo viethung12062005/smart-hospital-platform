@@ -7,8 +7,9 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
+import pytest
 
-from shp_ai.api_extraction import ReviewField, _field_fingerprint
+from shp_ai.api_extraction import ReviewField, _field_fingerprint, _format_summary
 from shp_ai.deps import Deps
 from shp_ai.directory import StaticDirectory
 from shp_ai.extraction.jobs import (
@@ -950,3 +951,24 @@ def test_review_non_care_doctor_without_idempotency_key_returns_403_audited(api:
     assert data["resource"] == f"ExtractionJob/{job_id}"
     assert data["patientId"] == PID_OTHER
     assert data["reason"] == "no-care-relationship"
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        ({"fields": [], "overallConfidence": 0.0}, None),
+        ({"fields": [], "overallConfidence": 0.0, "fallback": "human-review"}, None),
+        ({"overallConfidence": None}, None),
+        ({"overallConfidence": 0.0}, 0.0),
+    ],
+)
+def test_summary_tells_a_missing_confidence_from_zero(stored: dict[str, Any], expected: float | None) -> None:
+    job = {
+        "_id": "x1",
+        "documentId": "d1",
+        "patientId": "p1",
+        "status": "needs-review",
+        "fields": [{"name": "glucose", "value": 6.8, "confidence": 0.0}],
+        **stored,
+    }
+    assert _format_summary(job)["overallConfidence"] == expected
