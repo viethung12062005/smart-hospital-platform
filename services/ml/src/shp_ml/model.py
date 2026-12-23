@@ -14,6 +14,7 @@ import numpy as np
 import pandas as pd
 
 from shp_ml.features import CATEGORICAL, FEATURES, NUMERIC
+from shp_ml.model_text import validate_model_text
 
 MODEL_NAME = "shp-no-show"
 
@@ -48,4 +49,6 @@ class NoShowModel:
     def from_text(text: str, version: str, threshold: float, sha256: str | None = None) -> "NoShowModel":
         if sha256 is not None and hashlib.sha256(text.encode()).hexdigest() != sha256:
             raise ValueError("model does not match the registered hash")
+        # The hash sits next to the model in the registry, so it does not prove the origin: check the structure too.
+        validate_model_text(text, FEATURES)
         return NoShowModel(version=version, threshold=threshold, booster=lgb.Booster(model_str=text))
