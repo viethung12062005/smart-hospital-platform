@@ -116,11 +116,16 @@ class ReminderDispatchIntegrationTest {
     assertThat(stored.toJson()).doesNotContain("synthetic@example.test");
     assertThat(stored.toJson()).doesNotContain("+84900000001");
 
+    // The worker persists "sent" before it records the latency timer, so wait for the timer.
     Timer latency =
-        meterRegistry
-            .find("shp.notification.send.latency")
-            .tags("channel", "email", "kind", "t-24h")
-            .timer();
+        awaitCondition(() -> {
+          Timer timer =
+              meterRegistry
+                  .find("shp.notification.send.latency")
+                  .tags("channel", "email", "kind", "t-24h")
+                  .timer();
+          return timer != null && timer.count() >= 1L ? timer : null;
+        });
     assertThat(latency).isNotNull();
     assertThat(latency.count()).isGreaterThanOrEqualTo(1L);
   }
