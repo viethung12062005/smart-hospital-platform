@@ -37,7 +37,8 @@
     },
     "ml": {
       "calls": [
-        "scheduling"
+        "scheduling",
+        "clinical"
       ]
     },
     "audit": {

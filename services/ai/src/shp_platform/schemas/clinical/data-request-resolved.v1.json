@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://shp.example.org/schemas/clinical/data-request-resolved/v1.json",
+  "title": "shp.clinical.data-request-resolved.v1",
+  "description": "E15: DPO approved (package ready) or rejected a personal data export request. IDs/codes/timestamps/status only, no PII. Only optional fields may be added within the same version.",
+  "type": "object",
+  "required": [
+    "requestId",
+    "patientId",
+    "status",
+    "resolvedAt"
+  ],
+  "properties": {
+    "requestId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "patientId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "ready",
+        "rejected"
+      ]
+    },
+    "resolvedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "expiresAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

@@ -35,6 +35,12 @@ container; the lock is created by IAC-12 in the cloud.
 batch to `WormAuditLog` when `shp.audit-batch.max-records` (5000) records wait or the oldest is `max-age` (60 s) old. Without blob
 settings the service starts, warns once and keeps the records in the spool. Design: `05-storage-audit-blob.md` §1.2.
 
+## Patient access log (A7 / A8)
+The intake transaction also puts each entry to project in `patient_access_log_pending`; after the commit the entry is written to
+`patient_access_log` and removed from the pending collection. `PatientAccessLogRepairJob` retries what is left every 5 s on its own
+thread, so the pending collection is empty in normal operation. From the 11th failed attempt of an entry each failure is logged at
+ERROR with the event id. Both collections have a 365-day TTL index on `occurredAt`. Design: `05-storage-audit-blob.md` §1.3.
+
 ## Hash chain integrity check (AUD-06)
 The service verifies every chain 1 minute after start and then every 24 hours (`shp.audit-integrity.interval`,
 `SHP_AUDIT_INTEGRITY_INTERVAL`); DPO and Admin read the latest result with `GET /api/v1/audit/integrity`. The same walk runs

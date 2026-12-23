@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from shp_ml.consent import StaticConsentChecker
 from shp_ml.consumer import BOOKED, CANCELLED, MERGED, RESCHEDULED, STATUS, NoShowConsumer
 from shp_ml.main import State, build_app
 from shp_ml.registry import FileRegistry
@@ -87,13 +88,13 @@ def env(mongo_uri: str, registry: FileRegistry) -> tuple[Any, Any, NoShowConsume
     ensure_schema(db)  # idempotent (ML-11)
     holder = ModelHolder(registry, shadow_enabled=False)
     holder.refresh()
-    return client, db, NoShowConsumer(client, db, holder), holder
+    return client, db, NoShowConsumer(client, db, holder, consent_checker=StaticConsentChecker(allow_all=True)), holder
 
 
 def test_no_model_still_records_fact_but_never_scores(mongo_uri: str) -> None:
     client, db = fresh_db(mongo_uri, "ml_nomodel")
     ensure_schema(db)
-    c = NoShowConsumer(client, db, ModelHolder(None))
+    c = NoShowConsumer(client, db, ModelHolder(None), consent_checker=StaticConsentChecker(allow_all=True))
     e = booked(str(uuid.uuid4()))
     c.handle(e)
     assert db.appointment_facts.count_documents({}) == 1
@@ -206,7 +207,7 @@ def test_shadow_scores_candidate_without_affecting_production(
     registry.set_alias("candidate", "2")
     holder = ModelHolder(registry, shadow_enabled=True)
     holder.refresh()
-    c = NoShowConsumer(client, db, holder)
+    c = NoShowConsumer(client, db, holder, consent_checker=StaticConsentChecker(allow_all=True))
     e = booked(str(uuid.uuid4()))
     c.handle(e)
     assert db.predictions.count_documents({"shadow": False, "modelVersion": "1"}) == 1
@@ -243,7 +244,7 @@ def test_api_m1_m2_m3_permissions_audit_and_latency(mongo_uri: str, registry: Fi
     tc, db = _client(mongo_uri, registry)
     with tc:
         e = booked(str(uuid.uuid4()))
-        c = NoShowConsumer(db.client, db, ModelHolder(registry))
+        c = NoShowConsumer(db.client, db, ModelHolder(registry), consent_checker=StaticConsentChecker(allow_all=True))
         c.holder.refresh()
         c.handle(e)
         appt = e["data"]["appointmentId"]

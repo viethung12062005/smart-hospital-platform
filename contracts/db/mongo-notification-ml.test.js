@@ -39,5 +39,6 @@ check("predictions exists", ml.getCollectionNames().includes("predictions"));
 check("score above 1 is rejected (ML-11)", rejects(() => ml.predictions.insertOne({ appointmentId: "a2", modelVersion: "v1", predictedAt: now, score: 1.5 })));
 check("score below 0 is rejected (ML-11)", rejects(() => ml.predictions.insertOne({ appointmentId: "a3", modelVersion: "v1", predictedAt: now, score: -0.1 })));
 check("a valid prediction is accepted", (() => { try { ml.predictions.insertOne({ appointmentId: "a4", modelVersion: "v1", predictedAt: now, score: 0.42 }); return true; } catch (e) { return false; } })());
+check("a consent projection without a boolean aiProcessing is rejected (AC-CS.1)", rejects(() => ml.patient_consents.insertOne({ _id: "c1", aiProcessing: "yes", version: NumberInt(1), termsVersion: "v1", recordedAt: now })));
 print(failures === 0 ? "ALL PASSED" : failures + " FAILED");
 if (failures) quit(1);

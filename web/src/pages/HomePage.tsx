@@ -124,23 +124,17 @@ export function HomePage() {
         })}
       />
       {isPatient && me.isSuccess && !me.data?.fhirUser && (
-        <Alert
-          mb="md"
-          variant="light"
-          icon={<IconUserPlus size={18} />}
-          title="Hoàn tất hồ sơ bệnh nhân mới để đặt lịch khám"
-        >
+        <Alert mb="md" variant="light" icon={<IconUserPlus size={18} />} title={t('home.finishProfileTitle')}>
           <Group justify="space-between" align="center" wrap="wrap" gap="sm">
             <Text size="sm" style={{ flex: 1, minWidth: 260 }}>
-              Tài khoản của bạn chưa gắn mã bệnh nhân (MRN). Vui lòng khai báo thông tin hành chính để tạo hồ sơ bệnh
-              nhân mới, hoặc liên kết với hồ sơ đã từng khám tại bệnh viện.
+              {t('home.finishProfileBody')}
             </Text>
             <Group gap="xs">
               <Button size="xs" component={Link} to="/profile" leftSection={<IconUserPlus size={14} />}>
-                Đăng ký hồ sơ mới
+                {t('home.registerRecord')}
               </Button>
               <Button size="xs" variant="default" component={Link} to="/claim-record">
-                Liên kết hồ sơ đã có
+                {t('home.linkRecord')}
               </Button>
             </Group>
           </Group>
@@ -157,7 +151,7 @@ export function HomePage() {
               />
               <KpiTile
                 value={`${ownBookedCount} / 3`}
-                label="Hạn mức lịch hẹn sắp tới"
+                label={t('home.bookingQuota')}
                 onClick={() => navigate('/book')}
               />
               <KpiTile
@@ -191,17 +185,17 @@ export function HomePage() {
             <>
               <KpiTile
                 value={kbIndexedCount}
-                label="Phác đồ đang áp dụng"
+                label={t('home.activeProtocols')}
                 onClick={() => navigate('/knowledge?status=indexed')}
               />
               <KpiTile
                 value={kbDraftCount}
-                label="Bản nháp chờ duyệt"
+                label={t('home.draftsPending')}
                 onClick={() => navigate('/knowledge?status=draft')}
               />
               <KpiTile
                 value={`${tokenPercent}%`}
-                label="Hạn mức token AI hôm nay"
+                label={t('home.aiTokenQuota')}
                 onClick={() => navigate('/ai-usage')}
               />
             </>
@@ -210,13 +204,17 @@ export function HomePage() {
             <>
               <KpiTile
                 value={pendingReviews.length}
-                label="Phiên truy cập khẩn cấp chờ đánh giá"
+                label={t('home.emergencyPending')}
                 onClick={() => navigate('/audit?tab=reviews')}
               />
-              <KpiTile value="90 ngày" label="Phạm vi tra cứu trực tuyến" onClick={() => navigate('/audit')} />
               <KpiTile
-                value="366 ngày"
-                label="Phạm vi kết xuất báo cáo CSV"
+                value={t('home.days', { count: 90 })}
+                label={t('home.onlineLookupScope')}
+                onClick={() => navigate('/audit')}
+              />
+              <KpiTile
+                value={t('home.days', { count: 366 })}
+                label={t('home.csvScope')}
                 onClick={() => navigate('/audit?tab=exports')}
               />
             </>
@@ -268,7 +266,7 @@ export function HomePage() {
                                 const who =
                                   linkedDisplayMap.get(pRef) ??
                                   resolveParticipantName(a, 'Patient', new Map<string, string>());
-                                return `${docLabel} · Người khám: ${who}`;
+                                return t('home.guardedBy', { doctor: docLabel, who });
                               }
                               return docLabel;
                             })()
@@ -311,7 +309,7 @@ export function HomePage() {
             flush
             actions={
               <Button size="xs" variant="light" component={Link} to="/audit?tab=reviews">
-                Mở hậu kiểm khẩn cấp
+                {t('home.openEmergencyReview')}
               </Button>
             }
           >
