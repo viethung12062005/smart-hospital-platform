@@ -15,7 +15,7 @@ kubectl -n <namespace> get statefulset <name> -o jsonpath='{.spec.replicas} {.st
 kubectl -n <namespace> get pods -l app.kubernetes.io/name=<name> -o wide
 kubectl -n <namespace> describe pod <name>-0
 kubectl -n <namespace> get events --field-selector involvedObject.name=<name>-0 --sort-by=.lastTimestamp
-kubectl -n <namespace> logs <name>-0 --previous --tail=200
+kubectl -n <namespace> logs <name>-0 --all-containers --previous --tail=200
 ```
 
 Save the output of `logs --previous` to a file before any change. A deleted pod takes its previous logs with it.
@@ -71,15 +71,18 @@ Do not automate step 4. A wrong manifest fails again, and the evidence is lost w
 
 ## RabbitMQ is down
 
-Effect on the services. The Java services with a PostgreSQL outbox write an event to their `outbox` table in the same
-transaction as the data change. `OutboxRelay` (`libs/java/shp-data-postgres`) publishes the rows later. When the bus fails:
+Effect on the services. The Java services write an event to their outbox in the same transaction as the data change.
+`OutboxRelay` (PostgreSQL) and `MongoOutboxRelay` publish it later. When the bus fails:
 
-- the relay records `attempts` and `last_error` on the row, without the payload;
+- the relay records the attempts and the last error, without the payload;
 - it stops the batch, so the order is kept;
 - it retries with a backoff that grows up to 30 seconds.
 
-No event is dropped while the broker is down. The rows stay unpublished until the bus accepts them. Consumer reconnect
-behaviour: on 2026-12-24 all consumers were back within a minute after the broker was Ready. Check it each time (see below).
+Events in these outboxes are kept until the broker accepts them. Keycloak has no outbox: an audit event is lost after its
+retries fail (see [keycloak.md](../keycloak.md)). The Python services are not covered by this statement.
+
+Consumers reconnect without a restart. In the outage of 2026-12-24 the Prometheus metric for consumers was back at the
+earlier value about 30 seconds after the broker was Ready. Check it each time.
 
 Checks after recovery (read only):
 
@@ -89,9 +92,8 @@ kubectl -n data exec rabbitmq-0 -- rabbitmqctl list_queues name messages consume
 
 - `consumers` is above 0 for the queues that the services use.
 - Dead-letter depth: follow [ShpRabbitMQDeadLetterQueueNotEmpty](ShpRabbitMQDeadLetterQueueNotEmpty.md).
-- Outbox draining: in each service's store, count rows with `published_at IS NULL`. PostgreSQL services: table `outbox`.
-  MongoDB-backed services: their outbox collection. The count must fall to 0. Rows with `attempts` above 0 and a
-  `last_error` must stop growing.
+- Outbox draining: count the events that are not published. PostgreSQL: `published_at IS NULL` in table `outbox`.
+  MongoDB: the outbox documents without `publishedAt`. The count must fall to 0.
 
 Never purge a queue or replay dead letters as part of this runbook. Those actions need their own decision.
 
