@@ -117,7 +117,6 @@ class TurnResult:
     rounds_used: int = 0
     attempts: list[RouterResult] = field(default_factory=list)
     cancel_choices: list[str] = field(default_factory=list)
-    dropped_tool: str | None = None  # the tool of a proposal the output check dropped (AI-31)
 
 
 def _extract_slot_practitioner_id(slot: dict[str, Any]) -> str | None:
@@ -601,9 +600,10 @@ def run_turn(
     names: Callable[[], NameLookup] | None = None,
     deadline: float | None = None,
 ) -> TurnResult:
-    """One turn, with the output check of AI-31: a reply or card text with a code-like token that this turn did not
-    bring in, or a line of the system prompt, is dropped (the reply becomes RETRY_REPLY, no card is proposed). Options
-    are kept: they come from the scheduling service, not from the model."""
+    """One turn, with the output check of AI-31: a reply or card text that spells letters out, holds a code-like token,
+    or repeats a line of the system prompt is dropped (the reply becomes RETRY_REPLY and no card is proposed). The
+    check reads the scheduling text of this turn and the patient's messages of this conversation. Options are kept:
+    they come from the scheduling service, not from the model."""
     turn = _run_turn(
         router,
         scheduling,
@@ -618,14 +618,14 @@ def run_turn(
     )
     system = prompts.load(TASK)[1]
     trusted = tuple(scheduling.responses)
-    leak = booking_reply_leaks(turn.reply, system, trusted)
+    patient_messages = [m.content for m in history if m.role == "user"] + [message]
+    leak = booking_reply_leaks(turn.reply, system, trusted, patient_messages)
     if leak is None and turn.proposal is not None:
-        leak = booking_reply_leaks(turn.proposal.summary, system, trusted)
+        leak = booking_reply_leaks(turn.proposal.summary, system, trusted, patient_messages)
     if leak is None:
         return turn
     LOG.warning("booking reply dropped by the output check: %s", leak)
-    dropped = turn.proposal.tool if turn.proposal is not None else None
-    return replace(turn, reply=RETRY_REPLY, proposal=None, dropped_tool=dropped)
+    return replace(turn, reply=RETRY_REPLY, proposal=None)
 
 
 def _run_turn(

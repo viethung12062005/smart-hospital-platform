@@ -34,6 +34,7 @@ from shp_platform.llm.router import RouterResult
 
 from .conftest import PATIENT, bearer, fake_providers
 from .test_ai_demo_fixes import _build_test_app
+from .test_booking import SCHEDULING_RESPONSES
 
 CHAT = "/api/v1/ai/booking/chat"
 SLOT_ID = "22222222-2222-4222-8222-222222222222"
@@ -97,7 +98,7 @@ def _run_cancel_turn(
             return RouterResult(answered=True, text=model_text, tool_calls=calls)
 
     class StubScheduling:
-        responses: list[str] = []  # the scheduling responses of a turn (AI-31)
+        responses: list[str] = list(SCHEDULING_RESPONSES)  # the scheduling text of a turn (AI-31)
 
         def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
             return list(appts)
@@ -669,7 +670,7 @@ def test_scheduling_error_during_cancel_fails_closed() -> None:
             return RouterResult(answered=True, text="I've created a cancellation card below.", tool_calls=())
 
     class FailingScheduling:
-        responses: list[str] = []  # the scheduling responses of a turn (AI-31)
+        responses: list[str] = list(SCHEDULING_RESPONSES)  # the scheduling text of a turn (AI-31)
 
         def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
             raise ShpError("dependency-unavailable")
