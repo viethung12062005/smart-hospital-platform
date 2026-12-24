@@ -1,6 +1,7 @@
 package org.shp.document.api;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -13,6 +14,7 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.bson.Document;
 import org.junit.jupiter.api.BeforeEach;
@@ -211,7 +213,7 @@ class SameOriginDocumentProxyApiTest {
                 .PUT(HttpRequest.BodyPublishers.ofByteArray(SAMPLE_PDF))
                 .build());
     assertThat(putResp.statusCode()).isEqualTo(200);
-    assertThat(AUDIT.records())
+    assertThat(auditRecords())
         .hasSize(1)
         .extracting(AuditRecord::action, AuditRecord::outcome, AuditRecord::resource)
         .containsExactly(
@@ -255,7 +257,7 @@ class SameOriginDocumentProxyApiTest {
                 .GET()
                 .build());
     assertThat(patDenied.statusCode()).isEqualTo(404);
-    assertThat(AUDIT.records())
+    assertThat(auditRecords())
         .hasSize(1)
         .extracting(AuditRecord::action, AuditRecord::outcome, AuditRecord::resource)
         .containsExactly(
@@ -271,7 +273,7 @@ class SameOriginDocumentProxyApiTest {
                 .build());
     assertThat(docNoCare.statusCode()).isEqualTo(403);
     assertThat(docNoCare.body()).contains("break-glass-required");
-    assertThat(AUDIT.records())
+    assertThat(auditRecords())
         .hasSize(1)
         .extracting(AuditRecord::action, AuditRecord::outcome, AuditRecord::resource)
         .containsExactly(
@@ -291,7 +293,7 @@ class SameOriginDocumentProxyApiTest {
     assertThat(streamed.headers().firstValue("Cache-Control")).contains("no-store");
     assertThat(streamed.headers().firstValue("Content-Type")).contains("application/pdf");
     assertThat(streamed.body()).isEqualTo(SAMPLE_PDF);
-    assertThat(AUDIT.records())
+    assertThat(auditRecords())
         .hasSize(1)
         .extracting(AuditRecord::action, AuditRecord::outcome, AuditRecord::resource)
         .containsExactly(
@@ -301,6 +303,14 @@ class SameOriginDocumentProxyApiTest {
     // Verify Mongo state is available
     Document stored = mongo.findById(docId, Document.class, "document_references");
     assertThat(stored.get("processing", Document.class).getString("state")).isEqualTo("available");
+  }
+
+  /**
+   * The client can read the last byte before the server writes the audit record, so wait for it.
+   */
+  private static List<AuditRecord> auditRecords() {
+    await().atMost(Duration.ofSeconds(5)).until(() -> !AUDIT.records().isEmpty());
+    return AUDIT.records();
   }
 
   private record Uploaded(String documentId, String uploadId, String uploadUrl) {}
@@ -423,7 +433,7 @@ class SameOriginDocumentProxyApiTest {
         // A refused read by id is 404 so that the document is not revealed (10 §D3, 07 §4).
         int refused = entry.getKey().equals("read") ? 404 : 403;
         assertThat(res.statusCode()).as(what + " " + res.body()).isEqualTo(refused);
-        assertThat(AUDIT.records())
+        assertThat(auditRecords())
             .as(what)
             .extracting(AuditRecord::outcome)
             .containsExactly(AuditActions.DENIED);
@@ -499,7 +509,7 @@ class SameOriginDocumentProxyApiTest {
                 .build());
     assertThat(beforeExpiry.statusCode()).isEqualTo(200);
     assertThat(beforeExpiry.body()).isEqualTo(SAMPLE_PDF);
-    assertThat(AUDIT.records())
+    assertThat(auditRecords())
         .hasSize(1)
         .extracting(AuditRecord::action, AuditRecord::outcome, AuditRecord::resource)
         .containsExactly(
@@ -515,7 +525,7 @@ class SameOriginDocumentProxyApiTest {
                 .GET()
                 .build());
     assertThat(otherUser.statusCode()).isEqualTo(403);
-    assertThat(AUDIT.records())
+    assertThat(auditRecords())
         .hasSize(1)
         .extracting(AuditRecord::action, AuditRecord::outcome, AuditRecord::resource)
         .containsExactly(
@@ -531,7 +541,7 @@ class SameOriginDocumentProxyApiTest {
                 .GET()
                 .build());
     assertThat(otherDocument.statusCode()).isEqualTo(403);
-    assertThat(AUDIT.records())
+    assertThat(auditRecords())
         .hasSize(1)
         .extracting(AuditRecord::action, AuditRecord::outcome, AuditRecord::resource)
         .containsExactly(
@@ -551,7 +561,7 @@ class SameOriginDocumentProxyApiTest {
                 .GET()
                 .build());
     assertThat(tampered.statusCode()).isEqualTo(403);
-    assertThat(AUDIT.records())
+    assertThat(auditRecords())
         .hasSize(1)
         .extracting(AuditRecord::action, AuditRecord::outcome, AuditRecord::resource)
         .containsExactly(
@@ -568,7 +578,7 @@ class SameOriginDocumentProxyApiTest {
                 .GET()
                 .build());
     assertThat(unsigned.statusCode()).isEqualTo(403);
-    assertThat(AUDIT.records())
+    assertThat(auditRecords())
         .hasSize(1)
         .extracting(AuditRecord::action, AuditRecord::outcome, AuditRecord::resource)
         .containsExactly(
@@ -596,7 +606,7 @@ class SameOriginDocumentProxyApiTest {
                 .GET()
                 .build());
     assertThat(afterExpiry.statusCode()).isEqualTo(403);
-    assertThat(AUDIT.records())
+    assertThat(auditRecords())
         .hasSize(1)
         .extracting(AuditRecord::action, AuditRecord::outcome, AuditRecord::resource)
         .containsExactly(
