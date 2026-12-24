@@ -383,7 +383,7 @@ COMBINED_ROLES: dict[str, dict[str, Any]] = {
 @pytest.mark.parametrize("op", sorted(CLINICAL_OPS))
 def test_combined_admin_or_dpo_account_is_refused_clinical_data(ctx: Ctx, op: str, role: str) -> None:
     # dr-cardio holds a care relationship, so only the admin/dpo deny can refuse this caller. That denial is this
-    # service's reading of contracts/authz/matrix.yaml (header, line 30), not a rule the Java engine is known to share.
+    # service's reading of contracts/authz/matrix.yaml (header, line 30); the Java engine applies the same rule (15 §2).
     claims = COMBINED_ROLES[role]
     with ctx.tc:
         res = OPS[op](ctx, bearer(**claims), str(claims["sub"]))

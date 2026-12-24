@@ -3,6 +3,7 @@ package org.shp.authz;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Allow/Deny decision based on {@link AuthzMatrix}. Deny by DEFAULT: allow only when a rule matches
@@ -12,6 +13,13 @@ import java.util.Objects;
 public final class AuthorizationEngine {
   static final Duration CANCEL_WINDOW = Duration.ofHours(2);
 
+  /**
+   * Deny reason when a caller holding admin or dpo is refused clinical data through another role.
+   */
+  static final String CLINICAL_ROLE_BARRED = "clinical-role-barred";
+
+  private static final Set<String> ADMIN_OR_DPO = Set.of("admin", "dpo");
+
   private final AuthzMatrix matrix;
   private final Clock clock;
 
@@ -20,6 +28,13 @@ public final class AuthorizationEngine {
     this.clock = Objects.requireNonNull(clock);
   }
 
+  /**
+   * Decide one request. On a clinical resource ({@code clinical: true}) a caller holding admin or
+   * dpo gets nothing from its other roles: rules of those roles are not evaluated, and when one of
+   * them would have matched the deny reason is {@code clinical-role-barred}. Rules that the matrix
+   * gives to admin or dpo themselves still apply. Callers without admin or dpo, and non-clinical
+   * resources, are evaluated exactly as before.
+   */
   public AuthzDecision decide(
       Principal principal, String resource, String action, ResourceContext ctx) {
     Objects.requireNonNull(principal);
@@ -28,10 +43,18 @@ public final class AuthorizationEngine {
     if (rules.isEmpty()) {
       return AuthzDecision.deny("no-rule");
     }
+    boolean barredCaller =
+        matrix.clinicalByResource().getOrDefault(resource, false)
+            && principal.roles().stream().anyMatch(ADMIN_OR_DPO::contains);
     String firstUnmet = null;
     boolean roleMatched = false;
+    boolean barredRoleMatched = false;
     for (AuthzRule rule : rules) {
       if (!principal.roles().contains(rule.role())) {
+        continue;
+      }
+      if (barredCaller && !ADMIN_OR_DPO.contains(rule.role())) {
+        barredRoleMatched = true;
         continue;
       }
       roleMatched = true;
@@ -43,6 +66,9 @@ public final class AuthorizationEngine {
       if (firstUnmet == null) {
         firstUnmet = unmet;
       }
+    }
+    if (barredRoleMatched) {
+      return AuthzDecision.deny(CLINICAL_ROLE_BARRED);
     }
     if (!roleMatched) {
       return AuthzDecision.deny("role-not-allowed");

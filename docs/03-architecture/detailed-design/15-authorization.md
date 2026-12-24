@@ -31,6 +31,19 @@ Decision        = Allow(purpose) | Deny(code)       purpose ∈ TREAT | ETREAT |
 ```
 **Deny by default.** A request is allowed only when **exactly one rule** matches and all of its conditions hold.
 
+**Combined admin/dpo roles (decided by the project owner).** On a resource with `clinical: true`, a caller who holds
+`admin` or `dpo` together with any other role is refused: the rules of the other roles are not evaluated, and when a rule of
+one of them names the action the decision is `Deny(clinical-role-barred)`, whether or not the conditions of that rule
+hold, answered as `403 forbidden`. Rules that the matrix
+gives to `admin` or `dpo` themselves still apply, and a caller with only one of them is handled as before. In
+either case the clinical service answers `403 forbidden` for `Patient/{id}` and its history whether or not the record exists, so
+the answer never reveals which ids exist, and the refusal is audited. Non-clinical resources are unchanged.
+The Java `AuthorizationEngine` enforces this rule for every clinical resource. The Python library refuses the same
+callers on routes that declare `require_roles(..., clinical=True)`; the deny reason there may be `forbidden-role`. The
+matrix (`contracts/authz/matrix.yaml`) is not changed by it. Consequence: a nurse who is also `admin` loses access to
+clinical resources that the nurse role alone allows, for example the nurse's appointment operations; `AppointmentHistory`
+stays `clinical: false`, so the combined admin and nurse keep it.
+
 ### Predicates used in rules
 
 | Predicate | Definition |
@@ -81,7 +94,10 @@ rules:
   - { id: BG-START-DOC,   resource: BreakGlass,  action: start,  role: doctor,  when: [not-care] }
 ```
 Beyond the rows above: **admin has no row for clinical data** (`AppointmentHistory` is declared `clinical: false`, see
-below), `dpo` only has rows for `Audit`. `Appointment/reschedule` has its own rules (`APPT-RESCHED-PAT`, `APPT-RESCHED-LINKED`, `APPT-RESCHED-NUR`) and records audit action `reschedule` rather than reusing `cancel`.
+below), `dpo` only has rows for `Audit`. A caller who holds `admin` or `dpo` together with another role is barred from
+every `clinical: true` resource (section 2, `clinical-role-barred`): for example a nurse who is also `admin` gets `403` on
+`Appointment` reads and writes, while `AppointmentHistory` (`clinical: false`) keeps working for them. The barred caller
+also gets `403 forbidden` on `Patient/{id}` whether or not the record exists, so the answer does not reveal existence. `Appointment/reschedule` has its own rules (`APPT-RESCHED-PAT`, `APPT-RESCHED-LINKED`, `APPT-RESCHED-NUR`) and records audit action `reschedule` rather than reusing `cancel`.
 
 **Patient-filtered audit queries (GOV-22).** `Audit` is `clinical: false`. A1 queries with a patient filter
 require a separate `Audit/read-patient` decision in addition to `Audit/read`. Only the DPO has a grant.
@@ -153,7 +169,7 @@ A doctor has `care` with a patient when **a valid source** exists in `care_relat
 - Search is always **forced** with the filter `patient = fhirUser` (do not report an error if the client sends a different value; override it and write audit). The one exception is the clinical searches (C12, C16, C17, C18) for a linked profile, below.
 - **Linked profiles** (ADR-0018; matrix `*-READ-LINKED`; SA decision, CLN-33, taken by the implementing agent under the repository owner's delegation): when the `patient` parameter of a clinical search names a profile in the caller's `linkedProfiles` whose link is active, unexpired and of scope `records` or `full`, the search is filtered to that profile, with the same finished-visit restriction, and audited with `onBehalfOf`. Without the parameter, or with any other value (scope `booking`, expired or unknown link, another patient), the filter stays `patient = fhirUser`. Reads by id (`Encounter`, `Observation`, `Condition`) follow the same link facts; a link never grants a clinical write.
 - You only see: records, appointments, `Encounter`/`Observation`/`Condition` belonging to a **finished** visit, **released** documents (AC-05.3).
-- Accessing a resource that is not yours → **404** (does not reveal existence).
+- Accessing a resource that is not yours → **404** (does not reveal existence). `admin` and `dpo` get **403** on `Patient/{id}`, also for a missing record (section 2).
 
 ## 7. Service-to-service and AI
 
@@ -186,6 +202,8 @@ Keycloak separates the `calls` and `exchange` lists into disjoint client scopes.
 | Patient cancels with 90 minutes left | 422 `cancellation-too-late`; a Nurse can cancel |
 | Doctor without Care opens a record | 403 `break-glass-required` → break-glass → can read, DPO receives an alert within ≤ 5 minutes |
 | Admin reads `Encounter` | 403 |
+| Nurse who is also `admin` reads or cancels an `Appointment`; reads `AppointmentHistory` | 403 `forbidden` (`clinical-role-barred`) for the appointment; `AppointmentHistory` allowed (sections 2 and 3) |
+| Patient or doctor who is also `admin`/`dpo` reads `Patient/{id}` for an existing and for a missing id | Both 403 `forbidden`, the same answer (sections 2 and 6) |
 | Doctor writes `Condition` for a patient without Care (even during break-glass) | 403 |
 | Expired token / missing MFA (staff) | 401 / 403 |
 | Locked account, unexpired token | 403 within ≤ 60 seconds |

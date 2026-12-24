@@ -219,6 +219,26 @@ class SchedulingAuthzMatrixTest {
     assertThat(decision.allowed()).as(cell.description()).isEqualTo(cell.allowed());
   }
 
+  /** Scheduling cells on clinical data (Appointment): nurse with admin or dpo loses them. */
+  static Stream<AuthzTestCase> clinicalSchedulingCells() {
+    var clinical = org.shp.authz.AuthzMatrix.loadEmbedded().clinicalByResource();
+    return schedulingCells().filter(c -> clinical.getOrDefault(c.resource(), false));
+  }
+
+  @ParameterizedTest(name = "{0} with admin/dpo added")
+  @MethodSource("clinicalSchedulingCells")
+  void combinedAdminOrDpoIsRefusedOnClinicalSchedulingCells(AuthzTestCase cell) {
+    for (var staff : AuthzTestGenerator.staffCombinations()) {
+      var decision =
+          engine.decide(
+              AuthzTestGenerator.principal(cell, staff),
+              cell.resource(),
+              cell.action(),
+              AuthzTestGenerator.context(cell, clock.instant()));
+      assertThat(decision.allowed()).as("%s with %s", cell.description(), staff).isFalse();
+    }
+  }
+
   @Test
   void everyEndpointDeclaresItsAuthorizationRule() {
     assertThat(UnprotectedEndpoints.find(ctx)).isEmpty();
