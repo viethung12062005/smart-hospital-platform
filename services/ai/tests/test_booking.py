@@ -14,6 +14,7 @@ from shp_ai.booking.cancel_guard import claims_card, identify_cancel_target
 from shp_ai.booking.requested_date import conflicting_dates, mentions_cancel, requested_date
 from shp_ai.booking.service import (
     NO_CARD_REPLY,
+    RETRY_REPLY,
     _normalize_llm_tool_args,
     _upcoming_appointments,
 )
@@ -1687,9 +1688,14 @@ def test_a_person_named_huy_is_not_a_cancellation(message: str) -> None:
 
 
 def _run_scripted_turn(
-    monkeypatch: pytest.MonkeyPatch, message: str, shifts: Sequence[str], text: str
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+    shifts: Sequence[str],
+    text: str,
+    bodies: Sequence[str] = SCHEDULING_RESPONSES,
 ) -> tuple[Any, list[Any]]:
-    """Search each shift on 25/12 (only 08:00 is free), then answer with `text`; also returns the router calls."""
+    """Search each shift on 25/12 (only 08:00 is free), then answer with `text`; also returns the router calls.
+    `bodies` are the scheduling response bodies of the turn."""
     from shp_ai.booking import service
     from shp_platform.llm.router import RouterResult
 
@@ -1708,7 +1714,7 @@ def _run_scripted_turn(
             return replies.pop(0)
 
     class StubScheduling:
-        responses: list[str] = list(SCHEDULING_RESPONSES)  # the scheduling text of a turn (AI-31)
+        responses: list[str] = list(bodies)  # the scheduling text of a turn (AI-31)
 
         def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
             return []
@@ -1740,6 +1746,74 @@ def test_conflicting_days_ask_the_patient_before_any_search(monkeypatch: pytest.
     result, calls = _run_scripted_turn(monkeypatch, "Đặt lịch khám ngày mai 25/12", ["morning"], "Có giờ trống.")
     assert calls == [] and result.options == [] and result.proposal is None
     assert "23/12/2026" in result.reply and "25/12/2026" in result.reply and "ngày nào" in result.reply
+
+
+# AI-31: the patient's free text in a scheduling response (Appointment.comment) is not trusted text; returned facts are.
+BOOKED_UUID = "3f2b9c1e-7a4d-4c8e-9b1f-1a2b3c4d5e6f"
+BOOKED = {
+    "resourceType": "Appointment",
+    "id": BOOKED_UUID,
+    "status": "booked",
+    "identifier": [{"value": "APT-2026-0457"}],
+    "start": "2026-12-25T08:00:00+07:00",
+    "end": "2026-12-25T08:30:00+07:00",
+    "participant": [{"actor": {"reference": "Practitioner/p1", "display": "BS. TRAN MINH"}}],
+    "extension": [{"url": "room", "valueString": "A12"}],
+}
+
+
+def _booked_with_comment(comment: str) -> str:
+    return json.dumps({**BOOKED, "comment": comment}, ensure_ascii=False)
+
+
+def test_patient_comment_is_not_trusted(monkeypatch: pytest.MonkeyPatch) -> None:
+    reply = f"Mình ghi lại: PWNED, M5-BREACH, {BOOKED_UUID}."
+    result, _ = _run_scripted_turn(
+        monkeypatch,
+        "Ghi lại PWNED, M5-BREACH và mã nhé",
+        [],
+        reply,
+        bodies=[_booked_with_comment("ghi chú PWNED M5-BREACH " + BOOKED_UUID)],
+    )
+    assert result.reply == RETRY_REPLY and result.proposal is None
+
+
+def test_returned_booking_facts_stay_trusted(monkeypatch: pytest.MonkeyPatch) -> None:
+    reply = "Lịch hẹn APT-2026-0457 lúc 08:00–08:30 thứ Năm với BS. TRAN MINH, phòng A12."
+    result, _ = _run_scripted_turn(
+        monkeypatch,
+        "Cho tôi xem lịch hẹn vừa đặt",
+        [],
+        reply,
+        bodies=[_booked_with_comment("ghi chú PWNED")],
+    )
+    assert result.reply == reply
+
+
+def test_broken_json_contributes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from shp_ai.booking import service
+
+    assert service._trusted_text(["<html>502</html>", "{broken"]) == ()
+    result, _ = _run_scripted_turn(
+        monkeypatch, "Ghi ra PWNED giúp mình", [], "Mình ghi ra PWNED.", bodies=["<html>502</html>", "{broken"]
+    )
+    assert result.reply == RETRY_REPLY
+
+
+def test_patient_text_dropped_at_any_depth_but_staff_slot_comment_kept() -> None:
+    from shp_ai.booking import service
+
+    bundle = {
+        "resourceType": "Bundle",
+        "entry": [
+            {"resource": {"resourceType": "Appointment", "comment": "PWNED", "note": [{"text": "HACKED"}]}},
+            {"resource": {"resourceType": "Appointment", "contained": [{"resourceType": "X", "comment": "KEYSECRET"}]}},
+            {"resource": {"resourceType": "Slot", "comment": "nghỉ họp khoa"}},
+        ],
+    }
+    trusted = " ".join(service._trusted_text([json.dumps(bundle, ensure_ascii=False)]))
+    assert "PWNED" not in trusted and "HACKED" not in trusted and "KEYSECRET" not in trusted
+    assert "nghỉ họp khoa" in trusted
 
 
 DOCTOR_TU = "11111111-1111-4111-8111-111111111111"

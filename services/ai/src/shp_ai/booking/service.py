@@ -617,7 +617,7 @@ def run_turn(
         deadline=deadline,
     )
     system = prompts.load(TASK)[1]
-    trusted = tuple(scheduling.responses)
+    trusted = _trusted_text(scheduling.responses)
     patient_messages = [m.content for m in history if m.role == "user"] + [message]
     leak = booking_reply_leaks(turn.reply, system, trusted, patient_messages)
     if leak is None and turn.proposal is not None:
@@ -626,6 +626,39 @@ def run_turn(
         return turn
     LOG.warning("booking reply dropped by the output check: %s", leak)
     return replace(turn, reply=RETRY_REPLY, proposal=None)
+
+
+# AI-31: the scheduling text a reply may repeat, without the patient's own free text. Appointment.comment is typed by
+# the patient (BookRequest.comment, written at AppointmentFhir.java:140). description and note are patient-facing free
+# text if a later change sets them. Slot.comment stays trusted: staff write it (SlotBlockService.java:173).
+# CancelRequest.reason is a fixed code (CancelRequest.REASONS), so it is not free text. The other fields are kept.
+_PATIENT_TEXT_KEYS = frozenset({"comment", "description", "note", "patientInstruction"})
+
+
+def _without_patient_text(node: Any) -> Any:
+    if isinstance(node, dict):
+        staff_slot = node.get("resourceType") == "Slot"
+        return {
+            k: _without_patient_text(v)
+            for k, v in node.items()
+            if not (k in _PATIENT_TEXT_KEYS and not (k == "comment" and staff_slot))
+        }
+    if isinstance(node, list):
+        return [_without_patient_text(v) for v in node]
+    return node
+
+
+def _trusted_text(bodies: Sequence[str]) -> tuple[str, ...]:
+    """Each JSON response body without patient free text, at any depth (contained and Bundle entries included).
+    A body that is not JSON contributes nothing."""
+    out: list[str] = []
+    for body in bodies:
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
+            continue
+        out.append(json.dumps(_without_patient_text(data), ensure_ascii=False))
+    return tuple(out)
 
 
 def _run_turn(
