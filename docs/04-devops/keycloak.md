@@ -26,7 +26,7 @@ not exist in 26.0, which the local chart used before IAM-01.
 
 `identity/keycloak/Dockerfile` has a second target, `optimized`: the same image with `kc.sh build` already run for
 PostgreSQL, so a pod starts with `start --optimized`. The default target is unchanged and still serves local development.
-The `image-arm64` job of `.github/workflows/identity.yml` builds it on an arm64 runner, starts it on PostgreSQL with a
+The `image-arm64` job of `.github/workflows/img-keycloak.yml` builds it on an arm64 runner, starts it on PostgreSQL with a
 memory limit of 896 MiB, imports the prod realm (`tools/identity/smoke-optimized.sh`) and scans it.
 
 Published and wired for OCI: the arm64 image is published and signed as `ghcr.io/viethung12062005/shp-keycloak` (CIT-14),
@@ -155,7 +155,7 @@ application name.
 The OTP endpoints of `notification` require `internal.notification`, the same convention as every other target
 (detailed-design 11 was aligned in IAM-10).
 
-Tested against Keycloak 26.8.2 in containers: `KeycloakServiceAccountTest` (roles and audiences per service, a service token
+Tested against Keycloak 26.8.4 in containers: `KeycloakServiceAccountTest` (roles and audiences per service, a service token
 refused by another service and by the `shp-api` audience, wrong secret, no password grant, the token carries no user role)
 and `KeycloakFederatedClientAuthTest` (cluster realm; a container plays the cluster's OIDC issuer; right ServiceAccount
 accepted; another ServiceAccount, wrong audience, expired token, foreign key and a client secret all refused).
@@ -204,7 +204,7 @@ missing/combined targets. `KeycloakFederatedClientAuthTest` exercises the cluste
 
 ## 9. Hardening (IAM-06)
 
-Realm settings (`identity/realm/base.json`, both environments), each proven in `KeycloakHardeningTest` on Keycloak 26.8.2:
+Realm settings (`identity/realm/base.json`, both environments), each proven in `KeycloakHardeningTest` on Keycloak 26.8.4:
 
 | Control | Setting | Notes |
 |---|---|---|
@@ -256,10 +256,10 @@ follow-up, not a property of the current setup.
 4. **Naming.** The role for the OTP endpoints of `notification` is `internal.notification` (the code and realm convention), not `internal.otp`.
 
 ### How staff MFA is built (supported mechanism, no script, no custom code)
-Researched on Keycloak 26.8.2 through `/admin/serverinfo` and by experiment: the protocol mapper `oidc-amr-mapper` (*Authentication Method Reference (AMR)*) exists and is supported. It
+Researched on Keycloak 26.8.2 (the stock flows are unchanged in 26.8.4) through `/admin/serverinfo` and by experiment: the protocol mapper `oidc-amr-mapper` (*Authentication Method Reference (AMR)*) exists and is supported. It
 emits the reference values configured on the authentication steps that ran: an authenticator execution carries `default.reference.value` (and a max age) in its config, and the mapper writes those
 values into `amr`. Without that config the claim is an empty list. So the realm sets reference value `mfa` on the OTP step and adds the mapper to `shp-web` (and the local `shp-test`, and `svc-ai` for exchanged tokens).
-- `identity/realm/flows.json` holds the complete authentication flows of Keycloak 26.8.2 (a realm import that names any flow replaces the defaults) with these changes, merged by `tools/identity/realm.py` **into the cluster realm only**: the local realm keeps the stock flows (decision N3), because a developer's seeded staff user must sign in with a password on their own machine. `SHP_REQUIRE_MFA_FOR_STAFF` is the one switch both libraries read (the local chart sets `false`). The flows are:
+- `identity/realm/flows.json` holds the complete authentication flows of Keycloak 26.8.2 (unchanged in 26.8.4; a realm import that names any flow replaces the defaults) with these changes, merged by `tools/identity/realm.py` **into the cluster realm only**: the local realm keeps the stock flows (decision N3), because a developer's seeded staff user must sign in with a password on their own machine. `SHP_REQUIRE_MFA_FOR_STAFF` is the one switch both libraries read (the local chart sets `false`). The flows are:
   a conditional sub-flow **Browser - Staff MFA** in `forms` (condition: holds role `mfa-required`; step: OTP form REQUIRED, reference `mfa`). An OTP form step with no enrolled factor makes
   Keycloak start the *Configure OTP* required action, so staff without a factor are forced to enrol. The stock conditional OTP sub-flow now skips staff (they were just asked) and applies to patients who chose to enrol OTP.
   The same pair exists in the direct-grant flow (the `shp-test` client; the local realm has neither, and the MFA test creates a test-only client so it can run against the cluster realm).
@@ -279,7 +279,7 @@ values into `amr`. Without that config the claim is an empty list. So the realm 
   query caches are off by default from 26.8.4 (performance only, no data change); the 26.8.2 DCR policy migration means a rolling upgrade
   is not supported, so the cluster is stopped and upgraded together. Rollback: 26.8.3 started again on a dev-file (H2) data volume that 26.8.4 had started on; PostgreSQL (uat, prod) was not tested, so a rollback there is not proven.
 
-### What is proven (real Keycloak 26.8.2 in a container; `KeycloakStaffMfaTest`, `KeycloakTokenTest`, `KeycloakTokenExchangeTest`, `KeycloakHardeningTest`)
+### What is proven (real Keycloak 26.8.4 in a container; `KeycloakStaffMfaTest`, `KeycloakTokenTest`, `KeycloakTokenExchangeTest`, `KeycloakHardeningTest`)
 - Each staff role: password alone gets no token; password plus a valid TOTP code gets a token with `amr` containing `mfa` that `ShpJwt` accepts as staff; a wrong code is refused.
 - A staff user with no factor cannot get a token by direct grant, and in the browser flow is sent to *Configure OTP* after the password page.
 - A patient signs in with the password only (no OTP page) and passes `ShpJwt` with the MFA rule on; a patient who enrolled OTP is asked for it.
@@ -319,7 +319,7 @@ A realm that names a theme Keycloak does not have falls back to the default them
   and `${SHP_SMTP_PASSWORD}` (`overlay-prod.json`), which the chart must set from Key Vault. Keycloak refuses to import the realm
   when `SHP_SMTP_FROM` is not a valid address, so the `shp-gitops` copy of this realm and those chart variables must change together.
 
-**Proven** (`mvn -B -pl identity/keycloak -am verify`, real Keycloak 26.8.2 and Mailpit in containers, with the JAR the image ships):
+**Proven** (`mvn -B -pl identity/keycloak -am verify`, real Keycloak 26.8.4 and Mailpit in containers, with the JAR the image ships):
 `LoginThemeIT` (Vietnamese by default, English for an English browser, the stylesheet is served, the same answer for unknown/wrong/locked,
 forgot password answers the same and mails only the existing account, in Vietnamese) and `ThemeContrastTest` (every text/background pair
 of `shp.css` is at least 4.5:1, WCAG 2.1 AA). An axe-core scan (WCAG 2.1 A/AA rules) of the sign-in, sign-in error, forgot-password and
