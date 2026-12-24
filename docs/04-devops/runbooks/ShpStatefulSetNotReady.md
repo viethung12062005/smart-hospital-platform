@@ -81,8 +81,8 @@ Effect on the services. The Java services write an event to their outbox in the 
 Events in these outboxes are kept until the broker accepts them. Keycloak has no outbox: an audit event is lost after its
 retries fail (see [keycloak.md](../keycloak.md)). The Python services are not covered by this statement.
 
-Consumers reconnect without a restart. In the outage of 2026-12-24 the Prometheus metric for consumers was back at the
-earlier value about 30 seconds after the broker was Ready. Check it each time.
+Consumers reconnect without a restart. After the outage of 2026-12-24 (Ready at 21:19:56), `list_queues` at about 21:27
+showed 1 consumer and 0 messages on every main queue. Check it each time.
 
 Checks after recovery (read only):
 
