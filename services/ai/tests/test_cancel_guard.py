@@ -97,6 +97,8 @@ def _run_cancel_turn(
             return RouterResult(answered=True, text=model_text, tool_calls=calls)
 
     class StubScheduling:
+        responses: list[str] = []  # the scheduling responses of a turn (AI-31)
+
         def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
             return list(appts)
 
@@ -667,6 +669,8 @@ def test_scheduling_error_during_cancel_fails_closed() -> None:
             return RouterResult(answered=True, text="I've created a cancellation card below.", tool_calls=())
 
     class FailingScheduling:
+        responses: list[str] = []  # the scheduling responses of a turn (AI-31)
+
         def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
             raise ShpError("dependency-unavailable")
 

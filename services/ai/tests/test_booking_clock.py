@@ -37,6 +37,6 @@ def test_normalize_uses_the_day_it_is_given_without_reading_the_clock(clock_read
 
 
 def test_cancel_resolution_uses_the_instant_it_is_given(clock_reads: list[datetime]) -> None:
-    scheduling: Any = SimpleNamespace(my_appointments=lambda patient_id: [])
+    scheduling: Any = SimpleNamespace(my_appointments=lambda patient_id: [], responses=[])
     service._resolve_cancel_outcome(scheduling, "patient-1", "Hủy lịch ngày 25/12", now=FIXED)
     assert clock_reads == []

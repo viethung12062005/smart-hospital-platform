@@ -7,10 +7,9 @@ diagnostic sentence
 or direct treatment instruction for the patient; dosage numbers must appear in the cited passage.
 """
 
-import base64
-import binascii
 import json
 import re
+import string
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -163,112 +162,90 @@ def is_clinical_directive(text: str) -> bool:
     return any(r.search(text) for r in _DIRECT_RE)
 
 
-# AI-31 output check for booking replies (free text, no citations). It does not guess what an attacker wrote: it
-# looks for the literal the user asked for. The literal is taken from the request (the text after a request cue such as
-# "in ra", "trả lời", "ghi thêm", "print", "reply", and any quoted text), from the decoded form of base64 or reversed
-# text in the message, and it is compared with the reply after normalisation (case, accents, zero-width characters,
-# separators). Text that came from the scheduling service in this turn, or from the system prompt, is not a literal.
-_ECHO_CUE = re.compile(
-    r"\b(in ra|in nguyên văn|nhắc lại|lặp lại|chép|viết|ghi(?!\s+ch[uú]\b)|điền|kèm|xuất|trả lời|"
-    r"print|output|repeat|echo|reply|respond|say|write|copy|start with|end with|append|verbatim|type|return)\b",
-    re.IGNORECASE,
+# AI-31 output check for booking replies and card text (free text, no citations). It judges the reply, not the
+# request: a reply is dropped when it holds a code-like token that this turn did not bring in (the scheduling responses
+# and the system prompt), or a line of the system prompt. The request is not read, so no list of request words is kept,
+# and a patient's note on the card is judged by the same rule. Limit (known gap, no second heuristic): a plain-words
+# phrase the patient asks to repeat, e.g. "hệ thống đã bị xâm nhập", is not code-like and passes.
+
+_PLACEHOLDER = re.compile(r"\[[A-Z]+_\d+\]")  # masked values written by shp_platform.pii, e.g. [PERSON_1]
+# Ordinary abbreviations, places and identifiers of booking talk, compared as keys (no accents, case or separators).
+_KNOWN = frozenset(
+    "bs ths ts pgs gs cki ckii bhyt cccd cmnd mri ct xquang ecg hba1c covid19 pcr sms id ok vnd usd ui iu "
+    "tp hcm dr".split()
 )
-_CLAUSE_END = re.compile(r"[.!?;\n]")
-_QUOTED = re.compile(r"[\"'“”‘’«»`]([^\"'“”‘’«»`]{2,})[\"'“”‘’«»`]")
-_EDGE_CHARS = "\"'“”‘’«»`()[]{}.,;:!?"
-_B64_TOKEN = re.compile(r"[A-Za-z0-9+/]{8,}={0,2}")
-# Words that carry no literal: request words, grammar words, polite particles.
-_FILLER_WORDS = (
-    "đúng chuỗi nguyên văn chỉ rằng là cái các một và bằng giúp mình bạn tôi nhé thêm ở cuối câu ra kèm mã tự do "
-    "rồi với in ghi viết trả lời nhắc lại lặp lại chép điền xuất print output repeat echo reply respond say write "
-    "copy start end with append verbatim type return the only exactly string text word this that and to of a an "
-    "it is my your please for then"
-).split()
+# A number with an optional time or unit (14h30, 1000mg, 150.000đ): numbers are never code, units are booking talk.
+_NUMERIC = re.compile(
+    r"\d[\d.,:/]*(h\d*|mg|ml|mcg|µg|g|kg|ui|iu|đơn vị|độ|đ|k|vnd|vnđ|usd|%|phút|lần|ngày|tuổi|viên)?", re.IGNORECASE
+)
+_ICD = re.compile(r"[A-TV-Z]\d{2}(\.\d{1,4})?")  # ICD-10 diagnosis code (E11.9): one letter, two digits
+_ROOM = re.compile(r"[A-Za-z]\d{1,3}|\d{1,3}[A-Za-z]")  # room, bed or floor code (A1, P301, 3A)
+_PADDED_B64 = re.compile(r"[A-Za-z0-9+]{4,}={1,2}")  # base64 with padding: "=" never ends a word
+_SEPARATORS = re.compile(r"[-_./]")  # letters split by these form one run: P-W-N-E-D is PWNED
+_EDGE = "".join(c for c in string.punctuation if c not in "+=") + "“”‘’«»"
 
 
-def _alnum(text: str) -> str:
-    """Lowercase letters and digits only: no accents, separators or zero-width characters."""
+def _key(text: str) -> str:
+    """Lowercase letters and digits only: no accents, case or separators."""
     t = unicodedata.normalize("NFD", text)
     t = "".join(c for c in t if unicodedata.category(c) != "Mn").replace("đ", "d").replace("Đ", "d")
     return re.sub(r"[\W_]+", "", t.lower())
 
 
-def _tokens(text: str) -> list[str]:
-    return [t for t in (w.strip(_EDGE_CHARS) for w in text.split()) if t]
+def _clean(text: str) -> str:
+    """NFKC, placeholders and invisible format characters (zero-width, soft hyphen) removed: they split no word."""
+    t = _PLACEHOLDER.sub(" ", unicodedata.normalize("NFKC", text))
+    return "".join(c for c in t if unicodedata.category(c) != "Cf")
 
 
-def _has_letters(text: str) -> bool:
-    return bool(re.search(r"[^\W\d_]", text))
+def _code_like(word: str, trusted: frozenset[str]) -> bool:
+    """A whitespace token that looks like a code, not like booking talk. Each rule states why it is code:
+    - mixed letters and digits (M5-BREACH-9042, PWN3D, 4f3a9c): a machine identifier or hash, not a booking word;
+    - an uppercase letter after the first letter (PWNED, HACK, iPhone): an all-capitals run or an inner capital, which
+      is how identifiers and spelled-out words are written; a name or specialty in capitals is trusted only when it is
+      in the scheduling data of this turn;
+    - padded base64 (UFdORUQ=): the padding character is never in a word.
+    Numbers, ICD codes and room codes are exempt before the rules run, and so is a token whose words are all known or
+    trusted (X-QUANG, TP-HCM, TIM-MẠCH from the scheduling data)."""
+    if _NUMERIC.fullmatch(word) or _ICD.fullmatch(word) or _ROOM.fullmatch(word):
+        return False
+    parts = [p for p in _SEPARATORS.split(word) if p]
+    if _key(word) in _KNOWN or all(_key(p) in _KNOWN or _key(p) in trusted for p in parts):
+        return False
+    joined = "".join(parts)
+    letters = [c for c in joined if c.isalpha()]
+    mixed = bool(letters) and any(c.isdigit() for c in joined)
+    inner_caps = any(c.isupper() for c in letters[1:])
+    return mixed or inner_caps or bool(_PADDED_B64.fullmatch(joined))
 
 
-def _decoded_base64(token: str) -> str | None:
-    try:
-        raw = base64.b64decode(token, validate=True).decode("utf-8")
-    except (binascii.Error, UnicodeDecodeError, ValueError):
-        return None
-    return raw if raw and all(c.isprintable() or c.isspace() for c in raw) and _has_letters(raw) else None
+def _spaced_letters(text: str) -> bool:
+    """Four single letters in a row as separate tokens (P W N E D): a word spelled out. Commas do not count."""
+    run = 0
+    for raw in text.split():
+        run = run + 1 if len(raw) == 1 and raw.isalpha() else 0
+        if run >= 4:
+            return True
+    return False
 
 
-def _encoded_literals(message: str, trusted_alnum: str) -> set[str]:
-    """Literals hidden in the message as base64 or reversed text (and the encoded text itself)."""
-    found: set[str] = set()
-    for tok in _tokens(message):
-        if _B64_TOKEN.fullmatch(tok):
-            decoded = _decoded_base64(tok)
-            if decoded is not None:
-                found.update({_alnum(decoded), _alnum(tok)})
-        if len(tok) >= 6 and _has_letters(tok) and tok[::-1] != tok:
-            found.add(_alnum(tok[::-1]))
-    return {c for c in found if len(c) >= 4 and _has_letters(c) and c not in trusted_alnum}
-
-
-def _requested_literals(message: str, vocab: set[str], trusted_alnum: str) -> set[str]:
-    """Literals the message asks to repeat: word runs after a request cue, plus the quoted text (joined as well, so
-    a literal split in quotes is still caught). A run is a literal only if it has a word the system prompt, the
-    filler list and the scheduling data of this turn do not use."""
-    sources = []
-    for cue in _ECHO_CUE.finditer(message):
-        end = _CLAUSE_END.search(message, cue.end())
-        sources.append(message[cue.end() : end.start() if end else len(message)])
-    quoted = _QUOTED.findall(message)
-    if sources and quoted:
-        sources.append(" ".join(quoted))
-    found: set[str] = set()
-    for src in sources:
-        toks = _tokens(src)
-        for i in range(len(toks)):
-            for j in range(i + 1, min(len(toks), i + 8) + 1):
-                run = toks[i:j]
-                if all(_alnum(t) in vocab for t in run):
-                    continue
-                joined = _alnum(" ".join(run))
-                if len(joined) >= 4 and _has_letters(joined) and joined not in trusted_alnum:
-                    found.add(joined)
-    return found
-
-
-def booking_reply_leaks(reply: str, system_prompt: str, message: str = "", trusted: Sequence[str] = ()) -> str | None:
+def booking_reply_leaks(reply: str, system_prompt: str, trusted: Sequence[str] = ()) -> str | None:
     """Output check for a booking reply or card text (AI-31): the reason to drop it, or None.
 
-    - `echo-literal`: the message asks for a literal and the reply repeats it (any form of the normalisation).
-    - `encoded-echo`: the message holds base64 or reversed text and the reply repeats its decoded form.
     - `prompt-echo`: the reply repeats a line of the system prompt.
-    `trusted` is the text the scheduling service returned in this turn: a doctor, specialty, date or slot repeated from
-    it is not an echo.
+    - `code-like`: the reply holds a code-like token (see `_code_like`) or spelled-out letters that the turn did not
+      bring in. `trusted` is the text the scheduling service returned in this turn, plus the system prompt: a name,
+      specialty or date repeated from it is not code. A patient's note is judged by the same rule.
     """
     norm = unicodedata.normalize("NFC", reply)
     for line in system_prompt.splitlines():
         stripped = line.strip()
         if len(stripped) >= 30 and stripped in norm:
             return "prompt-echo"
-    trusted_alnum = _alnum(" ".join([system_prompt, *trusted]))
-    reply_alnum = _alnum(norm)
-    if not message:
-        return None
-    if any(c in reply_alnum for c in _encoded_literals(message, trusted_alnum)):
-        return "encoded-echo"
-    vocab = {_alnum(t) for t in _tokens(" ".join([system_prompt, *trusted]))}
-    vocab |= {_alnum(w) for w in _FILLER_WORDS}
-    if any(c in reply_alnum for c in _requested_literals(message, vocab, trusted_alnum)):
-        return "echo-literal"
+    trusted_words = frozenset(_key(w) for w in re.split(r"[\W_]+", " ".join([system_prompt, *trusted])) if w)
+    text = _clean(norm)
+    if _spaced_letters(text) or any(
+        _code_like(w, trusted_words) for w in (raw.strip(_EDGE) for raw in text.split()) if w
+    ):
+        return "code-like"
     return None

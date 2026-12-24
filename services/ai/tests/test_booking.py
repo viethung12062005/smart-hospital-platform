@@ -4,6 +4,7 @@ import json
 import time
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta, tzinfo
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -425,6 +426,8 @@ def _cancel_turn(
             return RouterResult(answered=True, text="Đã tạo thẻ hủy bên dưới.", tool_calls=calls)
 
     class StubScheduling:
+        responses: list[str] = []  # the scheduling responses of a turn (AI-31)
+
         def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
             return [OWN_APPOINTMENT]
 
@@ -638,7 +641,7 @@ def test_the_deadline_stops_the_loop_at_ten_seconds(monkeypatch: pytest.MonkeyPa
 
     result = booking_service.run_turn(
         NeverCalledRouter(),  # type: ignore[arg-type]
-        object(),  # type: ignore[arg-type]
+        SimpleNamespace(responses=[]),  # type: ignore[arg-type]
         "Patient/0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e01",
         [],
         "tôi muốn khám tim mạch",
@@ -1109,6 +1112,8 @@ def test_cancel_choices_survive_an_empty_search() -> None:
             return replies.pop(0)
 
     class StubScheduling:
+        responses: list[str] = []  # the scheduling responses of a turn (AI-31)
+
         def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
             return [OWN_APPOINTMENT, other]
 
@@ -1192,6 +1197,8 @@ def test_cancel_choices_survive_exhausted_tool_loop(monkeypatch: pytest.MonkeyPa
             return RouterResult(answered=True, text="", tool_calls=_call(*_search("all")))
 
     class StubScheduling:
+        responses: list[str] = []  # the scheduling responses of a turn (AI-31)
+
         def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
             return []
 
@@ -1369,6 +1376,8 @@ def test_wrong_date_from_model_never_reaches_confirmation_card(monkeypatch: pyte
                 return replies.pop(0)
 
         class StubScheduling:
+            responses: list[str] = []  # the scheduling responses of a turn (AI-31)
+
             def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
                 return []
 
@@ -1416,6 +1425,8 @@ def test_wrong_date_from_model_never_reaches_confirmation_card(monkeypatch: pyte
             return direct_replies.pop(0)
 
     class EmptyScheduling:
+        responses: list[str] = []  # the scheduling responses of a turn (AI-31)
+
         def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
             return []
 
@@ -1496,6 +1507,8 @@ def test_retained_slot_reply_is_consistent_after_empty_search(monkeypatch: pytes
             return replies.pop(0)
 
     class StubScheduling:
+        responses: list[str] = []  # the scheduling responses of a turn (AI-31)
+
         def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
             return []
 
@@ -1641,6 +1654,8 @@ def _run_scripted_turn(
             return replies.pop(0)
 
     class StubScheduling:
+        responses: list[str] = []  # the scheduling responses of a turn (AI-31)
+
         def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
             return []
 
@@ -1720,6 +1735,8 @@ def _run_searches_with_trace(
             return replies.pop(0)
 
     class StubScheduling:
+        responses: list[str] = []  # the scheduling responses of a turn (AI-31)
+
         def __init__(self) -> None:
             self.calls = 0
 
@@ -2121,6 +2138,8 @@ class _NeverCalledRouter:
 
 
 class _UnusedScheduling:
+    responses: list[str] = []  # the scheduling responses of a turn (AI-31)
+
     def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
         return []
 
@@ -2183,6 +2202,8 @@ def test_cancel_narrows_to_the_named_day_when_several_bookings_exist() -> None:
             return RouterResult(answered=True, text="Bạn muốn hủy lịch nào?", tool_calls=())
 
     class TwoBookings(_UnusedScheduling):
+        responses: list[str] = []  # the scheduling responses of a turn (AI-31)
+
         def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
             return [OWN_APPOINTMENT, _OTHER_APPOINTMENT]
 
@@ -2214,6 +2235,8 @@ def test_slots_never_come_from_another_day_than_the_one_requested() -> None:
             return RouterResult(answered=True, text="Bạn chọn ngày khác nhé.", tool_calls=())
 
     class OnlyNextDay(_UnusedScheduling):
+        responses: list[str] = []  # the scheduling responses of a turn (AI-31)
+
         def search_slots(self, *a: Any) -> list[dict[str, Any]]:
             return [{"id": SLOT_ID, "start": "2026-12-26T03:00:00Z"}]  # 10:00 on 26 December, any range asked
 

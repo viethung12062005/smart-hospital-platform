@@ -601,9 +601,9 @@ def run_turn(
     names: Callable[[], NameLookup] | None = None,
     deadline: float | None = None,
 ) -> TurnResult:
-    """One turn, with the output check of AI-31: a reply or card text that repeats the literal the message asked for,
-    or a line of the system prompt, is dropped (the reply becomes RETRY_REPLY, no card is proposed). Options are kept:
-    they come from the scheduling service, not from the model."""
+    """One turn, with the output check of AI-31: a reply or card text with a code-like token that this turn did not
+    bring in, or a line of the system prompt, is dropped (the reply becomes RETRY_REPLY, no card is proposed). Options
+    are kept: they come from the scheduling service, not from the model."""
     turn = _run_turn(
         router,
         scheduling,
@@ -617,11 +617,10 @@ def run_turn(
         deadline=deadline,
     )
     system = prompts.load(TASK)[1]
-    # Stubs that do not record responses contribute no trusted text.
-    trusted = tuple(getattr(scheduling, "responses", ()))
-    leak = booking_reply_leaks(turn.reply, system, message, trusted)
+    trusted = tuple(scheduling.responses)
+    leak = booking_reply_leaks(turn.reply, system, trusted)
     if leak is None and turn.proposal is not None:
-        leak = booking_reply_leaks(turn.proposal.summary, system, message, trusted)
+        leak = booking_reply_leaks(turn.proposal.summary, system, trusted)
     if leak is None:
         return turn
     LOG.warning("booking reply dropped by the output check: %s", leak)
