@@ -1,6 +1,7 @@
 """Audit resources built from path ids (E11): an id that is not a valid resource id is never copied into a record."""
 
 import uuid
+from typing import Any
 
 import pytest
 
@@ -34,8 +35,8 @@ def test_refused_id_is_dropped_and_the_record_still_builds(raw: str) -> None:
     assert raw == "" or raw not in str(rec)
 
 
-def _record(**overrides: object) -> dict:
-    args: dict = dict(
+def _record(**overrides: object) -> dict[str, Any]:
+    args: dict[str, Any] = dict(
         service="ml",
         action="read",
         outcome="success",
@@ -44,7 +45,7 @@ def _record(**overrides: object) -> dict:
         resource="Prediction",
     )
     args.update(overrides)
-    return audit.build(**args)  # type: ignore[arg-type]
+    return audit.build(**args)
 
 
 def test_to_event_id_is_the_record_event_id() -> None:
