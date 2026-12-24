@@ -1,9 +1,11 @@
 package org.shp.clinical.infra;
 
+import java.util.Locale;
 import java.util.Map;
 import org.shp.clinical.app.OtpClient;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.web.client.RestClient;
 
 /**
@@ -32,14 +34,26 @@ public final class HttpOtpClient implements OtpClient {
 
   @Override
   public String send(String purpose, String destination, String locale) {
+    String channelHint = destination != null && destination.contains("@") ? "email" : "phone";
     Challenge c =
         http.post()
             .uri("/internal/v1/otp/send")
             .contentType(MediaType.APPLICATION_JSON)
-            .body(new SendBody(purpose, "phone", destination, locale, Map.of()))
+            .body(new SendBody(purpose, channelHint, destination, locale, Map.of()))
             .exchange((req, res) -> {
               if (res.getStatusCode().isSameCodeAs(HttpStatus.TOO_MANY_REQUESTS)) {
                 throw new RateLimited();
+              }
+              if (res.getStatusCode().isSameCodeAs(HttpStatus.BAD_REQUEST)) {
+                String detail = extractProblemDetail(res);
+                if (isDisabledChannelProblem(channelHint, detail)) {
+                  throw new ChannelUnsupported(
+                      detail != null && !detail.isBlank()
+                          ? detail
+                          : "Phone verification codes are not enabled; please use an email"
+                              + " address.");
+                }
+                throw new IllegalStateException("notification N8 returned 400");
               }
               if (!res.getStatusCode().is2xxSuccessful()) {
                 throw new IllegalStateException(
@@ -74,5 +88,22 @@ public final class HttpOtpClient implements OtpClient {
           Verified v = res.bodyTo(Verified.class);
           return v != null && v.ok() ? Result.OK : Result.INVALID;
         });
+  }
+
+  private static String extractProblemDetail(
+      RestClient.RequestHeadersSpec.ConvertibleClientHttpResponse res) {
+    try {
+      ProblemDetail problem = res.bodyTo(ProblemDetail.class);
+      return problem == null ? null : problem.getDetail();
+    } catch (RuntimeException ignored) {
+      return null;
+    }
+  }
+
+  private static boolean isDisabledChannelProblem(String channelHint, String detail) {
+    if (detail != null && !detail.isBlank()) {
+      return detail.toLowerCase(Locale.ROOT).contains("not enabled");
+    }
+    return "phone".equals(channelHint);
   }
 }

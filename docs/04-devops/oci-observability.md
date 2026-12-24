@@ -37,7 +37,8 @@ flowchart LR
 
 ## 3. Logs
 
-- JSON logs on stdout with `trace_id`; the collector's `filelog` receiver reads `/var/log/pods` and ships to **Loki** (single
+- One-line JSON logs with `timestamp`, `level`, `service`, `logger`, `message`, `traceId`, and `spanId`. The
+  `trace_id` alias keeps the existing Grafana Loki derived-field link working. The collector's `filelog` receiver reads `/var/log/pods` and ships to **Loki** (single
   binary, filesystem store, 3-day retention, compactor on). Labels: namespace, app, pod, level only; everything else stays in
   the line to keep cardinality low.
 - PII-redacting enricher in every service (OBS-04) and a collector `transform` rule that drops known sensitive keys as a second

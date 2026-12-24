@@ -109,6 +109,22 @@ class PatientSearchApiTest extends ClinicalApiTestBase {
         .containsExactly(an);
   }
 
+  /**
+   * AC-06.1: "an" is a prefix of the last token, not a loose match: "Vân" and "Lan" only contain
+   * it.
+   */
+  @Test
+  void theLastTokenPrefixExcludesANameThatOnlyContainsIt() throws Exception {
+    String lan = newPatient("Nguyễn", "Lan", "+84901000024", "1992-02-02").id();
+    assertThat(results(search(token(nurse, "nurse"), "name", "nguyen an")))
+        .extracting(p -> p.getIdElement().getIdPart())
+        .containsExactly(an)
+        .doesNotContain(van, lan);
+    assertThat(results(search(token(nurse, "nurse"), "name", "nguyen lan")))
+        .extracting(p -> p.getIdElement().getIdPart())
+        .containsExactly(lan);
+  }
+
   @Test
   void phoneIsMatchedAfterNormalizationAndMrnByIdentifier() throws Exception {
     assertThat(results(search(token(nurse, "nurse"), "phone", "0901000021")))
@@ -166,6 +182,14 @@ class PatientSearchApiTest extends ClinicalApiTestBase {
   void parameterRules() throws Exception {
     assertThat(search(token(nurse, "nurse")).statusCode()).isEqualTo(400); // no parameter
     assertThat(search(token(nurse, "nurse"), "name", "n").statusCode()).isEqualTo(400);
+    // AC-SP.1: 2 characters are rejected with the documented error, 3 are accepted
+    var two = search(token(nurse, "nurse"), "name", "ng");
+    assertThat(two.statusCode()).isEqualTo(400);
+    assertThat(two.body()).contains("validation-failed").doesNotContain("entry");
+    assertThat(search(token(nurse, "nurse"), "name", "ngu").statusCode()).isEqualTo(200);
+    // the same two letters, composed and decomposed
+    assertThat(search(token(nurse, "nurse"), "name", "\u00c1n").statusCode()).isEqualTo(400);
+    assertThat(search(token(nurse, "nurse"), "name", "A\u0301n").statusCode()).isEqualTo(400);
     assertThat(search(token(nurse, "nurse"), "address", "Hanoi").statusCode()).isEqualTo(400);
     assertThat(search(token(nurse, "nurse"), "name", "nguyen", "_page_token", "x").statusCode())
         .isEqualTo(400);

@@ -3,6 +3,11 @@ package org.shp.messaging;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
+import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanContext;
+import io.opentelemetry.api.trace.TraceFlags;
+import io.opentelemetry.api.trace.TraceState;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -83,6 +88,28 @@ class MessagingRabbitTest {
   }
 
   @Test
+  void envelopeTraceSurvivesRabbitMqOutsideProducerScope() throws Exception {
+    SpanContext parent =
+        SpanContext.create(
+            "4bf92f3577b34da6a3ce929d0e0e4736",
+            "00f067aa0ba902b7",
+            TraceFlags.getSampled(),
+            TraceState.getDefault());
+    CloudEvent evt;
+    var scope = Span.wrap(parent).makeCurrent();
+    try {
+      evt = booked();
+    } finally {
+      scope.close();
+    }
+    publisher.publish(evt);
+    await().atMost(Duration.ofSeconds(20)).until(() -> recorder.contexts.containsKey(evt.id()));
+    SpanContext child = recorder.contexts.get(evt.id());
+    assertThat(child.getTraceId()).isEqualTo(parent.getTraceId());
+    assertThat(child.getSpanId()).isNotEqualTo(parent.getSpanId());
+  }
+
+  @Test
   void duplicateDeliveryIsHandledOnce() throws Exception {
     CloudEvent evt = booked();
     publisher.publish(evt);
@@ -149,8 +176,9 @@ class MessagingRabbitTest {
 
     @Bean
     Consumer<org.springframework.messaging.Message<byte[]>> testIn(
-        InMemoryInbox inbox, Recorder recorder) {
-      return EventConsumers.idempotent("test-svc", Set.of(BOOKED), inbox, recorder::handle);
+        OpenTelemetry telemetry, InMemoryInbox inbox, Recorder recorder) {
+      return EventConsumers.idempotent(
+          telemetry, "test-svc", Set.of(BOOKED), inbox, recorder::handle);
     }
   }
 
@@ -186,9 +214,11 @@ class MessagingRabbitTest {
 
   static final class Recorder {
     private final Map<String, AtomicInteger> attempts = new ConcurrentHashMap<>();
+    private final Map<String, SpanContext> contexts = new ConcurrentHashMap<>();
     private final Set<String> failing = ConcurrentHashMap.newKeySet();
 
     void handle(CloudEvent evt) {
+      contexts.put(evt.id(), Span.current().getSpanContext());
       attempts.computeIfAbsent(evt.id(), k -> new AtomicInteger()).incrementAndGet();
       if (failing.contains(evt.id())) {
         throw new IllegalStateException("simulated failure");

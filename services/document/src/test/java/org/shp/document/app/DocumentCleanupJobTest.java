@@ -178,7 +178,7 @@ class DocumentCleanupJobTest {
       }
 
       @Override
-      public SignedUrl uploadUrl(String container, String path) {
+      public SignedUrl uploadUrl(String container, String path, String contentType) {
         throw new UnsupportedOperationException();
       }
 

@@ -4,7 +4,7 @@
 
 | Topic | Convention |
 |---|---|
-| Format | **CloudEvents 1.0**, JSON (`application/cloudevents+json`) |
+| Format | **CloudEvents 1.0**, structured JSON; the message declares content-type `application/json` (not `application/cloudevents+json`, see Publishing). The Python bus publishes the same way; `EventConsumers` also rebuilds the envelope from `ce_*` headers for old messages that still carry `application/cloudevents+json` |
 | Name (`type`) | `shp.<context>.<event>.v<N>`; breaking changes → `v2`, published in parallel with `v1` for at least one sprint |
 | Publishing | **Transactional outbox** (`outbox` table/collection in the same transaction as the data change); the relay polls every 1 second and publishes to the bus, marking `publishedAt` |
 | Delivery | **At least once**; consumers **must be idempotent** using the `inbox` table (`consumer`, `messageId` = CloudEvents `id`) |
@@ -12,19 +12,19 @@
 | Bus | Cloud: Azure Service Bus, 1 topic `shp-events`, each consumer has a subscription with a filter on `type`. Local: RabbitMQ topic exchange `shp-events`, each consumer has a queue. Same Spring Cloud Stream abstraction |
 | Retry/DLQ | At most 5 deliveries (backoff 10 seconds, 1, 5, 15 minutes); exceeded → the subscription's dead-letter queue; alert when the DLQ has messages (OBS-03); replay tooling provided by SA |
 | Data | **No PII**: only IDs, codes, times, statuses. No names, phone numbers, email, diagnosis, content |
-| Trace | The CloudEvents extension `traceparent` carries trace context across the bus |
+| Trace | The CloudEvents extension `traceparent` captures the active producer span when the event is created; the outbox relay preserves the envelope, and consumers start a CONSUMER span from that context. Missing or invalid trace context starts a new trace |
 | Limit | ≤ 64 KB/event |
 
 ### 1.1 Implementation (library `libs/java/shp-messaging`)
 
 | Topic | Implementation |
 |---|---|
-| Publishing | `StreamEventPublisher` (implements `EventPublisher`) sends via `StreamBridge` to the binding `shp-events-out-0` (destination `shp-events`); the body is the full CloudEvent JSON (structured) but declares content-type `application/json`, because with `application/cloudevents+json` Spring Cloud Function extracts the envelope into headers. The service's outbox relay calls this publisher |
+| Publishing | `StreamEventPublisher` (implements `EventPublisher`) sends via `StreamBridge` to the binding `shp-events-out-0` (destination `shp-events`); the body is the full CloudEvent JSON (structured) but declares content-type `application/json`, because with `application/cloudevents+json` Spring Cloud Function extracts the envelope into headers. The service's outbox relay calls this publisher. A `PoisonEventException` is not retried (`retryable-exceptions` in `messaging.properties`): one attempt, then the DLQ |
 | Headers on publish | `type` = CloudEvents `type` (Service Bus: application property used in the SQL filter `type IN (...)`; RabbitMQ: routing key); Service Bus: `MessageId` = CloudEvents `id` (the topic enables duplicate detection for 10 minutes), `SessionId` = `subject` |
 | Binder | Both binders are available in the library, selected by `SHP_MESSAGING_BINDER`: `rabbit` (default, local) or `servicebus` (uat/prod, sign in with Workload Identity, no connection string; `SHP_SERVICEBUS_NAMESPACE` is the namespace name, not the host). Service Bus consumer defaults: entity type topic, `session-enabled`, `requeue-rejected` ([ADR-0019](../adr/0019-service-bus-binder-wiring.md)) |
-| Receiving | A service declares a `Consumer<Message<byte[]>>` bean built with `EventConsumers.idempotent(consumer, types, inbox, handler)`: parse + validate the schema, skip unregistered `type`s, process inside `inbox.handleOnce` (duplicate → skip). Binding `<name>-in-0`, destination `shp-events`, `group` = service name (RabbitMQ: queue `shp-events.<service>`; Service Bus: subscription with the same name, `session-enabled`) |
+| Receiving | A service declares a `Consumer<Message<byte[]>>` bean built with `EventConsumers.idempotent(telemetry, consumer, types, inbox, handler)`: parse + validate the schema, skip unregistered `type`s, process inside `inbox.handleOnce` (duplicate → skip). Binding `<name>-in-0`, destination `shp-events`, `group` = service name (RabbitMQ: queue `shp-events.<service>`; Service Bus: subscription with the same name, `session-enabled`) |
 | Retry/DLQ | Handler throws an exception → no ack. Service Bus: no in-process retry (`max-attempts` follows the binder: rabbit 5, servicebus 1); the broker redelivers up to `max_delivery_count = 5` then dead-letters. RabbitMQ: 5 in-process attempts (backoff 1 → 10 seconds, local does not need to wait 15 minutes) then moves to `shp-events.<service>.dlq` |
-| Schema-invalid event | Treated as a permanent failure: throws `PoisonEventException`, enters the DLQ after 5 attempts as above; the log contains only `id`, `type`, and the failing field name (does not log `data`) |
+| Schema-invalid event | Treated as a permanent failure: throws `PoisonEventException`, not retried (`retryable-exceptions` in `messaging.properties`), one attempt then the DLQ (other errors keep 5 attempts); the log contains only `id`, `type`, and the failing field name (does not log `data`) |
 
 ### Sample envelope
 ```json
@@ -58,6 +58,10 @@ The JSON Schema for each `data` is in `contracts/events/<context>/<event>.v1.jso
 | E9 | `shp.document.document-released.v1` | document | notification | `release` |
 | E10 | `shp.ml.no-show-scored.v1` | ml | notification | after processing E1 |
 | E11 | `shp.audit.recorded.v1` | **every service** | audit | every operation that needs audit |
+| E12 | `shp.audit.break-glass-alert.v1` | audit | notification | break-glass review created (status `new`) |
+| E13 | `shp.clinical.consent-changed.v1` | clinical | ai, ml | patient/guardian grants or withdraws processing consent (C33) |
+| E14 | `shp.clinical.data-request-submitted.v1` | clinical | notification | patient submits a personal data export request (C35) |
+| E15 | `shp.clinical.data-request-resolved.v1` | clinical | notification | DPO approves (package ready) or rejects a data export request (C36) |
 
 ## 3. Payload (`data`)
 
@@ -117,15 +121,30 @@ two contradictory notifications.
 `data` follows the schema in [05](05-storage-audit-blob.md) §1.1. Every service emits it using the common library (audit middleware, task SHR-08).
 If the bus is unavailable, the event stays in the outbox and is published when the bus recovers (audit is not lost).
 
+### E12 `audit.break-glass-alert.v1`
+`{ reviewId, occurredAt }` — emitted atomically in the same transaction as creating a `new` break-glass review in `services/audit`. Contains only the opaque review UUID and occurrence timestamp (no PII, no reason, no clinical data). `notification` consumes it idempotently and schedules independent email and push deliveries to authorized DPO recipients within the 5-minute AC-10.1 SLA.
+
+### E13 `clinical.consent-changed.v1` (needs SA agreement)
+`{ consentId, patientId, purpose, status: "granted"|"withdrawn", version, termsVersion, recordedAt }` — emitted atomically in the same transaction as appending a versioned consent record in `clinical.consents` (C33). Contains no PII.
+- `ai` consumes E13 idempotently: on `status=withdrawn` for `purpose=ai-processing`, purges all `summary_cache` entries for `patientId`. (AI still checks C34 synchronously at request/job time as the authoritative gate.)
+- `ml` consumes E13 idempotently: records per-patient consent state so withdrawn patients are excluded from future training sets. (ML still checks C34 synchronously before scoring.)
+
+### E14 `clinical.data-request-submitted.v1` (design only in Part 1, needs SA agreement)
+`{ requestId, patientId, requestedAt }` — emitted atomically when a new pending data export request is created (C35). `notification` notifies DPO recipients (and reminds after 48 hours if still pending).
+
+### E15 `clinical.data-request-resolved.v1` (design only in Part 1, needs SA agreement)
+`{ requestId, patientId, status: "ready"|"rejected", resolvedAt, expiresAt? }` — emitted when a data export package is ready for download or the request is rejected (C36). `notification` notifies the patient (no clinical data or password in the event; the one-time encryption password is sent via email).
+
 ## 4. Event flow diagram
 
 ```mermaid
 flowchart LR
     SCH[scheduling] -->|E1 E2 E3 E4 E5| BUS((shp-events))
-    CLN[clinical] -->|E6 E7| BUS
+    CLN[clinical] -->|E6 E7 E13 E14 E15| BUS
     DOC[document] -->|E8 E9| BUS
     ML[ml] -->|E10| BUS
     ALL[all services] -->|E11| BUS
+    AUD -->|E12| BUS
     BUS --> NTF[notification]
     BUS --> ML
     BUS --> CLN

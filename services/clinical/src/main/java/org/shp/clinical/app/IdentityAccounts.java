@@ -9,6 +9,11 @@ import org.shp.clinical.domain.IdentityAccount;
 public interface IdentityAccounts {
   Optional<IdentityAccount> find(String subject);
 
+  /** True when {@code fhirUser} is already linked to an account. */
+  default boolean existsByFhirUser(String fhirUser) {
+    return false;
+  }
+
   /** Accounts ordered by subject, strictly after {@code afterSubject} (null = from the start). */
   List<IdentityAccount> page(String afterSubject, int limit);
 

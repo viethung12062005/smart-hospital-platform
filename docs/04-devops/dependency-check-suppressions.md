@@ -20,6 +20,14 @@ The `checks / dependency-check` job (OWASP Dependency-Check, reusable workflow `
 |---|---|---|---|---|---|
 | `pkg:npm/picomatch@4.0.7` | GHSA-fc5q-39xc-vjpf (ReDoS, CVSS 7.5, affected `<= 4.0.7`) | No patched version exists (4.0.7 is the latest release). `"dev": true` in `web/package-lock.json`, pulled only by vite, vitest, tinyglobby and fdir; not in any runtime image | 2026-11-18 | 2027-01-17 | a fixed picomatch is released and `web/package-lock.json` uses it |
 
+## pip-audit exceptions (Python services)
+
+The `ci / ci` job of a Python service runs `pip-audit`, which fails on any known vulnerability. An exception is one line `<advisory id> <YYYY-MM-DD>` in the `pip-audit-exceptions` input of `.github/workflows/svc-<service>.yml` (reusable workflow `python-ci.yml`, templates `v0.2.1` or later). The policy above applies: one advisory per line, 60 days at most, and from that date on the line itself fails the job until it is removed or reviewed again. All other findings still fail the job.
+
+| Package | Advisory | Why | Review | Expires | Remove when |
+|---|---|---|---|---|---|
+| `lightgbm` `<= 4.7.0` (`services/ml`, runtime image) | [GHSA-fhjh-xqqj-cjf5](https://github.com/advisories/GHSA-fhjh-xqqj-cjf5), CVE-2026-92786, CVSS v4 8.5 (High): a crafted text model causes an out-of-bounds write during SHAP prediction | No fixed release exists. Accepted under rule 4 as unreachable: the service never asks for SHAP values (`pred_contrib`), and `services/ml/src/shp_ml/model_text.py` checks the tree structure and the parameter section of every model text and rejects a malformed one before LightGBM reads it (`services/ml/tests/test_model_text.py`) | 2026-12-22, independent review on the PR | 2027-01-31 | a fixed LightGBM is released: raise the minimum version in `services/ml/pyproject.toml`, delete the line and this row; keep the structural check |
+
 ## How to review it
 
 - Open the file and check each `<suppress>` against the table above: package, advisory, `until`, notes complete.

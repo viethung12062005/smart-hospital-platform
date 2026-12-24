@@ -17,6 +17,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, Field
 from pymongo import DESCENDING, MongoClient
 
+from shp_ml.consent import ClinicalConsentChecker, ConsentChecker, FailClosedConsentChecker
 from shp_ml.consumer import TYPES, NoShowConsumer, iso
 from shp_ml.features import FEATURES
 from shp_ml.monitor import start_daily
@@ -27,7 +28,9 @@ from shp_ml.store import ensure_schema
 from shp_platform import audit, events, mongo
 from shp_platform.bus import Bus, RabbitBus, start_consumer
 from shp_platform.errors import ShpError, install_error_handlers
+from shp_platform.logging import configure_logging
 from shp_platform.security import Authenticator, AuthSettings, Principal
+from shp_platform.service_token import ServiceTokenProvider, StaticToken
 from shp_platform.telemetry import install_tracing
 
 LOG = logging.getLogger("shp.ml")
@@ -95,13 +98,41 @@ def build_app(
             start_daily(st.db, st.holder, stop)  # ML-10: 02:00 Vietnam time
             bus = make_bus(st.settings)
             if bus is not None:
-                consumer = NoShowConsumer(st.client, st.db, st.holder, st.settings.consumer_name)
+                import os
+
+                checker: ConsentChecker = FailClosedConsentChecker()
+                clinical_url = st.settings.clinical_url or os.environ.get("SHP_CLINICAL_URL", "")
+                if clinical_url:
+                    tok_url = os.environ.get("OIDC_TOKEN_ENDPOINT") or os.environ.get("TOKEN_ENDPOINT", "")
+                    cid = os.environ.get("OIDC_CLIENT_ID") or os.environ.get("CLIENT_ID", "svc-ml")
+                    csec = os.environ.get("OIDC_CLIENT_SECRET") or os.environ.get("CLIENT_SECRET", "")
+                    cfile = os.environ.get("OIDC_CLIENT_ASSERTION_FILE") or os.environ.get("CLIENT_ASSERTION_FILE", "")
+                    if tok_url:
+                        tokens = ServiceTokenProvider(tok_url, cid, csec, assertion_file=cfile)
+                        checker = ClinicalConsentChecker(clinical_url, tokens)
+                    else:
+                        checker = ClinicalConsentChecker(clinical_url, StaticToken())
+                else:
+                    LOG.warning(
+                        "ML consumer starting without CLINICAL_URL / SHP_CLINICAL_URL; "
+                        "all no-show scoring will fail closed as consent-unavailable"
+                    )
+                consumer = NoShowConsumer(
+                    st.client, st.db, st.holder, st.settings.consumer_name, consent_checker=checker
+                )
                 start_consumer(
                     bus,
                     st.settings.consumer_name,
                     TYPES,
                     lambda raw, n: (
-                        events.consume(raw, st.settings.consumer_name, consumer.handle, _NoInbox(), n).outcome
+                        events.consume(
+                            raw,
+                            st.settings.consumer_name,
+                            consumer.handle,
+                            _NoInbox(),
+                            n,
+                            tracer=tracing.get_tracer(__name__),
+                        ).outcome
                     ),
                     stop,
                 )
@@ -111,7 +142,7 @@ def build_app(
 
     app = FastAPI(title="shp-ml", version="0.1.0", lifespan=lifespan)
     install_error_handlers(app)
-    install_tracing(app, "ml")
+    tracing = install_tracing(app, "ml")
 
     def state() -> State:
         return holder_box["state"]
@@ -145,10 +176,14 @@ def build_app(
     def metrics() -> Response:
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
+    def refused(request: Request, principal: Principal, reason: str) -> None:
+        """A role refusal on a prediction is an audited decision (NFR-SEC5); the appointment id is not in the record."""
+        _audit(state(), principal, request, "Appointment", None, "denied", reason=reason)
+
     @app.get("/api/v1/ml/predictions")
     def get_prediction(
         request: Request,
-        principal: Annotated[Principal, Depends(auth.require_roles("nurse", "admin"))],
+        principal: Annotated[Principal, Depends(auth.require_roles("nurse", "admin", on_deny=refused))],
         appointment: Annotated[uuid.UUID, Query()],
     ) -> dict[str, Any]:
         st = state()
@@ -221,7 +256,15 @@ class _NoInbox:
         return None
 
 
-def _audit(st: State, p: Principal, request: Request, resource: str, patient_id: str | None, outcome: str) -> None:
+def _audit(
+    st: State,
+    p: Principal,
+    request: Request,
+    resource: str,
+    patient_id: str | None,
+    outcome: str,
+    reason: str | None = None,
+) -> None:
     if st.client is None or st.db is None:
         return
     rec = audit.build(
@@ -233,6 +276,7 @@ def _audit(st: State, p: Principal, request: Request, resource: str, patient_id:
         resource=resource,
         patient_id=uuid.UUID(patient_id) if patient_id else None,
         purpose_of_use="HOPERAT",
+        reason=reason,
         trace_id=request.headers.get("x-request-id"),
         client_ip=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
@@ -269,4 +313,5 @@ def _default_state() -> State:
     return State(s, client, holder, registry)
 
 
+configure_logging(service="ml")
 app = build_app(_default_state, Authenticator(AuthSettings.from_env()), Settings().callers())

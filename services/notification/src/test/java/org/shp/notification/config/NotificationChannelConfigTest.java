@@ -36,16 +36,25 @@ class NotificationChannelConfigTest {
 
   @Test
   void defaultsToFakeAdaptersForEveryChannel() {
-    runner.run(context -> {
-      List<String> names =
-          context.getBeansOfType(NotificationChannel.class).values().stream()
-              .map(NotificationChannel::channelName)
-              .sorted()
-              .toList();
-      assertThat(names).containsExactly("email", "push", "sms");
-      assertThat(context.getBeansOfType(NotificationChannel.class).values())
-          .allMatch(FakeNotificationChannel.class::isInstance);
-    });
+    runner
+        .withPropertyValues("spring.profiles.active=test")
+        .run(context -> {
+          List<String> names =
+              context.getBeansOfType(NotificationChannel.class).values().stream()
+                  .map(NotificationChannel::channelName)
+                  .sorted()
+                  .toList();
+          assertThat(names).containsExactly("email", "push", "sms");
+          assertThat(context.getBeansOfType(NotificationChannel.class).values())
+              .allMatch(FakeNotificationChannel.class::isInstance);
+        });
+  }
+
+  @Test
+  void omitsFakeAdaptersOutsideLocalAndTestProfiles() {
+    runner
+        .withPropertyValues("spring.profiles.active=prod")
+        .run(context -> assertThat(context.getBeansOfType(NotificationChannel.class)).isEmpty());
   }
 
   @Test

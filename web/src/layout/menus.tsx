@@ -1,15 +1,19 @@
 import {
+  IconBell,
   IconCalendarPlus,
   IconCalendarSearch,
   IconCalendarTime,
   IconClipboardHeart,
+  IconHistory,
   IconHome,
+  IconShieldCheck,
   IconCoin,
   IconFileText,
   IconListCheck,
   IconBooks,
   IconMessageChatbot,
   IconStethoscope,
+  IconUserCog,
   IconUserEdit,
   IconUserPlus,
   IconUserSearch,
@@ -43,7 +47,10 @@ export const MENU: readonly MenuGroup[] = [
     title: 'groupRecord',
     links: [
       { href: '/profile', label: 'profile', icon: <IconUserEdit />, roles: ['patient'] },
+      { href: '/notifications/preferences', label: 'notificationPreferences', icon: <IconBell />, roles: ['patient'] },
       { href: '/documents', label: 'myDocuments', icon: <IconFileText />, roles: ['patient'] },
+      { href: '/privacy', label: 'privacy', icon: <IconShieldCheck />, roles: ['patient'] },
+      { href: '/my-access-log', label: 'myAccessLog', icon: <IconHistory />, roles: ['patient'] },
       { href: '/registration', label: 'registerPatient', icon: <IconUserPlus />, roles: ['nurse'] },
     ],
   },
@@ -74,9 +81,27 @@ export const MENU: readonly MenuGroup[] = [
   {
     title: 'groupAi',
     links: [
+      { href: '/staff/extractions', label: 'extractions', icon: <IconFileText />, roles: ['doctor', 'nurse'] },
       { href: '/assistant', label: 'assistant', icon: <IconMessageChatbot />, roles: ['doctor', 'nurse'] },
-      { href: '/knowledge', label: 'knowledge', icon: <IconBooks />, roles: ['doctor', 'admin'] },
+      { href: '/knowledge', label: 'knowledge', icon: <IconBooks />, roles: ['admin'] },
       { href: '/ai-usage', label: 'aiUsage', icon: <IconCoin />, roles: ['admin'] },
+    ],
+  },
+  {
+    title: 'groupAudit',
+    links: [
+      {
+        href: '/staff-accounts',
+        label: 'staffAccounts',
+        icon: <IconUserCog />,
+        roles: ['admin'],
+      },
+      {
+        href: '/audit',
+        label: 'audit',
+        icon: <IconShieldCheck />,
+        roles: ['admin', 'dpo'],
+      },
     ],
   },
 ];

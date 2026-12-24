@@ -24,12 +24,14 @@ class BreakGlassReviewServiceTest {
   private static final Instant NOW = Instant.parse("2026-12-12T15:00:00Z");
 
   private MongoBreakGlassReviewStore store;
+  private BreakGlassAlertPublisher alertPublisher;
   private BreakGlassReviewService service;
 
   @BeforeEach
   void setUp() {
     store = mock(MongoBreakGlassReviewStore.class);
-    service = new BreakGlassReviewService(store, Clock.fixed(NOW, ZoneOffset.UTC));
+    alertPublisher = mock(BreakGlassAlertPublisher.class);
+    service = new BreakGlassReviewService(store, Clock.fixed(NOW, ZoneOffset.UTC), alertPublisher);
   }
 
   @Test
@@ -52,27 +54,29 @@ class BreakGlassReviewServiceTest {
     assertThat(review.reason()).isEqualTo("Fake emergency reason");
     assertThat(review.occurredAt()).isEqualTo(NOW);
     assertThat(review.decision()).isNull();
+
+    verify(alertPublisher).publish("event-1", NOW);
   }
 
   @Test
   void deniedBreakGlassDoesNotCreateReview() {
     assertThat(service.onRecorded("event-1", event("break-glass-start", "denied"))).isEmpty();
 
-    verifyNoInteractions(store);
+    verifyNoInteractions(store, alertPublisher);
   }
 
   @Test
   void failedBreakGlassDoesNotCreateReview() {
     assertThat(service.onRecorded("event-1", event("break-glass-start", "error"))).isEmpty();
 
-    verifyNoInteractions(store);
+    verifyNoInteractions(store, alertPublisher);
   }
 
   @Test
   void ordinaryAuditEventDoesNotCreateReview() {
     assertThat(service.onRecorded("event-1", event("read", "success"))).isEmpty();
 
-    verifyNoInteractions(store);
+    verifyNoInteractions(store, alertPublisher);
   }
 
   @Test
@@ -86,6 +90,7 @@ class BreakGlassReviewServiceTest {
     assertThat(service.onRecorded("event-1", data)).isEmpty();
 
     verify(store, times(2)).add(any(BreakGlassReview.class));
+    verify(alertPublisher, times(1)).publish("event-1", NOW);
   }
 
   @Test

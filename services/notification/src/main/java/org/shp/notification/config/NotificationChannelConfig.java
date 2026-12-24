@@ -14,6 +14,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
 import org.springframework.mail.javamail.JavaMailSender;
 
 /**
@@ -25,6 +26,7 @@ import org.springframework.mail.javamail.JavaMailSender;
 public class NotificationChannelConfig {
 
   @Bean
+  @Profile({"local", "test"})
   @ConditionalOnProperty(
       name = "shp.notification.channel.push.mode",
       havingValue = "fake",
@@ -65,6 +67,7 @@ public class NotificationChannelConfig {
   }
 
   @Bean
+  @Profile({"local", "test"})
   @ConditionalOnProperty(
       name = "shp.notification.channel.email.mode",
       havingValue = "fake",
@@ -81,6 +84,7 @@ public class NotificationChannelConfig {
   }
 
   @Bean
+  @Profile({"local", "test"})
   @ConditionalOnProperty(
       name = "shp.notification.channel.sms.mode",
       havingValue = "fake",

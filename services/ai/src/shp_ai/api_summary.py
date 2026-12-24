@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, FastAPI, Header, Request
 from pydantic import BaseModel
 
 from shp_ai import main, usage
-from shp_ai.deps import Deps, record_audit
+from shp_ai.deps import Deps, record_audit, refusal_hook
 from shp_ai.llm_config import cost_usd
 from shp_ai.summary.clinical import ClinicalReader, Evidence
 from shp_ai.summary.service import AI_LABEL, TASK, TIMELINE_LABEL, summarize
@@ -45,11 +45,14 @@ def _data_version(ev: list[Evidence]) -> str:
 
 def ensure_indexes(db: Any) -> None:
     db.summary_cache.create_index("createdAt", expireAfterSeconds=int(CACHE_TTL.total_seconds()))
+    db.summary_cache.create_index("patientId")
 
 
 def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> None:
     r = APIRouter(prefix="/api/v1/ai")
-    doctor = auth.require_roles("doctor")
+    # Clinical (matrix AI4, contracts/authz/matrix.yaml header line 30: admin/dpo never touch clinical data).
+    # Refusing an admin or dpo account that also holds the doctor role is this service's reading of that rule.
+    doctor = auth.require_roles("doctor", clinical=True, on_deny=refusal_hook(deps, "ai-summary", "Patient"))
 
     @r.post("/patients/{patient_id}/summary")
     def summary(
@@ -60,8 +63,6 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         body: SummaryBody | None = None,
     ) -> dict[str, Any]:
         d = deps()
-        if not idempotency_key:
-            raise ShpError("idempotency-key-required")
         pid = str(patient_id)
         via = d.directory.care_via(p, pid)
         if via is None:
@@ -77,11 +78,66 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             )
             raise ShpError("no-care-relationship")
         purpose = "ETREAT" if via == "break-glass" else "TREAT"
+        # Consent check at time of use (AC-CS.1, AC-SM.1): MUST run before idempotency replay,
+        # cache lookup, clinical fetch, and model invocation; fails closed when unreachable.
+        try:
+            consented = d.directory.has_ai_consent(pid)
+        except ShpError:
+            record_audit(
+                d,
+                p,
+                request,
+                action="ai-summary",
+                resource=f"Patient/{pid}",
+                outcome="error",
+                patient_id=pid,
+                purpose=purpose,
+                reason="consent-check-unavailable",
+            )
+            raise
+        if not consented:
+            record_audit(
+                d,
+                p,
+                request,
+                action="ai-summary",
+                resource=f"Patient/{pid}",
+                outcome="denied",
+                patient_id=pid,
+                purpose=purpose,
+                reason="consent-required",
+            )
+            raise ShpError("consent-required")
+        if not idempotency_key:
+            # the access decisions above come first; a caller allowed to read gets the header answer with its purpose
+            record_audit(
+                d,
+                p,
+                request,
+                action="ai-summary",
+                resource=f"Patient/{pid}",
+                outcome="error",
+                patient_id=pid,
+                purpose=purpose,
+                reason="idempotency-key-required",
+            )
+            raise ShpError("idempotency-key-required")
         since = (body.since() if body else None) or (datetime.now(UTC) - timedelta(days=30 * DEFAULT_MONTHS)).date()
         idem = Idempotency(d.db)
         scope_key = f"summary:{pid}"
         replay = idem.begin(p.subject, scope_key, idempotency_key, request_hash({"p": pid, "from": str(since)}))
         if replay is not None:
+            # the cached answer is still patient data handed to the doctor: it is audited like a fresh one (NFR-SEC5)
+            record_audit(
+                d,
+                p,
+                request,
+                action="ai-summary",
+                resource=f"Patient/{pid}",
+                patient_id=pid,
+                purpose=purpose,
+                reason="idempotent-replay",
+            )
             return dict(replay["body"])
         try:
             exchanger = d.extras["exchanger"]
@@ -95,7 +151,9 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             if cached is not None:
                 out = dict(cached["response"])
             else:
-                res = summarize(d.router, ev, reader.practitioner_names)
+                # read only when a model is about to be called; a failed lookup ends the request before that call
+                names = (*reader.practitioner_names, *reader.patient_names(pid)) if ev else ()
+                res = summarize(d.router, ev, names)
                 cfg = d.extras["llm_config"]
                 for a in res.attempts:
                     usage.record(d.db, TASK, a, cost_usd(cfg, a.provider, a.tokens_in, a.tokens_out), "doctor")
@@ -116,10 +174,23 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                     }
                     out["promptVersion"] = res.prompt_version
                 d.db.summary_cache.replace_one(
-                    {"_id": cache_id}, {"_id": cache_id, "response": out, "createdAt": datetime.now(UTC)}, upsert=True
+                    {"_id": cache_id},
+                    {"_id": cache_id, "patientId": pid, "response": out, "createdAt": datetime.now(UTC)},
+                    upsert=True,
                 )
         except Exception:
             idem.abandon(p.subject, scope_key, idempotency_key)
+            record_audit(
+                d,
+                p,
+                request,
+                action="ai-summary",
+                resource=f"Patient/{pid}",
+                outcome="error",
+                patient_id=pid,
+                purpose=purpose,
+                reason="summary-failed",
+            )
             raise
         idem.finish(p.subject, scope_key, idempotency_key, 200, out)
         reason = f"mode={out.get('mode', 'ai')} records={len(ev)} dropped={out['droppedItems']}"

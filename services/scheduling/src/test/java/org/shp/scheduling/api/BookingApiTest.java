@@ -625,6 +625,68 @@ class BookingApiTest {
   }
 
   @Test
+  @DisplayName("BR-04: late-day slot on calendar day today+30 in Vietnam time books without 422")
+  void lateSlotOnDayPlus30InVietnamTimeBooks() throws Exception {
+    java.time.LocalDate day30Vn =
+        java.time.LocalDate.ofInstant(
+                clock.instant(), org.shp.scheduling.app.BookingService.VN_ZONE)
+            .plusDays(30);
+    Instant eveningDay30 =
+        day30Vn.atTime(22, 0).atZone(org.shp.scheduling.app.BookingService.VN_ZONE).toInstant();
+    UUID slotDay30 = data.slot(schedule, doctor, "cardiology", "free", eveningDay30);
+    var res = book(patientAToken, "key-api-day30-vn", params(slotDay30, null, null, null));
+    assertThat(res.statusCode()).isEqualTo(201);
+  }
+
+  @Test
+  @DisplayName(
+      "freshness: newly registered patient and newly linked child work without 60s cache lag")
+  void newlyRegisteredPatientAndNewlyLinkedChildResolveImmediately() throws Exception {
+    // 1) Unlinked caller hits 403, registers, and immediately books without waiting for MISS_TTL.
+    String freshSub = "fresh-patient-" + UUID.randomUUID();
+    String freshToken = token(freshSub, List.of("patient"));
+    assertThat(
+            book(freshToken, "key-fresh-unlinked", params(freeSlot(2), null, null, null))
+                .statusCode())
+        .isEqualTo(403);
+
+    UUID freshPatientId = UUID.randomUUID();
+    identityLinks.links.put(
+        freshSub, new IdentityLink("Patient", freshPatientId.toString(), false));
+    assertThat(
+            book(freshToken, "key-fresh-linked", params(freeSlot(2), null, null, null))
+                .statusCode())
+        .isEqualTo(201);
+
+    // 2) Now freshSub is cached for 60s with empty linkedProfiles; add a child link and immediately
+    //    book + read + cancel for that child within the 60s window!
+    UUID newChildId = UUID.randomUUID();
+    identityLinks.links.put(
+        freshSub,
+        new IdentityLink(
+            "Patient",
+            freshPatientId.toString(),
+            false,
+            List.of(new LinkedProfile(newChildId.toString(), "guardian", "full", null))));
+
+    var childBook =
+        book(freshToken, "key-fresh-child", params(freeSlot(3), newChildId, null, null));
+    assertThat(childBook.statusCode()).isEqualTo(201);
+    String apptId = JSON.readTree(childBook.body()).path("id").asString();
+
+    try (var http = HttpClient.newHttpClient()) {
+      var readRes =
+          http.send(
+              HttpRequest.newBuilder(url("/fhir/Appointment/" + apptId))
+                  .header(HttpHeaders.AUTHORIZATION, "Bearer " + freshToken)
+                  .GET()
+                  .build(),
+              HttpResponse.BodyHandlers.ofString());
+      assertThat(readRes.statusCode()).isEqualTo(200);
+    }
+  }
+
+  @Test
   @DisplayName("application/json is accepted as well as application/fhir+json")
   void plainJsonContentTypeWorks() throws Exception {
     var req =

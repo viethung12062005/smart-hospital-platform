@@ -4,6 +4,7 @@ import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 import org.bson.Document;
+import org.shp.notification.app.ReminderService;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -46,18 +47,34 @@ public class MongoReminderManagementStore {
   }
 
   /**
-   * Atomically requeues a dead-lettered reminder if its appointment has not started. A reminder
-   * cancelled by the appointment.cancelled consumer is no longer dead-lettered, so it is refused.
+   * Returns true when {@code subjectRef} is recorded as closed (cancelled or rescheduled) in {@code
+   * reminder_appointment_states}.
+   */
+  public boolean isAppointmentClosed(String subjectRef) {
+    if (subjectRef == null || subjectRef.isBlank()) {
+      return false;
+    }
+    return mongo.exists(
+        Query.query(Criteria.where("_id").is(subjectRef)), ReminderService.APPOINTMENT_STATES);
+  }
+
+  /**
+   * Atomically requeues a dead-lettered reminder. For appointment reminders ({@code
+   * requireFutureStart = true}), requires {@code appointmentStart > now}. For cancellation and
+   * result-available notices ({@code requireFutureStart = false}), allows retry regardless of
+   * {@code appointmentStart}. Preserves original {@code scheduledAt} for SLA reporting while
+   * recording {@code manualRetryAt} so backlog expiry does not immediately discard the retry.
    */
   public boolean retryDeadLetter(String reminderId, Instant now) {
-    Query query =
-        Query.query(
-            Criteria.where("_id")
-                .is(reminderId)
-                .and("status")
-                .is("dead-lettered")
-                .and("appointmentStart")
-                .gt(Date.from(now)));
+    return retryDeadLetter(reminderId, now, true);
+  }
+
+  public boolean retryDeadLetter(String reminderId, Instant now, boolean requireFutureStart) {
+    Criteria criteria = Criteria.where("_id").is(reminderId).and("status").is("dead-lettered");
+    if (requireFutureStart) {
+      criteria = criteria.and("appointmentStart").gt(Date.from(now));
+    }
+    Query query = Query.query(criteria);
 
     Update update =
         new Update()
@@ -65,6 +82,7 @@ public class MongoReminderManagementStore {
             .set("attempts", 0)
             .set("preSendInterruptions", 0)
             .set("dueAt", Date.from(now))
+            .set("manualRetryAt", Date.from(now))
             .set("lockedUntil", null)
             .set("completedAt", null)
             .set("updatedAt", Date.from(now));

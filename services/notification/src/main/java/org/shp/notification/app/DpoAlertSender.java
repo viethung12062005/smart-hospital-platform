@@ -4,6 +4,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import org.shp.notification.config.NotificationChannelSettings;
+import org.shp.notification.config.NotificationProductionGuardConfig;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import org.springframework.stereotype.Service;
 
 /**
@@ -26,8 +31,31 @@ public class DpoAlertSender {
           + "to review the event.";
 
   private final Map<String, NotificationChannel> channels;
+  private final NotificationChannelSettings channelSettings;
+  private final boolean allowSimulatedChannels;
 
   public DpoAlertSender(List<NotificationChannel> adapters) {
+    this(adapters, new NotificationChannelSettings(List.of(EMAIL, PUSH)), true);
+  }
+
+  @Autowired
+  public DpoAlertSender(
+      ObjectProvider<NotificationChannel> adapters,
+      NotificationChannelSettings channelSettings,
+      Environment environment) {
+    this(
+        adapters.orderedStream().toList(),
+        channelSettings,
+        NotificationProductionGuardConfig.isLocalOrTestProfile(environment));
+  }
+
+  public DpoAlertSender(
+      List<NotificationChannel> adapters,
+      NotificationChannelSettings channelSettings,
+      boolean allowSimulatedChannels) {
+    this.channelSettings =
+        channelSettings == null ? NotificationChannelSettings.emailOnly() : channelSettings;
+    this.allowSimulatedChannels = allowSimulatedChannels;
     Map<String, NotificationChannel> registered = new HashMap<>();
 
     for (NotificationChannel adapter : adapters) {
@@ -56,10 +84,18 @@ public class DpoAlertSender {
       throw new IllegalArgumentException("Unsupported DPO alert channel");
     }
 
+    if (!channelSettings.isEnabled(channel)) {
+      return NotificationChannel.Preparation.failed("channel-disabled");
+    }
+
     NotificationChannel adapter = channels.get(channel);
 
     if (adapter == null) {
       return NotificationChannel.Preparation.failed("channel-unavailable");
+    }
+
+    if (adapter.simulated() && !allowSimulatedChannels) {
+      return NotificationChannel.Preparation.failed("channel-disabled");
     }
 
     if (recipient == null || recipient.isBlank()) {

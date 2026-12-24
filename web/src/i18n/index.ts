@@ -25,10 +25,13 @@ void i18n.use(initReactI18next).init({
   interpolation: { escapeValue: false },
 });
 dayjs.locale(i18n.language);
+// Screen readers and hyphenation follow the document language, so it must match the chosen UI language (WCAG 3.1.1).
+document.documentElement.lang = currentLang();
 
 export function setLanguage(lang: Lang): void {
   void i18n.changeLanguage(lang);
   dayjs.locale(lang);
+  document.documentElement.lang = lang;
   try {
     localStorage.setItem(STORAGE_KEY, lang);
   } catch {

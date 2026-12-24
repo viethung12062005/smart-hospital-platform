@@ -9,9 +9,15 @@ import org.keycloak.provider.Provider;
  */
 public interface OtpProvider extends Provider {
 
+  /** Returns true when this provider is configured to deliver codes on {@code channel}. */
+  default boolean supports(Channel channel) {
+    return true;
+  }
+
   /**
    * Sends a new code (N8).
    *
+   * @throws OtpChannelUnsupportedException the requested channel is disabled
    * @throws OtpRateLimitedException too many codes for this destination or caller
    * @throws OtpUnavailableException the code service failed
    */

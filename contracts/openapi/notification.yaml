@@ -413,7 +413,7 @@ paths:
   /internal/v1/otp/send:
     post:
       operationId: N8
-      summary: Create and send an OTP code (Zalo first, then SMS, or email)
+      summary: Create and send an OTP code (enabled channels only; default email)
       tags:
       - notification
       x-permission: clinical, Keycloak
@@ -524,6 +524,61 @@ paths:
       x-internal: true
       security:
       - workloadIdentity: []
+  /api/v1/notifications/channels:
+    get:
+      operationId: N10
+      summary: View enabled notification channels
+      tags:
+      - notification
+      x-permission: P
+      x-roles:
+      - patient
+      x-doc: detailed-design/11-api-notification-audit-ml.md
+      responses:
+        '200':
+          description: Success
+        '400':
+          description: Bad request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Not authenticated
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Insufficient permission (audited)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Conflict (version/idempotency)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Invalid data
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
 components:
   schemas:
     OperationOutcome:

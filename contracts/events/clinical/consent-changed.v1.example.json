@@ -1,0 +1,9 @@
+{
+  "consentId": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e09",
+  "patientId": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02",
+  "purpose": "ai-processing",
+  "status": "withdrawn",
+  "version": 2,
+  "termsVersion": "2026-12-v1",
+  "recordedAt": "2026-11-20T02:15:00Z"
+}

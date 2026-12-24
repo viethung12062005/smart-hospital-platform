@@ -18,12 +18,13 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 import { useAuth } from '@/auth/useAuth';
+import { useDisplayUserName } from '@/hooks/useDisplayUserName';
 import { currentLang, setLanguage, type Lang } from '@/i18n';
 import classes from './AppShell.module.css';
 
 function initials(name: string): string {
   const parts = name
-    .replace(/^(BS\.|ĐD\.)\s*/u, '')
+    .replace(/^(PGS\.TS\.BS\.|GS\.TS\.BS\.|ThS\.BS\.|TS\.BS\.|BS\.CKII\.?|BS\.CKI\.?|BS\.|CN\.ĐD\.|ĐD\.)\s*/iu, '')
     .split(/\s+/)
     .filter(Boolean);
   return ((parts.at(-2)?.[0] ?? '') + (parts.at(-1)?.[0] ?? '')).toUpperCase();
@@ -32,6 +33,7 @@ function initials(name: string): string {
 export function Header(props: { readonly navbarOpen: boolean; readonly navbarToggle: () => void }) {
   const { t } = useTranslation();
   const { user, signOut, mode } = useAuth();
+  const displayName = useDisplayUserName();
   const [opened, setOpened] = useState(false);
   const [lang, setLang] = useState<Lang>(currentLang());
 
@@ -67,9 +69,9 @@ export function Header(props: { readonly navbarOpen: boolean; readonly navbarTog
             <UnstyledButton className={`${classes.user} ${opened ? classes.userActive : ''}`}>
               <Group gap={8}>
                 <Avatar size={28} radius="xl" color="shp" variant="filled">
-                  {initials(user.name)}
+                  {initials(displayName || user.name)}
                 </Avatar>
-                <span className={classes.userName}>{user.name}</span>
+                <span className={classes.userName}>{displayName || user.name}</span>
                 <IconChevronDown size={12} stroke={1.5} />
               </Group>
             </UnstyledButton>
@@ -77,7 +79,7 @@ export function Header(props: { readonly navbarOpen: boolean; readonly navbarTog
           <Menu.Dropdown>
             <Menu.Label>
               <Text size="sm" fw={600} c="dark">
-                {user.name}
+                {displayName || user.name}
               </Text>
               <Group gap={4} mt={4}>
                 {user.roles.map((r) => (

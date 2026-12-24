@@ -17,7 +17,10 @@ from shp_platform.events import MAX_ATTEMPTS, Outcome
 
 EXCHANGE = "shp-events"
 DLX = "shp-events.dlx"
-CONTENT_TYPE = "application/cloudevents+json"
+# The body is the full structured CloudEvent, but it must be declared as plain JSON: with
+# application/cloudevents+json, Spring Cloud Function (the Java consumers) unwraps the envelope into headers and the
+# consumer then sees no id/type and rejects the event. Same choice as StreamEventPublisher.java (13-events §1.1).
+CONTENT_TYPE = "application/json"
 LOG = logging.getLogger("shp.bus")
 
 Handler = Callable[[bytes, int], Outcome]  # (message body, delivery attempt starting at 1) -> decision

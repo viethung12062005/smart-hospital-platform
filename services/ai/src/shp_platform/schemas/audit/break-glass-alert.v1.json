@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://shp.example.org/schemas/audit/break-glass-alert/v1.json",
+  "title": "shp.audit.break-glass-alert.v1",
+  "description": "E12: break-glass emergency access alert for DPO review. IDs/codes/timestamps/status only, no PII. Only optional fields may be added within the same version.",
+  "type": "object",
+  "required": [
+    "reviewId",
+    "occurredAt"
+  ],
+  "properties": {
+    "reviewId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "occurredAt": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}

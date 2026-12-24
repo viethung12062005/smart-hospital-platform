@@ -74,15 +74,58 @@ export interface Conversation {
   readonly messages: readonly ConversationMessage[];
 }
 
-/** A Problem Details error that also carries the retrieval-only citations (503 ai-budget-exceeded, 12 §2). */
+/** Fallback target returned by 503 ai-unavailable on the booking chatbot (12 §5, AC-14.3). */
+export interface BookingFallback {
+  readonly type: string;
+  readonly url: string;
+}
+
+export interface BookingSlotOption {
+  readonly slotId: string;
+  readonly label: string;
+}
+
+export interface BookingPendingAction {
+  readonly actionId: string;
+  readonly summary: string;
+  readonly expiresAt: string;
+}
+
+export interface BookingChatRequest {
+  readonly conversationId: string | null;
+  readonly message: string;
+}
+
+export interface BookingChatResponse {
+  readonly conversationId: string;
+  readonly reply: string;
+  readonly options: readonly BookingSlotOption[];
+  readonly pendingAction: BookingPendingAction | null;
+}
+
+export type BookingConfirmResponse =
+  | { readonly status: 'done'; readonly result: Record<string, unknown> }
+  | { readonly status: 'conflict'; readonly options: readonly BookingSlotOption[] };
+
+/** A Problem Details error that also carries AI extensions (retrieval-only citations, booking fallback, or conflict options). */
 export class AiProblem extends ApiError {
   readonly mode?: string;
   readonly citations: readonly Citation[];
+  readonly fallback?: BookingFallback;
+  readonly options?: readonly BookingSlotOption[];
 
-  constructor(base: ApiError, mode: string | undefined, citations: readonly Citation[]) {
+  constructor(
+    base: ApiError,
+    mode: string | undefined,
+    citations: readonly Citation[],
+    fallback?: BookingFallback,
+    options?: readonly BookingSlotOption[],
+  ) {
     super(base.status, base.code, base.message, base.traceId);
     this.mode = mode;
     this.citations = citations;
+    this.fallback = fallback;
+    this.options = options;
   }
 }
 
@@ -95,6 +138,8 @@ export interface AiFetchOptions {
   readonly accept?: string;
   /** JSON body, or FormData for an upload (the browser sets the multipart boundary itself). */
   readonly body?: unknown;
+  /** Extra request headers such as Idempotency-Key. */
+  readonly headers?: Readonly<Record<string, string>>;
   readonly signal?: AbortSignal;
 }
 
@@ -103,6 +148,7 @@ async function aiSend(path: string, o: AiFetchOptions, token: string | undefined
     Accept: o.accept ?? 'application/json',
     'Accept-Language': currentLang(),
   };
+  if (o.headers) Object.assign(headers, o.headers);
   if (token) headers['Authorization'] = `Bearer ${token}`;
   let body: BodyInit | undefined;
   if (o.body instanceof FormData) {
@@ -145,9 +191,13 @@ async function problemOf(res: Response): Promise<ApiError> {
     title?: string;
     mode?: string;
     citations?: Citation[];
+    fallback?: BookingFallback;
+    options?: BookingSlotOption[];
   };
   const err = new ApiError(res.status, p.code ?? `http-${res.status}`, p.detail ?? p.title ?? res.statusText, traceId);
-  return p.mode || p.citations ? new AiProblem(err, p.mode, p.citations ?? []) : err;
+  return p.mode || p.citations || p.fallback || p.options
+    ? new AiProblem(err, p.mode, p.citations ?? [], p.fallback, p.options)
+    : err;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -210,6 +260,7 @@ function json<T>(text: string): T | undefined {
  * the order the server sends them. An `error` event (or an HTTP error before the stream starts) throws an `ApiError`
  * with the Problem Details `code`, so ai-unavailable and ai-budget-exceeded reach `ProblemAlert` like any other error.
  * If the server answers with plain JSON instead of a stream, the same events are produced from it.
+ * A stream that closes without `done` or `error` throws a `NetworkError`, unless `signal` was aborted (the user stopped it).
  */
 export async function* askStream(req: AskRequest, signal?: AbortSignal): AsyncGenerator<AskEvent> {
   const res = await aiFetch('/api/v1/ai/assistant/ask', {
@@ -249,6 +300,10 @@ export async function* askStream(req: AskRequest, signal?: AbortSignal): AsyncGe
     if (e instanceof ApiError || (e as Error).name === 'AbortError') throw e;
     throw new NetworkError(); // the connection broke in the middle of the stream
   }
+  // The stream closed without `done` or `error`. The server ends every answer with one of them (api_assistant.py), so
+  // this is a broken connection (for example a pod that stopped mid-answer), not an answer. Only the user's stop may end
+  // it quietly: the caller then shows the stopped state.
+  if (!signal?.aborted) throw new NetworkError();
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -279,6 +334,91 @@ export async function listConversations(): Promise<ConversationSummary[]> {
 export async function getConversation(id: string): Promise<Conversation> {
   const { data } = await apiRequest<Conversation>(`/api/v1/ai/conversations/${encodeURIComponent(id)}`);
   return data;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// AI4: patient record summary
+// ---------------------------------------------------------------------------------------------------------------
+
+export const SUMMARY_SECTIONS = ['chronicConditions', 'allergies', 'recentVisits', 'abnormalResults'] as const;
+
+export type SummarySection = (typeof SUMMARY_SECTIONS)[number];
+
+export interface PatientSummaryItem {
+  readonly text: string;
+  readonly sources: readonly string[];
+  readonly time?: string;
+}
+
+export interface PatientAiSummaryResult {
+  readonly generatedAt: string;
+  readonly label: string;
+  readonly mode?: 'ai' | 'structured-timeline';
+  readonly sections: Readonly<Record<SummarySection, readonly PatientSummaryItem[]>>;
+  readonly model?: {
+    readonly provider: string;
+    readonly name: string;
+    readonly fallbackLevel: number;
+  };
+  readonly dataVersion?: string;
+  readonly droppedItems?: number;
+  readonly promptVersion?: string;
+}
+
+export interface PatientAiSummaryRequest {
+  readonly scope?: {
+    readonly from?: string;
+  };
+}
+
+/** AI4: summarize a patient record using the doctor's current permissions. */
+export async function summarizePatient(
+  patientId: string,
+  idempotencyKey: string,
+  body: PatientAiSummaryRequest = {},
+  signal?: AbortSignal,
+): Promise<PatientAiSummaryResult> {
+  const { data } = await apiRequest<PatientAiSummaryResult>(
+    `/api/v1/ai/patients/${encodeURIComponent(patientId)}/summary`,
+    {
+      method: 'POST',
+      body,
+      idempotencyKey,
+      signal,
+    },
+  );
+  return data;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// AI7, AI8: booking chatbot (12 §5, US-062)
+// ---------------------------------------------------------------------------------------------------------------
+
+/** AI7: send a turn to the patient booking chatbot. Throws AiProblem with `fallback` on 503 ai-unavailable. */
+export async function sendBookingChat(body: BookingChatRequest, signal?: AbortSignal): Promise<BookingChatResponse> {
+  const res = await aiFetch('/api/v1/ai/booking/chat', {
+    method: 'POST',
+    body,
+    signal,
+  });
+  return (await res.json()) as BookingChatResponse;
+}
+
+/**
+ * AI8: confirm a pending booking or cancellation proposed by AI7.
+ * Sends `Idempotency-Key` so retries never create duplicate bookings.
+ */
+export async function confirmBookingAction(
+  actionId: string,
+  idempotencyKey: string,
+  signal?: AbortSignal,
+): Promise<BookingConfirmResponse> {
+  const res = await aiFetch(`/api/v1/ai/booking/actions/${encodeURIComponent(actionId)}/confirm`, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': idempotencyKey },
+    signal,
+  });
+  return (await res.json()) as BookingConfirmResponse;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -361,6 +501,22 @@ export async function retireKbDocument(id: string): Promise<KbDocument> {
   return data;
 }
 
+export interface KbDocumentBlock {
+  readonly index: number;
+  readonly section: string;
+  readonly page: number;
+  readonly text: string;
+}
+
+export interface KbDocumentContent extends KbDocument {
+  readonly blocks: readonly KbDocumentBlock[];
+}
+
+export async function getKbDocumentContent(id: string): Promise<KbDocumentContent> {
+  const { data } = await apiRequest<KbDocumentContent>(`/api/v1/ai/kb/documents/${encodeURIComponent(id)}/content`);
+  return data;
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // AI10: usage and cost
 // ---------------------------------------------------------------------------------------------------------------
@@ -390,3 +546,64 @@ export async function getUsage(params: { from?: string; to?: string; groupBy: Us
  */
 export const DAILY_TOKEN_LIMIT = 2_000_000;
 export const BUDGET_ALERT_AT = 0.8;
+
+export type ExtractionStatus = 'needs-review' | 'accepted' | 'rejected' | 'failed';
+export interface ExtractionSummary {
+  id: string;
+  documentId: string;
+  patientId: string;
+  status: ExtractionStatus;
+  docType: string | null;
+  /** null when no score was measured (not extracted yet, or nothing could be read). */
+  overallConfidence: number | null;
+  suggestedAccept: boolean;
+  createdAt: string | null;
+}
+export interface ExtractionField {
+  name: string;
+  value: unknown;
+  unit: string | null;
+  confidence: number;
+  page: number;
+  bbox: [number, number, number, number] | null;
+}
+export interface ExtractionReview {
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  decision: string;
+  editedFields: string[];
+  createdObservationIds: string[];
+}
+export interface ExtractionDetail extends ExtractionSummary {
+  fields: ExtractionField[];
+  ocr: { engine: string | null; pages: number | null } | null;
+  review: ExtractionReview | null;
+}
+export interface ReviewExtractionInput {
+  decision: 'accepted' | 'rejected';
+  fields: { name: string; value: unknown; unit: string | null }[];
+  encounterId?: string;
+}
+export async function listExtractions(params: {
+  status: ExtractionStatus;
+  patient?: string;
+  cursor?: string;
+  limit?: number;
+}) {
+  const qs = new URLSearchParams({ status: params.status, limit: String(params.limit ?? 20) });
+  if (params.patient) qs.set('patient', params.patient);
+  if (params.cursor) qs.set('cursor', params.cursor);
+  return (await apiRequest<{ items: ExtractionSummary[]; nextCursor: string | null }>(`/api/v1/ai/extractions?${qs}`))
+    .data;
+}
+export async function getExtractionDetail(id: string) {
+  return (await apiRequest<ExtractionDetail>(`/api/v1/ai/extractions/${encodeURIComponent(id)}`)).data;
+}
+export async function reviewExtraction(id: string, body: ReviewExtractionInput, idempotencyKey: string) {
+  return (
+    await apiRequest<{ id: string; status: ExtractionStatus; review: ExtractionReview }>(
+      `/api/v1/ai/extractions/${encodeURIComponent(id)}/review`,
+      { method: 'POST', body, idempotencyKey },
+    )
+  ).data;
+}

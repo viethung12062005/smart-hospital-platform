@@ -16,6 +16,7 @@ import org.jboss.logging.Logger;
 import org.keycloak.util.JsonSerialization;
 import org.shp.identity.keycloak.otp.Masking;
 import org.shp.identity.keycloak.otp.OtpChallenge;
+import org.shp.identity.keycloak.otp.OtpChannelUnsupportedException;
 import org.shp.identity.keycloak.otp.OtpRateLimitedException;
 import org.shp.identity.keycloak.otp.OtpRequest;
 import org.shp.identity.keycloak.otp.OtpUnavailableException;
@@ -79,6 +80,9 @@ final class NotificationClient {
     LOG.warnf(
         "notification refused to send a code to %s: status %d",
         Masking.mask(request.destination()), res.statusCode());
+    if (res.statusCode() == 400) {
+      throw new OtpChannelUnsupportedException("notification refused disabled OTP channel (400)");
+    }
     if (res.statusCode() == 429) {
       throw new OtpRateLimitedException("notification limit reached");
     }

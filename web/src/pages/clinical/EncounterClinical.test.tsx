@@ -53,7 +53,7 @@ describe('diagnosis, allergy, finish and addendum (WEB-23: C14, C15, C17, C18)',
     expect(c?.verificationStatus?.coding?.[0]?.code).toBe('entered-in-error');
   });
 
-  it("an underlying condition is not the visit's diagnosis", async () => {
+  it("an underlying condition is not the visit's diagnosis and can also be marked entered-in-error", async () => {
     const user = userEvent.setup();
     renderApp('/encounters/e-002', 'doctor');
     await user.click(await screen.findByRole('radio', { name: 'Bệnh nền' }));
@@ -62,6 +62,10 @@ describe('diagnosis, allergy, finish and addendum (WEB-23: C14, C15, C17, C18)',
       expect(mockDb().conditions.filter((c) => c.subject?.reference === 'Patient/p-004')).toHaveLength(2),
     );
     expect(screen.getByRole('button', { name: 'Kết thúc khám' })).toBeDisabled();
+
+    const retractBtns = await screen.findAllByRole('button', { name: 'Ghi nhầm bệnh nền' });
+    await user.click(retractBtns[retractBtns.length - 1]!);
+    expect(await screen.findByText('Ghi nhầm')).toBeInTheDocument();
   });
 
   it("the server's refusal of finish (422 diagnosis-required) is shown", async () => {

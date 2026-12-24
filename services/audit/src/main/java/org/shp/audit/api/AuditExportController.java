@@ -2,6 +2,8 @@ package org.shp.audit.api;
 
 import io.opentelemetry.api.trace.Span;
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -9,6 +11,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.shp.audit.app.AuditExportService;
+import org.shp.audit.domain.AuditExport;
 import org.shp.audit.domain.AuditExportRequest;
 import org.shp.authz.AuthorizationEngine;
 import org.shp.authz.AuthzDecision;
@@ -23,6 +26,7 @@ import org.shp.web.authz.AuthzInterceptor;
 import org.shp.web.authz.RequireShpAuthz;
 import org.shp.web.errors.ShpException;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -30,6 +34,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 /** A2/A3: create and download asynchronous audit CSV reports. */
 @RestController
@@ -104,19 +109,7 @@ public class AuditExportController {
 
     try {
 
-      var job = service.findOwned(exportId(id), principal.subject());
-
-      if (job.request().patientId() != null) {
-
-        requirePatientFilter(principal, request);
-      }
-
-      // A formerly privileged caller must not retrieve
-      // an unredacted report after losing that permission.
-      if (!job.hideReason() && hideReason(principal)) {
-
-        throw new ShpException("forbidden", "The export requires additional permission");
-      }
+      var job = findAuthorizedJob(id, principal, request);
 
       var result = service.status(job);
 
@@ -133,6 +126,63 @@ public class AuditExportController {
 
       throw e;
     }
+  }
+
+  /** A3: stream the generated CSV report for an authorized export job. */
+  @GetMapping(value = "/api/v1/audit/exports/{id}/download", produces = "text/csv")
+  @RequireShpAuthz(resource = "Audit", action = "export", auditAction = "read")
+  public ResponseEntity<StreamingResponseBody> download(
+      @PathVariable("id") String id, HttpServletRequest request) {
+
+    var principal = IdentityInterceptor.principal(request);
+
+    try {
+
+      var job = findAuthorizedJob(id, principal, request);
+
+      InputStream stream = service.openDownload(job);
+
+      emitDownloadAudit(principal, request, job.id(), job.request().purpose());
+
+      StreamingResponseBody body =
+          outputStream -> {
+            try (stream) {
+              stream.transferTo(outputStream);
+            }
+          };
+
+      return ResponseEntity.ok()
+          .contentType(new MediaType("text", "csv", StandardCharsets.UTF_8))
+          .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"audit-export.csv\"")
+          .cacheControl(CacheControl.noStore())
+          .body(body);
+
+    } catch (ShpException e) {
+
+      AuditContext.outcome(request, AuditActions.ERROR);
+
+      throw e;
+    }
+  }
+
+  private AuditExport findAuthorizedJob(
+      String id, Principal principal, HttpServletRequest request) {
+
+    var job = service.findOwned(exportId(id), principal.subject());
+
+    if (job.request().patientId() != null) {
+
+      requirePatientFilter(principal, request);
+    }
+
+    // A formerly privileged caller must not retrieve
+    // an unredacted report after losing that permission.
+    if (!job.hideReason() && hideReason(principal)) {
+
+      throw new ShpException("forbidden", "The export requires additional permission");
+    }
+
+    return job;
   }
 
   /** Uses the most restrictive export grant for mixed-role users. */

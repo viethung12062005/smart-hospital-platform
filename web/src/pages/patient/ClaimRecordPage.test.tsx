@@ -20,16 +20,21 @@ afterEach(() => {
 
 async function fillClaimForm(
   user: ReturnType<typeof userEvent.setup>,
-  input: { family: string; given: string; birthDate: string; phone: string },
+  input: { family: string; given: string; birthDate: string; email?: string; phone?: string },
 ): Promise<void> {
   await user.type(await screen.findByLabelText(/^Họ/), input.family);
   await user.type(screen.getByLabelText(/^Tên đệm/), input.given);
   await user.type(screen.getByLabelText(/^Ngày sinh/), input.birthDate);
-  await user.type(screen.getByLabelText(/^Số điện thoại đã đăng ký/), input.phone);
+  if (input.email) {
+    await user.type(screen.getByLabelText(/^Email đã đăng ký/), input.email);
+  }
+  if (input.phone) {
+    await user.type(screen.getByLabelText(/^Số điện thoại/), input.phone);
+  }
 }
 
 describe('ClaimRecordPage (WEB-36)', () => {
-  it('validates required fields, future birth date, and phone format before calling C27', async () => {
+  it('validates required fields, refuses phone-only requests, and never shows code sent', async () => {
     unregistered();
     let calls = 0;
     server.use(
@@ -45,11 +50,12 @@ describe('ClaimRecordPage (WEB-36)', () => {
     await user.click(await screen.findByRole('button', { name: 'Gửi yêu cầu' }));
     expect(await screen.findAllByText('Vui lòng nhập thông tin này.')).toHaveLength(4);
 
-    await fillClaimForm(user, { family: 'Trần', given: 'Văn Bình', birthDate: '2999-01-01', phone: '123' });
+    // Phone-only submission (no email): refused with clear email-only message, never "code sent".
+    await fillClaimForm(user, { family: 'Trần', given: 'Văn Bình', birthDate: '1956-09-03', phone: '0900010102' });
     await user.click(screen.getByRole('button', { name: 'Gửi yêu cầu' }));
 
-    expect(await screen.findByText(/Nhập ngày sinh hợp lệ/)).toBeInTheDocument();
-    expect(screen.getByText(/Nhập số điện thoại Việt Nam hợp lệ/)).toBeInTheDocument();
+    expect(await screen.findByText(/Mã xác thực hiện chỉ gửi qua email/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/^Mã xác thực/)).not.toBeInTheDocument();
     expect(calls).toBe(0);
   });
 
@@ -59,7 +65,12 @@ describe('ClaimRecordPage (WEB-36)', () => {
     renderApp('/claim-record', 'patient');
 
     // Non-matching person -> still gets neutral banner and OTP step
-    await fillClaimForm(user, { family: 'Không', given: 'Tồn Tại', birthDate: '1980-01-01', phone: '0999888777' });
+    await fillClaimForm(user, {
+      family: 'Không',
+      given: 'Tồn Tại',
+      birthDate: '1980-01-01',
+      email: 'no-match@synthetic.example.test',
+    });
     await user.click(screen.getByRole('button', { name: 'Gửi yêu cầu' }));
 
     const noMatchBanner = (
@@ -73,20 +84,20 @@ describe('ClaimRecordPage (WEB-36)', () => {
     // Reset view with a matching record (p-002) and enter wrong OTP -> exact same neutral banner and error
     resetMockDb();
     const p002 = mockDb().patients.find((p) => p.id === 'p-002')!;
-    const p002Phone = p002.telecom!.find((t) => t.system === 'phone')!.value!;
+    const p002Email = p002.telecom!.find((t) => t.system === 'email')!.value!;
 
     const familyBox = screen.getByLabelText(/^Họ/);
     const givenBox = screen.getByLabelText(/^Tên đệm/);
     const birthBox = screen.getByLabelText(/^Ngày sinh/);
-    const phoneBox = screen.getByLabelText(/^Số điện thoại đã đăng ký/);
+    const emailBox = screen.getByLabelText(/^Email đã đăng ký/);
     await user.clear(familyBox);
     await user.type(familyBox, 'Trần');
     await user.clear(givenBox);
     await user.type(givenBox, 'Văn Bình');
     await user.clear(birthBox);
     await user.type(birthBox, p002.birthDate!);
-    await user.clear(phoneBox);
-    await user.type(phoneBox, p002Phone);
+    await user.clear(emailBox);
+    await user.type(emailBox, p002Email);
     await user.click(screen.getByRole('button', { name: 'Gửi yêu cầu' }));
 
     const matchBanner = (
@@ -102,7 +113,7 @@ describe('ClaimRecordPage (WEB-36)', () => {
     );
   });
 
-  it('links the matching existing record on valid OTP without creating a new Patient (AC-CL.1)', async () => {
+  it('links the matching existing record on valid email OTP without creating a new Patient (AC-CL.1)', async () => {
     unregistered();
     let claimBody: unknown;
     server.use(
@@ -116,13 +127,15 @@ describe('ClaimRecordPage (WEB-36)', () => {
     renderApp('/claim-record', 'patient');
     const beforeCount = mockDb().patients.length;
     const p002 = mockDb().patients.find((p) => p.id === 'p-002')!;
+    const p002Email = p002.telecom!.find((t) => t.system === 'email')!.value!;
     const p002Phone = p002.telecom!.find((t) => t.system === 'phone')!.value!;
 
-    // Accent-insensitive name and +84 phone format
+    // Accent-insensitive name and email + optional +84 phone format
     await fillClaimForm(user, {
       family: 'Tran',
       given: 'Van Binh',
       birthDate: p002.birthDate!,
+      email: p002Email,
       phone: `+84${p002Phone.slice(1)}`,
     });
     await user.click(screen.getByRole('button', { name: 'Gửi yêu cầu' }));
@@ -131,6 +144,7 @@ describe('ClaimRecordPage (WEB-36)', () => {
     expect(claimBody).toEqual({
       name: { family: 'Tran', given: ['Van', 'Binh'] },
       birthDate: p002.birthDate,
+      email: p002Email,
       phone: `+84${p002Phone.slice(1)}`,
     });
 
@@ -139,12 +153,15 @@ describe('ClaimRecordPage (WEB-36)', () => {
 
     expect((await screen.findAllByText('Đã liên kết hồ sơ bệnh nhân')).length).toBeGreaterThan(0);
     const main = screen.getByRole('main');
+    const successAlert = within(main).getByRole('alert');
+    expect(successAlert.style.getPropertyValue('--alert-color')).toContain('--mantine-color-shp-');
+    expect(successAlert.style.getPropertyValue('--alert-color')).not.toContain('teal');
     expect(within(main).getByRole('link', { name: 'Xem hồ sơ của tôi' })).toHaveAttribute('href', '/profile');
     expect(within(main).getByRole('link', { name: 'Đặt lịch khám' })).toHaveAttribute('href', '/book');
     expect(mockDb().patients).toHaveLength(beforeCount);
   });
 
-  it('enforces a 30-second countdown before resending by SMS', async () => {
+  it('enforces a 30-second countdown before resending the email code', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     unregistered();
 
@@ -159,27 +176,32 @@ describe('ClaimRecordPage (WEB-36)', () => {
     const user = userEvent.setup();
     renderApp('/claim-record', 'patient');
 
-    await fillClaimForm(user, { family: 'Trần', given: 'Văn Bình', birthDate: '1956-09-03', phone: '0900010102' });
+    await fillClaimForm(user, {
+      family: 'Trần',
+      given: 'Văn Bình',
+      birthDate: '1956-09-03',
+      email: 'p-002@synthetic.example.test',
+    });
     await user.click(screen.getByRole('button', { name: 'Gửi yêu cầu' }));
 
-    const resendBtn = await screen.findByRole('button', { name: 'Gửi bằng SMS (30s)' });
+    const resendBtn = await screen.findByRole('button', { name: 'Gửi lại mã (30s)' });
     expect(resendBtn).toBeDisabled();
     expect(claimCalls).toBe(1);
 
     await act(async () => {
       vi.advanceTimersByTime(29_000);
     });
-    expect(screen.getByRole('button', { name: 'Gửi bằng SMS (1s)' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Gửi lại mã (1s)' })).toBeDisabled();
 
     await act(async () => {
       vi.advanceTimersByTime(1_000);
     });
-    const enabledResend = screen.getByRole('button', { name: 'Gửi bằng SMS' });
+    const enabledResend = screen.getByRole('button', { name: 'Gửi lại mã' });
     expect(enabledResend).toBeEnabled();
 
     await user.click(enabledResend);
     await waitFor(() => expect(claimCalls).toBe(2));
-    expect(screen.getByRole('button', { name: 'Gửi bằng SMS (30s)' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Gửi lại mã (30s)' })).toBeDisabled();
   });
 
   it('locks after 5 wrong OTP attempts and enforces 5 claim requests per account (AC-CL.3)', async () => {
@@ -187,9 +209,9 @@ describe('ClaimRecordPage (WEB-36)', () => {
     const user = userEvent.setup();
     renderApp('/claim-record', 'patient');
     const p002 = mockDb().patients.find((p) => p.id === 'p-002')!;
-    const p002Phone = p002.telecom!.find((t) => t.system === 'phone')!.value!;
+    const p002Email = p002.telecom!.find((t) => t.system === 'email')!.value!;
 
-    await fillClaimForm(user, { family: 'Trần', given: 'Văn Bình', birthDate: p002.birthDate!, phone: p002Phone });
+    await fillClaimForm(user, { family: 'Trần', given: 'Văn Bình', birthDate: p002.birthDate!, email: p002Email });
     await user.click(screen.getByRole('button', { name: 'Gửi yêu cầu' }));
 
     const otpBox = await screen.findByLabelText(/^Mã xác thực/);
@@ -234,7 +256,12 @@ describe('ClaimRecordPage (WEB-36)', () => {
 
     const user = userEvent.setup();
     renderApp('/claim-record', 'patient');
-    await fillClaimForm(user, { family: 'Trần', given: 'Văn Bình', birthDate: '1956-09-03', phone: '0900010102' });
+    await fillClaimForm(user, {
+      family: 'Trần',
+      given: 'Văn Bình',
+      birthDate: '1956-09-03',
+      email: 'p-002@synthetic.example.test',
+    });
     await user.click(screen.getByRole('button', { name: 'Gửi yêu cầu' }));
 
     const familyBox = screen.getByLabelText(/^Họ/);
@@ -266,7 +293,12 @@ describe('ClaimRecordPage (WEB-36)', () => {
 
     const user = userEvent.setup();
     renderApp('/claim-record', 'patient');
-    await fillClaimForm(user, { family: 'Trần', given: 'Văn Bình', birthDate: '1956-09-03', phone: '0900010102' });
+    await fillClaimForm(user, {
+      family: 'Trần',
+      given: 'Văn Bình',
+      birthDate: '1956-09-03',
+      email: 'p-002@synthetic.example.test',
+    });
     await user.click(screen.getByRole('button', { name: 'Gửi yêu cầu' }));
     await user.type(await screen.findByLabelText(/^Mã xác thực/), '000000');
     await user.click(screen.getByRole('button', { name: 'Xác nhận liên kết' }));
@@ -285,9 +317,9 @@ describe('ClaimRecordPage (WEB-36)', () => {
     const user = userEvent.setup();
     renderApp('/claim-record', 'patient');
     const p001 = mockDb().patients.find((p) => p.id === 'p-001')!;
-    const p001Phone = p001.telecom!.find((t) => t.system === 'phone')!.value!;
+    const p001Email = p001.telecom!.find((t) => t.system === 'email')!.value!;
 
-    await fillClaimForm(user, { family: 'Nguyễn', given: 'Thị Lan', birthDate: p001.birthDate!, phone: p001Phone });
+    await fillClaimForm(user, { family: 'Nguyễn', given: 'Thị Lan', birthDate: p001.birthDate!, email: p001Email });
     await user.click(screen.getByRole('button', { name: 'Gửi yêu cầu' }));
 
     await user.type(await screen.findByLabelText(/^Mã xác thực/), '123456');

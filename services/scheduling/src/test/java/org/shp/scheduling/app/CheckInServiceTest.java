@@ -114,8 +114,13 @@ class CheckInServiceTest {
 
   private AppointmentRecord checkInAt(
       Instant now, UUID appointmentId, long expectedVersion, String changedBy) {
+    return checkInAt(now, appointmentId, expectedVersion, changedBy, false);
+  }
+
+  private AppointmentRecord checkInAt(
+      Instant now, UUID appointmentId, long expectedVersion, String changedBy, boolean force) {
     var service = new CheckInService(appointments, outbox, Clock.fixed(now, ZoneOffset.UTC), true);
-    return tx.execute(status -> service.checkIn(appointmentId, expectedVersion, changedBy));
+    return tx.execute(status -> service.checkIn(appointmentId, expectedVersion, changedBy, force));
   }
 
   private long count(String sql) {
@@ -255,5 +260,26 @@ class CheckInServiceTest {
           assertThat(info.code()).isEqualTo("not-found");
           assertThat(info.status()).isEqualTo(404);
         });
+  }
+
+  @Test
+  @DisplayName("force=true allows same-day VN check-in outside [-60m,+30m] but rejects other days")
+  void forceAllowsSameVietnamDayAndRejectsDifferentDay() {
+    // 2026-12-05 15:00 +07:00 = 2026-12-05T08:00:00Z; check in at 08:00 +07:00 (01:00Z, 7h early)
+    Instant apptStart = Instant.parse("2026-12-05T08:00:00Z");
+    Instant sameDayMorningVn = Instant.parse("2026-12-05T01:00:00Z");
+    AppointmentRecord sameDay = seedAppointment(apptStart, "booked");
+
+    AppointmentRecord arrived = checkInAt(sameDayMorningVn, sameDay.id(), 1, "nurse-1", true);
+    assertThat(arrived.status()).isEqualTo("arrived");
+    assertThat(arrived.versionId()).isEqualTo(2);
+
+    // Different VN day: 2026-12-04 23:30 +07:00 = 2026-12-04T16:30:00Z
+    Instant previousDayVn = Instant.parse("2026-12-04T16:30:00Z");
+    AppointmentRecord otherDay = seedAppointment(apptStart.plusSeconds(1800), "booked");
+    assertThatThrownBy(() -> checkInAt(previousDayVn, otherDay.id(), 1, "nurse-1", true))
+        .isInstanceOf(ShpException.class)
+        .satisfies(
+            e -> assertThat(((ShpException) e).info().code()).isEqualTo("checkin-out-of-window"));
   }
 }

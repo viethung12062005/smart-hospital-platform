@@ -59,7 +59,7 @@ public class PatientMergeService {
     s.setActive(false);
     s.addLink().setOther(new Reference("Patient/" + targetId)).setType(LinkType.REPLACEDBY);
     Instant now = clock.instant();
-    return patients.update(s, source.versionId(), changedBy, event(sourceId, targetId, now));
+    return patients.merge(source, s, target, changedBy, event(sourceId, targetId, now));
   }
 
   /** Inactive, or already replaced by another record. */

@@ -1,6 +1,7 @@
 """US-053..US-056: RAG assistant (AI-06..AI-13)."""
 
 import json
+import logging
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -8,10 +9,12 @@ from typing import Any
 
 import pytest
 
+from shp_ai import api_assistant, usage
 from shp_ai.assistant.guardrails import Answer, OutputRejectedError, check_input, check_output
-from shp_ai.deps import Deps
+from shp_ai.deps import Deps, record_audit
 from shp_ai.kb.service import NewDocument
 from shp_ai.usage import MongoTokenBudget
+from shp_platform.errors import ShpError
 from shp_platform.llm import ChatMessage, FakeProvider
 
 from .conftest import ADMIN, DOCTOR, NURSE, PATIENT, bearer, fake_providers
@@ -55,6 +58,102 @@ def indexed(deps: Deps, department: str = "cardiology", roles: tuple[str, ...] =
     kb.approve(doc["_id"], "admin-1", (), True)
     assert kb.index_document(doc["_id"])["status"] == "indexed"
     return str(doc["_id"])
+
+
+def test_unstreamed_ask_failure_after_the_conversation_opened_is_one_error_event(
+    api: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(api_assistant, "ask", broken)
+    tc, deps = api(providers=fake_providers())
+    with tc:
+        indexed(deps)
+        with pytest.raises(RuntimeError):
+            tc.post(ASK, json={"question": "chuyển tuyến tăng huyết áp"}, headers=bearer(**DOCTOR))
+    assert deps.db.conversations.count_documents({}) == 1  # the conversation was opened before the failure
+    events = [o["payload"]["data"] for o in deps.db.outbox.find({"eventType": "shp.audit.recorded.v1"})]
+    assert [(e["action"], e["outcome"], e["reason"]) for e in events] == [("ai-query", "error", "ask-failed")]
+
+
+def audit_rows(deps: Any) -> list[tuple[Any, ...]]:
+    events = [o["payload"]["data"] for o in deps.db.outbox.find({"eventType": "shp.audit.recorded.v1"})]
+    return [(e["action"], e["outcome"], e.get("reason")) for e in events]
+
+
+def audit_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("audit outbox down")
+
+    monkeypatch.setattr(api_assistant, "record_audit", broken)
+
+
+def budgeted(deps: Deps) -> None:
+    budget = MongoTokenBudget(deps.db, daily_limit=10, today=lambda: "2026-11-01")
+    budget.add(50)
+    from shp_ai.llm_config import DEFAULT, build_router
+
+    deps.router = build_router(DEFAULT, fake_providers(), budget)
+
+
+def test_unstreamed_settle_failure_is_one_error_event(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("usage store down")
+
+    monkeypatch.setattr(usage, "record", broken)
+    tc, deps = api(providers=fake_providers(deepseek=FakeProvider("deepseek", reply=grounded)))
+    with tc:
+        indexed(deps)
+        with pytest.raises(RuntimeError):
+            tc.post(ASK, json={"question": "chuyển tuyến tăng huyết áp"}, headers=bearer(**DOCTOR))
+    assert audit_rows(deps) == [("ai-query", "error", "settle-failed")]
+
+
+def test_unstreamed_failure_with_audit_down_keeps_the_original_error(
+    api: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    question = "chuyển tuyến tăng huyết áp"
+
+    def broken_ask(*_: Any, **__: Any) -> None:
+        raise ShpError("ai-unavailable")
+
+    monkeypatch.setattr(api_assistant, "ask", broken_ask)
+    tc, deps = api(providers=fake_providers())
+    with tc:
+        indexed(deps)
+        audit_down(monkeypatch)
+        with caplog.at_level(logging.WARNING, logger="shp.ai.assistant"):
+            r = tc.post(ASK, json={"question": question}, headers=bearer(**DOCTOR))
+    assert r.status_code == 503 and r.json()["code"] == "ai-unavailable"
+    assert question not in caplog.text and "could not audit" in caplog.text
+
+
+def test_success_audit_that_cannot_be_written_still_raises_as_before(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = record_audit
+
+    def only_success_fails(d: Deps, p: Any, request: Any, **kw: Any) -> None:
+        if kw.get("outcome", "success") == "success":
+            raise RuntimeError("audit outbox down")
+        real(d, p, request, **kw)
+
+    monkeypatch.setattr(api_assistant, "record_audit", only_success_fails)
+    tc, deps = api(providers=fake_providers(deepseek=FakeProvider("deepseek", reply=grounded)))
+    with tc:
+        indexed(deps)
+        with pytest.raises(RuntimeError):
+            tc.post(ASK, json={"question": "chuyển tuyến tăng huyết áp"}, headers=bearer(**DOCTOR))
+    assert audit_rows(deps) == []  # a success event that cannot be written adds no error event
+
+
+def test_budget_refusal_is_one_error_audit_with_budget_reason(api: Any) -> None:
+    tc, deps = api(providers=fake_providers(deepseek=FakeProvider("deepseek", reply=grounded)))
+    with tc:
+        indexed(deps)
+        budgeted(deps)
+        r = tc.post(ASK, json={"question": "chuyển tuyến tăng huyết áp"}, headers=bearer(**DOCTOR))
+        assert r.status_code == 503 and r.json()["code"] == "ai-budget-exceeded"
+    assert audit_rows(deps) == [("ai-query", "error", "budget-exceeded")]
 
 
 def test_grounded_answer_with_valid_citation_audit_and_usage(api: Any) -> None:

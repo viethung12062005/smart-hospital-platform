@@ -6,6 +6,7 @@
 > Step-by-step GitHub setup (repo, ruleset, environment, OIDC, bot): [github-setup.md](github-setup.md).
 > Reviewed, expiring exceptions for the Dependency-Check gate: [dependency-check-suppressions.md](dependency-check-suppressions.md).
 > Gate G4 rehearsal (local -> uat -> prod, rollback, unsigned image, destroy) and its evidence sheet: [g4-rehearsal.md](g4-rehearsal.md).
+> Personal-data incident runbook (NFR-SEC21, draft, drill not held): [runbooks/personal-data-incident.md](runbooks/personal-data-incident.md); impact assessments (drafts, unsigned): [03-architecture/impact-assessments](../03-architecture/impact-assessments/README.md).
 > Goal: complete **the entire pipeline and environment before** the dev team starts writing services.
 
 ## Outputs of this phase

@@ -150,12 +150,24 @@ def _doc(c: IndexedChunk) -> dict[str, Any]:
 
 class OpenSearchIndex:
     def __init__(
-        self, url: str, name: str = "kb-chunks-v1", dimensions: int = 1024, http: httpx.Client | None = None
+        self,
+        url: str,
+        name: str = "kb-chunks-v1",
+        dimensions: int = 1024,
+        http: httpx.Client | None = None,
+        *,
+        username: str = "",
+        password: str = "",
+        ca_cert: str = "",
     ) -> None:
         self._base = url.rstrip("/")
         self._name = name
         self._dims = dimensions
-        self._http = http or httpx.Client(timeout=15.0)
+        self._http = http or httpx.Client(
+            timeout=15.0,
+            auth=(username, password) if username else None,
+            verify=ca_cert or True,
+        )
 
     def _req(self, method: str, path: str, body: Any = None, ok: tuple[int, ...] = (200, 201)) -> dict[str, Any]:
         res = self._http.request(method, f"{self._base}/{self._name}{path}", json=body)

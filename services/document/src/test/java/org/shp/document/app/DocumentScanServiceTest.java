@@ -373,7 +373,7 @@ class DocumentScanServiceTest {
         return blobs.remove(c + "/" + p) != null;
       }
 
-      public SignedUrl uploadUrl(String c, String p) {
+      public SignedUrl uploadUrl(String c, String p, String contentType) {
         throw new UnsupportedOperationException();
       }
 

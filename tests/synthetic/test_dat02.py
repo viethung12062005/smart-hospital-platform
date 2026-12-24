@@ -1,12 +1,19 @@
+import importlib
+import io
 import unittest
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+try:
+    _pypdf: Any = importlib.import_module("pypdf")
+except ImportError:  # pragma: no cover - fallback when pypdf is absent
+    _pypdf = None
+
 from tools.synthetic.generators.appointments import generate_appointments
 from tools.synthetic.generators.clinical import generate_clinical_resources
-from tools.synthetic.generators.documents import generate_documents
+from tools.synthetic.generators.documents import SYNTHETIC_BANNER, generate_documents
 from tools.synthetic.generators.patients import generate_patients
 from tools.synthetic.generators.practitioners import generate_practitioners
 from tools.synthetic.generators.schedules import generate_schedules
@@ -69,7 +76,7 @@ class TestDAT02Generators(unittest.TestCase):
     conditions: list[dict[str, Any]]
     observations: list[dict[str, Any]]
     document_references: list[dict[str, Any]]
-    document_files: dict[str, str]
+    document_files: dict[str, bytes]
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -200,25 +207,61 @@ class TestDAT02Generators(unittest.TestCase):
             self.assertTrue(references.intersection(practitioner_refs))
             self.assertTrue(references.intersection(encounter_refs))
 
-    def test_document_files_have_synthetic_watermark(self) -> None:
+    def test_document_files_are_valid_pdfs_with_clinical_content(self) -> None:
         self.assertEqual(len(self.document_files), 100)
+
+        doc_by_path = {
+            doc["content"][0]["attachment"]["url"]: doc
+            for doc in self.document_references
+        }
 
         for relative_path, content in self.document_files.items():
             self.assertTrue(relative_path.startswith("documents/"))
-            self.assertTrue(relative_path.endswith(".svg"))
-            self.assertIn("DỮ LIỆU GIẢ", content)
-            self.assertIn("KHÔNG PHẢI HỒ SƠ Y TẾ THẬT", content)
+            self.assertTrue(relative_path.endswith(".pdf"))
+            self.assertIsInstance(content, bytes)
+            self.assertTrue(content.startswith(b"%PDF-1.4\n"))
+            self.assertIn(b"\nxref\n", content)
+            self.assertTrue(content.rstrip().endswith(b"%%EOF"))
 
-    def test_document_attachment_paths_and_sizes(self) -> None:
+            if _pypdf is not None:
+                reader = _pypdf.PdfReader(io.BytesIO(content))
+                self.assertEqual(len(reader.pages), 1)
+                extracted = str(reader.pages[0].extract_text() or "")
+            else:
+                extracted = content.decode("latin-1")
+
+            self.assertIn(SYNTHETIC_BANNER, extracted)
+
+            doc = doc_by_path[relative_path]
+            self.assertIn(doc["id"], extracted)
+            loinc_code = doc["type"]["coding"][0]["code"]
+            if loinc_code == "11502-2":
+                for expected_field in (
+                    "Glucose:",
+                    "HbA1c:",
+                    "Hemoglobin:",
+                    "Creatinine:",
+                ):
+                    self.assertIn(expected_field, extracted)
+            elif loinc_code == "57833-6":
+                for expected_field in ("Medication:", "Dosage:", "Frequency:"):
+                    self.assertIn(expected_field, extracted)
+            elif loinc_code == "57133-1":
+                for expected_field in ("Specialty:", "Reason:", "Urgency:"):
+                    self.assertIn(expected_field, extracted)
+
+    def test_document_attachment_paths_types_and_sizes(self) -> None:
         files = self.document_files
 
         for document in self.document_references:
             attachment = document["content"][0]["attachment"]
 
+            self.assertEqual(attachment["contentType"], "application/pdf")
             relative_path = attachment["url"]
+            self.assertTrue(relative_path.endswith(".pdf"))
             self.assertIn(relative_path, files)
 
-            expected_size = len(files[relative_path].encode("utf-8"))
+            expected_size = len(files[relative_path])
 
             self.assertEqual(attachment["size"], expected_size)
 
