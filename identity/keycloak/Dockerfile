@@ -13,7 +13,8 @@ FROM quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c
 
 # OS package fixes for the ubi9-micro base (no package manager inside it): a UBI9 stage upgrades pinned glibc*, sqlite-libs, nspr and
 # nss* versions in a copy of the base root file system, verifies the package diff and rpm -V integrity, then copies only the files of
-# the changed packages and a rebuilt rollback-journal rpmdb.sqlite back onto the base. nspr and nss carry CVE-2026-149235 (HIGH).
+# the changed packages (parent directories first, so they keep the modes of the base) and a rebuilt rollback-journal rpmdb.sqlite
+# back onto the base. nspr and nss carry CVE-2026-149235 (HIGH).
 # Drop this stage when the pinned base above already carries glibc >= 2.34-290.el9_9.3, sqlite-libs >= 3.34.1-13.el9_9,
 # nspr >= 4.39.0-8.el9_8 and nss, nss-softokn, nss-softokn-freebl, nss-sysinit, nss-util >= 3.124.0-8.el9_8.
 FROM registry.access.redhat.com/ubi9/ubi:9.9-1797914121@sha256:a4b526ded4838f37fb5a3dc14ff242e61444b765ca261caf7ce8a40061f476d5 AS os-patch
@@ -92,12 +93,14 @@ RUN rpm --root /rootfs --import /etc/pki/rpm-gpg/RPM-GPG-KEY-redhat-release \
     done < /tmp/owned \
  && LC_ALL=C sort -u /tmp/files-raw > /tmp/files \
  && test -s /tmp/files \
+ && { cat /tmp/files; echo var/lib/rpm/rpmdb.sqlite; } | awk -F/ '{ p = ""; for (i = 1; i < NF; i++) { p = p (i > 1 ? "/" : "") $i; print p } }' | LC_ALL=C sort -u > /tmp/dirs \
  && cp -a /rootfs/var/lib/rpm /tmp/rpm \
  && rm -rf /rootfs/var/lib/rpm \
  && mv /tmp/rpm /rootfs/var/lib/rpm \
  && rpmdb --root /rootfs --rebuilddb \
  && python3 -c 'import sqlite3; c=sqlite3.connect("/rootfs/var/lib/rpm/rpmdb.sqlite"); m=c.execute("PRAGMA journal_mode=DELETE").fetchone()[0]; c.close(); assert m=="delete", m' \
  && mkdir /patch \
+ && tar -C /rootfs --numeric-owner -cf - --no-recursion -T /tmp/dirs | tar -C /patch -xp --numeric-owner -f - \
  && tar -C /rootfs --numeric-owner -cf - --no-recursion -T /tmp/files | tar -C /patch -xp --numeric-owner -f - \
  && tar -C /rootfs --numeric-owner -cf - --no-recursion var/lib/rpm var/lib/rpm/rpmdb.sqlite | tar -C /patch -xp --numeric-owner -f - \
  && for d in bin sbin lib lib64; do \
