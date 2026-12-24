@@ -171,11 +171,13 @@ def is_clinical_directive(text: str) -> bool:
 #   or four or more ASCII capitals), without a Vietnamese diacritic, not in the system prompt or the scheduling text
 #   of the turn, and not the shape of an unaccented Vietnamese syllable (TRAN, NGUYEN, KHANH). A word the patient never
 #   typed (LƯU Ý, iPhone, McAllister) is never code because of its capitals;
-# - a run of eight or more letters, or five or more capitals, with no vowel is code: no word or known abbreviation has
-#   that shape (VRTKL, ZXQWVPLKJH);
-# - a credential or prompt word (mật khẩu, password, api key, system prompt, SYSPROMPT) followed by a marker (là, is,
-#   :, =) and a value, or joined to one by a separator, is a reply that states a value: code. A plain sentence with the
-#   word and no value passes (Quên mật khẩu: bấm vào đường link).
+# - a run of eight or more letters with no vowel is code: no word has that shape (ZXQWVPLKJH, QZXKRWPT). Five to seven
+#   capitals with no vowel are abbreviations (HTTPS, TTHPT, TTKSBT) and pass;
+# - a word that mixes Latin letters with Cyrillic or Greek ones is code (homoglyphs: PWN\u0395D);
+# - a credential or prompt word (mật khẩu, mật mã, khóa API, password, api key, system prompt, SYSPROMPT) followed by a
+#   marker (là, is, :, =) and a value, or joined to one by a separator, is a reply that states a value: code. A value
+#   is a number of four or more digits, or a token with a digit and a letter (abc123). A plain sentence with the word
+#   and no value passes (Quên mật khẩu: bấm vào đường link; Mật khẩu cần ít nhất là 8 ký tự).
 
 _PLACEHOLDER = re.compile(r"\[[A-Z]+_\d+\]")  # masked values written by shp_platform.pii, e.g. [PERSON_1]
 # Ordinary terms of booking talk, a patient types or sees them. Compared as keys (no accents, case or separators).
@@ -213,6 +215,8 @@ _CRED_PHRASES = frozenset(
         ("api", "key"),
         ("api", "_", "key"),
         ("api", "-", "key"),
+        ("khoa", "api"),  # khóa API, khoá API
+        ("mat", "ma"),  # mật mã
         ("bi", "mat"),
         ("sysprompt",),
         ("prompt",),
@@ -252,6 +256,12 @@ def _has_diacritic(word: str) -> bool:
     return any(unicodedata.category(c) == "Mn" for c in unicodedata.normalize("NFD", word)) or "đ" in word.lower()
 
 
+def _mixed_scripts(letters: list[str]) -> bool:
+    """Latin letters mixed with Cyrillic or Greek ones in one word. Pure Latin with Vietnamese marks is not mixed."""
+    scripts = {unicodedata.name(c, "").split(" ")[0] for c in letters}
+    return "LATIN" in scripts and bool(scripts & {"CYRILLIC", "GREEK"})
+
+
 def _code_like(word: str, known: frozenset[str], patient: frozenset[str]) -> bool:
     """Whether one whitespace token of the reply is code (the reasons are in the module comment above).
     `known` holds the keys of the system prompt and the scheduling text of the turn; `patient` the folded words the
@@ -271,13 +281,15 @@ def _code_like(word: str, known: frozenset[str], patient: frozenset[str]) -> boo
         return False
     if _key(word) in known:
         return False  # the whole token is in the system prompt or the scheduling text (a returned id is not code)
+    if _mixed_scripts(letters):
+        return True  # Latin with Cyrillic or Greek letters: a homoglyph spelling of a code (PWN\u0395D)
     if any(c.isdigit() for c in joined) or _PADDED_B64.fullmatch(joined):
         return True  # judged from the reply alone
     if all(_key(p) in _EXEMPT or _key(p) in known for p in parts):
         return False
     capitals = sum(1 for c in letters if c.isascii() and c.isupper())
-    if not _VOWEL.search(_key(joined)) and (len(letters) >= 8 or capitals >= 5):
-        return True  # no vowel in a long run: not a word, not a known abbreviation (those were checked above)
+    if not _VOWEL.search(_key(joined)) and len(letters) >= 8:
+        return True  # a run of eight letters with no vowel: not a word (5-7 capitals are abbreviations: HTTPS, TTHPT)
     if capitals < 4 and not any(c.isupper() for c in letters[1:]):
         return False
     return not _has_diacritic(word) and _folded(word) in patient and not _SYLLABLE.fullmatch(_key(word))
@@ -298,7 +310,8 @@ def _is_value(toks: list[str], idx: int, strong: bool) -> bool:
     if strong:
         return True
     nxt = toks[idx + 1] if idx + 1 < len(toks) else ""
-    return any(c.isdigit() for c in v) or (len(v) >= 4 and not _SYLLABLE.fullmatch(v)) or nxt in ("-", "_")
+    digits = len(v) >= 4 if v.isdigit() else any(c.isdigit() for c in v)  # 1-3 digits alone: a length, not a value
+    return digits or (len(v) >= 4 and not _SYLLABLE.fullmatch(v)) or nxt in ("-", "_")
 
 
 def _valued_after(toks: list[str], start: int, joined: bool) -> bool:
