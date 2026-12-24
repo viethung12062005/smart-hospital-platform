@@ -14,7 +14,7 @@ FROM quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c
 # OS package fixes for the ubi9-micro base (no package manager inside it): a UBI9 stage upgrades pinned glibc*, sqlite-libs, nspr and
 # nss* versions in a copy of the base root file system, verifies the package diff and rpm -V integrity, then copies only the files of
 # the changed packages (parent directories first, so they keep the modes of the base) and a rebuilt rollback-journal rpmdb.sqlite
-# back onto the base. nspr and nss carry CVE-2026-149235 (HIGH).
+# back onto the base. nspr and nss carry CVE-2026-149235 (HIGH in trivy).
 # Drop this stage when the pinned base above already carries glibc >= 2.34-290.el9_9.3, sqlite-libs >= 3.34.1-13.el9_9,
 # nspr >= 4.39.0-8.el9_8 and nss, nss-softokn, nss-softokn-freebl, nss-sysinit, nss-util >= 3.124.0-8.el9_8.
 FROM registry.access.redhat.com/ubi9/ubi:9.9-1797914121@sha256:a4b526ded4838f37fb5a3dc14ff242e61444b765ca261caf7ce8a40061f476d5 AS os-patch
