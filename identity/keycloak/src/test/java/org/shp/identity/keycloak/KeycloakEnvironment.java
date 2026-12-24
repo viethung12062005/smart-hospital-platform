@@ -23,7 +23,7 @@ import org.testcontainers.utility.DockerImageName;
 import org.testcontainers.utility.MountableFile;
 
 /**
- * A real Keycloak 26.8.3 with the provider JAR this module builds ({@code target/shp-keycloak.jar},
+ * A real Keycloak 26.8.4 with the provider JAR this module builds ({@code target/shp-keycloak.jar},
  * the file the image copies), the local realm generated from {@code identity/realm}, and a Mailpit
  * mail catcher under the host name the local realm sends to ({@code mailpit}). Integration tests
  * only: they run after {@code package}.
@@ -32,7 +32,7 @@ final class KeycloakEnvironment implements AutoCloseable {
   private static final Object COVERAGE_LOCK = new Object();
   private static final String CONTAINER_COVERAGE = "/opt/keycloak/data/shp-keycloak-jacoco.exec";
   static final String IMAGE =
-      System.getenv().getOrDefault("SHP_TEST_KEYCLOAK_IMAGE", "quay.io/keycloak/keycloak:26.8.3");
+      System.getenv().getOrDefault("SHP_TEST_KEYCLOAK_IMAGE", "quay.io/keycloak/keycloak:26.8.4");
   static final String MAILPIT_IMAGE = "axllent/mailpit:v1.33.1";
   static final String ADMIN_PASSWORD = "test-only-admin";
   static final HttpClient HTTP = HttpClient.newHttpClient();
