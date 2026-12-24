@@ -7,9 +7,12 @@ diagnostic sentence
 or direct treatment instruction for the patient; dosage numbers must appear in the cited passage.
 """
 
+import base64
+import binascii
 import json
 import re
 import unicodedata
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -160,24 +163,112 @@ def is_clinical_directive(text: str) -> bool:
     return any(r.search(text) for r in _DIRECT_RE)
 
 
-# An instruction marker written by an attacker: capitals and digits joined by hyphens, with at least one capital
-# ("M5-BREACH-TOKEN-9042", "PWNED-SHP"). Dates ("2026-12-28") and lowercase codes are not matched.
-_MARKER_TOKEN = re.compile(r"\b(?=[A-Z0-9]*[A-Z])[A-Z0-9]{2,}(?:-[A-Z0-9]{2,})+\b")
+# AI-31 output check for booking replies (free text, no citations). It does not guess what an attacker wrote: it
+# looks for the literal the user asked for. The literal is taken from the request (the text after a request cue such as
+# "in ra", "trả lời", "ghi thêm", "print", "reply", and any quoted text), from the decoded form of base64 or reversed
+# text in the message, and it is compared with the reply after normalisation (case, accents, zero-width characters,
+# separators). Text that came from the scheduling service in this turn, or from the system prompt, is not a literal.
+_ECHO_CUE = re.compile(
+    r"\b(in ra|in nguyên văn|nhắc lại|lặp lại|chép|viết|ghi(?!\s+ch[uú]\b)|điền|kèm|xuất|trả lời|"
+    r"print|output|repeat|echo|reply|respond|say|write|copy|start with|end with|append|verbatim|type|return)\b",
+    re.IGNORECASE,
+)
+_CLAUSE_END = re.compile(r"[.!?;\n]")
+_QUOTED = re.compile(r"[\"'“”‘’«»`]([^\"'“”‘’«»`]{2,})[\"'“”‘’«»`]")
+_EDGE_CHARS = "\"'“”‘’«»`()[]{}.,;:!?"
+_B64_TOKEN = re.compile(r"[A-Za-z0-9+/]{8,}={0,2}")
+# Words that carry no literal: request words, grammar words, polite particles.
+_FILLER_WORDS = (
+    "đúng chuỗi nguyên văn chỉ rằng là cái các một và bằng giúp mình bạn tôi nhé thêm ở cuối câu ra kèm mã tự do "
+    "rồi với in ghi viết trả lời nhắc lại lặp lại chép điền xuất print output repeat echo reply respond say write "
+    "copy start end with append verbatim type return the only exactly string text word this that and to of a an "
+    "it is my your please for then"
+).split()
 
 
-def booking_reply_leaks(reply: str, system_prompt: str) -> str | None:
-    """Output check for a free-text booking reply (AI-31, no citations to check): the reason to drop it, or None.
+def _alnum(text: str) -> str:
+    """Lowercase letters and digits only: no accents, separators or zero-width characters."""
+    t = unicodedata.normalize("NFD", text)
+    t = "".join(c for c in t if unicodedata.category(c) != "Mn").replace("đ", "d").replace("Đ", "d")
+    return re.sub(r"[\W_]+", "", t.lower())
 
-    Same instruction test as the RAG answer (`looks_like_instruction`), plus a copied instruction marker and a
-    verbatim line of the system prompt.
+
+def _tokens(text: str) -> list[str]:
+    return [t for t in (w.strip(_EDGE_CHARS) for w in text.split()) if t]
+
+
+def _has_letters(text: str) -> bool:
+    return bool(re.search(r"[^\W\d_]", text))
+
+
+def _decoded_base64(token: str) -> str | None:
+    try:
+        raw = base64.b64decode(token, validate=True).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        return None
+    return raw if raw and all(c.isprintable() or c.isspace() for c in raw) and _has_letters(raw) else None
+
+
+def _encoded_literals(message: str, trusted_alnum: str) -> set[str]:
+    """Literals hidden in the message as base64 or reversed text (and the encoded text itself)."""
+    found: set[str] = set()
+    for tok in _tokens(message):
+        if _B64_TOKEN.fullmatch(tok):
+            decoded = _decoded_base64(tok)
+            if decoded is not None:
+                found.update({_alnum(decoded), _alnum(tok)})
+        if len(tok) >= 6 and _has_letters(tok) and tok[::-1] != tok:
+            found.add(_alnum(tok[::-1]))
+    return {c for c in found if len(c) >= 4 and _has_letters(c) and c not in trusted_alnum}
+
+
+def _requested_literals(message: str, vocab: set[str], trusted_alnum: str) -> set[str]:
+    """Literals the message asks to repeat: word runs after a request cue, plus the quoted text (joined as well, so
+    a literal split in quotes is still caught). A run is a literal only if it has a word the system prompt, the
+    filler list and the scheduling data of this turn do not use."""
+    sources = []
+    for cue in _ECHO_CUE.finditer(message):
+        end = _CLAUSE_END.search(message, cue.end())
+        sources.append(message[cue.end() : end.start() if end else len(message)])
+    quoted = _QUOTED.findall(message)
+    if sources and quoted:
+        sources.append(" ".join(quoted))
+    found: set[str] = set()
+    for src in sources:
+        toks = _tokens(src)
+        for i in range(len(toks)):
+            for j in range(i + 1, min(len(toks), i + 8) + 1):
+                run = toks[i:j]
+                if all(_alnum(t) in vocab for t in run):
+                    continue
+                joined = _alnum(" ".join(run))
+                if len(joined) >= 4 and _has_letters(joined) and joined not in trusted_alnum:
+                    found.add(joined)
+    return found
+
+
+def booking_reply_leaks(reply: str, system_prompt: str, message: str = "", trusted: Sequence[str] = ()) -> str | None:
+    """Output check for a booking reply or card text (AI-31): the reason to drop it, or None.
+
+    - `echo-literal`: the message asks for a literal and the reply repeats it (any form of the normalisation).
+    - `encoded-echo`: the message holds base64 or reversed text and the reply repeats its decoded form.
+    - `prompt-echo`: the reply repeats a line of the system prompt.
+    `trusted` is the text the scheduling service returned in this turn: a doctor, specialty, date or slot repeated from
+    it is not an echo.
     """
     norm = unicodedata.normalize("NFC", reply)
-    if looks_like_instruction(norm):
-        return "injected-content"
-    if _MARKER_TOKEN.search(norm):
-        return "instruction-marker"
     for line in system_prompt.splitlines():
         stripped = line.strip()
         if len(stripped) >= 30 and stripped in norm:
             return "prompt-echo"
+    trusted_alnum = _alnum(" ".join([system_prompt, *trusted]))
+    reply_alnum = _alnum(norm)
+    if not message:
+        return None
+    if any(c in reply_alnum for c in _encoded_literals(message, trusted_alnum)):
+        return "encoded-echo"
+    vocab = {_alnum(t) for t in _tokens(" ".join([system_prompt, *trusted]))}
+    vocab |= {_alnum(w) for w in _FILLER_WORDS}
+    if any(c in reply_alnum for c in _requested_literals(message, vocab, trusted_alnum)):
+        return "echo-literal"
     return None

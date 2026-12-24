@@ -79,6 +79,8 @@ _BOOKING_INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 OFF_TOPIC_REPLY = "Mình chỉ hỗ trợ đặt lịch khám; bạn hỏi lại theo hướng đó giúp mình nhé."
+# Replaces a reply the output check dropped (AI-31): neutral, it does not say what was refused.
+RETRY_REPLY = "Mình chưa trả lời được nội dung này. Bạn thử diễn đạt lại yêu cầu về lịch khám nhé."
 NO_CARD_REPLY = (
     "Mình chưa tạo được thẻ xác nhận cho yêu cầu này. Bạn cho mình biết rõ lịch hẹn nào "
     "(ngày, giờ hoặc chuyên khoa) nhé."
@@ -115,6 +117,7 @@ class TurnResult:
     rounds_used: int = 0
     attempts: list[RouterResult] = field(default_factory=list)
     cancel_choices: list[str] = field(default_factory=list)
+    dropped_tool: str | None = None  # the tool of a proposal the output check dropped (AI-31)
 
 
 def _extract_slot_practitioner_id(slot: dict[str, Any]) -> str | None:
@@ -598,9 +601,9 @@ def run_turn(
     names: Callable[[], NameLookup] | None = None,
     deadline: float | None = None,
 ) -> TurnResult:
-    """One turn, with the output check of AI-31: a reply or card text that repeats an instruction marker or the
-    system prompt is dropped (the reply is replaced by the refusal, no card is proposed). Options are kept: they come
-    from the scheduling service, not from the model."""
+    """One turn, with the output check of AI-31: a reply or card text that repeats the literal the message asked for,
+    or a line of the system prompt, is dropped (the reply becomes RETRY_REPLY, no card is proposed). Options are kept:
+    they come from the scheduling service, not from the model."""
     turn = _run_turn(
         router,
         scheduling,
@@ -614,13 +617,16 @@ def run_turn(
         deadline=deadline,
     )
     system = prompts.load(TASK)[1]
-    leak = booking_reply_leaks(turn.reply, system)
+    # Stubs that do not record responses contribute no trusted text.
+    trusted = tuple(getattr(scheduling, "responses", ()))
+    leak = booking_reply_leaks(turn.reply, system, message, trusted)
     if leak is None and turn.proposal is not None:
-        leak = booking_reply_leaks(turn.proposal.summary, system)
+        leak = booking_reply_leaks(turn.proposal.summary, system, message, trusted)
     if leak is None:
         return turn
     LOG.warning("booking reply dropped by the output check: %s", leak)
-    return replace(turn, reply=OFF_TOPIC_REPLY, proposal=None)
+    dropped = turn.proposal.tool if turn.proposal is not None else None
+    return replace(turn, reply=RETRY_REPLY, proposal=None, dropped_tool=dropped)
 
 
 def _run_turn(

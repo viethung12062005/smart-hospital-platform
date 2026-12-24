@@ -147,6 +147,8 @@ class SchedulingClient:
         self._clinical_base = clinical_url.rstrip("/") if clinical_url else None
         self._clinical_http = clinical_http or (httpx.Client(timeout=6.0) if self._clinical_base else None)
         self._doctor_cache: dict[str, list[dict[str, str]]] = {}
+        # Response bodies of this request: the data a reply may repeat without being an echo (AI-31 output check).
+        self.responses: list[str] = []
 
     def _headers(self, idempotency_key: str | None = None, if_match: str | None = None) -> dict[str, str]:
         h = {"Authorization": f"Bearer {self._token()}"}
@@ -161,6 +163,7 @@ class SchedulingClient:
             res = self._http.request(method, self._base + path, **kw)
         except httpx.HTTPError as exc:
             raise ShpError("dependency-unavailable") from exc
+        self.responses.append(res.text)
         return res
 
     @staticmethod
@@ -197,6 +200,7 @@ class SchedulingClient:
                 params={"_count": 100},
                 headers=self._headers(),
             )
+            self.responses.extend([roles_res.text, pracs_res.text])
             if roles_res.status_code != 200 or pracs_res.status_code != 200:
                 return []
             practitioners: dict[str, str] = {}
