@@ -9,15 +9,17 @@ import { Link } from 'react-router-dom';
 import { claimRecord, getMe, verifyClaimRecord } from '@/api/clinical';
 import { ApiError } from '@/api/client';
 import { vnToday } from '@/api/vnTime';
-import { Card, Loading, PageHeader, ProblemAlert } from '@/components/ui';
+import { BackBar, Card, Loading, PageHeader, ProblemAlert } from '@/components/ui';
+import { VN_MOBILE_PHONE_RE } from './registrationForm';
 
-const PHONE = /^(0|\+84)\d{9}$/;
+const PHONE = VN_MOBILE_PHONE_RE;
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const RESEND_SECONDS = 30;
 
 /**
  * WEB-36 (US-078 / SCR:claim-record): link an existing hospital record via C27 -> C28.
- * Neutrality (AC-CL.2): C27 always renders the identical neutral banner and OTP step whether or
- * not a record matched, never revealing patient identity or match status before OTP verification.
+ * Verification codes are delivered by email only; phone-only requests are refused with a clear
+ * message and never display "code sent". Neutrality (AC-CL.2) is preserved for valid email requests.
  */
 export function ClaimRecordPage() {
   const { t } = useTranslation();
@@ -27,6 +29,7 @@ export function ClaimRecordPage() {
   const [family, setFamily] = useState('');
   const [given, setGiven] = useState('');
   const [birthDate, setBirthDate] = useState('');
+  const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [otp, setOtp] = useState('');
   const [sent, setSent] = useState(false);
@@ -45,7 +48,14 @@ export function ClaimRecordPage() {
   }, [counting]);
 
   const claimMut = useMutation({
-    mutationFn: () => claimRecord({ family, given, birthDate, phone }),
+    mutationFn: () =>
+      claimRecord({
+        family,
+        given,
+        birthDate,
+        email,
+        phone: phone.trim() || undefined,
+      }),
     onSuccess: () => {
       setSent(true);
       setResendIn(RESEND_SECONDS);
@@ -59,6 +69,9 @@ export function ClaimRecordPage() {
       setClaimedPatientId(res.patientId);
       notifications.show({ color: 'teal', message: t('claim.successTitle') });
       void queryClient.invalidateQueries({ queryKey: ['me'] });
+      void queryClient.invalidateQueries({ queryKey: ['my-profiles'] });
+      void queryClient.invalidateQueries({ queryKey: ['patient', res.patientId] });
+      void queryClient.invalidateQueries({ queryKey: ['patient-versioned', res.patientId] });
     },
   });
 
@@ -66,9 +79,19 @@ export function ClaimRecordPage() {
   const birth = dayjs(birthDate);
   const birthInvalid =
     !!birthDate && (!birth.isValid() || birth.isAfter(today) || birth.isBefore(today.subtract(120, 'year')));
-  const phoneInvalid = !!phone.trim() && !PHONE.test(phone.trim());
+  const trimmedEmail = email.trim();
+  const trimmedPhone = phone.trim();
+  const emailInvalid = !!trimmedEmail && !EMAIL_RE.test(trimmedEmail);
+  const phoneInvalid = !!trimmedPhone && !PHONE.test(trimmedPhone);
+  const phoneOnlyError = submittedForm && !trimmedEmail && !!trimmedPhone;
   const formValid =
-    !!family.trim() && !!given.trim() && !!birthDate && !birthInvalid && !!phone.trim() && !phoneInvalid;
+    !!family.trim() &&
+    !!given.trim() &&
+    !!birthDate &&
+    !birthInvalid &&
+    !!trimmedEmail &&
+    !emailInvalid &&
+    !phoneInvalid;
   const otpValid = /^\d{6}$/.test(otp.trim());
 
   function editField(apply: () => void): void {
@@ -92,7 +115,7 @@ export function ClaimRecordPage() {
     claimMut.mutate();
   }
 
-  function resendBySms(): void {
+  function resendCode(): void {
     if (resendIn > 0 || !formValid || claimMut.isPending) return;
     claimMut.mutate();
   }
@@ -110,19 +133,21 @@ export function ClaimRecordPage() {
     'otp-locked': t('claim.err.otp-locked'),
     'otp-rate-limited': t('claim.err.otp-rate-limited'),
     'record-already-linked': t('claim.err.record-already-linked'),
+    'validation-failed': t('claim.err.email-required'),
   };
 
   const alreadyLinkedErr = verifyMut.error instanceof ApiError && verifyMut.error.code === 'record-already-linked';
 
   return (
     <div className="shp-page">
+      <BackBar to="/profile" label={t('nav.profile')} />
       <PageHeader title={t('claim.title')} sub={t('claim.sub')} />
       <ProblemAlert error={me.error} />
 
       {me.isLoading ? (
         <Loading />
       ) : claimedPatientId ? (
-        <Alert color="teal" icon={<IconCircleCheck size={18} />} title={t('claim.successTitle')}>
+        <Alert color="shp" icon={<IconCircleCheck size={18} />} title={t('claim.successTitle')}>
           <Text size="sm">{t('claim.successBody')}</Text>
           <Group mt="md">
             <Button component={Link} to="/profile">
@@ -134,9 +159,9 @@ export function ClaimRecordPage() {
           </Group>
         </Alert>
       ) : me.data?.fhirUser ? (
-        <Alert color="blue" icon={<IconInfoCircle size={18} />} title={t('claim.alreadyLinkedTitle')}>
+        <Alert color="shp" icon={<IconInfoCircle size={18} />} title={t('claim.alreadyLinkedTitle')}>
           <Text size="sm">{t('claim.alreadyLinkedBody')}</Text>
-          <Button component={Link} to="/profile" size="xs" variant="light" mt="xs">
+          <Button component={Link} to="/profile" size="xs" variant="default" mt="xs">
             {t('claim.toProfile')}
           </Button>
         </Alert>
@@ -189,21 +214,35 @@ export function ClaimRecordPage() {
                   <TextInput
                     required
                     disabled={claimMut.isPending}
+                    type="email"
+                    label={t('claim.emailLabel')}
+                    placeholder="email@example.com"
+                    value={email}
+                    onChange={(e) => {
+                      const v = e.currentTarget.value;
+                      editField(() => setEmail(v));
+                    }}
+                    error={
+                      phoneOnlyError
+                        ? t('claim.err.email-required')
+                        : submittedForm && !trimmedEmail
+                          ? t('profile.errRequired')
+                          : submittedForm && emailInvalid
+                            ? t('profile.errEmail')
+                            : undefined
+                    }
+                  />
+                  <TextInput
+                    disabled={claimMut.isPending}
                     type="tel"
-                    label={t('claim.phoneLabel')}
+                    label={t('claim.phoneOptionalLabel')}
                     placeholder="0901234567"
                     value={phone}
                     onChange={(e) => {
                       const v = e.currentTarget.value;
                       editField(() => setPhone(v));
                     }}
-                    error={
-                      submittedForm && !phone.trim()
-                        ? t('profile.errRequired')
-                        : submittedForm && phoneInvalid
-                          ? t('profile.errPhone')
-                          : undefined
-                    }
+                    error={submittedForm && phoneInvalid ? t('profile.errPhone') : undefined}
                   />
                 </SimpleGrid>
 
@@ -224,7 +263,7 @@ export function ClaimRecordPage() {
 
             {sent && (
               <Stack gap="sm">
-                <Alert color="blue" variant="light" icon={<IconInfoCircle size={18} />}>
+                <Alert color="shp" variant="light" icon={<IconInfoCircle size={18} />}>
                   {t('claim.sentBanner')}
                 </Alert>
 
@@ -243,7 +282,7 @@ export function ClaimRecordPage() {
                     />
                     <ProblemAlert error={verifyMut.error} messages={errorCopy} />
                     {alreadyLinkedErr && (
-                      <Alert color="orange" icon={<IconInfoCircle size={18} />} title={t('claim.counterTitle')}>
+                      <Alert color="shp" icon={<IconInfoCircle size={18} />} title={t('claim.counterTitle')}>
                         {t('claim.counterBody')}
                       </Alert>
                     )}
@@ -256,9 +295,9 @@ export function ClaimRecordPage() {
                         variant="default"
                         disabled={resendIn > 0 || claimMut.isPending}
                         loading={claimMut.isPending}
-                        onClick={resendBySms}
+                        onClick={resendCode}
                       >
-                        {resendIn > 0 ? t('claim.resendSmsWait', { seconds: resendIn }) : t('claim.resendSms')}
+                        {resendIn > 0 ? t('claim.resendWait', { seconds: resendIn }) : t('claim.resend')}
                       </Button>
                     </Group>
                   </Stack>

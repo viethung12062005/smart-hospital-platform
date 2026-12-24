@@ -35,6 +35,7 @@ import org.springframework.data.mongodb.core.query.Query;
 class ClaimRecordApiTest extends ClinicalApiTestBase {
   static final String CODE = "246810";
   static final String PHONE = "+84901000061";
+  static final String EMAIL = "van.an@example.test";
 
   /** N8/N9 stand-in: every code is {@link #CODE}; 5 wrong codes lock the challenge, like N9. */
   static class FakeOtp implements OtpClient {
@@ -85,11 +86,11 @@ class ClaimRecordApiTest extends ClinicalApiTestBase {
   void fixtures() {
     mongo.remove(new Query(), LinkAttempts.COLLECTION);
     otp.reset();
-    an = newPatient("Nguyễn", "Văn An", PHONE, "1980-02-02");
+    an = newPatient("Nguyễn", "Văn An", PHONE, EMAIL, "1980-02-02");
     account = "acc-cl-" + System.nanoTime();
   }
 
-  String newPatient(String family, String given, String phone, String birthDate) {
+  String newPatient(String family, String given, String phone, String email, String birthDate) {
     Patient p = new Patient();
     p.addName()
         .setUse(NameUse.OFFICIAL)
@@ -97,16 +98,23 @@ class ClaimRecordApiTest extends ClinicalApiTestBase {
         .setFamily(family)
         .addGiven(given);
     p.addTelecom().setSystem(ContactPointSystem.PHONE).setValue(phone);
+    if (email != null) {
+      p.addTelecom().setSystem(ContactPointSystem.EMAIL).setValue(email);
+    }
     p.setGender(AdministrativeGender.MALE);
     p.setBirthDateElement(new DateType(birthDate));
     return patients.create(p, "User/test", null).id();
   }
 
   static String body(String birthDate, String phone) {
+    return body(birthDate, phone, EMAIL);
+  }
+
+  static String body(String birthDate, String phone, String email) {
     return """
-    { "name": { "family": "Nguyen", "given": ["Van An"] }, "birthDate": "%s", "phone": "%s" }
+    { "name": { "family": "Nguyen", "given": ["Van An"] }, "birthDate": "%s", "phone": "%s", "email": "%s" }
     """
-        .formatted(birthDate, phone);
+        .formatted(birthDate, phone, email);
   }
 
   HttpResponse<String> claim(String sub, String body) throws Exception {
@@ -129,14 +137,23 @@ class ClaimRecordApiTest extends ClinicalApiTestBase {
   @Test
   void theRightCodeLinksTheAccountToTheMatchingRecord() throws Exception {
     long before = mongo.count(new Query(), "patients");
+    // Warm IdentityResolver miss-cache before claiming
+    var beforeMe = call("GET", "/api/v1/me", token(account, "patient"), null);
+    assertThat(beforeMe.statusCode()).isEqualTo(200);
+    assertThat(beforeMe.body()).contains("\"fhirUser\":null");
+
     var res = claim(account, body("1980-02-02", "0901 000 061"));
     assertThat(res.statusCode()).as(res.body()).isEqualTo(200);
     assertThat(res.body()).contains("claim-sent").doesNotContain(an);
-    assertThat(otp.sentTo).containsExactly(PHONE); // the number in the record
+    assertThat(otp.sentTo).containsExactly(EMAIL); // the email in the record
 
     var ok = verify(account, CODE);
     assertThat(ok.statusCode()).as(ok.body()).isEqualTo(200);
     assertThat(ok.body()).contains(an);
+    // IdentityResolver cache was evicted so /api/v1/me returns the claimed Patient immediately
+    var afterMe = call("GET", "/api/v1/me", token(account, "patient"), null);
+    assertThat(afterMe.statusCode()).isEqualTo(200);
+    assertThat(afterMe.body()).contains("Patient/" + an).contains("Nguyễn Văn An");
     assertThat(linkOf(account).getString("fhirUser")).isEqualTo("Patient/" + an);
     assertThat(mongo.count(new Query(), "patients")).isEqualTo(before);
     assertThat(auditRecords())
@@ -159,7 +176,7 @@ class ClaimRecordApiTest extends ClinicalApiTestBase {
           assertThat(r.body()).isEqualTo(match.body());
         });
 
-    newPatient("Nguyen", "Van An", PHONE, "1980-02-02"); // a second candidate
+    newPatient("Nguyen", "Van An", PHONE, EMAIL, "1980-02-02"); // a second candidate
     String fourth = "acc-fourth-" + System.nanoTime();
     var several = claim(fourth, body("1980-02-02", PHONE));
     assertThat(several.body()).isEqualTo(match.body());
@@ -229,9 +246,28 @@ class ClaimRecordApiTest extends ClinicalApiTestBase {
                 .statusCode())
         .isEqualTo(403);
     String linked = "acc-linked-" + System.nanoTime();
-    link(linked, "Patient/" + newPatient("Tran", "Thi Hoa", "+84901000062", "1991-01-01"));
+    link(
+        linked,
+        "Patient/"
+            + newPatient("Tran", "Thi Hoa", "+84901000062", "hoa@example.test", "1991-01-01"));
     assertThat(claim(linked, body("1980-02-02", PHONE)).statusCode()).isEqualTo(409);
     assertThat(claim(account, body("not-a-date", PHONE)).statusCode()).isEqualTo(400);
+    assertThat(otp.sentTo).isEmpty();
+  }
+
+  @Test
+  void phoneOnlyClaimIsRefusedWithValidationFailedAndNeverReturnsClaimSent() throws Exception {
+    String phoneOnlyBody =
+        """
+        { "name": { "family": "Nguyen", "given": ["Van An"] }, "birthDate": "1980-02-02", "phone": "%s" }
+        """
+            .formatted(PHONE);
+    var res = claim(account, phoneOnlyBody);
+    assertThat(res.statusCode()).as(res.body()).isEqualTo(400);
+    assertThat(res.body())
+        .contains("validation-failed")
+        .containsIgnoringCase("email")
+        .doesNotContain("claim-sent");
     assertThat(otp.sentTo).isEmpty();
   }
 }

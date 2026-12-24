@@ -3,7 +3,9 @@ package org.shp.clinical.app;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.bson.Document;
@@ -14,11 +16,14 @@ import org.shp.events.audit.AuditActions;
 import org.shp.events.audit.AuditRecord;
 import org.shp.events.audit.AuditRecordBuilder;
 import org.shp.events.audit.AuditSink;
+import org.shp.web.auth.IdentityResolver;
 import org.shp.web.errors.ErrorCatalog;
 import org.shp.web.errors.ErrorInfo;
 import org.shp.web.errors.ShpException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -69,8 +74,13 @@ public class RecordClaims {
     }
   }
 
-  /** C27 body. */
-  public record ClaimRequest(String family, List<String> given, String birthDate, String phone) {}
+  /** C27 body (supports email, phone, or both; email is required when phone OTP is disabled). */
+  public record ClaimRequest(
+      String family, List<String> given, String birthDate, String phone, String email) {
+    public ClaimRequest(String family, List<String> given, String birthDate, String phone) {
+      this(family, given, birthDate, phone, null);
+    }
+  }
 
   private final MongoTemplate mongo;
   private final LinkAttempts attempts;
@@ -78,6 +88,8 @@ public class RecordClaims {
   private final IdentityLinkRepository links;
   private final AuditSink audit;
   private final Clock clock;
+  private final IdentityResolver identityResolver;
+  private final boolean phoneOtpEnabled;
 
   public RecordClaims(
       MongoTemplate mongo,
@@ -86,12 +98,47 @@ public class RecordClaims {
       IdentityLinkRepository links,
       AuditSink audit,
       Clock clock) {
+    this(mongo, attempts, otp, links, audit, clock, null, "email");
+  }
+
+  public RecordClaims(
+      MongoTemplate mongo,
+      LinkAttempts attempts,
+      OtpClient otp,
+      IdentityLinkRepository links,
+      AuditSink audit,
+      Clock clock,
+      IdentityResolver identityResolver) {
+    this(mongo, attempts, otp, links, audit, clock, identityResolver, "email");
+  }
+
+  @Autowired
+  public RecordClaims(
+      MongoTemplate mongo,
+      LinkAttempts attempts,
+      OtpClient otp,
+      IdentityLinkRepository links,
+      AuditSink audit,
+      Clock clock,
+      IdentityResolver identityResolver,
+      @Value("${shp.notification.enabled-channels:email}") String enabledChannels) {
     this.mongo = mongo;
     this.attempts = attempts;
     this.otp = otp;
     this.links = links;
     this.audit = audit;
     this.clock = clock;
+    this.identityResolver = identityResolver;
+    this.phoneOtpEnabled = isPhoneOtpEnabled(enabledChannels);
+  }
+
+  static boolean isPhoneOtpEnabled(String enabledChannels) {
+    if (enabledChannels == null || enabledChannels.isBlank()) {
+      return false;
+    }
+    return Arrays.stream(enabledChannels.split(","))
+        .map(s -> s.strip().toLowerCase(Locale.ROOT))
+        .anyMatch(ch -> "sms".equals(ch) || "zalo".equals(ch));
   }
 
   /**
@@ -120,10 +167,29 @@ public class RecordClaims {
     } catch (RuntimeException e) {
       throw new ShpException("validation-failed", "birthDate must be a date (yyyy-MM-dd).");
     }
-    String phone =
-        PatientNormalizer.normalizePhone(r.phone())
-            .orElseThrow(
-                () -> new ShpException("validation-failed", "phone is not a valid mobile number."));
+    String rawPhone = r.phone() == null ? "" : r.phone().strip();
+    String rawEmail = r.email() == null ? "" : r.email().strip().toLowerCase(Locale.ROOT);
+    if (!phoneOtpEnabled && rawEmail.isEmpty()) {
+      throw new ShpException(
+          "validation-failed",
+          "Email is required to receive a verification code; phone verification codes are not"
+              + " enabled.");
+    }
+    if (rawPhone.isEmpty() && rawEmail.isEmpty()) {
+      throw new ShpException("validation-failed", "email or phone is required.");
+    }
+    String phone = null;
+    if (!rawPhone.isEmpty()) {
+      phone =
+          PatientNormalizer.normalizePhone(rawPhone)
+              .orElseThrow(() ->
+                  new ShpException("validation-failed", "phone is not a valid mobile number."));
+    }
+    if (!rawEmail.isEmpty()
+        && (rawEmail.length() > 254
+            || !AdultRelativeLinks.SIMPLE_EMAIL.matcher(rawEmail).matches())) {
+      throw new ShpException("validation-failed", "email is not a valid address.");
+    }
 
     if (attempts.byAccount(subject, KIND, WINDOW) >= MAX_CLAIMS) {
       audit.emit(record(subject, AuditActions.DENIED, null, "claim-record: limit per account"));
@@ -131,32 +197,50 @@ public class RecordClaims {
     }
 
     List<String> tokens = PatientNormalizer.nameTokens(family + " " + String.join(" ", given));
+    Criteria matchCriteria =
+        Criteria.where("search.nameTokens")
+            .all(tokens)
+            .size(tokens.size())
+            .and("search.birthDate")
+            .is(birthDate)
+            .and("search.active")
+            .is(true);
+    if (phone != null) {
+      matchCriteria = matchCriteria.and("search.phone").is(phone);
+    }
+    if (!rawEmail.isEmpty()) {
+      matchCriteria =
+          matchCriteria
+              .and("resource.telecom")
+              .elemMatch(
+                  Criteria.where("system")
+                      .is("email")
+                      .and("value")
+                      .regex("^" + Pattern.quote(rawEmail) + "$", "i"));
+    }
     List<Document> candidates =
-        mongo.find(
-            Query.query(
-                    Criteria.where("search.nameTokens")
-                        .all(tokens)
-                        .size(tokens.size())
-                        .and("search.birthDate")
-                        .is(birthDate)
-                        .and("search.phone")
-                        .is(phone)
-                        .and("search.active")
-                        .is(true))
-                .limit(2),
-            Document.class,
-            "patients");
-    String phoneHash = attempts.phoneHash(phone);
+        mongo.find(Query.query(matchCriteria).limit(2), Document.class, "patients");
+    String destForHash = !rawEmail.isEmpty() ? rawEmail : phone;
+    String phoneHash = attempts.phoneHash(destForHash);
     String patientId = null;
     String challengeId = null;
-    // exactly one candidate, and the number in it (the one matched) has codes left
+    // exactly one candidate, and the destination in it has codes left
     if (candidates.size() == 1 && attempts.codesSentTo(phoneHash, WINDOW) < MAX_CODES_PER_NUMBER) {
-      try {
-        challengeId = otp.send(PURPOSE, phone, "vi");
-        patientId = candidates.getFirst().getString("_id");
-      } catch (RuntimeException e) {
-        // the answer stays the same; the person can ask again or go to the counter
-        LOG.warn("No code sent for a record claim: {}", e.getClass().getSimpleName());
+      Document matchedDoc = candidates.getFirst();
+      String storedEmail = AdultRelativeLinks.extractStoredEmail(matchedDoc);
+      String otpTarget = storedEmail != null ? storedEmail : (phoneOtpEnabled ? phone : null);
+      if (otpTarget != null) {
+        try {
+          challengeId = otp.send(PURPOSE, otpTarget, "vi");
+          patientId = matchedDoc.getString("_id");
+        } catch (OtpClient.ChannelUnsupported e) {
+          throw new ShpException(
+              "validation-failed",
+              "Phone verification codes are not enabled; please use an email address.");
+        } catch (RuntimeException e) {
+          // the answer stays the same; the person can ask again or go to the counter
+          LOG.warn("No code sent for a record claim: {}", e.getClass().getSimpleName());
+        }
       }
     }
     attempts.record(subject, KIND, phoneHash, patientId, challengeId);
@@ -207,6 +291,9 @@ public class RecordClaims {
       audit.emit(
           record(subject, AuditActions.DENIED, patientId, "claim-record: linked to another"));
       throw new RuleException(RECORD_ALREADY_LINKED, "Please go to the counter.");
+    }
+    if (identityResolver != null) {
+      identityResolver.evict(subject);
     }
     audit.emit(record(subject, AuditActions.SUCCESS, patientId, "claim-record: code verified"));
     return patientId;

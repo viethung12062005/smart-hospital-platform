@@ -1,7 +1,11 @@
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
-from shp_ai.main import app
+os.environ.setdefault("SHP_ENV", "test")
+
+from shp_ai.main import app  # noqa: E402
 
 
 @pytest.mark.parametrize("path", ["/health/live", "/health/ready", "/info", "/metrics"])

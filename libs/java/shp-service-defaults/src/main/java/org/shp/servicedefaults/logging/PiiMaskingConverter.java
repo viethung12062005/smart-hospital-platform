@@ -17,19 +17,40 @@ import java.util.regex.Pattern;
 public final class PiiMaskingConverter extends MessageConverter {
 
   /** Common replacement token — does not reveal which kind of value was masked. */
-  static final String REDACTED = "[REDACTED]";
+  public static final String REDACTED = "[REDACTED]";
 
   private static final List<Pattern> PATTERNS =
       List.of(
-          // email
-          Pattern.compile("\\b[\\w.+-]+@[\\w-]+(?:\\.[\\w-]+)+\\b"),
+          // credentials first, so that a token is replaced whole before any other pattern sees it:
+          // "Bearer <token>" in any case, and a bare JWT (its header always starts with "eyJ").
+          // Possessive quantifiers and the lookbehind keep the match linear on long input.
+          Pattern.compile("(?i)\\bBearer[ \\t]++[A-Za-z0-9._~+/-]+=*"),
+          Pattern.compile(
+              "(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]*+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]*+"),
+          // email: the whole local part ("o'brien", "user%tag", "nguyễn") is masked. A domain label
+          // ends in a word character, so a dash or dot after the address is left out of the match.
+          // UNICODE_CHARACTER_CLASS makes \w and \b match Python's Unicode behaviour.
+          // Possessive quantifiers keep the domain from recursing deeply (StackOverflowError
+          // on "x@a.b.a.b...") and from backtracking; the lookbehind starts a match only at the
+          // beginning of a run (\b goes quadratic on "a.b.c...").
+          Pattern.compile(
+              "(?<![\\w.+'%-])[\\w.+'%-]+@\\w++(?:-++\\w++)*+(?:\\.\\w++(?:-++\\w++)*+)++\\b",
+              Pattern.UNICODE_CHARACTER_CLASS),
+          // national id: CCCD 12 digits, CMND 9 digits, also written in groups
+          // (4-4-4 or 3-3-3-3 for CCCD) with one kind of separator (space, dot or dash), not part
+          // of a longer run of numbers (CLN-32 found "0000 8506 7890" passing). The grouped form
+          // is the same rule as shp_platform.pii (NATIONAL_ID): any first digit. The 3-3-3 form of
+          // a 9-digit CMND is not matched in either language, so "120 130 140" or "123.456.789 đ"
+          // stay readable.
+          Pattern.compile(
+              "(?<!\\d)(?:\\d{12}|\\d{9})(?!\\d)"
+                  + "|(?<!\\d)(?<!\\d[ .-])(?:\\d{4}([ .-])\\d{4}\\1\\d{4}"
+                  + "|\\d{3}([ .-])\\d{3}\\2\\d{3}\\2\\d{3})(?!\\d)(?![ .-]\\d)"),
           // UUID (record id)
           Pattern.compile(
               "\\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b"),
           // insurance card number (BHYT): 2 letters + 13 digits
           Pattern.compile("\\b[A-Z]{2}\\d{13}\\b"),
-          // national id: CCCD 12 digits, CMND 9 digits
-          Pattern.compile("(?<!\\d)(?:\\d{12}|\\d{9})(?!\\d)"),
           // Vietnamese phone number
           Pattern.compile("(?<![\\w+])(?:\\+?84|0)(?:[\\s.-]?\\d){9}(?!\\d)"),
           // date
@@ -37,7 +58,10 @@ public final class PiiMaskingConverter extends MessageConverter {
 
   @Override
   public String convert(ILoggingEvent event) {
-    String message = event.getFormattedMessage();
+    return mask(event.getFormattedMessage());
+  }
+
+  public static String mask(String message) {
     if (message == null) {
       return null;
     }

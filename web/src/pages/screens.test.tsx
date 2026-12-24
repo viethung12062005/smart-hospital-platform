@@ -176,9 +176,9 @@ describe('doctor schedule', () => {
 
 // WEB-20 (US-031): find a patient.
 describe('find a patient', () => {
-  it('no keyword yet: prompts for one and does not call the search API', async () => {
+  it('no keyword yet: loads recent patients without calling the search API', async () => {
     renderApp('/patients', 'nurse');
-    expect(await screen.findByText('Nhập từ khóa để tìm bệnh nhân.')).toBeInTheDocument();
+    expect(await screen.findByText('Bệnh nhân gần đây')).toBeInTheDocument();
   });
 
   it('searching by name finds the right patient', async () => {
@@ -215,6 +215,30 @@ describe('find a patient (US-031)', () => {
 
     const row = (await screen.findByText('Trần Văn Bình')).closest('tr')!;
     expect(within(row as HTMLElement).getByText('03/09/1956')).toBeInTheDocument();
+  });
+
+  // AC-06.1: the keyword is personal data, so it travels in the POST body and never in a URL.
+  it('searches with a POST that has no query string', async () => {
+    const seen: { method: string; url: URL; body: string }[] = [];
+    server.use(
+      http.all('/fhir/Patient/_search', async ({ request }) => {
+        seen.push({ method: request.method, url: new URL(request.url), body: await request.clone().text() });
+        return undefined; // the default mock answers
+      }),
+    );
+    const user = userEvent.setup();
+    renderApp('/patients', 'nurse');
+
+    await user.type(await screen.findByLabelText('Tìm kiếm'), 'nguyen thi');
+    await user.click(screen.getByRole('button', { name: 'Tìm kiếm' }));
+
+    expect(await screen.findByText('Nguyễn Thị Lan')).toBeInTheDocument();
+    expect(seen).not.toHaveLength(0);
+    for (const request of seen) {
+      expect(request.method).toBe('POST');
+      expect(request.url.search).toBe('');
+      expect(new URLSearchParams(request.body).get('name')).toBe('nguyen thi');
+    }
   });
 
   it('finds a patient by phone and by MRN', async () => {
@@ -284,5 +308,350 @@ describe('find a doctor', () => {
     renderApp('/doctors?specialty=cardiology', 'nurse');
     expect(await screen.findByText('BS. Lê Minh Quân')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Đặt lịch' })).not.toBeInTheDocument();
+  });
+});
+
+describe('book on behalf (nurse)', () => {
+  it('offers only slots starting after now on the clinic day, including after a slow response', async () => {
+    vi.setSystemTime(new Date('2026-11-04T02:00:00Z'));
+    server.use(
+      http.get('/fhir/Slot', ({ request }) => {
+        expect(new URL(request.url).searchParams.getAll('start')).toEqual([
+          'ge2026-11-04T02:00:00.000Z',
+          'lt2026-11-05',
+        ]);
+        vi.setSystemTime(new Date('2026-11-04T02:15:00Z'));
+        return HttpResponse.json({
+          resourceType: 'Bundle',
+          type: 'searchset',
+          entry: ['01:45', '02:00', '02:15', '02:30'].map((time, index) => ({
+            resource: {
+              resourceType: 'Slot',
+              id: `demo-slot-${index}`,
+              status: 'free',
+              schedule: { reference: 'Schedule/sch-pr-001' },
+              start: `2026-11-04T${time}:00Z`,
+              end: '2026-11-04T03:00:00Z',
+            },
+          })),
+        });
+      }),
+    );
+    renderApp('/queue?book=1&specialty=cardiology&practitioner=pr-001&date=2026-11-04', 'nurse');
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('option', { name: '09:30' })).toBeInTheDocument();
+    expect(within(dialog).queryByRole('option', { name: '08:45' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('option', { name: '09:00' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('option', { name: '09:15' })).not.toBeInTheDocument();
+  });
+
+  it('uses Vietnam calendar day during UTC/VN day-split hours (17:30Z) and drops slots without start', async () => {
+    vi.setSystemTime(new Date('2026-11-04T17:30:00Z'));
+    server.use(
+      http.get('/fhir/Slot', ({ request }) => {
+        expect(new URL(request.url).searchParams.getAll('start')).toEqual([
+          'ge2026-11-04T17:30:00.000Z',
+          'lt2026-11-06',
+        ]);
+        return HttpResponse.json({
+          resourceType: 'Bundle',
+          type: 'searchset',
+          entry: [
+            {
+              resource: {
+                resourceType: 'Slot',
+                id: 'split-past',
+                status: 'free',
+                schedule: { reference: 'Schedule/sch-pr-001' },
+                start: '2026-11-04T17:15:00Z',
+                end: '2026-11-04T17:45:00Z',
+              },
+            },
+            {
+              resource: {
+                resourceType: 'Slot',
+                id: 'split-now',
+                status: 'free',
+                schedule: { reference: 'Schedule/sch-pr-001' },
+                start: '2026-11-04T17:30:00Z',
+                end: '2026-11-04T18:00:00Z',
+              },
+            },
+            {
+              resource: {
+                resourceType: 'Slot',
+                id: 'split-missing-start',
+                status: 'free',
+                schedule: { reference: 'Schedule/sch-pr-001' },
+                end: '2026-11-04T18:30:00Z',
+              },
+            },
+            {
+              resource: {
+                resourceType: 'Slot',
+                id: 'split-future',
+                status: 'free',
+                schedule: { reference: 'Schedule/sch-pr-001' },
+                start: '2026-11-04T18:00:00Z',
+                end: '2026-11-04T18:30:00Z',
+              },
+            },
+          ],
+        });
+      }),
+    );
+    renderApp('/queue?book=1&specialty=cardiology&practitioner=pr-001&date=2026-11-05', 'nurse');
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByRole('option', { name: '01:00' })).toBeInTheDocument();
+    expect(within(dialog).getAllByRole('option')).toHaveLength(1);
+    expect(within(dialog).queryByRole('option', { name: '00:15' })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('option', { name: '00:30' })).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['past clinic date', '2026-11-04T02:00:00Z', '2026-11-03'],
+    ['UTC today after Vietnam midnight (17:30Z)', '2026-11-04T17:30:00Z', '2026-11-04'],
+  ])('returns no slots without querying on %s', async (_label, nowIso, dateParam) => {
+    vi.setSystemTime(new Date(nowIso));
+    let slotCalls = 0;
+    server.use(
+      http.get('/fhir/Slot', () => {
+        slotCalls += 1;
+        return HttpResponse.json({
+          resourceType: 'Bundle',
+          type: 'searchset',
+          entry: [
+            {
+              resource: {
+                resourceType: 'Slot',
+                id: 'past-slot',
+                status: 'free',
+                schedule: { reference: 'Schedule/sch-pr-001' },
+                start: `${dateParam}T01:00:00Z`,
+                end: `${dateParam}T01:30:00Z`,
+              },
+            },
+          ],
+        });
+      }),
+    );
+    renderApp(`/queue?book=1&specialty=cardiology&practitioner=pr-001&date=${dateParam}`, 'nurse');
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      await within(dialog).findByText('Không còn giờ trống trong ngày này. Hãy chọn ngày khác.'),
+    ).toBeInTheDocument();
+    expect(slotCalls).toBe(0);
+    expect(within(dialog).queryAllByRole('option')).toHaveLength(0);
+  });
+
+  it('clears an expired slot, refetches, and shows a visible message on confirm', async () => {
+    vi.setSystemTime(new Date('2026-11-04T02:10:00Z'));
+    let slotCalls = 0;
+    let bookCalls = 0;
+    server.use(
+      http.get('/fhir/Slot', ({ request }) => {
+        slotCalls += 1;
+        if (slotCalls === 1) {
+          return HttpResponse.json({
+            resourceType: 'Bundle',
+            type: 'searchset',
+            entry: [
+              {
+                resource: {
+                  resourceType: 'Slot',
+                  id: 'expiring-slot',
+                  status: 'free',
+                  schedule: { reference: 'Schedule/sch-pr-001' },
+                  start: '2026-11-04T02:15:00Z',
+                  end: '2026-11-04T02:45:00Z',
+                },
+              },
+              {
+                resource: {
+                  resourceType: 'Slot',
+                  id: 'next-slot',
+                  status: 'free',
+                  schedule: { reference: 'Schedule/sch-pr-001' },
+                  start: '2026-11-04T02:30:00Z',
+                  end: '2026-11-04T03:00:00Z',
+                },
+              },
+            ],
+          });
+        }
+        expect(new URL(request.url).searchParams.getAll('start')).toEqual([
+          'ge2026-11-04T02:20:00.000Z',
+          'lt2026-11-05',
+        ]);
+        return HttpResponse.json({
+          resourceType: 'Bundle',
+          type: 'searchset',
+          entry: [
+            {
+              resource: {
+                resourceType: 'Slot',
+                id: 'next-slot',
+                status: 'free',
+                schedule: { reference: 'Schedule/sch-pr-001' },
+                start: '2026-11-04T02:30:00Z',
+                end: '2026-11-04T03:00:00Z',
+              },
+            },
+          ],
+        });
+      }),
+      http.post('/fhir/Appointment/$book', () => {
+        bookCalls += 1;
+        return HttpResponse.json({}, { status: 500 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    renderApp('/queue?book=1&specialty=cardiology&practitioner=pr-001&date=2026-11-04', 'nurse');
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByRole('option', { name: '09:15' });
+
+    await user.type(within(dialog).getByLabelText('Tìm bệnh nhân'), 'Lan');
+    await user.click(within(dialog).getByRole('button', { name: 'Tìm kiếm' }));
+    await user.click(await within(dialog).findByText('Nguyễn Thị Lan'));
+    await user.click(within(dialog).getByRole('option', { name: '09:15' }));
+
+    const confirmBtn = within(dialog).getByRole('button', { name: 'Đặt lịch' });
+    expect(confirmBtn).toBeEnabled();
+
+    vi.setSystemTime(new Date('2026-11-04T02:20:00Z'));
+    await user.click(confirmBtn);
+
+    expect(
+      await within(dialog).findByText(
+        'Giờ khám đã chọn vừa qua thời điểm bắt đầu. Danh sách giờ trống đã được tải lại, vui lòng chọn giờ khác.',
+      ),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(slotCalls).toBe(2));
+    expect(bookCalls).toBe(0);
+    expect(within(dialog).queryByRole('option', { name: '09:15' })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole('option', { name: '09:30' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Đặt lịch' })).toBeDisabled();
+  });
+
+  it('recomputes Vietnam today on post-midnight refetch instead of sending an invalid range', async () => {
+    vi.setSystemTime(new Date('2026-11-04T16:52:00Z'));
+    let slotCalls = 0;
+    let bookCalls = 0;
+    server.use(
+      http.get('/fhir/Slot', () => {
+        slotCalls += 1;
+        return HttpResponse.json({
+          resourceType: 'Bundle',
+          type: 'searchset',
+          entry: [
+            {
+              resource: {
+                resourceType: 'Slot',
+                id: 'late-slot',
+                status: 'free',
+                schedule: { reference: 'Schedule/sch-pr-001' },
+                start: '2026-11-04T16:55:00Z',
+                end: '2026-11-04T17:00:00Z',
+              },
+            },
+          ],
+        });
+      }),
+      http.post('/fhir/Appointment/$book', () => {
+        bookCalls += 1;
+        return HttpResponse.json({}, { status: 500 });
+      }),
+    );
+
+    const user = userEvent.setup();
+    renderApp('/queue?book=1&specialty=cardiology&practitioner=pr-001&date=2026-11-04', 'nurse');
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByRole('option', { name: '23:55' });
+
+    await user.type(within(dialog).getByLabelText('Tìm bệnh nhân'), 'Lan');
+    await user.click(within(dialog).getByRole('button', { name: 'Tìm kiếm' }));
+    await user.click(await within(dialog).findByText('Nguyễn Thị Lan'));
+    await user.click(within(dialog).getByRole('option', { name: '23:55' }));
+
+    // Cross Vietnam midnight (17:00Z -> 2026-11-05 00:05 VN) without re-rendering first.
+    vi.setSystemTime(new Date('2026-11-04T17:05:00Z'));
+    await user.click(within(dialog).getByRole('button', { name: 'Đặt lịch' }));
+
+    expect(
+      await within(dialog).findByText(
+        'Giờ khám đã chọn vừa qua thời điểm bắt đầu. Danh sách giờ trống đã được tải lại, vui lòng chọn giờ khác.',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      await within(dialog).findByText('Không còn giờ trống trong ngày này. Hãy chọn ngày khác.'),
+    ).toBeInTheDocument();
+    expect(slotCalls).toBe(1);
+    expect(bookCalls).toBe(0);
+  });
+});
+
+describe('staff account lock (admin)', () => {
+  it('uses the Practitioner name in lock toast when GET and PUT return username: null', async () => {
+    const account = {
+      subject: 'synthetic-staff-subject',
+      fhirUser: 'Practitioner/pr-001',
+      roles: ['doctor'],
+      username: null,
+      disabled: false,
+      version: 1,
+    };
+    server.use(
+      http.get('/api/v1/admin/users', () => HttpResponse.json({ items: [account] })),
+      http.put('/api/v1/admin/users/synthetic-staff-subject', () =>
+        HttpResponse.json({ ...account, username: null, disabled: true, version: 2 }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderApp('/staff-accounts', 'admin');
+    const row = (await screen.findByText('BS. Lê Minh Quân')).closest('tr')!;
+    await user.click(within(row).getByRole('button', { name: 'Khóa' }));
+    expect(await screen.findByText('Đã khóa tài khoản BS. Lê Minh Quân.')).toBeInTheDocument();
+  });
+
+  it.each([
+    {
+      label: 'username when Practitioner is missing',
+      getUsername: 'demo.nurse',
+      putUsername: null,
+      expected: 'demo.nurse',
+    },
+    {
+      label: 'subject when Practitioner is missing and username is null',
+      getUsername: null,
+      putUsername: null,
+      expected: 'synthetic-unlinked-subject',
+    },
+    {
+      label: 'subject when Practitioner is missing and username is blank',
+      getUsername: '   ',
+      putUsername: ' ',
+      expected: 'synthetic-unlinked-subject',
+    },
+  ])('falls back to $label', async ({ getUsername, putUsername, expected }) => {
+    const account = {
+      subject: 'synthetic-unlinked-subject',
+      fhirUser: 'Practitioner/pr-unmatched',
+      roles: ['nurse'],
+      username: getUsername,
+      disabled: false,
+      version: 1,
+    };
+    server.use(
+      http.get('/api/v1/admin/users', () => HttpResponse.json({ items: [account] })),
+      http.put('/api/v1/admin/users/synthetic-unlinked-subject', () =>
+        HttpResponse.json({ ...account, username: putUsername, disabled: true, version: 2 }),
+      ),
+    );
+    const user = userEvent.setup();
+    renderApp('/staff-accounts', 'admin');
+    const row = (await screen.findByText(account.subject)).closest('tr')!;
+    await user.click(within(row).getByRole('button', { name: 'Khóa' }));
+    expect(await screen.findByText(`Đã khóa tài khoản ${expected}.`)).toBeInTheDocument();
   });
 });

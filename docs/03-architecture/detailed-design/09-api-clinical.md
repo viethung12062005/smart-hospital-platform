@@ -39,6 +39,16 @@ Notation: **P** Patient, **D** Doctor, **N** Nurse, **A** Admin, **DPO**. **Care
 | C28 | `POST /api/v1/me/claim-record/verify` | Enter the OTP to link an existing record | P | UC-01 |
 | C29 | `POST /api/v1/clinical/patients/{id}/profile-links` | Nurse records a relative's authorization at the counter | N | UC-01 |
 | C30 | `GET /internal/v1/identity/{subject}` | Resolve an account to its profile, roles and lock state for other services | services with the `internal.clinical` role (§4) | — |
+| C32 | `GET /api/v1/clinical/patients/{id}/consents` | View current consent state and versioned consent history | P (own, guardian) | UC-39 |
+| C33 | `POST /api/v1/clinical/patients/{id}/consents` | Grant or withdraw data processing consent (appends a new version) | P (own, guardian) | UC-39 |
+| C34 | `GET /internal/v1/patients/{id}/consents/check` | Check whether a patient has active consent for a processing purpose | services with the `internal.clinical` role (`svc-ai`, `svc-ml`) | UC-39 |
+| C35 | `POST /api/v1/me/data-requests`, `GET /api/v1/me/data-requests`, `GET /api/v1/me/data-requests/{id}/download` | Request a copy of personal data, list own requests, download encrypted package. Operations: C35-1 create (POST), C35-2 list (GET), C35-3 download (GET). Contract only; no code yet | P (own) | UC-40 |
+| C36 | `GET /api/v1/admin/data-requests`, `PUT /api/v1/admin/data-requests/{id}` | List and approve/reject patient data export requests. Operations: C36-1 list (GET), C36-2 decide (PUT). Contract only; no code yet | DPO | UC-44 |
+| C37 | `GET /internal/v1/care-relationships/check` | Check whether a practitioner has care of a patient | services `document`, `ai`, `notification` (§4) | — |
+| C38 | `GET /internal/v1/practitioners/{id}/roles` | Roles and specialties of a practitioner | service `scheduling` (§4) | — |
+| C39 | `GET /internal/v1/patients/{id}/contact` | Contact information of a patient | service `notification` (§4) | — |
+| C40 | `GET /internal/v1/patients/{id}/age-band` | Ten-year age band of a patient | service `scheduling` (§4) | — |
+| C41 | `GET /internal/v1/practitioners/{id}/summary` | Display name and primary specialty of a practitioner for `patient_access_log` (A7 / A8) | audit (`svc-audit` with `internal.clinical`) (§4) | — |
 
 ## 2. Patient
 
@@ -73,7 +83,7 @@ A Nurse creates a record for a patient who has no account. Same duplicate check;
 ### C6 `POST /fhir/Patient/_search` (form-urlencoded)
 | Parameter | Note |
 |---|---|
-| `name` | search without diacritics, last token matches by prefix (AC-06.1); minimum 2 characters |
+| `name` | search without diacritics, last token matches by prefix (AC-06.1); minimum 3 characters |
 | `phone` | exact match after E.164 normalization |
 | `identifier` | `urn:shp:mrn\|BN-2026-000123` |
 | `birthdate` | `eq` by day |
@@ -81,6 +91,10 @@ A Nurse creates a record for a patient who has no account. Same duplicate check;
 
 At least one parameter is required. Each `Patient` in the response is **shortened**: `id`, `identifier[mrn]`, `name`, `birthDate` (only the **year** if the caller is a Doctor without Care), `gender`. A Doctor without Care still sees search results but opening the record (C4) gets 403
 `no-care-relationship` (AC-06.2). Each search writes a `search` audit record (it does not record the search values).
+
+### C7 `GET /fhir/Patient/{id}/_history`
+A Nurse reads the version history in a FHIR history Bundle. Phone and email values in each snapshot (including contact
+telecom) are redacted. CCCD identifiers are omitted. The current record (C4) retains its existing contact access rules.
 
 ### C8 `POST /fhir/Patient/{id}/$merge`
 Body `{ "target": Reference(Patient) }`: `{id}` becomes `active=false`, `link[replaced-by] → target`; the old clinical resources
@@ -161,10 +175,15 @@ not notify the DPO. Rule `BG-READ-DOC`.
 | Endpoint | Called by | Returns |
 |---|---|---|
 | `GET /internal/v1/identity/{subject}` (C30) | every service | `{ "fhirUser": "Patient/...", "roles": [...], "disabled": false, "linkedProfiles": [...] }` (`linkedProfiles` as in [§5 C2](#c2-get-apiv1me)); 404 if not linked. Requires a workload-identity token whose `roles` claim holds `internal.clinical` (the role of the target service, 15 §7) and whose `azp` is a known caller client (`svc-scheduling`, `svc-document`, `svc-notification`, `svc-ai`; the same list as `identity/realm/services.json`, configurable). Both are checked by the shared guard `ShpJwt.requireService(jwt, "clinical", callers...)`, the Java twin of `require_service`; a user token, even an Admin's, gets 403, a missing token 401. Always reads the current database row (no cache in clinical): the 60-second cache is on the caller's side. `roles` is empty for a link written before roles were stored |
-| `GET /internal/v1/care-relationships/check?practitioner={id}&patient={id}` | document, ai, notification | `{ "care": true, "via": "appointment|encounter|break-glass", "validUntil": "..." }` |
-| `GET /internal/v1/practitioners/{id}/roles` | scheduling | list of `PractitionerRole` (specialty, active) |
-| `GET /internal/v1/patients/{id}/contact` | notification | `{ "phone", "email", "locale" }` — **the only endpoint that returns contact information**; only the `internal.notification` role, every call has a `read` audit record |
-| `GET /internal/v1/patients/{id}/age-band` | scheduling (when creating the `appointment-booked` event) | `{ "ageBand": "30-39" }` |
+| `GET /internal/v1/care-relationships/check?practitioner={id}&patient={id}` (C37) | document, ai, notification | `{ "care": true, "via": "...", "validUntil": "..." }`, `via` is `appointment`, `encounter` or `break-glass`; `{ "care": false }` alone when there is none; 400 without two valid ids |
+| `GET /internal/v1/practitioners/{id}/roles` (C38) | scheduling | `[{ "id", "specialty", "code", "active" }]`, inactive roles included; 404 for an unknown practitioner |
+| `GET /internal/v1/practitioners/{id}/summary` (C41) | audit (`svc-audit` with `internal.clinical`) | `{ "displayName", "department" }` — clinical staff display name and primary active specialty/department for `patient_access_log` display (A7 / A8); 404 if not found; any other caller gets 403 |
+| `GET /internal/v1/patients/{id}/contact` (C39) | notification | `{ "phone", "email", "locale" }` — **the only endpoint that returns contact information**; only the caller client `svc-notification`; every authenticated call, including a 403 denial, has a `read` audit record (an unauthenticated request gets 401 before auditing and is not audited); 404 for an unknown patient |
+| `GET /internal/v1/patients/{id}/age-band` (C40) | scheduling (when creating the `appointment-booked` event) | `{ "ageBand": "30-39" }`, `unknown` without a birth date; 404 for an unknown patient |
+| `GET /internal/v1/patients/{id}/consents/check?purpose=ai-processing` (C34) | ai, ml (`svc-ai`, `svc-ml` with `internal.clinical`) | `{ "patientId", "purpose", "granted": true\|false, "version": 0, "termsVersion": null, "recordedAt": null }` — always reads the current database state (never cached in clinical); absence of a record returns `granted: false, version: 0`; callers must **fail closed** when this endpoint is unreachable |
+
+C37 to C41 follow the same rules as C30: a workload-identity token with the role `internal.clinical` whose `azp` is one of the callers listed for that
+endpoint (configurable); another caller gets 403, a missing token 401. C34 is listed in the same table with its own callers.
 
 ## 5. Identity: `/me` (C2) and user administration (C21)
 
@@ -207,13 +226,64 @@ handled by notification (N8, N9). The response **never** reveals whether a recor
 |---|---|---|
 | C22 | Returns `[{ profileId, patientId, displayName, relationship, scope, expiresAt }]`; the relative's name is shortened if the link is not yet active | 200 |
 | C23 | Body `{ name, birthDate, gender, declaration: true }`. Checks under 16, at most 10 profiles/account, duplicate prevention; creates `Patient` + `profile_links` (`relationship=guardian`, `scope=full`) | 201; 422 `not-a-dependent`, 422 `profile-limit`, 422 `duplicate-patient-suspected` |
-| C24 | Body `{ name, birthDate, phone, scope: "booking"\|"records" }`. If **exactly one** adult profile matches: create a `pending` link, call N8 to send an OTP to the number **in the record** with content stating the scope. Always returns 200 `{ "requestId" }` | 200; 429 `otp-rate-limited` (5 requests/24 hours/account) |
+| C24 | Body `{ name, birthDate, email?, phone?, scope: "booking"\|"records" }`. When only email OTP is enabled (`shp.notification.enabled-channels=email`), `email` is required and a phone-only request is refused with 400 `validation-failed` before any record lookup (preserving neutrality). If **exactly one** adult profile matches: create a `pending` link, call N8 to send an OTP to the email (or phone if enabled) **in the record** with content stating the scope. Always returns 200 `{ "requestId" }` when accepted | 200; 400 `validation-failed`; 429 `otp-rate-limited` (5 requests/24 hours/account) |
 | C25 | Body `{ otp }`. Calls N9; if correct then `status=active`, `expiresAt=+12 months`, notifies the record owner (if they have their own account) | 200; 422 `otp-invalid`; 429 `otp-locked` |
 | C26 | Sets `status=revoked`, clears the permission cache (effective ≤ 60 seconds), notifies the other party. The caller is the manager, the record owner (if they have an account), or a Nurse | 204; 404 if not within their authority |
-| C27 | Body `{ name, birthDate, phone }`. Finds a matching `active` record (full name without diacritics + date of birth + hashed phone number). If **exactly one** candidate has a phone number, call N8 to the number in the record. Always returns 200 `claim-sent` | 200; 429 `otp-rate-limited` (5 times/24 hours/account, 3 codes/24 hours/number) |
-| C28 | Body `{ otp }`. Calls N9; if correct and the record has no "self" `identity_links`, create the link, send the notification "a new account has been linked" to the number in the record, write audit | 200; 409 `record-already-linked` (instruct them to go to the counter); 422 `otp-invalid`; 429 `otp-locked` |
+| C27 | Body `{ name, birthDate, email?, phone? }`. When only email OTP is enabled (`shp.notification.enabled-channels=email`), `email` is required and a phone-only request is refused with 400 `validation-failed` before any record lookup (preserving neutrality). Finds a matching `active` record (full name without diacritics + date of birth + email/phone). If **exactly one** candidate matches, call N8 to the email (or phone if enabled) in the record. Returns 200 `claim-sent` when accepted | 200; 400 `validation-failed`; 429 `otp-rate-limited` (5 times/24 hours/account, 3 codes/24 hours/destination) |
+| C28 | Body `{ otp }`. Calls N9; if correct and the record has no "self" `identity_links`, create the link, send the notification "a new account has been linked" to the email (or enabled channel) in the record, write audit | 200; 409 `record-already-linked` (instruct them to go to the counter); 422 `otp-invalid`; 429 `otp-locked` |
 | C29 | Nurse enters the authorized account (phone number or email), `scope`, `consentDeclaration: true` after checking documents; effective immediately, writes audit | 201; 404; 422 `profile-limit` |
 
 The same person matching multiple shared phone numbers (family) is distinguished by full name and date of birth; if there are still **more than one**
 candidates, do not send a code and instruct them to go to the counter. The phone number and date of birth entered **never** appear in logs or audit
 (only a keyed hash is recorded).
+
+## 10. Privacy: consents and data subject requests (C32 to C34 agreed and merged in #1041; C35 and C36 still open, need SA agreement)
+
+Implements Personal Data Protection Law No. 91/2025/QH15 use cases `manage-consent` (AC-CS.1), `export-my-data` (AC-EX.1) and `process-data-request` (AC-DR.1). National-ID consent (C5) and relative authorization declarations (C23, C29) are unchanged.
+
+### C32 `GET /api/v1/clinical/patients/{id}/consents`
+Optional query `?purpose=ai-processing`. Permission: `Consent:read` — `P (own)` or `P (guardian)` of a child under 16 (an adult relative delegate with `relationship=proxy` gets **403 `forbidden`**; an unrelated patient gets **404 `not-found`**; staff roles get **403 `forbidden`**; every allow and deny is audited).
+Returns `200` with `ETag: W/"<latestVersion>"` (`W/"0"` when no consent record exists yet):
+```json
+{
+  "patientId": "0192...",
+  "current": {
+    "ai-processing": {
+      "consentId": "0192...",
+      "purpose": "ai-processing",
+      "status": "granted",
+      "version": 1,
+      "termsVersion": "2026-12-v1",
+      "recordedAt": "2026-12-22T09:00:00Z",
+      "actorFhirUser": "Patient/0192...",
+      "onBehalfOf": null,
+      "relationship": null
+    }
+  },
+  "history": [ ]
+}
+```
+When no record exists for `ai-processing`, `current["ai-processing"]` is `null` (not granted by default) and `history` is `[]`. `history` is ordered newest first (`version` descending).
+
+### C33 `POST /api/v1/clinical/patients/{id}/consents`
+Appends a new immutable consent version in `consents` (never overwrites prior versions). Permission: `Consent:update` — `P (own)` or `P (guardian)`.
+- **Optimistic concurrency**: `If-Match: W/"<expectedVersion>"` is **required** (`W/"0"` for the first decision; missing → **428 `precondition-required`**; stale or concurrent write collision on unique `(patientId, purpose, version)` → **412 `version-conflict`**).
+- Body: `{ "purpose": "ai-processing", "status": "granted"|"withdrawn", "termsVersion": "2026-12-v1" }` (`purpose` must be `ai-processing`, `status` in `{granted, withdrawn}`, `termsVersion` 1–64 non-blank chars; invalid → **400 `validation-failed`**).
+- In **one MongoDB transaction**: inserts the new `consents` document with `version = expectedVersion + 1`, writes `shp.clinical.consent-changed.v1` (E13) to `outbox`, and writes an `update` audit record (`purposeOfUse = PATRQT`, `onBehalfOf` + `relationship = guardian` when a guardian acts).
+- Returns `201` with the created record and `ETag: W/"<newVersion>"`. Takes effect immediately for all new AI/ML requests.
+
+### C34 `GET /internal/v1/patients/{id}/consents/check?purpose=ai-processing`
+Internal service-to-service endpoint (`svc-ai`, `svc-ml` with `internal.clinical` role; `ShpJwt.requireService`). Always reads the latest version from `consents` (no cache). Returns `200 { "patientId", "purpose", "granted": true|false, "version", "termsVersion", "recordedAt" }`. Returns `granted: false, version: 0` when no record exists or the patient id is unknown. `purpose` accepts only `ai-processing` (any other value → **400 `validation-failed`**); the endpoint never returns 404. A call from a caller outside `svc-ai`/`svc-ml`, or without the role, gets **403 `forbidden`** and that refusal is **currently not audited**: `InternalLookupFilter` writes audit records only for the contact route (C39). Callers must **fail closed** if this endpoint fails or times out (and log + increment error metrics so out-of-order rollout is visible; see `docs/04-devops/runbooks/consent-rollout.md`). `clinical` is granted in `ml.calls` in `identity/realm/services.json` (apply `tools/identity/grant-ml-clinical.sh` on existing live realms).
+
+### C35 `/api/v1/me/data-requests` (`export-my-data`, AC-EX.1 — design only in Part 1)
+- `POST /api/v1/me/data-requests`: Permission `DataRequest:create` (`P (own)`). Requires OIDC `auth_time` within the last 15 minutes (else **403 `reauth-required`**). Enforces at most one `pending` request per patient via unique partial index on `data_requests`: if a `pending` request already exists, returns `200` with that existing request and creates no duplicate (AC-EX.1). Otherwise inserts `status=pending`, emits `shp.clinical.data-request-submitted.v1` (E14) in outbox, writes `create` audit, returns `201`.
+- `GET /api/v1/me/data-requests`: Lists the caller's own requests (`patientId` forced to caller's `fhirUser`), newest first.
+- `GET /api/v1/me/data-requests/{id}/download`: Permission `DataRequest:download` (`P (own)`). Verifies ownership (other patient → **404 `not-found`**), `status = ready`, and `now < packageExpiresAt` (expired → **410** or **404**; **SA decision needed**). Issues a 5-minute read SAS (or streams encrypted package) and writes an `export` audit record (AC-DR.1).
+
+### C36 `/api/v1/admin/data-requests` (`process-data-request`, AC-DR.1 — design only in Part 1)
+- `GET /api/v1/admin/data-requests?status=pending&limit=&cursor=`: Permission `Audit:review` (`DPO` only). Returns metadata only (no clinical content).
+- `PUT /api/v1/admin/data-requests/{id}`: Permission `Audit:review` (`DPO` only). Requires `If-Match: W/"<versionId>"` (428/412). Body `{ "decision": "approve"|"reject", "rejectionReason"?: "..." }` (`rejectionReason` required 1–1000 chars on reject).
+  - `approve`: transitions `pending → approved` → async package builder gathers administrative record, appointments, finished encounters, vitals, diagnoses, released documents, consent history, and 12-month access history (excluding unreleased internal notes), generates FHIR JSON + summary PDF, encrypts with a one-time password sent via email (notification email channel), stores in `data-exports` blob (24h expiry), sets `status=ready`, emits E15 (`data-request-resolved`), writes `export` audit.
+  - `reject`: transitions `pending → rejected`, records `rejectionReason`, emits E15, writes `update` audit.
+  - Pending requests older than 48 hours trigger a DPO reminder job.
+  - **SA decision needed**: package encryption format (ZIP AES-256 vs age/CMS) and whether clinical or a dedicated export worker orchestrates cross-service data assembly.

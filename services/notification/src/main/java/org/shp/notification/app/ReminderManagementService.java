@@ -81,8 +81,10 @@ public class ReminderManagementService {
 
   /**
    * N7: put a dead-lettered reminder back in the queue ({@code status=scheduled, attempts=0}).
-   * Unknown id: 404. Not dead-lettered any more (already retried, cancelled) or the appointment
-   * start time has passed: 409 {@code invalid-state-transition}.
+   * Unknown id: 404. Not dead-lettered any more (already retried, cancelled) or (for appointment
+   * reminders) the appointment start time has passed: 409 {@code invalid-state-transition}.
+   * Cancellation and result-available notices can be retried regardless of {@code
+   * appointmentStart}.
    */
   public void retryDeadLetter(String reminderId, Clock clock) {
     if (reminderId == null || reminderId.isBlank()) {
@@ -92,13 +94,22 @@ public class ReminderManagementService {
     Document reminder = store.findById(reminderId).orElseThrow(() -> new ShpException("not-found"));
     Instant start = instant(reminder, "appointmentStart");
     Instant now = clock.instant();
-    if (!"dead-lettered".equals(reminder.getString("status"))
-        || start == null
-        || !start.isAfter(now)) {
+    String kind = reminder.getString("kind");
+    boolean nonExpiringNotice =
+        org.shp.notification.domain.ReminderKind.CANCELLATION.value().equals(kind)
+            || org.shp.notification.domain.ReminderKind.RESULT_AVAILABLE.value().equals(kind);
+
+    if (!"dead-lettered".equals(reminder.getString("status"))) {
+      throw new ShpException("invalid-state-transition");
+    }
+    if (!nonExpiringNotice
+        && (start == null
+            || !start.isAfter(now)
+            || store.isAppointmentClosed(reminder.getString("subjectRef")))) {
       throw new ShpException("invalid-state-transition");
     }
 
-    if (!store.retryDeadLetter(reminderId, now)) {
+    if (!store.retryDeadLetter(reminderId, now, !nonExpiringNotice)) {
       throw new ShpException("invalid-state-transition");
     }
   }

@@ -6,6 +6,8 @@ import java.util.UUID;
 import org.shp.authz.ResourceContext;
 import org.shp.scheduling.domain.AppointmentSearchCriteria.AppointmentRow;
 import org.shp.scheduling.infra.AppointmentSearchRepository;
+import org.shp.web.auth.IdentityInterceptor;
+import org.shp.web.auth.IdentityResolver;
 import org.shp.web.authz.ResourceContextResolver;
 import org.shp.web.errors.ShpException;
 import org.springframework.context.annotation.Bean;
@@ -22,8 +24,8 @@ public class CancelFactsResolver {
   static final Duration CANCEL_WINDOW = Duration.ofHours(2);
 
   @Bean("appointmentCancelFacts")
-  ResourceContextResolver appointmentCancelFacts(
-      AppointmentSearchRepository repository, Clock clock) {
+  public ResourceContextResolver appointmentCancelFacts(
+      AppointmentSearchRepository repository, Clock clock, IdentityResolver identityResolver) {
     return (request, pathVariables, principal) -> {
       boolean patient = principal.roles().contains("patient");
       boolean nurse = principal.roles().contains("nurse");
@@ -36,14 +38,20 @@ public class CancelFactsResolver {
       if (nurse) {
         return ResourceContext.builder().patientId(patientId).build();
       }
+      var now = clock.instant();
       boolean mine =
-          patientId.equals(principal.fhirUserId())
-              || principal.linkTo(patientId, clock.instant()).isPresent();
-      if (mine && Duration.between(clock.instant(), row.startAt()).compareTo(CANCEL_WINDOW) < 0) {
+          patientId.equals(principal.fhirUserId()) || principal.linkTo(patientId, now).isPresent();
+      if (!mine) {
+        principal = IdentityInterceptor.refreshPrincipal(request, identityResolver);
+        mine =
+            patientId.equals(principal.fhirUserId())
+                || principal.linkTo(patientId, now).isPresent();
+      }
+      if (mine && Duration.between(now, row.startAt()).compareTo(CANCEL_WINDOW) < 0) {
         throw new ShpException("cancellation-too-late");
       }
       return ResourceContext.builder()
-          .linkedFrom(principal, patientId, clock.instant())
+          .linkedFrom(principal, patientId, now)
           .appointmentStart(row.startAt())
           .build();
     };

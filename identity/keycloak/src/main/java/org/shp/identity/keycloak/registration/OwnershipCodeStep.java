@@ -8,6 +8,7 @@ import org.keycloak.authentication.Authenticator;
 import org.keycloak.forms.login.LoginFormsProvider;
 import org.keycloak.sessions.AuthenticationSessionModel;
 import org.shp.identity.keycloak.otp.OtpChallenge;
+import org.shp.identity.keycloak.otp.OtpChannelUnsupportedException;
 import org.shp.identity.keycloak.otp.OtpProvider;
 import org.shp.identity.keycloak.otp.OtpPurpose;
 import org.shp.identity.keycloak.otp.OtpRateLimitedException;
@@ -100,24 +101,33 @@ public class OwnershipCodeStep extends StepAuthenticator {
           provider(context)
               .send(new OtpRequest(OtpPurpose.REGISTER, id.channel(), id.value(), locale));
       session.setAuthNote(RegistrationNotes.CHALLENGE, challenge.challengeId());
+      page.setAttribute("shpCodeSent", true);
       if (info != null) {
         page.setInfo(info);
       }
+    } catch (OtpChannelUnsupportedException ignored) {
+      session.removeAuthNote(RegistrationNotes.CHALLENGE);
+      page.setAttribute("shpCodeSent", false);
+      page.setError("shpPhoneOtpUnsupported");
     } catch (OtpRateLimitedException ignored) {
+      page.setAttribute("shpCodeSent", session.getAuthNote(RegistrationNotes.CHALLENGE) != null);
       page.setError("shpCodeRateLimited");
     } catch (OtpUnavailableException ignored) {
       LOG.warn("one-time code service unavailable while sending");
+      page.setAttribute("shpCodeSent", session.getAuthNote(RegistrationNotes.CHALLENGE) != null);
       page.setError("shpCodeUnavailable");
     }
     context.challenge(page.createForm(TEMPLATE));
   }
 
   private static LoginFormsProvider page(AuthenticationFlowContext context) {
-    Identifier id = RegistrationNotes.identifier(context.getAuthenticationSession()).orElse(null);
+    AuthenticationSessionModel session = context.getAuthenticationSession();
+    Identifier id = RegistrationNotes.identifier(session).orElse(null);
     return context
         .form()
         .setAttribute("shpChannel", id == null ? "" : id.channel().wire())
-        .setAttribute("shpDestination", id == null ? "" : id.value());
+        .setAttribute("shpDestination", id == null ? "" : id.value())
+        .setAttribute("shpCodeSent", session.getAuthNote(RegistrationNotes.CHALLENGE) != null);
   }
 
   private static OtpProvider provider(AuthenticationFlowContext context) {

@@ -154,6 +154,21 @@ class ClinicalAuthzMatrixTest extends ClinicalApiTestBase {
     assertThat(decision.allowed()).as(cell.description()).isEqualTo(cell.allowed());
   }
 
+  /** CLN-26 / SHP-combined roles: an account holding admin or dpo gets no clinical cell at all. */
+  @ParameterizedTest(name = "{0} with admin/dpo added")
+  @MethodSource("clinicalCells")
+  void combinedAdminOrDpoIsRefusedOnEveryClinicalCell(AuthzTestCase cell) {
+    for (var staff : AuthzTestGenerator.staffCombinations()) {
+      var decision =
+          engine.decide(
+              AuthzTestGenerator.principal(cell, staff),
+              cell.resource(),
+              cell.action(),
+              AuthzTestGenerator.context(cell, clock.instant()));
+      assertThat(decision.allowed()).as("%s with %s", cell.description(), staff).isFalse();
+    }
+  }
+
   @Test
   void theMatrixGivesAdminAndDpoNoClinicalData() {
     assertThat(MATRIX.rules())

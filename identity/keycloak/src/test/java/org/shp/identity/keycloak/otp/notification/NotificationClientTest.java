@@ -16,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.shp.identity.keycloak.otp.Channel;
 import org.shp.identity.keycloak.otp.Masking;
+import org.shp.identity.keycloak.otp.OtpChannelUnsupportedException;
 import org.shp.identity.keycloak.otp.OtpPurpose;
 import org.shp.identity.keycloak.otp.OtpRateLimitedException;
 import org.shp.identity.keycloak.otp.OtpRequest;
@@ -104,6 +105,12 @@ class NotificationClientTest {
   @Test
   void mapsLimitsServerErrorsAndTimeoutsWithoutLeakingTheNumber() {
     var client = client();
+    status = 400;
+    body =
+        "{\"code\":\"validation-failed\",\"detail\":\"Phone verification codes are not enabled\"}";
+    assertThatThrownBy(() -> client.send(REQUEST, null))
+        .isInstanceOf(OtpChannelUnsupportedException.class)
+        .hasMessageNotContaining("901234567");
     status = 429;
     assertThatThrownBy(() -> client.send(REQUEST, null))
         .isInstanceOf(OtpRateLimitedException.class)

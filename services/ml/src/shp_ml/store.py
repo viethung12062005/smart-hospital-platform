@@ -27,6 +27,19 @@ FACTS_VALIDATOR = {
         },
     }
 }
+CONSENTS_VALIDATOR = {
+    "$jsonSchema": {
+        "bsonType": "object",
+        "required": ["_id", "aiProcessing", "version", "termsVersion", "recordedAt"],
+        "properties": {
+            "_id": {"bsonType": "string"},
+            "aiProcessing": {"bsonType": "bool"},
+            "version": {"bsonType": ["int", "long"], "minimum": 1},
+            "termsVersion": {"bsonType": "string"},
+            "recordedAt": {"bsonType": "date"},
+        },
+    }
+}
 
 
 def ensure_schema(db: Database[dict[str, Any]]) -> None:
@@ -38,6 +51,12 @@ def ensure_schema(db: Database[dict[str, Any]]) -> None:
             pass
     db.appointment_facts.create_index([("startAt", ASCENDING)])
     db.appointment_facts.create_index([("patientId", ASCENDING), ("startAt", DESCENDING)])
+    if "patient_consents" not in names:
+        try:
+            db.create_collection("patient_consents", validator=CONSENTS_VALIDATOR)
+        except CollectionInvalid:
+            pass
+    db.patient_consents.create_index([("aiProcessing", ASCENDING)])
     if "predictions" not in names:
         try:
             db.create_collection("predictions")

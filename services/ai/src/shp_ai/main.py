@@ -13,6 +13,7 @@ from shp_ai import api_kb
 from shp_ai.deps import Deps
 from shp_ai.settings import Settings
 from shp_platform.errors import ShpError, install_error_handlers
+from shp_platform.logging import configure_logging
 from shp_platform.security import Authenticator, AuthSettings
 from shp_platform.telemetry import install_tracing
 
@@ -32,6 +33,7 @@ def build_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         box["deps"] = deps_factory()
+        box["deps"].tracer = tracer
         stop = threading.Event()
         if on_start is not None:
             on_start(box["deps"], stop)
@@ -40,7 +42,7 @@ def build_app(
 
     app = FastAPI(title="shp-ai", version="0.1.0", lifespan=lifespan)
     install_error_handlers(app)
-    install_tracing(app, "ai")
+    tracer = install_tracing(app, "ai").get_tracer("shp.ai")
 
     def deps() -> Deps:
         return box["deps"]
@@ -88,13 +90,15 @@ def _start(deps: Deps, stop: threading.Event) -> None:  # pragma: no cover - rea
 
 def _create() -> Any:
     from shp_ai import features  # noqa: F401 - registers the feature routers into EXTRA_ROUTERS
+    from shp_ai.wiring import offline_deps, validate_production_settings
 
     settings = Settings()
-    if not settings.mongodb_uri:  # run without infrastructure (smoke test, CI): platform endpoints only
-        from shp_ai.wiring import offline_deps
-
+    if settings.is_dev and not settings.mongodb_uri:
+        # run without infrastructure (smoke test, CI, local dev): platform endpoints only
         return build_app(lambda: offline_deps(settings), Authenticator(AuthSettings.from_env()))
+    validate_production_settings(settings)
     return build_app(_default_deps, Authenticator(AuthSettings.from_env()), _start)
 
 
+configure_logging(service="ai")
 app = _create()

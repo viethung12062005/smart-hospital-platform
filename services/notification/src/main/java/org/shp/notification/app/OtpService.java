@@ -18,6 +18,7 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import org.bson.Document;
 import org.shp.notification.app.OtpChannel.OtpDeliveryException;
+import org.shp.notification.config.NotificationChannelSettings;
 import org.shp.notification.infra.MongoOtpStore;
 import org.shp.web.errors.ShpException;
 
@@ -49,10 +50,12 @@ public class OtpService {
   private final Clock clock;
   private final byte[] key;
   private final OtpDeliveryMetrics deliveryMetrics;
+  private final NotificationChannelSettings channelSettings;
+  private final boolean allowSimulatedChannels;
   private final SecureRandom random = new SecureRandom();
 
   public OtpService(MongoOtpStore store, List<OtpChannel> channels, Clock clock, byte[] key) {
-    this(store, channels, clock, key, null);
+    this(store, channels, clock, key, null, null, true);
   }
 
   public OtpService(
@@ -61,9 +64,25 @@ public class OtpService {
       Clock clock,
       byte[] key,
       OtpDeliveryMetrics deliveryMetrics) {
+    this(store, channels, clock, key, deliveryMetrics, null, true);
+  }
+
+  public OtpService(
+      MongoOtpStore store,
+      List<OtpChannel> channels,
+      Clock clock,
+      byte[] key,
+      OtpDeliveryMetrics deliveryMetrics,
+      NotificationChannelSettings channelSettings,
+      boolean allowSimulatedChannels) {
     this.store = store;
+    this.channelSettings = channelSettings;
+    this.allowSimulatedChannels = allowSimulatedChannels;
     this.channels =
-        channels.stream().sorted(Comparator.comparingInt(OtpService::channelPriority)).toList();
+        channels.stream()
+            .filter(ch -> channelSettings == null || channelSettings.isEnabled(ch.name()))
+            .sorted(Comparator.comparingInt(OtpService::channelPriority))
+            .toList();
     this.clock = clock;
     this.key = key.clone();
     this.deliveryMetrics = deliveryMetrics;
@@ -87,6 +106,13 @@ public class OtpService {
     if (channelHint == null || !HINTS.contains(channelHint)) {
       throw new ShpException("validation-failed", "channelHint must be phone or email");
     }
+    if (channelSettings != null && !channelSettings.isOtpHintEnabled(channelHint)) {
+      String detail =
+          "phone".equals(channelHint)
+              ? "Phone verification codes are not enabled; please use an email address."
+              : "This verification channel is not enabled.";
+      throw new ShpException("validation-failed", detail);
+    }
     if (destination == null || destination.isBlank() || destination.length() > 254) {
       throw new ShpException("validation-failed", "destination is required");
     }
@@ -94,6 +120,9 @@ public class OtpService {
         "email".equals(channelHint)
             ? destination.strip().toLowerCase(Locale.ROOT)
             : normalizePhone(destination);
+    if ("email".equals(channelHint) && !ReminderDispatcher.isValidEmail(dest)) {
+      throw new ShpException("validation-failed", "destination is not a valid email address");
+    }
     String lang = "en".equals(locale) ? "en" : "vi";
     Instant now = clock.instant();
     String destHash = hmac("dest:" + dest);
@@ -133,6 +162,9 @@ public class OtpService {
 
     for (OtpChannel channel : channels) {
       if (!channel.handles(channelHint)) {
+        continue;
+      }
+      if (channel.simulated() && !allowSimulatedChannels) {
         continue;
       }
 

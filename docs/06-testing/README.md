@@ -11,6 +11,7 @@ Test plan, test case catalog, requirements traceability and automated tests for 
 | `baseline.json` | Minimum automation level; a PR that lowers this number is blocked |
 | `traceability.md` | Traceability and coverage report (generated, not hand-edited) |
 | `scheduling-query-plans.md` | Year-1 PostgreSQL 16 `EXPLAIN (ANALYZE, BUFFERS)` report for scheduling hot queries (`SCH-31`) |
+| `timeline-p95.md` | Year-1 p95 report of the patient timeline, before and after its indexes (`CLN-28`, NFR-P3) |
 | `dist/Test_Cases.xlsx` | Test case list for tracking (generated) |
 
 Automated tests live in: `libs/java/*/src/test`, `services/*/src/test`, `web/src/**/*.test.ts(x)` (unit), `web/e2e` (E2E,

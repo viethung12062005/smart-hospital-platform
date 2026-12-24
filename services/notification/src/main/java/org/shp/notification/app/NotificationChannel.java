@@ -12,6 +12,11 @@ public interface NotificationChannel {
   /** Returns the channel identifier: push, sms or email. */
   String channelName();
 
+  /** True for fake adapters that do not contact a real provider. */
+  default boolean simulated() {
+    return false;
+  }
+
   /** Sends a notification and returns the provider result. */
   NotificationResult send(NotificationMessage message);
 

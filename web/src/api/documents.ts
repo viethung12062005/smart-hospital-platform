@@ -1,4 +1,7 @@
 import type { Bundle, DocumentReference } from '@medplum/fhirtypes';
+import { accessToken, onSessionExpired, renewAccessToken } from '@/auth/session';
+import { getConfig } from '@/config';
+import { currentLang } from '@/i18n';
 import { apiRequest, bundleEntries, NetworkError } from './client';
 
 /** Documents (docs/03-architecture/detailed-design/10-api-document.md): D1–D6. Files never pass through the API. */
@@ -83,31 +86,137 @@ export async function startUpload(
   return data;
 }
 
-/** PUT the file to the signed link. XMLHttpRequest, because fetch reports no upload progress. No token is sent. */
+/**
+ * True only for same-origin path-absolute URLs (`/api/...`), never protocol-relative (`//...`)
+ * or backslash-prefixed (`/\...`) URLs that browsers resolve to external origins.
+ */
+export function isSameOriginPath(url: string): boolean {
+  return url.startsWith('/') && !url.startsWith('//') && !url.startsWith('/\\');
+}
+
+function isExternalHttpUrl(url: string): boolean {
+  return /^https?:\/\//i.test(url);
+}
+
+function sameOriginTargetUrl(path: string): string {
+  return `${getConfig().apiBase.replace(/\/+$/, '')}${path}`;
+}
+
+/**
+ * PUT the file to the upload link. XMLHttpRequest is used because fetch reports no upload progress.
+ * External presigned links carry no Authorization header; same-origin `/api/...` proxy links attach the Bearer token.
+ */
 export function putFile(
   upload: SignedUpload['upload'],
   file: File,
   onProgress: (percent: number) => void,
   signal?: AbortSignal,
 ): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const aborted = () => new DOMException('Aborted', 'AbortError');
-    if (signal?.aborted) {
-      reject(aborted());
-      return;
+  const aborted = () => new DOMException('Aborted', 'AbortError');
+  if (signal?.aborted) {
+    return Promise.reject(aborted());
+  }
+  const sameOrigin = isSameOriginPath(upload.url);
+  if (!sameOrigin && !isExternalHttpUrl(upload.url)) {
+    return Promise.reject(new StorageError(400));
+  }
+
+  function sendOnce(targetUrl: string, token?: string): Promise<number> {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(aborted());
+        return;
+      }
+      const xhr = new XMLHttpRequest();
+      xhr.open(upload.method, targetUrl);
+      for (const [name, value] of Object.entries(upload.headers)) xhr.setRequestHeader(name, value);
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable && e.total > 0) onProgress(Math.round((e.loaded / e.total) * 100));
+      };
+      xhr.onload = () => resolve(xhr.status);
+      xhr.onerror = () => reject(new NetworkError());
+      xhr.onabort = () => reject(aborted());
+      signal?.addEventListener('abort', () => xhr.abort(), { once: true });
+      xhr.send(file);
+    });
+  }
+
+  if (!sameOrigin) {
+    return sendOnce(upload.url).then((status) => {
+      if (status < 200 || status >= 300) throw new StorageError(status);
+    });
+  }
+
+  return (async () => {
+    const targetUrl = sameOriginTargetUrl(upload.url);
+    let status = await sendOnce(targetUrl, await accessToken());
+    if (status === 401 && !signal?.aborted) {
+      const renewed = await renewAccessToken();
+      if (renewed) status = await sendOnce(targetUrl, renewed);
+      else await onSessionExpired();
     }
-    const xhr = new XMLHttpRequest();
-    xhr.open(upload.method, upload.url);
-    for (const [name, value] of Object.entries(upload.headers)) xhr.setRequestHeader(name, value);
-    xhr.upload.onprogress = (e) => {
-      if (e.lengthComputable && e.total > 0) onProgress(Math.round((e.loaded / e.total) * 100));
-    };
-    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new StorageError(xhr.status)));
-    xhr.onerror = () => reject(new NetworkError());
-    xhr.onabort = () => reject(aborted());
-    signal?.addEventListener('abort', () => xhr.abort(), { once: true });
-    xhr.send(file);
-  });
+    if (status < 200 || status >= 300) throw new StorageError(status);
+  })();
+}
+
+/**
+ * Fetch document bytes into a typed Blob so same-origin `blob:` object URLs work under CSP + `COEP: require-corp`
+ * and override `Content-Disposition: attachment` for inline preview. Same-origin `/...` paths send Bearer auth;
+ * external `http(s)://` presigned URLs omit Authorization.
+ */
+export async function fetchDocumentBlob(url: string, contentType?: string, signal?: AbortSignal): Promise<Blob> {
+  const aborted = () => new DOMException('Aborted', 'AbortError');
+  if (signal?.aborted) {
+    throw aborted();
+  }
+  const sameOrigin = isSameOriginPath(url);
+  if (!sameOrigin && !isExternalHttpUrl(url)) {
+    throw new StorageError(400);
+  }
+  const targetUrl = sameOrigin ? sameOriginTargetUrl(url) : url;
+
+  async function send(token?: string): Promise<Response> {
+    const headers: Record<string, string> = {};
+    if (sameOrigin) {
+      headers['Accept-Language'] = currentLang();
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+    }
+    try {
+      return await fetch(targetUrl, {
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+        cache: 'no-store',
+        signal,
+      });
+    } catch (e) {
+      if ((e as Error).name === 'AbortError') throw e;
+      throw new NetworkError();
+    }
+  }
+
+  let response: Response;
+  if (sameOrigin) {
+    response = await send(await accessToken());
+    if (response.status === 401 && !signal?.aborted) {
+      const renewed = await renewAccessToken();
+      if (renewed) response = await send(renewed);
+      else await onSessionExpired();
+    }
+  } else {
+    response = await send();
+  }
+
+  if (!response.ok) {
+    throw new StorageError(response.status);
+  }
+
+  const raw = await response.blob();
+  if (signal?.aborted) {
+    throw aborted();
+  }
+  const headerType = response.headers.get('content-type')?.split(';')[0]?.trim();
+  const resolvedType = contentType || headerType || raw.type || 'application/pdf';
+  return raw.type === resolvedType ? raw : raw.slice(0, raw.size, resolvedType);
 }
 
 /** D2: the file is there; the server checks size, hash and real type, then scans it. */
@@ -143,8 +252,11 @@ export async function listDocuments(patientId: string): Promise<DocumentList> {
 }
 
 /** D5: a link to this one file, valid for 5 minutes. Every call is audited, so ask only when the user wants the file. */
-export async function getDownloadLink(documentId: string): Promise<DownloadLink> {
-  const { data } = await apiRequest<DownloadLink>(`/api/v1/documents/${documentId}/download-url`, { method: 'POST' });
+export async function getDownloadLink(documentId: string, signal?: AbortSignal): Promise<DownloadLink> {
+  const { data } = await apiRequest<DownloadLink>(`/api/v1/documents/${documentId}/download-url`, {
+    method: 'POST',
+    signal,
+  });
   return data;
 }
 

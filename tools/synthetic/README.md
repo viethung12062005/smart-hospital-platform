@@ -78,7 +78,7 @@ What each component does:
 | `generators/schedules.py` | Generate Schedule and Slot |
 | `generators/appointments.py` | Generate Appointment and the appointment statuses |
 | `generators/clinical.py` | Generate Encounter, Condition and Observation |
-| `generators/documents.py` | Generate DocumentReference and the SVG document contents |
+| `generators/documents.py` | Generate DocumentReference and the PDF document contents |
 | `tests/synthetic/test_generators.py` | Tests for DAT-01 and reproducibility |
 | `tests/synthetic/test_dat02.py` | Tests for DAT-02 and referential integrity |
 
@@ -146,8 +146,8 @@ dev/.local/synthetic/
 │   ├── observations.json
 │   ├── document_references.json
 │   ├── documents/
-│   │   ├── <uuid-1>.svg
-│   │   ├── <uuid-2>.svg
+│   │   ├── <uuid-1>.pdf
+│   │   ├── <uuid-2>.pdf
 │   │   └── ...
 │   └── manifest.json
 ├── medium-seed-42/
@@ -170,7 +170,7 @@ What each file holds:
 | `conditions.json` | Condition resources |
 | `observations.json` | Observation resources |
 | `document_references.json` | Metadata of the sample documents |
-| `documents/` | The generated SVG documents |
+| `documents/` | The generated PDF documents (`%PDF-1.4`) |
 | `manifest.json` | Generator, scale, seed, record counts and SHA-256 |
 
 All data files are UTF-8 so Vietnamese diacritics survive.
@@ -290,7 +290,7 @@ python3 -m unittest discover -s tests/synthetic -v
 | Appointment | Weighted towards peak hours and Mondays; simulated cancel and no-show rates |
 | Encounter | Only created for `fulfilled` Appointments |
 | Observation | 8 Observations per Encounter |
-| Documents | SVG carrying the watermarks `DỮ LIỆU GIẢ` and `KHÔNG PHẢI HỒ SƠ Y TẾ THẬT` |
+| Documents | `%PDF-1.4` (`application/pdf`) carrying LOINC-matched synthetic clinical content and the watermark `SYNTHETIC TEST DATA - NOT REAL PATIENT RECORD` |
 
 ## 10. Usage notes
 
@@ -313,7 +313,7 @@ DAT-02 extends DAT-01 with schedules, appointments, encounters, diagnoses, vital
 | `generators/schedules.py` | Generate Schedule and Slot |
 | `generators/appointments.py` | Generate Appointment and the appointment statuses |
 | `generators/clinical.py` | Generate Encounter, Condition and Observation |
-| `generators/documents.py` | Generate DocumentReference and the SVG document contents |
+| `generators/documents.py` | Generate DocumentReference and the PDF document contents |
 | `tests/synthetic/test_dat02.py` | Tests for DAT-02 and referential integrity |
 
 ### 11.2. Reference rules
@@ -350,9 +350,10 @@ not the complete official catalogues.
 
 ### 11.4. Sample documents
 
-DAT-02 generates SVG documents carrying the watermarks:
-- `DỮ LIỆU GIẢ`
-- `KHÔNG PHẢI HỒ SƠ Y TẾ THẬT`
+DAT-02 generates deterministic `%PDF-1.4` (`application/pdf`) documents carrying LOINC-specific synthetic clinical
+fields (laboratory panels, prescriptions, referrals, summaries) and the watermark:
+- `SYNTHETIC TEST DATA - NOT REAL PATIENT RECORD`
+- `DU LIEU GIA - KHONG PHAI HO SO Y TE THAT`
 
 Each DocumentReference carries metadata, the document type, the subject, the author, the related encounter and
 the attachment path.

@@ -97,6 +97,32 @@ EVENTS = [
         "onBehalfOf": None, "relationship": None, "patientId": _U[1],
         "resource": "Encounter/" + _U[5], "purposeOfUse": "TREAT", "reason": None,
         "traceId": "4bf92f3577b34da6a3ce929d0e0e4736", "client": {"ip": "10.1.2.x", "userAgent": "Mozilla/5.0"}}),
+    ("audit", "break-glass-alert", "E12: break-glass emergency access alert for DPO review", {
+        "reviewId": (UUID, True),
+        "occurredAt": (DT, True),
+    }, {"reviewId": _U[10], "occurredAt": _N}),
+    ("clinical", "consent-changed", "E13: patient or guardian granted or withdrew data processing consent", {
+        "consentId": (UUID, True),
+        "patientId": (UUID, True),
+        "purpose": (enum("ai-processing"), True),
+        "status": (enum("granted", "withdrawn"), True),
+        "version": (INT, True),
+        "termsVersion": (NS, True),
+        "recordedAt": (DT, True),
+    }, {"consentId": _U[8], "patientId": _U[1], "purpose": "ai-processing", "status": "withdrawn",
+        "version": 2, "termsVersion": "2026-12-v1", "recordedAt": _N}),
+    ("clinical", "data-request-submitted", "E14: patient submitted a personal data export request", {
+        "requestId": (UUID, True),
+        "patientId": (UUID, True),
+        "requestedAt": (DT, True),
+    }, {"requestId": _U[9], "patientId": _U[1], "requestedAt": _N}),
+    ("clinical", "data-request-resolved", "E15: DPO approved (package ready) or rejected a personal data export request", {
+        "requestId": (UUID, True),
+        "patientId": (UUID, True),
+        "status": (enum("ready", "rejected"), True),
+        "resolvedAt": (DT, True),
+        "expiresAt": (DT, False),
+    }, {"requestId": _U[9], "patientId": _U[1], "status": "ready", "resolvedAt": _N, "expiresAt": _T}),
 ]
 
 ENVELOPE = {

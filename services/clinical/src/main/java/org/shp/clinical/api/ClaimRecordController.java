@@ -35,7 +35,7 @@ public class ClaimRecordController {
 
   public record Name(String family, List<String> given) {}
 
-  public record ClaimBody(Name name, String birthDate, String phone) {}
+  public record ClaimBody(Name name, String birthDate, String phone, String email) {}
 
   public record VerifyBody(String otp) {}
 
@@ -55,7 +55,8 @@ public class ClaimRecordController {
                 body.name() == null ? null : body.name().family(),
                 body.name() == null ? null : body.name().given(),
                 body.birthDate(),
-                body.phone());
+                body.phone(),
+                body.email());
     claims.claim(p.subject(), p.fhirUserId() != null, r);
     return new Status("claim-sent");
   }

@@ -1,5 +1,6 @@
 package org.shp.scheduling.messaging;
 
+import io.opentelemetry.api.OpenTelemetry;
 import java.util.Set;
 import java.util.function.Consumer;
 import org.shp.data.postgres.PostgresInbox;
@@ -24,10 +25,12 @@ class SchedulingConsumerConfig {
 
   @Bean
   Consumer<Message<byte[]>> clinicalEvents(
+      OpenTelemetry telemetry,
       PostgresInbox inbox,
       PatientMergeService patientMerge,
       AppointmentFulfillmentService fulfillment) {
     return EventConsumers.idempotent(
+        telemetry,
         PatientMergeService.CONSUMER,
         Set.of(
             PatientMergeService.PATIENT_MERGED_TYPE, AppointmentFulfillmentService.FINISHED_TYPE),

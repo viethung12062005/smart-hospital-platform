@@ -31,6 +31,11 @@ public class FakeNotificationChannel implements NotificationChannel {
   }
 
   @Override
+  public boolean simulated() {
+    return true;
+  }
+
+  @Override
   public NotificationResult send(NotificationMessage message) {
     Objects.requireNonNull(message, "Notification message is required");
 

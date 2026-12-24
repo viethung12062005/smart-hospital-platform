@@ -38,12 +38,16 @@ public final class IdentityInterceptor implements HandlerInterceptor {
     if (subject == null || subject.isEmpty() || roles.isEmpty()) {
       throw new ShpException("forbidden");
     }
-    Optional<IdentityLink> link = resolver.resolve(subject);
     boolean allowUnlinked =
         handler instanceof HandlerMethod hm
             && (hm.hasMethodAnnotation(AllowUnlinkedIdentity.class)
                 || hm.getBeanType().isAnnotationPresent(AllowUnlinkedIdentity.class));
-    if (link.map(IdentityLink::disabled).orElse(false) || (link.isEmpty() && !allowUnlinked)) {
+    Optional<IdentityLink> link = resolver.resolve(subject, !allowUnlinked);
+    if (link.map(IdentityLink::disabled).orElse(false)
+        || (!allowUnlinked
+            && (link.isEmpty()
+                || link.get().fhirUserId() == null
+                || link.get().fhirUserId().isBlank()))) {
       throw new ShpException("forbidden");
     }
     req.setAttribute(
@@ -54,6 +58,32 @@ public final class IdentityInterceptor implements HandlerInterceptor {
             link.map(IdentityLink::fhirUserId).orElse(null),
             link.map(IdentityLink::linkedProfiles).orElse(List.of())));
     return true;
+  }
+
+  /**
+   * Evicts the cached identity for the request's caller, re-resolves once from {@link
+   * IdentityResolver}, updates the request {@link Principal}, and returns it.
+   */
+  public static Principal refreshPrincipal(HttpServletRequest req, IdentityResolver resolver) {
+    Principal current = principal(req);
+    if (resolver == null) {
+      return current;
+    }
+    Optional<IdentityLink> link = resolver.refresh(current.subject());
+    if (link.map(IdentityLink::disabled).orElse(false)
+        || link.isEmpty()
+        || link.get().fhirUserId() == null
+        || link.get().fhirUserId().isBlank()) {
+      throw new ShpException("forbidden");
+    }
+    Principal refreshed =
+        new Principal(
+            current.subject(),
+            current.roles(),
+            link.get().fhirUserId(),
+            link.get().linkedProfiles());
+    req.setAttribute(ATTR, refreshed);
+    return refreshed;
   }
 
   /** The caller is authenticated and identity-resolved; throws 401 if not yet. */

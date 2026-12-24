@@ -28,6 +28,9 @@ const PatientDetailPage = lazy(() =>
 );
 const PatientsPage = lazy(() => import('@/pages/clinical/PatientsPage').then((m) => ({ default: m.PatientsPage })));
 const ProfilePage = lazy(() => import('@/pages/patient/ProfilePage').then((m) => ({ default: m.ProfilePage })));
+const NotificationPreferencesPage = lazy(() =>
+  import('@/pages/patient/NotificationPreferencesPage').then((m) => ({ default: m.NotificationPreferencesPage })),
+);
 const ClaimRecordPage = lazy(() =>
   import('@/pages/patient/ClaimRecordPage').then((m) => ({ default: m.ClaimRecordPage })),
 );
@@ -50,11 +53,22 @@ const MyAppointmentsPage = lazy(() =>
 const MyDocumentsPage = lazy(() =>
   import('@/pages/patient/MyDocumentsPage').then((m) => ({ default: m.MyDocumentsPage })),
 );
+const PrivacyPage = lazy(() => import('@/pages/patient/PrivacyPage').then((m) => ({ default: m.PrivacyPage })));
+const MyAccessLogPage = lazy(() =>
+  import('@/pages/patient/MyAccessLogPage').then((m) => ({ default: m.MyAccessLogPage })),
+);
+const ExtractionReviewPage = lazy(() =>
+  import('@/pages/staff/ExtractionReviewPage').then((m) => ({ default: m.ExtractionReviewPage })),
+);
 const AssistantPage = lazy(() => import('@/pages/staff/AssistantPage').then((m) => ({ default: m.AssistantPage })));
 const KnowledgeBasePage = lazy(() =>
   import('@/pages/staff/KnowledgeBasePage').then((m) => ({ default: m.KnowledgeBasePage })),
 );
+const AuditPage = lazy(() => import('@/pages/staff/AuditPage').then((m) => ({ default: m.AuditPage })));
 const AiUsagePage = lazy(() => import('@/pages/staff/AiUsagePage').then((m) => ({ default: m.AiUsagePage })));
+const StaffAccountsPage = lazy(() =>
+  import('@/pages/staff/StaffAccountsPage').then((m) => ({ default: m.StaffAccountsPage })),
+);
 const QueuePage = lazy(() => import('@/pages/staff/QueuePage').then((m) => ({ default: m.QueuePage })));
 const SchedulePage = lazy(() => import('@/pages/staff/SchedulePage').then((m) => ({ default: m.SchedulePage })));
 
@@ -94,13 +108,17 @@ export function AppRoutes() {
             <Routes>
               <Route index element={<HomePage />} />
               <Route path="profile" element={route(['patient'], <ProfilePage />)} />
+              <Route path="notifications/preferences" element={route(['patient'], <NotificationPreferencesPage />)} />
               <Route path="claim-record" element={route(['patient'], <ClaimRecordPage />)} />
               <Route path="registration" element={route(['nurse'], <RegisterPatientPage />)} />
               <Route path="doctors" element={route(['patient', 'nurse'], <FindDoctorPage />)} />
               <Route path="slots" element={route(['patient', 'nurse'], <SlotSearchPage />)} />
               <Route path="book" element={route(['patient'], <BookAppointmentPage />)} />
+              <Route path="booking" element={<Navigate to="/book" replace />} />
               <Route path="appointments" element={route(['patient'], <MyAppointmentsPage />)} />
               <Route path="documents" element={route(['patient'], <MyDocumentsPage />)} />
+              <Route path="privacy" element={route(['patient'], <PrivacyPage />)} />
+              <Route path="my-access-log" element={route(['patient'], <MyAccessLogPage />)} />
               <Route path="relatives" element={route(['patient'], <RelativesPage />)} />
               <Route path="queue" element={route(['nurse', 'doctor'], <QueuePage />)} />
               <Route path="schedule" element={route(['doctor', 'nurse', 'admin'], <SchedulePage />)} />
@@ -108,9 +126,13 @@ export function AppRoutes() {
               <Route path="patients/:id" element={route(['doctor', 'nurse'], <PatientDetailPage />)} />
               <Route path="encounters" element={route(['doctor', 'nurse'], <EncountersPage />)} />
               <Route path="encounters/:id" element={route(['doctor', 'nurse'], <EncounterPage />)} />
+              <Route path="staff/extractions" element={route(['doctor', 'nurse'], <ExtractionReviewPage />)} />
+              <Route path="staff/extractions/:id" element={route(['doctor', 'nurse'], <ExtractionReviewPage />)} />
               <Route path="assistant" element={route(['doctor', 'nurse'], <AssistantPage />)} />
-              <Route path="knowledge" element={route(['doctor', 'admin'], <KnowledgeBasePage />)} />
+              <Route path="knowledge" element={route(['admin'], <KnowledgeBasePage />)} />
               <Route path="ai-usage" element={route(['admin'], <AiUsagePage />)} />
+              <Route path="staff-accounts" element={route(['admin'], <StaffAccountsPage />)} />
+              <Route path="audit" element={route(['admin', 'dpo'], <AuditPage />)} />
               <Route path="*" element={<NotFound />} />
             </Routes>
           </Protected>

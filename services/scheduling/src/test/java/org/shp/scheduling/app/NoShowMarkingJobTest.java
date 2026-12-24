@@ -46,8 +46,7 @@ import org.testcontainers.utility.DockerImageName;
     properties = {
       "shp.auth.authority=https://idp.test/realms/shp",
       "shp.auth.audience=shp-api",
-      "shp.events.validate-schema=true",
-      "shp.scheduling.no-show.cron=-"
+      "shp.events.validate-schema=true"
     })
 @Testcontainers
 class NoShowMarkingJobTest {

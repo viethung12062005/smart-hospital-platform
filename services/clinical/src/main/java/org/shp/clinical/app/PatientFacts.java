@@ -61,7 +61,14 @@ public final class PatientFacts implements ResourceContextResolver {
   public ResourceContext resolve(
       HttpServletRequest request, Map<String, String> pathVariables, Principal principal) {
     String id = pathVariables.get("id");
-    if (id == null || patients.find(id).isEmpty()) {
+    if (id == null) {
+      throw new ShpException("not-found");
+    }
+    boolean adminOrDpo = principal.roles().contains("admin") || principal.roles().contains("dpo");
+    // admin and dpo are refused on clinical data whether or not the record exists (15 §2), so for
+    // them a missing record must get the same 403 as an existing one, not a 404 that reveals
+    // absence.
+    if (patients.find(id).isEmpty() && !adminOrDpo) {
       throw new ShpException("not-found");
     }
     var facts = ResourceContext.builder();

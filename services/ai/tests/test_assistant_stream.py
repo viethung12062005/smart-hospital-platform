@@ -2,20 +2,26 @@
 retrieval-only when the chain is exhausted; usage accounting; first-token latency measurement."""
 
 import json
+import logging
 import re
 from collections.abc import Sequence
 from typing import Any
 
+import pytest
 from prometheus_client import REGISTRY
+from starlette.responses import Response
 
+from shp_ai import api_assistant, usage
 from shp_ai.assistant.answer_stream import AnswerExtractor
 from shp_ai.assistant.service import FinalEvent, ResetEvent, TokenEvent, ask_stream
+from shp_ai.deps import record_audit
 from shp_ai.kb.index import Scope
 from shp_ai.usage import MongoTokenBudget
+from shp_platform.errors import ShpError
 from shp_platform.llm import ChatMessage, FakeProvider
 
 from .conftest import DOCTOR, bearer, fake_providers
-from .test_assistant import ASK, grounded, hallucinating, indexed
+from .test_assistant import ASK, audit_down, budgeted, grounded, hallucinating, indexed
 
 QUESTION = "chuyển tuyến tăng huyết áp"
 SSE = {"Accept": "text/event-stream"}
@@ -349,3 +355,114 @@ def test_closing_the_stream_early_accounts_the_tokens_already_spent(api: Any) ->
         assert ds.finished == 0
         r = res.attempts[0]
         assert r.provider == "deepseek" and r.tokens_in > 0 and r.errors == ["deepseek:aborted"]
+
+
+# ---- audit of the stream's failure paths (one decision, one event) -------------------------------------------------
+
+
+def _capture_stream(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Keep the body iterator of the SSE response, so a test can play the client going away without a transport."""
+    captured: list[Any] = []
+
+    class Capture(Response):
+        def __init__(
+            self, body_iterator: Any, media_type: str | None = None, headers: dict[str, str] | None = None, **_: Any
+        ) -> None:
+            captured.append(body_iterator)
+            super().__init__(content=b"", media_type=media_type, headers=headers)
+
+    monkeypatch.setattr(api_assistant, "StreamingResponse", Capture)
+    return captured
+
+
+def _audits(deps: Any) -> list[dict[str, Any]]:
+    return [o["payload"]["data"] for o in deps.db.outbox.find({"eventType": "shp.audit.recorded.v1"})]
+
+
+def test_stream_failure_before_the_first_token_writes_one_error_audit(api: Any) -> None:
+    ds = FakeProvider("deepseek", reply=grounded, chunk_size=6, before_chunk=_raise_at(0))
+    tc, deps = api(providers=fake_providers(deepseek=ds))
+    with tc:
+        indexed(deps)
+        with pytest.raises(RuntimeError):
+            tc.post(ASK, json={"question": QUESTION}, headers={**bearer(**DOCTOR), **SSE})
+    assert [(a["action"], a["outcome"], a["reason"]) for a in _audits(deps)] == [
+        ("ai-query", "error", "stream-failed-before-first-token")
+    ]
+
+
+def test_client_disconnect_mid_stream_writes_exactly_one_audit(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _capture_stream(monkeypatch)
+    ds = FakeProvider("deepseek", reply=grounded, chunk_size=6)
+    tc, deps = api(providers=fake_providers(deepseek=ds))
+    with tc:
+        indexed(deps)
+        r = tc.post(ASK, json={"question": QUESTION}, headers={**bearer(**DOCTOR), **SSE})
+        assert r.status_code == 200
+        body = captured[0]
+        assert next(body).startswith(b"event: token")
+        body.close()  # the client went away after the first token
+    assert ds.finished == 0
+    assert [(a["action"], a["outcome"]) for a in _audits(deps)] == [("ai-query", "error")]
+    assert deps.db.messages.count_documents({"role": "assistant"}) == 1  # settled once, not twice
+
+
+def _rows(deps: Any) -> list[tuple[Any, ...]]:
+    return [(a["action"], a["outcome"], a.get("reason")) for a in _audits(deps)]
+
+
+def test_stream_settle_failure_after_tokens_is_one_error_event(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("usage store down")
+
+    monkeypatch.setattr(usage, "record", broken)
+    tc, deps = api(providers=fake_providers(deepseek=FakeProvider("deepseek", reply=grounded, chunk_size=6)))
+    with tc:
+        indexed(deps)
+        _, ev = stream(tc)
+    assert names(ev)[-1] == "error" and ev[-1][1] == {"code": "ai-unavailable"}
+    assert _rows(deps) == [("ai-query", "error", "settle-failed")]
+
+
+def test_stream_audit_written_then_failure_is_still_one_event(api: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    real = record_audit
+
+    def written_then_broken(d: Any, p: Any, request: Any, **kw: Any) -> None:
+        real(d, p, request, **kw)
+        raise RuntimeError("failed after its event was written")
+
+    monkeypatch.setattr(api_assistant, "record_audit", written_then_broken)
+    tc, deps = api(providers=fake_providers(deepseek=FakeProvider("deepseek", reply=grounded, chunk_size=6)))
+    with tc:
+        indexed(deps)
+        _, ev = stream(tc)
+    assert names(ev)[-1] == "error"
+    assert [(a["action"], a["outcome"]) for a in _audits(deps)] == [("ai-query", "success")]
+
+
+def test_stream_audit_down_before_the_first_token_keeps_the_original_error(
+    api: Any, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken_stream(*_: Any, **__: Any) -> Any:
+        raise ShpError("ai-unavailable")
+        yield  # pragma: no cover - makes this a generator, which fails on its first step
+
+    monkeypatch.setattr(api_assistant, "ask_stream", broken_stream)
+    tc, deps = api(providers=fake_providers(deepseek=FakeProvider("deepseek", reply=grounded)))
+    with tc:
+        indexed(deps)
+        audit_down(monkeypatch)
+        with caplog.at_level(logging.WARNING, logger="shp.ai.assistant"):
+            r = tc.post(ASK, json={"question": QUESTION}, headers={**bearer(**DOCTOR), **SSE})
+    assert r.status_code == 503 and r.json()["code"] == "ai-unavailable"
+    assert QUESTION not in caplog.text and "could not audit" in caplog.text
+
+
+def test_stream_budget_refusal_is_one_error_audit_with_budget_reason(api: Any) -> None:
+    tc, deps = api(providers=fake_providers(deepseek=FakeProvider("deepseek", reply=grounded)))
+    with tc:
+        indexed(deps)
+        budgeted(deps)
+        r = tc.post(ASK, json={"question": QUESTION}, headers={**bearer(**DOCTOR), **SSE})
+        assert r.status_code == 503 and r.json()["code"] == "ai-budget-exceeded"
+    assert _rows(deps) == [("ai-query", "error", "budget-exceeded")]

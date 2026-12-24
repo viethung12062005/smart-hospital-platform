@@ -62,7 +62,7 @@ class ReminderRetryIntegrationTest {
         new Document("attemptNo", 5)
             .append("channel", "push")
             .append("provider", "fake")
-            .append("outcome", "failed")
+            .append("outcome", "failed-transient")
             .append("errorCode", "provider-timeout")
             .append("latencyMs", 10L)
             .append("attemptedAt", new Date());
@@ -275,10 +275,10 @@ class ReminderRetryIntegrationTest {
     assertEquals(3, deliveries.size());
 
     assertEquals(1, deliveries.get(0).getInteger("attemptNo"));
-    assertEquals("failed", deliveries.get(0).getString("outcome"));
+    assertEquals("failed-transient", deliveries.get(0).getString("outcome"));
 
     assertEquals(2, deliveries.get(1).getInteger("attemptNo"));
-    assertEquals("failed", deliveries.get(1).getString("outcome"));
+    assertEquals("failed-transient", deliveries.get(1).getString("outcome"));
 
     assertEquals(3, deliveries.get(2).getInteger("attemptNo"));
     assertEquals("accepted", deliveries.get(2).getString("outcome"));

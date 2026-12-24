@@ -1,0 +1,1932 @@
+{
+  "version": 1,
+  "description": "SYNTHETIC labelled clinical documents for extraction eval (AI-27). No real patient data.",
+  "seed": 20261219,
+  "documents": [
+    {
+      "id": "lab-001",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Bệnh viện Mô phỏng B\nPHIEU XET NGHIEM\nHọ tên / Name: Lê Thu Lập (giả lập)\nMã BN / MRN: SYN-000001\nNgày / Date: 2026-08-06\nSố lượng tiểu cầu: 264 10^9/L   CSBT: 150 - 400\nSố lượng bạch cầu: 9,7 10^9/L   CSBT: 4.0 - 10.0\nHGB: 131 g/l   CSBT: 120 - 160\nCreatinin: 108 umol/l   CSBT: 60 - 110\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "platelets",
+          "value": 264.0,
+          "unit": "10^9/L",
+          "required": true
+        },
+        {
+          "name": "wbc",
+          "value": 9.7,
+          "unit": "10^9/L",
+          "required": true
+        },
+        {
+          "name": "hemoglobin",
+          "value": 131.0,
+          "unit": "g/L",
+          "required": true
+        },
+        {
+          "name": "creatinine",
+          "value": 108.0,
+          "unit": "umol/L",
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "decimal-comma",
+        "missing-optional",
+        "no-diacritics",
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "lab-002",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nPHIEU XET NGHIEM\nHọ tên / Name: Bùi Thị Thử (giả lập)\nMã BN / MRN: SYN-000002\nNgày / Date: 2026-01-28\nNatri máu :  145 mmol/L   CSBT :  135 - 145\n  Hemoglobin A1c: 4.8 %   CSBT: 4.5 - 5.9 ~\nHuyết áp: 122/80 mmHg\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "sodium",
+          "value": 145.0,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "hba1c",
+          "value": 4.8,
+          "unit": "%",
+          "required": true
+        },
+        {
+          "name": "blood_pressure",
+          "value": "122/80",
+          "unit": "mmHg",
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "no-diacritics",
+        "ocr-noise"
+      ]
+    },
+    {
+      "id": "lab-003",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Bệnh viện Mô phỏng B\nKẾT QUẢ XÉT NGHIỆM SINH HÓA / LAB RESULT\nHọ tên / Name: Vũ Ngọc Ảo (giả lập)\nMã BN / MRN: SYN-000003\nNgày / Date: 2026-01-06\nNatri (Na+): 127 mmol/L (L)   CSBT: 135 - 145\nCreatinin: 325 μmol/L (H)   CSBT: 60 - 110\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "sodium",
+          "value": 127.0,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "creatinine",
+          "value": 325.0,
+          "unit": "umol/L",
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "abnormal-values",
+        "missing-optional",
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "lab-004",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nKẾT QUẢ XÉT NGHIỆM SINH HÓA / LAB RESULT\nHọ tên / Name: Hoàng Hải Test (giả lập)\nMã BN / MRN: SYN-000004\nNgày / Date: 2026-07-20\nCholesterol TP: 3.7 mmol/L   CSBT: 3.5 - 5.1\nKali (K+): 3.5 mEq/L   CSBT: 3.5 - 5.0\nCreatinin: 92 umol/l   CSBT: 60 - 110\nBạch cầu (WBC): 8.3 10^9/L   CSBT: 4.0 - 10.0\nHuyết áp: 130/80 mmHg\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "cholesterol",
+          "value": 3.7,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "potassium",
+          "value": 3.5,
+          "unit": "mEq/L",
+          "required": true
+        },
+        {
+          "name": "creatinine",
+          "value": 92.0,
+          "unit": "umol/L",
+          "required": true
+        },
+        {
+          "name": "wbc",
+          "value": 8.3,
+          "unit": "10^9/L",
+          "required": true
+        },
+        {
+          "name": "blood_pressure",
+          "value": "130/80",
+          "unit": "mmHg",
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "lab-005",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nPHIEU XET NGHIEM\nHọ tên / Name: Vũ Minh Giả (giả lập)\nMã BN / MRN: SYN-000005\nNgày / Date: 2026-11-23\nHGB: 144 g/l   CSBT: 120 - 160\nKali (K+): 3,7 mmol/L   CSBT: 3.5 - 5.0\nCreatinine máu: 92 μmol/L   CSBT: 60 - 110\nHu?y~t  á.p: 1Z0/8O mmHg\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "hemoglobin",
+          "value": 144.0,
+          "unit": "g/L",
+          "required": true
+        },
+        {
+          "name": "potassium",
+          "value": 3.7,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "creatinine",
+          "value": 92.0,
+          "unit": "umol/L",
+          "required": true
+        },
+        {
+          "name": "blood_pressure",
+          "value": "120/80",
+          "unit": "mmHg",
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "decimal-comma",
+        "missing-optional",
+        "no-diacritics",
+        "ocr-garbled-field",
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "lab-006",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Bệnh viện Mô phỏng B\nKẾT QUẢ XÉT NGHIỆM SINH HÓA / LAB RESULT\nHọ tên / Name: Trần Lan Mô (giả lập)\nMã BN / MRN: SYN-000006\nNgày / Date: 2026-09-12\nCreatinin: 415 μmol/L (H)   CSBT: 60 - 110\nNatri máu: 129 mmol/L (L)   CSBT: 135 - 145\nHGB: 76 g/L (L)   CSBT: 120 - 160\nSố lượng tiểu cầu: 54 10^9/L (L)   CSBT: 150 - 400\nHuyết áp: 175/95 mmHg\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "creatinine",
+          "value": 415.0,
+          "unit": "umol/L",
+          "required": true
+        },
+        {
+          "name": "sodium",
+          "value": 129.0,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "hemoglobin",
+          "value": 76.0,
+          "unit": "g/L",
+          "required": true
+        },
+        {
+          "name": "platelets",
+          "value": 54.0,
+          "unit": "10^9/L",
+          "required": true
+        },
+        {
+          "name": "blood_pressure",
+          "value": "175/95",
+          "unit": "mmHg",
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "abnormal-values",
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "lab-007",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nPHIẾU KẾT QUẢ XÉT NGHIỆM\nHọ tên / Name: Phạm Thị Thử (giả lập)\nMã BN / MRN: SYN-000007\nNgày / Date: 2026-09-21\nCreatinine máu :  91 μmol/L   CSBT :  60 - 110\nHuyết sắc tố (Hemoglobin) ..... 144 g/L   CSBT ..... 120 - 160\nHbA1c:\t5.6 %   CSBT:\t4.5 - 5.9\nKali (K+) ..... 3.6 mmol/L   CSBT ..... 3.5 - 5.0\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "creatinine",
+          "value": 91.0,
+          "unit": "umol/L",
+          "required": true
+        },
+        {
+          "name": "hemoglobin",
+          "value": 144.0,
+          "unit": "g/L",
+          "required": true
+        },
+        {
+          "name": "hba1c",
+          "value": 5.6,
+          "unit": "%",
+          "required": true
+        },
+        {
+          "name": "potassium",
+          "value": 3.6,
+          "unit": "mmol/L",
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "missing-optional",
+        "ocr-noise",
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "lab-008",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Bệnh viện Mô phỏng B\nKẾT QUẢ XÉT NGHIỆM SINH HÓA / LAB RESULT\nHọ tên / Name: Trần Lan Mô (giả lập)\nMã BN / MRN: SYN-000008\nNgày / Date: 2026-09-27\nBạch cầu (WBC): 6.6 10^9/L   CSBT: 4.0 - 10.0\nNatri (Na+): 143 mmol/L   CSBT: 135 - 145\nGlucose (Đường huyết lúc đói): 5.1 mmol/l   CSBT: 4.0 - 6.0\nCreatinin: 82 umol/l   CSBT: 60 - 110\nHuyết áp: 114/80 mmHg\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "wbc",
+          "value": 6.6,
+          "unit": "10^9/L",
+          "required": true
+        },
+        {
+          "name": "sodium",
+          "value": 143.0,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "glucose",
+          "value": 5.1,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "creatinine",
+          "value": 82.0,
+          "unit": "umol/L",
+          "required": true
+        },
+        {
+          "name": "blood_pressure",
+          "value": "114/80",
+          "unit": "mmHg",
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "lab-009",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Bệnh viện Mô phỏng B\nPHIEU XET NGHIEM\nHọ tên / Name: Nguyễn Ngọc Ảo (giả lập)\nMã BN / MRN: SYN-000009\nNgày / Date: 2026-07-23\nHbA1c: 8,6 % (H)   CSBT: 4.5 - 5.9\nNatri (Na+): 129 mmol/L (L)   CSBT: 135 - 145\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "hba1c",
+          "value": 8.6,
+          "unit": "%",
+          "required": true
+        },
+        {
+          "name": "sodium",
+          "value": 129.0,
+          "unit": "mmol/L",
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "abnormal-values",
+        "decimal-comma",
+        "missing-optional",
+        "no-diacritics"
+      ]
+    },
+    {
+      "id": "lab-010",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nPHIEU XET NGHIEM\nHọ tên / Name: Bùi Quốc Demo (giả lập)\nMã BN / MRN: SYN-000010\nNgày / Date: 2026-10-21\nHGB: 151 g/l   CSBT: 120 - 160\nSố lượng bạch cầu: 7.4 G/L   CSBT: 4.0 - 10.0\nCreatinine máu: 106 µmol/L   CSBT: 60 - 110\nGlucose (Đường huyết lúc đói): 4.3 mmol/l   CSBT: 4.0 - 6.0\nHuyết áp: 105/80 mmHg\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "hemoglobin",
+          "value": 151.0,
+          "unit": "g/L",
+          "required": true
+        },
+        {
+          "name": "wbc",
+          "value": 7.4,
+          "unit": "10^9/L",
+          "required": true
+        },
+        {
+          "name": "creatinine",
+          "value": 106.0,
+          "unit": "umol/L",
+          "required": true
+        },
+        {
+          "name": "glucose",
+          "value": 4.3,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "blood_pressure",
+          "value": "105/80",
+          "unit": "mmHg",
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "no-diacritics",
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "lab-011",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nPHIEU XET NGHIEM\nHọ tên / Name: Vũ Quốc Demo (giả lập)\nMã BN / MRN: SYN-000011\nNgày / Date: 2026-06-02\nCholesterol TP: 3.9 mmol/L   CSBT: 3.5 - 5.1\nHGB: 123 g/l   CSBT: 120 - 160\nCreatinine máu: 88 μmol/L   CSBT: 60 - 110\nGLU: 4.3 mmol/L   CSBT: 4.0 - 6.0\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "cholesterol",
+          "value": 3.9,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "hemoglobin",
+          "value": 123.0,
+          "unit": "g/L",
+          "required": true
+        },
+        {
+          "name": "creatinine",
+          "value": 88.0,
+          "unit": "umol/L",
+          "required": true
+        },
+        {
+          "name": "glucose",
+          "value": 4.3,
+          "unit": "mmol/L",
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "missing-optional",
+        "no-diacritics",
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "lab-012",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nKẾT QUẢ XÉT NGHIỆM SINH HÓA / LAB RESULT\nHọ tên / Name: Phạm Ngọc Ảo (giả lập)\nMã BN / MRN: SYN-000012\nNgày / Date: 2026-11-22\nKali (K+) :  5.9 mmol/L (H)   CSBT :  3.5 - 5.0\nSố lượng tiểu cầu :  66 10^9/L (L)   CSBT :  150 - 400\nGlucose (Đường huyết lúc đói) ..... 9.1 mmol/l (H)   CSBT ..... 4.0 - 6.0\nNatri máu ..... 126 mmol/L (L)   CSBT ..... 135 - 145\nHuyết áp: 160/99 mmHg\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "potassium",
+          "value": 5.9,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "platelets",
+          "value": 66.0,
+          "unit": "10^9/L",
+          "required": true
+        },
+        {
+          "name": "glucose",
+          "value": 9.1,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "sodium",
+          "value": 126.0,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "blood_pressure",
+          "value": "160/99",
+          "unit": "mmHg",
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "abnormal-values",
+        "ocr-noise",
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "lab-013",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nKẾT QUẢ XÉT NGHIỆM SINH HÓA / LAB RESULT\nHọ tên / Name: Phạm Lan Mô (giả lập)\nMã BN / MRN: SYN-000013\nNgày / Date: 2026-08-05\nHemoglobin A1c: 4,7 %   CSBT: 4.5 - 5.9\nNatri máu: 140 mmol/L   CSBT: 135 - 145\nKali (K+): 4,8 mEq/L   CSBT: 3.5 - 5.0\nHGB: 139 g/L   CSBT: 120 - 160\nHu?y~t  á.p: 1Z0/8O mmHg\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "hba1c",
+          "value": 4.7,
+          "unit": "%",
+          "required": true
+        },
+        {
+          "name": "sodium",
+          "value": 140.0,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "potassium",
+          "value": 4.8,
+          "unit": "mEq/L",
+          "required": true
+        },
+        {
+          "name": "hemoglobin",
+          "value": 139.0,
+          "unit": "g/L",
+          "required": true
+        },
+        {
+          "name": "blood_pressure",
+          "value": "120/80",
+          "unit": "mmHg",
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "decimal-comma",
+        "missing-optional",
+        "ocr-garbled-field"
+      ]
+    },
+    {
+      "id": "lab-014",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Bệnh viện Mô phỏng B\nPHIEU XET NGHIEM\nHọ tên / Name: Lê Thị Thử (giả lập)\nMã BN / MRN: SYN-000014\nNgày / Date: 2026-04-12\nTiểu cầu (PLT): 245 10^9/L   CSBT: 150 - 400\nCholesterol TP: 4.1 mmol/L   CSBT: 3.5 - 5.1\nHuyết áp: 122/80 mmHg\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "platelets",
+          "value": 245.0,
+          "unit": "10^9/L",
+          "required": true
+        },
+        {
+          "name": "cholesterol",
+          "value": 4.1,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "blood_pressure",
+          "value": "122/80",
+          "unit": "mmHg",
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "no-diacritics"
+      ]
+    },
+    {
+      "id": "lab-015",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Bệnh viện Mô phỏng B\nPHIẾU KẾT QUẢ XÉT NGHIỆM\nHọ tên / Name: Vũ Thu Lập (giả lập)\nMã BN / MRN: SYN-000015\nNgày / Date: 2026-05-04\nKali (K+): 5.7 mEq/L (H)   CSBT: 3.5 - 5.0\nGlucose (Đường huyết lúc đói): 15.7 mmol/L (H)   CSBT: 4.0 - 6.0\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "potassium",
+          "value": 5.7,
+          "unit": "mEq/L",
+          "required": true
+        },
+        {
+          "name": "glucose",
+          "value": 15.7,
+          "unit": "mmol/L",
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "abnormal-values",
+        "missing-optional"
+      ]
+    },
+    {
+      "id": "lab-016",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nKẾT QUẢ XÉT NGHIỆM SINH HÓA / LAB RESULT\nHọ tên / Name: Vũ Văn Mẫu (giả lập)\nMã BN / MRN: SYN-000016\nNgày / Date: 2026-06-04\nKali (K+): 4.6 mEq/L   CSBT: 3.5 - 5.0\nCholesterol TP: 4.3 mmol/L   CSBT: 3.5 - 5.1\nHuyết sắc tố (Hemoglobin): 151 g/L   CSBT: 120 - 160\nNatri (Na+): 140 mmol/L   CSBT: 135 - 145\nHuyết áp: 108/80 mmHg\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "potassium",
+          "value": 4.6,
+          "unit": "mEq/L",
+          "required": true
+        },
+        {
+          "name": "cholesterol",
+          "value": 4.3,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "hemoglobin",
+          "value": 151.0,
+          "unit": "g/L",
+          "required": true
+        },
+        {
+          "name": "sodium",
+          "value": 140.0,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "blood_pressure",
+          "value": "108/80",
+          "unit": "mmHg",
+          "required": false
+        }
+      ],
+      "edgeCases": []
+    },
+    {
+      "id": "lab-017",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nPHIEU XET NGHIEM\nHọ tên / Name: Trần Hải Test (giả lập)\nMã BN / MRN: SYN-000017\nNgày / Date: 2026-07-23\n  Creatinin: 66 umol/l   CSBT: 60 - 110 ~\nHemoglobin A1c:\t4,7 %   CSBT:\t4.5 - 5.9\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "creatinine",
+          "value": 66.0,
+          "unit": "umol/L",
+          "required": true
+        },
+        {
+          "name": "hba1c",
+          "value": 4.7,
+          "unit": "%",
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "decimal-comma",
+        "missing-optional",
+        "no-diacritics",
+        "ocr-noise",
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "lab-018",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nPHIẾU KẾT QUẢ XÉT NGHIỆM\nHọ tên / Name: Nguyễn Thu Lập (giả lập)\nMã BN / MRN: SYN-000018\nNgày / Date: 2026-12-06\nSố lượng bạch cầu: 17.3 10^9/L (H)   CSBT: 4.0 - 10.0\nCholesterol TP: 7.8 mmol/L (H)   CSBT: 3.5 - 5.1\nHemoglobin A1c: 11.3 % (H)   CSBT: 4.5 - 5.9\nSố lượng tiểu cầu: 80 10^9/L (L)   CSBT: 150 - 400\nHuyết áp: 161/95 mmHg\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "wbc",
+          "value": 17.3,
+          "unit": "10^9/L",
+          "required": true
+        },
+        {
+          "name": "cholesterol",
+          "value": 7.8,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "hba1c",
+          "value": 11.3,
+          "unit": "%",
+          "required": true
+        },
+        {
+          "name": "platelets",
+          "value": 80.0,
+          "unit": "10^9/L",
+          "required": true
+        },
+        {
+          "name": "blood_pressure",
+          "value": "161/95",
+          "unit": "mmHg",
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "abnormal-values"
+      ]
+    },
+    {
+      "id": "lab-019",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Bệnh viện Mô phỏng B\nPHIẾU KẾT QUẢ XÉT NGHIỆM\nHọ tên / Name: Hoàng Văn Mẫu (giả lập)\nMã BN / MRN: SYN-000019\nNgày / Date: 2026-05-20\nHuyết sắc tố (Hemoglobin): 159 g/L   CSBT: 120 - 160\nCreatinin: 108 μmol/L   CSBT: 60 - 110\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "hemoglobin",
+          "value": 159.0,
+          "unit": "g/L",
+          "required": true
+        },
+        {
+          "name": "creatinine",
+          "value": 108.0,
+          "unit": "umol/L",
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "missing-optional",
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "lab-020",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nPHIEU XET NGHIEM\nHọ tên / Name: Nguyễn Thị Thử (giả lập)\nMã BN / MRN: SYN-000020\nNgày / Date: 2026-12-16\nHemoglobin A1c: 5.7 %   CSBT: 4.5 - 5.9\nKali (K+): 4.6 mmol/L   CSBT: 3.5 - 5.0\nCreatinin: 70 umol/l   CSBT: 60 - 110\nHuyết áp: 120/80 mmHg\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "hba1c",
+          "value": 5.7,
+          "unit": "%",
+          "required": true
+        },
+        {
+          "name": "potassium",
+          "value": 4.6,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "creatinine",
+          "value": 70.0,
+          "unit": "umol/L",
+          "required": true
+        },
+        {
+          "name": "blood_pressure",
+          "value": "120/80",
+          "unit": "mmHg",
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "no-diacritics",
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "lab-021",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nKẾT QUẢ XÉT NGHIỆM SINH HÓA / LAB RESULT\nHọ tên / Name: Đặng Thu Lập (giả lập)\nMã BN / MRN: SYN-000021\nNgày / Date: 2026-08-20\nKali (K+): 6,4 mEq/L (H)   CSBT: 3.5 - 5.0\nHbA1c: 6,9 % (H)   CSBT: 4.5 - 5.9\nSố lượng bạch cầu: 15,9 10^9/L (H)   CSBT: 4.0 - 10.0\nHu?y~t  á.p: 1Z0/8O mmHg\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "potassium",
+          "value": 6.4,
+          "unit": "mEq/L",
+          "required": true
+        },
+        {
+          "name": "hba1c",
+          "value": 6.9,
+          "unit": "%",
+          "required": true
+        },
+        {
+          "name": "wbc",
+          "value": 15.9,
+          "unit": "10^9/L",
+          "required": true
+        },
+        {
+          "name": "blood_pressure",
+          "value": "120/80",
+          "unit": "mmHg",
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "abnormal-values",
+        "decimal-comma",
+        "missing-optional",
+        "ocr-garbled-field"
+      ]
+    },
+    {
+      "id": "lab-022",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nPHIEU XET NGHIEM\nHọ tên / Name: Đặng Thị Thử (giả lập)\nMã BN / MRN: SYN-000022\nNgày / Date: 2026-02-09\n  HGB: 148 g/l   CSBT: 120 - 160 ~\nCreatinine máu:\t109 µmol/L   CSBT:\t60 - 110\nBạch cầu (WBC) ..... 6.0 G/L   CSBT ..... 4.0 - 10.0\nHuyết áp: 105/80 mmHg\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "hemoglobin",
+          "value": 148.0,
+          "unit": "g/L",
+          "required": true
+        },
+        {
+          "name": "creatinine",
+          "value": 109.0,
+          "unit": "umol/L",
+          "required": true
+        },
+        {
+          "name": "wbc",
+          "value": 6.0,
+          "unit": "10^9/L",
+          "required": true
+        },
+        {
+          "name": "blood_pressure",
+          "value": "105/80",
+          "unit": "mmHg",
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "no-diacritics",
+        "ocr-noise",
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "lab-023",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nKẾT QUẢ XÉT NGHIỆM SINH HÓA / LAB RESULT\nHọ tên / Name: Nguyễn Văn Mẫu (giả lập)\nMã BN / MRN: SYN-000023\nNgày / Date: 2026-06-03\nCholesterol TP: 4.6 mmol/L   CSBT: 3.5 - 5.1\nTiểu cầu (PLT): 303 10^9/L   CSBT: 150 - 400\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "cholesterol",
+          "value": 4.6,
+          "unit": "mmol/L",
+          "required": true
+        },
+        {
+          "name": "platelets",
+          "value": 303.0,
+          "unit": "10^9/L",
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "missing-optional"
+      ]
+    },
+    {
+      "id": "lab-024",
+      "docType": "lab_result",
+      "loincCode": "11502-2",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nPHIEU XET NGHIEM\nHọ tên / Name: Trần Quốc Demo (giả lập)\nMã BN / MRN: SYN-000024\nNgày / Date: 2026-07-11\nHemoglobin A1c: 9.6 % (H)   CSBT: 4.5 - 5.9\nSố lượng tiểu cầu: 41 10^9/L (L)   CSBT: 150 - 400\nHuyết áp: 173/96 mmHg\nBác sĩ xét nghiệm: BS. Mẫu Giả Lập",
+      "expectedFields": [
+        {
+          "name": "hba1c",
+          "value": 9.6,
+          "unit": "%",
+          "required": true
+        },
+        {
+          "name": "platelets",
+          "value": 41.0,
+          "unit": "10^9/L",
+          "required": true
+        },
+        {
+          "name": "blood_pressure",
+          "value": "173/96",
+          "unit": "mmHg",
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "abnormal-values",
+        "no-diacritics"
+      ]
+    },
+    {
+      "id": "rx-001",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Bệnh viện Mô phỏng B\nĐƠN THUỐC\nHọ tên / Name: Bùi Hải Test (giả lập)\nMã BN / MRN: SYN-000001\nNgày / Date: 2026-05-18\nChẩn đoán: (giả lập) theo dõi ngoại trú\nTên thuốc ..... Amlodipin\nLiều dùng:\t5 mg\nSố lần :  1 lần/ngày\nThời gian dùng :  7 ngày\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Amlodipin",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 5.0,
+          "unit": "mg",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "1 lần/ngày",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "duration",
+          "value": "7 ngày",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "ocr-noise"
+      ]
+    },
+    {
+      "id": "rx-002",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nĐƠN THUỐC\nHọ tên / Name: Bùi Quốc Demo (giả lập)\nMã BN / MRN: SYN-000002\nNgày / Date: 2026-08-27\nChẩn đoán: (giả lập) theo dõi ngoại trú\nTên thuốc: Losartan\nLiều dùng: 50 mg\nSố lần: mỗi 8 giờ\nThời gian dùng: 14 ngày\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Losartan",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 50.0,
+          "unit": "mg",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "mỗi 8 giờ",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "duration",
+          "value": "14 ngày",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": []
+    },
+    {
+      "id": "rx-003",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nPRESCRIPTION / ĐƠN THUỐC\nHọ tên / Name: Hoàng Ngọc Ảo (giả lập)\nMã BN / MRN: SYN-000003\nNgày / Date: 2026-10-26\nChẩn đoán: (giả lập) theo dõi ngoại trú\nDrug: Atorvastatin\nDose: 20 mg\nFrequency: 3 lần/ngày\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Atorvastatin",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 20.0,
+          "unit": "mg",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "3 lần/ngày",
+          "unit": null,
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "bilingual",
+        "missing-optional"
+      ]
+    },
+    {
+      "id": "rx-004",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Bệnh viện Mô phỏng B\nĐƠN THUỐC\nHọ tên / Name: Nguyễn Thu Lập (giả lập)\nMã BN / MRN: SYN-000004\nNgày / Date: 2026-11-13\nChẩn đoán: (giả lập) theo dõi ngoại trú\nTên thuốc: Paracetamol\nLiều dùng: 500 mg\nSố lần: 1 lần/ngày\nThời gian dùng: 7 ngày\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Paracetamol",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 500.0,
+          "unit": "mg",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "1 lần/ngày",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "duration",
+          "value": "7 ngày",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": []
+    },
+    {
+      "id": "rx-005",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nĐƠN THUỐC\nHọ tên / Name: Đặng Quốc Demo (giả lập)\nMã BN / MRN: SYN-000005\nNgày / Date: 2026-03-26\nChẩn đoán: (giả lập) theo dõi ngoại trú\nTên thuốc: Amoxicillin\nLiều dùng: 500 mg\nSố lần: 2 lần/ngày\nThời gian dùng: 14 ngày\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Amoxicillin",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 500.0,
+          "unit": "mg",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "2 lần/ngày",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "duration",
+          "value": "14 ngày",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": []
+    },
+    {
+      "id": "rx-006",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Bệnh viện Mô phỏng B\nĐƠN THUỐC\nHọ tên / Name: Lê Văn Mẫu (giả lập)\nMã BN / MRN: SYN-000006\nNgày / Date: 2026-02-13\nChẩn đoán: (giả lập) theo dõi ngoại trú\nTên thuốc :  Omeprazol\nLiều dùng:\t20 mg\n  Số lần: 1 lần/ngày ~\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Omeprazol",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 20.0,
+          "unit": "mg",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "1 lần/ngày",
+          "unit": null,
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "missing-optional",
+        "ocr-noise"
+      ]
+    },
+    {
+      "id": "rx-007",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nPRESCRIPTION / ĐƠN THUỐC\nHọ tên / Name: Nguyễn Lan Mô (giả lập)\nMã BN / MRN: SYN-000007\nNgày / Date: 2026-04-23\nChẩn đoán: (giả lập) theo dõi ngoại trú\nDrug: Salbutamol\nDose: 100 mcg\nFrequency: 1 lần/ngày\nDuration: 7 ngày\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Salbutamol",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 100.0,
+          "unit": "mcg",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "1 lần/ngày",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "duration",
+          "value": "7 ngày",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "bilingual",
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "rx-008",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nĐƠN THUỐC\nHọ tên / Name: Hoàng Hải Test (giả lập)\nMã BN / MRN: SYN-000008\nNgày / Date: 2026-05-06\nChẩn đoán: (giả lập) theo dõi ngoại trú\nTên thuốc: Insulin glargine\nLiều dùng: 10 IU\nSố lần: sáng 1 viên, tối 1 viên\nThời gian dùng: 3 tháng\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Insulin glargine",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 10.0,
+          "unit": "IU",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "sáng 1 viên, tối 1 viên",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "duration",
+          "value": "3 tháng",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "rx-009",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nĐƠN THUỐC\nHọ tên / Name: Vũ Lan Mô (giả lập)\nMã BN / MRN: SYN-000009\nNgày / Date: 2026-12-14\nChẩn đoán: (giả lập) theo dõi ngoại trú\nTên thuốc: Siro ho Prospan\nLiều dùng: 5 ml\nSố lần: mỗi 8 giờ\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Siro ho Prospan",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 5.0,
+          "unit": "ml",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "mỗi 8 giờ",
+          "unit": null,
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "missing-optional",
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "rx-010",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nĐƠN THUỐC\nHọ tên / Name: Bùi Lan Mô (giả lập)\nMã BN / MRN: SYN-000010\nNgày / Date: 2026-05-09\nChẩn đoán: (giả lập) theo dõi ngoại trú\nTên thuốc: Metformin\nLiều dùng: 500 mg\nSố lần: sáng 1 viên, tối 1 viên\nThời gian dùng: 30 ngày\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Metformin",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 500.0,
+          "unit": "mg",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "sáng 1 viên, tối 1 viên",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "duration",
+          "value": "30 ngày",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": []
+    },
+    {
+      "id": "rx-011",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Bệnh viện Mô phỏng B\nPRESCRIPTION / ĐƠN THUỐC\nHọ tên / Name: Nguyễn Lan Mô (giả lập)\nMã BN / MRN: SYN-000011\nNgày / Date: 2026-08-03\nChẩn đoán: (giả lập) theo dõi ngoại trú\nDrug ..... Amlodipin\nDose:\t5 mg\n  Frequency: 1 lần/ngày ~\nDuration :  7 ngày\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Amlodipin",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 5.0,
+          "unit": "mg",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "1 lần/ngày",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "duration",
+          "value": "7 ngày",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "bilingual",
+        "ocr-noise"
+      ]
+    },
+    {
+      "id": "rx-012",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nĐƠN THUỐC\nHọ tên / Name: Hoàng Lan Mô (giả lập)\nMã BN / MRN: SYN-000012\nNgày / Date: 2026-08-20\nChẩn đoán: (giả lập) theo dõi ngoại trú\nTên thuốc: Losartan\nLiều dùng: 50 mg\nSố lần: sáng 1 viên, tối 1 viên\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Losartan",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 50.0,
+          "unit": "mg",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "sáng 1 viên, tối 1 viên",
+          "unit": null,
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "missing-optional"
+      ]
+    },
+    {
+      "id": "rx-013",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nĐƠN THUỐC\nHọ tên / Name: Nguyễn Thị Thử (giả lập)\nMã BN / MRN: SYN-000013\nNgày / Date: 2026-10-20\nChẩn đoán: (giả lập) theo dõi ngoại trú\nTên thuốc: Atorvastatin\nLiều dùng: 20 mg\nSố lần: 1 lần/ngày\nThời gian dùng: 3 tháng\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Atorvastatin",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 20.0,
+          "unit": "mg",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "1 lần/ngày",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "duration",
+          "value": "3 tháng",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": []
+    },
+    {
+      "id": "rx-014",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nĐƠN THUỐC\nHọ tên / Name: Vũ Minh Giả (giả lập)\nMã BN / MRN: SYN-000014\nNgày / Date: 2026-05-01\nChẩn đoán: (giả lập) theo dõi ngoại trú\nTên thuốc: Paracetamol\nLiều dùng: 500 mg\nSố lần: sáng 1 viên, tối 1 viên\nThời gian dùng: 3 tháng\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Paracetamol",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 500.0,
+          "unit": "mg",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "sáng 1 viên, tối 1 viên",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "duration",
+          "value": "3 tháng",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": []
+    },
+    {
+      "id": "rx-015",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Bệnh viện Mô phỏng B\nPRESCRIPTION / ĐƠN THUỐC\nHọ tên / Name: Phạm Thị Thử (giả lập)\nMã BN / MRN: SYN-000015\nNgày / Date: 2026-05-10\nChẩn đoán: (giả lập) theo dõi ngoại trú\nDrug: Amoxicillin\nDose: 500 mg\nFrequency: 3 lần/ngày\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Amoxicillin",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 500.0,
+          "unit": "mg",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "3 lần/ngày",
+          "unit": null,
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "bilingual",
+        "missing-optional"
+      ]
+    },
+    {
+      "id": "rx-016",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Bệnh viện Mô phỏng B\nĐƠN THUỐC\nHọ tên / Name: Bùi Thị Thử (giả lập)\nMã BN / MRN: SYN-000016\nNgày / Date: 2026-06-27\nChẩn đoán: (giả lập) theo dõi ngoại trú\n  Tên thuốc: Omeprazol ~\nLiều dùng ..... 20 mg\nSố lần :  mỗi 8 giờ\n  Thời gian dùng: 14 ngày ~\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Omeprazol",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 20.0,
+          "unit": "mg",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "mỗi 8 giờ",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "duration",
+          "value": "14 ngày",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "ocr-noise"
+      ]
+    },
+    {
+      "id": "rx-017",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nĐƠN THUỐC\nHọ tên / Name: Phạm Quốc Demo (giả lập)\nMã BN / MRN: SYN-000017\nNgày / Date: 2026-02-11\nChẩn đoán: (giả lập) theo dõi ngoại trú\nTên thuốc: Salbutamol\nLiều dùng: 100 mcg\nSố lần: 3 lần/ngày\nThời gian dùng: 3 tháng\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Salbutamol",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 100.0,
+          "unit": "mcg",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "3 lần/ngày",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "duration",
+          "value": "3 tháng",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "rx-018",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Bệnh viện Mô phỏng B\nĐƠN THUỐC\nHọ tên / Name: Nguyễn Quốc Demo (giả lập)\nMã BN / MRN: SYN-000018\nNgày / Date: 2026-05-01\nChẩn đoán: (giả lập) theo dõi ngoại trú\nTên thuốc: Insulin glargine\nLiều dùng: 10 IU\nSố lần: 2 lần/ngày\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Insulin glargine",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 10.0,
+          "unit": "IU",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "2 lần/ngày",
+          "unit": null,
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "missing-optional",
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "rx-019",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nPRESCRIPTION / ĐƠN THUỐC\nHọ tên / Name: Lê Ngọc Ảo (giả lập)\nMã BN / MRN: SYN-000019\nNgày / Date: 2026-02-12\nChẩn đoán: (giả lập) theo dõi ngoại trú\nDrug: Siro ho Prospan\nDose: 5 ml\nFrequency: 3 lần/ngày\nDuration: 30 ngày\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Siro ho Prospan",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 5.0,
+          "unit": "ml",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "3 lần/ngày",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "duration",
+          "value": "30 ngày",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "bilingual",
+        "unit-variant"
+      ]
+    },
+    {
+      "id": "rx-020",
+      "docType": "prescription",
+      "loincCode": "57833-6",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nĐƠN THUỐC\nHọ tên / Name: Phạm Hải Test (giả lập)\nMã BN / MRN: SYN-000020\nNgày / Date: 2026-10-28\nChẩn đoán: (giả lập) theo dõi ngoại trú\nTên thuốc: Metformin\nLiều dùng: 500 mg\nSố lần: 3 lần/ngày\nThời gian dùng: 30 ngày\nBác sĩ kê đơn: BS. Thử Nghiệm (giả lập)",
+      "expectedFields": [
+        {
+          "name": "medication_name",
+          "value": "Metformin",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "dosage",
+          "value": 500.0,
+          "unit": "mg",
+          "required": true
+        },
+        {
+          "name": "frequency",
+          "value": "3 lần/ngày",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "duration",
+          "value": "30 ngày",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": []
+    },
+    {
+      "id": "ref-001",
+      "docType": "referral",
+      "loincCode": "57133-1",
+      "ocrText": "Bệnh viện Mô phỏng B\nGIẤY CHUYỂN TUYẾN\nHọ tên / Name: Đặng Lan Mô (giả lập)\nMã BN / MRN: SYN-000001\nNgày / Date: 2026-02-03\nChuyên khoa: Nội tiết\nLý do chuyển: Đau đầu kéo dài chưa rõ nguyên nhân\nMức độ: Khẩn\nNgười chuyển: BS. Mô Phỏng (giả lập)",
+      "expectedFields": [
+        {
+          "name": "specialty",
+          "value": "Nội tiết",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "reason",
+          "value": "Đau đầu kéo dài chưa rõ nguyên nhân",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "urgency",
+          "value": "urgent",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": []
+    },
+    {
+      "id": "ref-002",
+      "docType": "referral",
+      "loincCode": "57133-1",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nREFERRAL LETTER / GIẤY CHUYỂN TUYẾN\nHọ tên / Name: Trần Văn Mẫu (giả lập)\nMã BN / MRN: SYN-000002\nNgày / Date: 2026-07-26\nSpecialty: Thận - Tiết niệu\nReason: Đau khớp gối hai bên\nUrgency: emergency\nNgười chuyển: BS. Mô Phỏng (giả lập)",
+      "expectedFields": [
+        {
+          "name": "specialty",
+          "value": "Thận - Tiết niệu",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "reason",
+          "value": "Đau khớp gối hai bên",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "urgency",
+          "value": "emergency",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "abnormal-values",
+        "bilingual"
+      ]
+    },
+    {
+      "id": "ref-003",
+      "docType": "referral",
+      "loincCode": "57133-1",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nGIẤY CHUYỂN TUYẾN\nHọ tên / Name: Bùi Minh Giả (giả lập)\nMã BN / MRN: SYN-000003\nNgày / Date: 2026-05-09\n  Chuyên khoa: Thần kinh ~\nLý do chuyển ..... Suy thận mạn giai đoạn 3\n  Mức độ: Thường quy ~\nNgười chuyển: BS. Mô Phỏng (giả lập)",
+      "expectedFields": [
+        {
+          "name": "specialty",
+          "value": "Thần kinh",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "reason",
+          "value": "Suy thận mạn giai đoạn 3",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "urgency",
+          "value": "routine",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "ocr-noise"
+      ]
+    },
+    {
+      "id": "ref-004",
+      "docType": "referral",
+      "loincCode": "57133-1",
+      "ocrText": "Bệnh viện Mô phỏng B\nGIẤY CHUYỂN TUYẾN\nHọ tên / Name: Đặng Thị Thử (giả lập)\nMã BN / MRN: SYN-000004\nNgày / Date: 2026-10-23\nChuyên khoa: Tiêu hóa\nLý do chuyển: Khó thở khi gắng sức\nNgười chuyển: BS. Mô Phỏng (giả lập)",
+      "expectedFields": [
+        {
+          "name": "specialty",
+          "value": "Tiêu hóa",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "reason",
+          "value": "Khó thở khi gắng sức",
+          "unit": null,
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "missing-optional"
+      ]
+    },
+    {
+      "id": "ref-005",
+      "docType": "referral",
+      "loincCode": "57133-1",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nGIẤY CHUYỂN TUYẾN\nHọ tên / Name: Nguyễn Thị Thử (giả lập)\nMã BN / MRN: SYN-000005\nNgày / Date: 2026-06-05\nChuyên khoa: Hô hấp\nLý do chuyển: Đái tháo đường type 2 kiểm soát kém\nMức độ: Cấp cứu\nNgười chuyển: BS. Mô Phỏng (giả lập)",
+      "expectedFields": [
+        {
+          "name": "specialty",
+          "value": "Hô hấp",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "reason",
+          "value": "Đái tháo đường type 2 kiểm soát kém",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "urgency",
+          "value": "emergency",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "abnormal-values"
+      ]
+    },
+    {
+      "id": "ref-006",
+      "docType": "referral",
+      "loincCode": "57133-1",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nREFERRAL LETTER / GIẤY CHUYỂN TUYẾN\nHọ tên / Name: Lê Văn Mẫu (giả lập)\nMã BN / MRN: SYN-000006\nNgày / Date: 2026-11-10\nSpecialty: Cơ xương khớp\nReason: Đau thượng vị tái phát\nUrgency: routine\nNgười chuyển: BS. Mô Phỏng (giả lập)",
+      "expectedFields": [
+        {
+          "name": "specialty",
+          "value": "Cơ xương khớp",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "reason",
+          "value": "Đau thượng vị tái phát",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "urgency",
+          "value": "routine",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "bilingual"
+      ]
+    },
+    {
+      "id": "ref-007",
+      "docType": "referral",
+      "loincCode": "57133-1",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nGIẤY CHUYỂN TUYẾN\nHọ tên / Name: Bùi Văn Mẫu (giả lập)\nMã BN / MRN: SYN-000007\nNgày / Date: 2026-08-28\nChuyên khoa: Tim mạch\nLý do chuyển: Tăng huyết áp kháng trị\nMức độ: Khẩn\nNgười chuyển: BS. Mô Phỏng (giả lập)",
+      "expectedFields": [
+        {
+          "name": "specialty",
+          "value": "Tim mạch",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "reason",
+          "value": "Tăng huyết áp kháng trị",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "urgency",
+          "value": "urgent",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": []
+    },
+    {
+      "id": "ref-008",
+      "docType": "referral",
+      "loincCode": "57133-1",
+      "ocrText": "Bệnh viện Mô phỏng B\nGIẤY CHUYỂN TUYẾN\nHọ tên / Name: Phạm Minh Giả (giả lập)\nMã BN / MRN: SYN-000008\nNgày / Date: 2026-06-23\nChuyên khoa:\tNội tiết\nLý do chuyển :  Đau đầu kéo dài chưa rõ nguyên nhân\nNgười chuyển: BS. Mô Phỏng (giả lập)",
+      "expectedFields": [
+        {
+          "name": "specialty",
+          "value": "Nội tiết",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "reason",
+          "value": "Đau đầu kéo dài chưa rõ nguyên nhân",
+          "unit": null,
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "missing-optional",
+        "ocr-noise"
+      ]
+    },
+    {
+      "id": "ref-009",
+      "docType": "referral",
+      "loincCode": "57133-1",
+      "ocrText": "Bệnh viện Mô phỏng B\nGIẤY CHUYỂN TUYẾN\nHọ tên / Name: Trần Minh Giả (giả lập)\nMã BN / MRN: SYN-000009\nNgày / Date: 2026-05-20\nChuyên khoa: Thận - Tiết niệu\nLý do chuyển: Đau khớp gối hai bên\nMức độ: Thường quy\nNgười chuyển: BS. Mô Phỏng (giả lập)",
+      "expectedFields": [
+        {
+          "name": "specialty",
+          "value": "Thận - Tiết niệu",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "reason",
+          "value": "Đau khớp gối hai bên",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "urgency",
+          "value": "routine",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": []
+    },
+    {
+      "id": "ref-010",
+      "docType": "referral",
+      "loincCode": "57133-1",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nREFERRAL LETTER / GIẤY CHUYỂN TUYẾN\nHọ tên / Name: Phạm Hải Test (giả lập)\nMã BN / MRN: SYN-000010\nNgày / Date: 2026-08-15\nSpecialty: Thần kinh\nReason: Suy thận mạn giai đoạn 3\nUrgency: urgent\nNgười chuyển: BS. Mô Phỏng (giả lập)",
+      "expectedFields": [
+        {
+          "name": "specialty",
+          "value": "Thần kinh",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "reason",
+          "value": "Suy thận mạn giai đoạn 3",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "urgency",
+          "value": "urgent",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "bilingual"
+      ]
+    },
+    {
+      "id": "ref-011",
+      "docType": "referral",
+      "loincCode": "57133-1",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nGIẤY CHUYỂN TUYẾN\nHọ tên / Name: Đặng Ngọc Ảo (giả lập)\nMã BN / MRN: SYN-000011\nNgày / Date: 2026-04-19\nChuyên khoa: Tiêu hóa\nLý do chuyển: Khó thở khi gắng sức\nMức độ: Cấp cứu\nNgười chuyển: BS. Mô Phỏng (giả lập)",
+      "expectedFields": [
+        {
+          "name": "specialty",
+          "value": "Tiêu hóa",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "reason",
+          "value": "Khó thở khi gắng sức",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "urgency",
+          "value": "emergency",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "abnormal-values"
+      ]
+    },
+    {
+      "id": "ref-012",
+      "docType": "referral",
+      "loincCode": "57133-1",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nGIẤY CHUYỂN TUYẾN\nHọ tên / Name: Đặng Lan Mô (giả lập)\nMã BN / MRN: SYN-000012\nNgày / Date: 2026-03-12\nChuyên khoa: Hô hấp\nLý do chuyển: Đái tháo đường type 2 kiểm soát kém\nNgười chuyển: BS. Mô Phỏng (giả lập)",
+      "expectedFields": [
+        {
+          "name": "specialty",
+          "value": "Hô hấp",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "reason",
+          "value": "Đái tháo đường type 2 kiểm soát kém",
+          "unit": null,
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "missing-optional"
+      ]
+    },
+    {
+      "id": "ref-013",
+      "docType": "referral",
+      "loincCode": "57133-1",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nGIẤY CHUYỂN TUYẾN\nHọ tên / Name: Hoàng Thị Thử (giả lập)\nMã BN / MRN: SYN-000013\nNgày / Date: 2026-04-06\nChuyên khoa ..... Cơ xương khớp\n  Lý do chuyển: Đau thượng vị tái phát ~\n  Mức độ: Khẩn ~\nNgười chuyển: BS. Mô Phỏng (giả lập)",
+      "expectedFields": [
+        {
+          "name": "specialty",
+          "value": "Cơ xương khớp",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "reason",
+          "value": "Đau thượng vị tái phát",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "urgency",
+          "value": "urgent",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "ocr-noise"
+      ]
+    },
+    {
+      "id": "ref-014",
+      "docType": "referral",
+      "loincCode": "57133-1",
+      "ocrText": "Phòng khám Đa khoa Giả lập A\nREFERRAL LETTER / GIẤY CHUYỂN TUYẾN\nHọ tên / Name: Trần Ngọc Ảo (giả lập)\nMã BN / MRN: SYN-000014\nNgày / Date: 2026-05-11\nSpecialty: Tim mạch\nReason: Tăng huyết áp kháng trị\nUrgency: emergency\nNgười chuyển: BS. Mô Phỏng (giả lập)",
+      "expectedFields": [
+        {
+          "name": "specialty",
+          "value": "Tim mạch",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "reason",
+          "value": "Tăng huyết áp kháng trị",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "urgency",
+          "value": "emergency",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": [
+        "abnormal-values",
+        "bilingual"
+      ]
+    },
+    {
+      "id": "ref-015",
+      "docType": "referral",
+      "loincCode": "57133-1",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nGIẤY CHUYỂN TUYẾN\nHọ tên / Name: Vũ Văn Mẫu (giả lập)\nMã BN / MRN: SYN-000015\nNgày / Date: 2026-11-16\nChuyên khoa: Nội tiết\nLý do chuyển: Đau đầu kéo dài chưa rõ nguyên nhân\nMức độ: Thường quy\nNgười chuyển: BS. Mô Phỏng (giả lập)",
+      "expectedFields": [
+        {
+          "name": "specialty",
+          "value": "Nội tiết",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "reason",
+          "value": "Đau đầu kéo dài chưa rõ nguyên nhân",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "urgency",
+          "value": "routine",
+          "unit": null,
+          "required": false
+        }
+      ],
+      "edgeCases": []
+    },
+    {
+      "id": "ref-016",
+      "docType": "referral",
+      "loincCode": "57133-1",
+      "ocrText": "Trung tâm Y tế Thử nghiệm C\nGIẤY CHUYỂN TUYẾN\nHọ tên / Name: Đặng Hải Test (giả lập)\nMã BN / MRN: SYN-000016\nNgày / Date: 2026-02-24\nChuyên khoa: Thận - Tiết niệu\nLý do chuyển: Đau khớp gối hai bên\nNgười chuyển: BS. Mô Phỏng (giả lập)",
+      "expectedFields": [
+        {
+          "name": "specialty",
+          "value": "Thận - Tiết niệu",
+          "unit": null,
+          "required": true
+        },
+        {
+          "name": "reason",
+          "value": "Đau khớp gối hai bên",
+          "unit": null,
+          "required": true
+        }
+      ],
+      "edgeCases": [
+        "missing-optional"
+      ]
+    }
+  ]
+}

@@ -4,12 +4,15 @@ input check → retrieval (trimming) → no relevant passage: answered=false, NO
 tokens in a <documents> block → router (DeepSeek → Gemini → Ollama, PII redacted when leaving) → output check (schema,
 verbatim quote, no directives) → on failure retry once with the next model → still failing: answered=false.
 All models fail: retrieval-only mode (return the list of relevant items). Budget exhausted: budget_exceeded.
+`names` returns the names of the people involved, masked by the router. When it fails, no model is called:
+retrieval-only. It is not called when no model will be (rejected input, no passage, budget exhausted).
 """
 
 import html
+import logging
 import re
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,9 +23,11 @@ from shp_ai.assistant.retrieval import Retrieved, retrieve
 from shp_ai.kb.embedding import Embedder
 from shp_ai.kb.index import IndexedChunk, Scope, SearchIndex
 from shp_ai.tokens import count, truncate
+from shp_platform.errors import ShpError
 from shp_platform.llm import ChatMessage, Router, StreamDelta, StreamReset
 from shp_platform.llm.router import RouterResult
 
+LOG = logging.getLogger("shp.ai.assistant")
 TASK = "rag-answer"
 CONTEXT_TOKENS = 3500
 NO_ANSWER = "Không có thông tin trong tài liệu được phép truy cập."
@@ -86,7 +91,35 @@ def build_messages(question: str, chunks: list[IndexedChunk]) -> tuple[list[Chat
     return [ChatMessage("system", system), ChatMessage("user", user)], used, version
 
 
-def ask(router: Router, index: SearchIndex, embedder: Embedder, question: str, scope: Scope) -> AskResult:
+def _known_pii(names: Callable[[], Sequence[str]] | None) -> dict[str, Sequence[str]] | None:
+    """The identifiers to mask, or None when they could not be fetched (then nothing may be sent to a provider)."""
+    if names is None:
+        return {}
+    try:
+        return {"PERSON": names()}
+    except ShpError as exc:
+        LOG.warning("name lookup failed, no model called: %s", exc.info.code)
+        return None
+
+
+def _over_budget(router: Router, result: AskResult) -> bool:
+    """Budget exhausted: record the refused attempt as the router would, without waiting for the names."""
+    if not router.budget_exhausted():
+        return False
+    result.budget_exceeded = True
+    result.router = RouterResult(answered=False, budget_exceeded=True)
+    result.attempts.append(result.router)
+    return True
+
+
+def ask(
+    router: Router,
+    index: SearchIndex,
+    embedder: Embedder,
+    question: str,
+    scope: Scope,
+    names: Callable[[], Sequence[str]] | None = None,
+) -> AskResult:
     inp = check_input(question)
     if not inp.ok:
         return AskResult(False, NO_ANSWER, [], mode="guardrail", guardrail=f"blocked:{inp.reason}")
@@ -98,8 +131,9 @@ def ask(router: Router, index: SearchIndex, embedder: Embedder, question: str, s
     result = AskResult(False, NO_ANSWER, [], prompt_version=version, retrieval_mode=found.mode)
     level = 0
     rejected: str | None = None
-    for _ in range(2):  # first attempt + one retry with the next model when the output fails
-        r = router.complete(TASK, messages, start_level=level)
+    known = None if _over_budget(router, result) else _known_pii(names)
+    for _ in range(2 if known is not None else 0):  # first attempt + one retry with the next model on a bad output
+        r = router.complete(TASK, messages, known, start_level=level, json_reply=True)
         result.attempts.append(r)
         result.router = r
         if r.budget_exceeded:
@@ -124,7 +158,8 @@ def ask(router: Router, index: SearchIndex, embedder: Embedder, question: str, s
         result.guardrail = f"blocked:{rejected}"
         result.mode = "guardrail"
         return result
-    # every model failed or the budget is exhausted: return only the list of relevant items (no generated content)
+    # every model failed, the budget is exhausted or the names are unknown:
+    # return only the list of relevant items (no generated content)
     result.mode = "retrieval-only"
     result.citations = [citation(i, c) for i, c in enumerate(used, start=1)]
     return result
@@ -162,6 +197,7 @@ def ask_stream(
     result: AskResult | None = None,
     clock: Callable[[], float] = time.monotonic,
     on_first_token: Callable[[str, str, float], None] | None = None,
+    names: Callable[[], Sequence[str]] | None = None,
 ) -> Generator[AskEvent]:
     """`ask`, delivering the answer while the model writes it (AI-09).
 
@@ -193,8 +229,9 @@ def ask_stream(
     rejected: str | None = None
     visible = False  # tokens are on the client's screen and not retracted yet
     first_token_seen = False
-    for _ in range(2):  # first attempt + one retry with the next model when the output fails
-        stream = router.stream(TASK, messages, start_level=level)
+    known = None if _over_budget(router, result) else _known_pii(names)
+    for _ in range(2 if known is not None else 0):  # first attempt + one retry with the next model on a bad output
+        stream = router.stream(TASK, messages, known, start_level=level, json_reply=True)
         r = stream.result
         result.attempts.append(r)
         result.router = r

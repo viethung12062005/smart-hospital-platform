@@ -11,7 +11,7 @@ import type {
   Slot,
 } from '@medplum/fhirtypes';
 import dayjs, { type Dayjs } from 'dayjs';
-import type { ScheduleTemplate } from '@/api/scheduling';
+import type { LeaveRequest, ScheduleTemplate } from '@/api/scheduling';
 import { SPECIALTIES, systemUrl } from '@/api/terminology';
 
 /**
@@ -33,6 +33,7 @@ export interface MockDb {
   conditions: Condition[];
   allergies: AllergyIntolerance[];
   observations: Observation[];
+  leaveRequests: LeaveRequest[];
 }
 
 const DOCTORS: [string, string, string, string][] = [
@@ -191,7 +192,10 @@ export function createDb(now: Dayjs = dayjs()): MockDb {
     name: [{ family, given: [given] }],
     gender,
     birthDate,
-    telecom: [{ system: 'phone', value: `09000${String(10001 + i * 37).padStart(5, '0')}` }],
+    telecom: [
+      { system: 'phone', value: `09000${String(10001 + i * 37).padStart(5, '0')}` },
+      { system: 'email', value: `${id}@synthetic.example.test` },
+    ],
   }));
 
   // Slots: from this Monday to 21 days later, workdays (Mon–Fri), 13 slots per doctor per day.
@@ -280,10 +284,10 @@ export function createDb(now: Dayjs = dayjs()): MockDb {
   queue.forEach(([pat, pid, t, st], i) => addAppt(`a-q${i + 1}`, pat, pid, at(workday, t), st));
 
   const encounters: Encounter[] = [
-    enc('e-001', 'p-002', 'pr-001', workday.hour(8).minute(5), 'finished', 'Tăng huyết áp tái khám'),
-    enc('e-002', 'p-004', 'pr-001', workday.hour(8).minute(40), 'in-progress', 'Hồi hộp, khó thở'),
-    enc('e-003', 'p-008', 'pr-003', workday.hour(9).minute(10), 'in-progress', 'Đau thượng vị'),
-    enc('e-004', 'p-001', 'pr-003', now.subtract(20, 'day').hour(10), 'finished', 'Khám sức khỏe định kỳ'),
+    enc('e-001', 'p-002', 'pr-001', workday.hour(8).minute(5), 'finished', 'Tăng huyết áp tái khám', 'a-q1'),
+    enc('e-002', 'p-004', 'pr-001', workday.hour(8).minute(40), 'in-progress', 'Hồi hộp, khó thở', 'a-q2'),
+    enc('e-003', 'p-008', 'pr-003', workday.hour(9).minute(10), 'in-progress', 'Đau thượng vị', 'a-q6'),
+    enc('e-004', 'p-001', 'pr-003', now.subtract(20, 'day').hour(10), 'finished', 'Khám sức khỏe định kỳ', 'a-002'),
     enc('e-005', 'p-002', 'pr-001', now.subtract(60, 'day').hour(9), 'finished', 'Tăng huyết áp'),
     enc('e-006', 'p-005', 'pr-001', workday.hour(9).minute(30), 'arrived', 'Đau đầu kéo dài'),
   ];
@@ -307,6 +311,55 @@ export function createDb(now: Dayjs = dayjs()): MockDb {
     vital('o-006', 'p-004', '59408-5', 'SpO₂', 95, '%', workday.hour(8).minute(45)),
   ];
 
+  const nextTue = monday.add(8, 'day').format('YYYY-MM-DD');
+  const nextWed = monday.add(9, 'day').format('YYYY-MM-DD');
+  const leaveRequests: LeaveRequest[] = [
+    {
+      id: 'lr-seed-001',
+      versionId: 1,
+      scheduleId: 'sch-pr-001',
+      practitionerId: 'pr-001',
+      practitionerDisplay: 'BS. Lê Minh Quân',
+      specialty: 'cardiology',
+      fromDate: nextTue,
+      toDate: nextTue,
+      shift: 'afternoon',
+      reason: 'Tham dự Hội thảo Tim mạch Quốc gia',
+      status: 'pending',
+      requestedBy: 'mock-doctor',
+      createdAt: now.subtract(2, 'hour').toISOString(),
+      reviewedBy: null,
+      reviewedByRole: null,
+      reviewedAt: null,
+      reviewNote: null,
+      blockedSlotsCount: 0,
+      freeSlotsCount: 0,
+      bookedConflictCount: 0,
+    },
+    {
+      id: 'lr-seed-002',
+      versionId: 1,
+      scheduleId: 'sch-pr-002',
+      practitionerId: 'pr-002',
+      practitionerDisplay: 'BS. Phạm Thu Trang',
+      specialty: 'cardiology',
+      fromDate: nextWed,
+      toDate: nextWed,
+      shift: 'morning',
+      reason: 'Hội chẩn chuyên khoa liên viện',
+      status: 'pending',
+      requestedBy: 'mock-doctor-2',
+      createdAt: now.subtract(5, 'hour').toISOString(),
+      reviewedBy: null,
+      reviewedByRole: null,
+      reviewedAt: null,
+      reviewNote: null,
+      blockedSlotsCount: 0,
+      freeSlotsCount: 0,
+      bookedConflictCount: 0,
+    },
+  ];
+
   return {
     practitioners,
     roles,
@@ -319,6 +372,7 @@ export function createDb(now: Dayjs = dayjs()): MockDb {
     conditions,
     allergies,
     observations,
+    leaveRequests,
   };
 }
 
@@ -329,6 +383,7 @@ function enc(
   start: Dayjs,
   status: Encounter['status'],
   reason: string,
+  appointmentId?: string,
 ): Encounter {
   return {
     resourceType: 'Encounter',
@@ -338,6 +393,7 @@ function enc(
     class: { system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode', code: 'AMB', display: 'Ngoại trú' },
     subject: patientRef(patient),
     participant: [{ individual: practitionerRef(pid) }],
+    ...(appointmentId ? { appointment: [{ reference: `Appointment/${appointmentId}` }] } : {}),
     period: { start: start.format(), end: status === 'finished' ? start.add(25, 'minute').format() : undefined },
     reasonCode: [{ text: reason }],
   };
@@ -347,8 +403,11 @@ function cond(id: string, patient: string, code: string, display: string, onset:
   return {
     resourceType: 'Condition',
     id,
+    meta: { versionId: '1' },
     subject: { reference: `Patient/${patient}` },
-    clinicalStatus: { coding: [{ code: 'active' }] },
+    clinicalStatus: {
+      coding: [{ system: 'http://terminology.hl7.org/CodeSystem/condition-clinical', code: 'active' }],
+    },
     // the seeded conditions are the patient's underlying conditions (problem list), not a visit's diagnosis
     category: [
       { coding: [{ system: 'http://terminology.hl7.org/CodeSystem/condition-category', code: 'problem-list-item' }] },

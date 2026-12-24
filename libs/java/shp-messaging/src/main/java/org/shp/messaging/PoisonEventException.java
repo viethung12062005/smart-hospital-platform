@@ -3,9 +3,9 @@ package org.shp.messaging;
 import java.util.List;
 
 /**
- * Event cannot be read or has a bad schema: it can never be processed, so it goes to the DLQ after
- * the maximum delivery count. The message contains only the id, type and failing field locations,
- * not the {@code data} values.
+ * Event cannot be read or has a bad schema: it can never be processed, so it is not retried (one
+ * attempt, then the DLQ; other errors keep 5 attempts). The message contains only the id, type and
+ * failing field locations, not the {@code data} values.
  */
 public final class PoisonEventException extends RuntimeException {
   private static final long serialVersionUID = 1L;

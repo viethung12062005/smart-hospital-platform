@@ -336,4 +336,21 @@ describe('BookAppointmentPage (WEB-04)', () => {
     await user.click(screen.getByRole('button', { name: 'Chọn ngày khác' }));
     expect(await screen.findByLabelText('Ngày khám')).toBeInTheDocument();
   });
+
+  it('defaults step 2 to "Tất cả bác sĩ" and displays free slots of all doctors in the specialty on that day', async () => {
+    const user = userEvent.setup();
+    renderApp('/book?specialty=cardiology', 'patient');
+
+    // Immediately shows free slots grouped by both cardiology doctors without requiring a manual doctor selection first
+    expect((await screen.findAllByText('BS. Lê Minh Quân')).length).toBeGreaterThan(0);
+    expect(screen.getAllByText('BS. Phạm Thu Trang').length).toBeGreaterThan(0);
+    const options = await screen.findAllByRole('option');
+    expect(options.length).toBeGreaterThan(5);
+
+    // Clicking a slot resolves the owning doctor automatically on Step 3 confirmation summary
+    await user.click(options[0]!);
+    await user.click(screen.getByRole('button', { name: 'Tiếp tục' }));
+    expect(await screen.findByRole('button', { name: 'Đặt lịch' })).toBeInTheDocument();
+    expect(screen.getByText(/BS\. (Lê Minh Quân|Phạm Thu Trang)/)).toBeInTheDocument();
+  });
 });

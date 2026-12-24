@@ -19,21 +19,28 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Link } from 'react-router-dom';
-import { searchPatients } from '@/api/clinical';
+import { Link, useSearchParams } from 'react-router-dom';
+import { canSearchPatients, searchPatients } from '@/api/clinical';
 import { ApiError, isClientError, newIdempotencyKey } from '@/api/client';
-import { formatBirthDate, formatName } from '@/api/fhir';
+import { formatBirthDate, formatName, refId } from '@/api/fhir';
 import {
   appointmentSpecialty,
   bookAppointment,
   cancelAppointment,
   participantName,
+  participantRef,
   searchDoctors,
   searchSlots,
 } from '@/api/scheduling';
 import { CANCEL_REASONS, SPECIALTIES, specialtyName } from '@/api/terminology';
-import { vnDateTime, vnDay, vnTime, vnToday } from '@/api/vnTime';
+import { vnDateTime, vnDay, vnDayStart, vnTime, vnToday } from '@/api/vnTime';
 import { EmptyState, Loading, ProblemAlert } from '@/components/ui';
+import {
+  resolveParticipantName,
+  resolvePractitionerLabel,
+  usePatientNames,
+  usePractitionerDirectory,
+} from '@/hooks/useDirectoryNames';
 import { type ConflictReload, isRefreshedAfterConflict } from '@/pages/patient/appointmentConflict';
 import { ConflictReloadAlert } from '@/pages/patient/ConflictReloadAlert';
 
@@ -49,15 +56,25 @@ function patientMrn(p: Patient): string {
 export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
   const today = vnToday();
 
   const [queryInput, setQueryInput] = useState('');
   const [submittedQuery, setSubmittedQuery] = useState('');
   const [selectedPatient, setSelectedPatient] = useState<Patient | undefined>();
-  const [specialty, setSpecialty] = useState<string | null>(null);
-  const [practitioner, setPractitioner] = useState<string | null>(null);
-  const [date, setDate] = useState<Date | null>(() => vnToday().add(1, 'day').toDate());
+  const [specialty, setSpecialty] = useState<string | null>(() => searchParams.get('specialty'));
+  const [practitioner, setPractitioner] = useState<string | null>(() => searchParams.get('practitioner'));
+  const [date, setDate] = useState<Date | null>(() => {
+    const rawDate = searchParams.get('date');
+    if (rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+      const parsed = dayjs(rawDate);
+      if (parsed.isValid()) return parsed.toDate();
+    }
+    return vnToday().add(1, 'day').toDate();
+  });
   const [slot, setSlot] = useState<Slot | undefined>();
+  const [slotExpired, setSlotExpired] = useState(false);
+  const initialSlotId = searchParams.get('slot');
   const [comment, setComment] = useState('');
   // The key is bound to the payload, so a retry of the same payload reuses it.
   const idemKey = useRef<{ readonly payload: string; readonly key: string } | undefined>(undefined);
@@ -66,7 +83,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
   const patients = useQuery({
     queryKey: ['front-desk-patients', submittedQuery],
     queryFn: () => searchPatients(submittedQuery),
-    enabled: submittedQuery.length > 0,
+    enabled: canSearchPatients(submittedQuery),
   });
 
   const doctors = useQuery({
@@ -82,21 +99,38 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
   const day = date ? dayjs(date).startOf('day') : undefined;
   const slots = useQuery({
     queryKey: ['slots', 'front-desk', specialty, practitioner, day?.format('YYYY-MM-DD')],
-    queryFn: () =>
-      searchSlots({
+    queryFn: async () => {
+      const dayText = day!.format('YYYY-MM-DD');
+      const nextDayText = day!.add(1, 'day').format('YYYY-MM-DD');
+      const vnTodayText = vnToday().format('YYYY-MM-DD');
+      const now = dayjs();
+      // Past clinic day (or modal kept open across Vietnam midnight): return empty without requesting an invalid range.
+      if (dayText < vnTodayText || !now.isBefore(vnDayStart(nextDayText))) {
+        return [];
+      }
+      // Today: search from now, so slots that already started (the server refuses them with 409) are not offered.
+      const isToday = dayText === vnTodayText;
+      return searchSlots({
         specialty: specialty ?? undefined,
         practitioner: practitioner ?? undefined,
-        from: day!.format('YYYY-MM-DD'),
-        to: day!.add(1, 'day').format('YYYY-MM-DD'),
+        from: isToday ? now.toISOString() : dayText,
+        to: nextDayText,
         status: 'free',
-      }),
+      });
+    },
     enabled: !!specialty && !!practitioner && !!day,
   });
+
+  const now = dayjs();
+  const availableSlots = (slots.data ?? []).filter((s) => Boolean(s.start) && dayjs(s.start).isAfter(now));
+  const selectedSlot = slot ?? (initialSlotId ? availableSlots.find((s) => s.id === initialSlotId) : undefined);
+  const activeSlot =
+    selectedSlot && Boolean(selectedSlot.start) && dayjs(selectedSlot.start).isAfter(now) ? selectedSlot : undefined;
 
   const book = useMutation({
     mutationFn: () => {
       const input = {
-        slotId: slot!.id!,
+        slotId: activeSlot!.id!,
         patient: `Patient/${selectedPatient!.id!}`,
         comment: comment.trim() || undefined,
       };
@@ -129,17 +163,26 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
     // Inputs are locked while a request is active: its outcome must stay visible and its key intact.
     if (book.isPending) return;
     next();
+    setSlotExpired(false);
     book.reset();
   }
 
   function runSearch(): void {
     const q = queryInput.trim();
-    if (!q) return;
+    if (!canSearchPatients(q)) return;
     setSubmittedQuery(q);
   }
 
   function handleConfirm(): void {
-    if (submitting.current || book.isPending || !selectedPatient?.id || !slot?.id) return;
+    if (submitting.current || book.isPending || !selectedPatient?.id || !activeSlot?.id) return;
+    if (!activeSlot.start || !dayjs(activeSlot.start).isAfter(dayjs())) {
+      setSlot(undefined);
+      setSlotExpired(true);
+      idemKey.current = undefined;
+      void slots.refetch();
+      return;
+    }
+    setSlotExpired(false);
     submitting.current = true;
     book.mutate();
   }
@@ -296,18 +339,18 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
           </Text>
         ) : slots.isLoading ? (
           <Loading />
-        ) : (slots.data ?? []).length === 0 ? (
+        ) : availableSlots.length === 0 ? (
           <EmptyState title={t('book.noSlots')} />
         ) : (
           <div className="shp-slots" role="listbox" aria-label={t('book.slots')}>
-            {(slots.data ?? []).map((s) => (
+            {availableSlots.map((s) => (
               <button
                 key={s.id}
                 type="button"
                 role="option"
-                aria-selected={slot?.id === s.id}
+                aria-selected={activeSlot?.id === s.id}
                 disabled={book.isPending}
-                className={`shp-slot ${slot?.id === s.id ? 'is-on' : ''}`}
+                className={`shp-slot ${activeSlot?.id === s.id ? 'is-on' : ''}`}
                 onClick={() => choose(() => setSlot(s))}
               >
                 {vnTime(s.start)}
@@ -330,6 +373,12 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
         />
 
         <ProblemAlert error={book.error} />
+
+        {slotExpired && (
+          <Alert color="orange" variant="light">
+            {t('book.slotExpired')}
+          </Alert>
+        )}
 
         {bookApiError?.code === 'slot-unavailable' && suggestedOptions.length > 0 && (
           <Alert color="orange" title={t('book.suggested')}>
@@ -374,7 +423,7 @@ export function BookOnBehalfModal(props: { readonly onClose: () => void }) {
           <Button
             onClick={handleConfirm}
             loading={book.isPending}
-            disabled={!selectedPatient?.id || !slot?.id || book.isPending}
+            disabled={!selectedPatient?.id || !activeSlot?.id || book.isPending}
           >
             {t('book.submit')}
           </Button>
@@ -393,6 +442,16 @@ export function CancelOnBehalfModal(props: {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { appointment, conflict } = props;
+  const practitionerDirectory = usePractitionerDirectory();
+  const patientNames = usePatientNames([appointment]);
+  const resolvedPatient = resolveParticipantName(appointment, 'Patient', patientNames);
+  const resolvedDoctor = resolvePractitionerLabel(
+    participantName(appointment, 'Practitioner'),
+    refId(participantRef(appointment, 'Practitioner')),
+    practitionerDirectory,
+    { loading: t('appt.loadingDoctor'), unknown: t('appt.unknownDoctor') },
+  );
+  const specialty = appointmentSpecialty(appointment);
   const [reason, setReason] = useState<string | null>('patient-request');
   const idemKey = useRef<string | undefined>(undefined);
   const submitting = useRef(false);
@@ -409,7 +468,7 @@ export function CancelOnBehalfModal(props: {
     onSuccess: (_cancelled, target) => {
       notifications.show({
         color: 'teal',
-        message: t('queue.cancelledOnBehalf', { name: participantName(target, 'Patient') }),
+        message: t('queue.cancelledOnBehalf', { name: resolveParticipantName(target, 'Patient', patientNames) }),
       });
       void queryClient.resetQueries({ queryKey: ['appointment', target.id], exact: true });
       idemKey.current = undefined;
@@ -440,11 +499,10 @@ export function CancelOnBehalfModal(props: {
         <div>
           <Text fw={600}>{vnDateTime(appointment.start)}</Text>
           <Text size="sm">
-            {t('appt.patient')}: {participantName(appointment, 'Patient')}
+            {t('appt.patient')}: {resolvedPatient}
           </Text>
           <Text size="sm" c="dimmed">
-            {participantName(appointment, 'Practitioner')}
-            {appointmentSpecialty(appointment) ? ` · ${specialtyName(appointmentSpecialty(appointment))}` : ''}
+            {[resolvedDoctor, specialty ? specialtyName(specialty) : undefined].filter(Boolean).join(' · ')}
           </Text>
         </div>
         <Select

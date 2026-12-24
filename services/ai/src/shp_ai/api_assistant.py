@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from shp_ai import main, usage
+from shp_ai import main, name_lookup, usage
 from shp_ai.assistant import conversations as conv
 from shp_ai.assistant.service import (
     DISCLAIMER,
@@ -25,9 +25,11 @@ from shp_ai.assistant.service import (
     ask,
     ask_stream,
 )
-from shp_ai.deps import Deps, record_audit
+from shp_ai.deps import Deps, audit_miss, record_audit, refusal_hook
 from shp_ai.kb.index import HOSPITAL_WIDE, Scope
 from shp_ai.llm_config import cost_usd
+from shp_ai.name_lookup import QUESTION_WITHHELD, NameLookup
+from shp_platform import audit
 from shp_platform.errors import ShpError, error_info, problem_response
 from shp_platform.pii import redact
 from shp_platform.security import Authenticator, Principal
@@ -77,13 +79,63 @@ def _tail(payload: dict[str, Any]) -> Iterator[bytes]:
     yield _ev("done", {k: v for k, v in payload.items() if k not in ("answer", "citations")})
 
 
+class _Decision:
+    """The one audit event of an assistant ask, shared by its paths (a flag held by the request, not nested try
+    blocks). `settling` is set once `settle` starts; `audited` once `settle` reaches its own audit record, after which a
+    failure adds no event: that record is written, or it is not and the caller gets the failure as before."""
+
+    def __init__(self) -> None:
+        self.settling = False
+        self.audited = False
+
+
+def _audit_failed_ask(d: Deps, p: Principal, request: Request, cid: str, reason: str) -> None:
+    """The error event of an ask that is about to fail. It runs on a path that already raises, so a failure to write
+    it is logged and never replaces the error the caller gets. The log names the exception type only: no question
+    text and no ids."""
+    try:
+        record_audit(
+            d,
+            p,
+            request,
+            action="ai-query",
+            resource=audit.path_resource("Conversation", cid),
+            outcome="error",
+            reason=reason,
+        )
+    except Exception as exc:  # noqa: BLE001 - the original error is the one the caller must see
+        LOG.warning("could not audit a failed assistant request (%s): %s", reason, type(exc).__name__)
+
+
 def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> None:
     r = APIRouter(prefix="/api/v1/ai")
-    staff = auth.require_roles("doctor", "nurse")
-    owner = auth.require_roles("doctor", "nurse", "patient")
+    # Assistant and Chatbot are clinical (matrix.yaml header, line 30: admin/dpo never touch clinical data).
+    # Refusing admin/dpo that also hold a clinical role is this service's reading of that rule (see api_extraction).
+    staff = auth.require_roles("doctor", "nurse", clinical=True, on_deny=refusal_hook(deps, "ai-query", "Assistant"))
+    owner_read = auth.require_roles(
+        "doctor", "nurse", "patient", clinical=True, on_deny=refusal_hook(deps, "read", "Conversation")
+    )
+    owner_write = auth.require_roles(
+        "doctor", "nurse", "patient", clinical=True, on_deny=refusal_hook(deps, "update", "Message")
+    )
+
+    def masked(question: str, names: NameLookup) -> str:
+        """The question as it is stored: never with a name that could not be masked, and without waiting for the lookup
+        (it has finished whenever a model was called)."""
+        known = names.ready()
+        return QUESTION_WITHHELD if known is None else redact(question, {"PERSON": known}).text
 
     def settle(
-        d: Deps, p: Principal, request: Request, body: AskBody, cid: str, res: AskResult, role: str, outcome: str = ""
+        d: Deps,
+        p: Principal,
+        request: Request,
+        body: AskBody,
+        cid: str,
+        res: AskResult,
+        role: str,
+        names: NameLookup,
+        decision: _Decision,
+        outcome: str = "",
     ) -> dict[str, Any]:
         """Usage rows, stored messages and the audit record of one ask, whatever the transport. Returns the payload."""
         cfg = d.extras["llm_config"]
@@ -93,7 +145,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             cost += c
             usage.record(d.db, TASK, attempt, c, role)
         r_ = res.router
-        conv.add_message(d.db, cid, "user", redact(body.question).text)
+        conv.add_message(d.db, cid, "user", masked(body.question, names))
         mid = conv.add_message(
             d.db,
             cid,
@@ -110,20 +162,47 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             costUsd=round(cost, 6),
             latencyMs=r_.latency_ms if r_ else None,
         )
-        reason = (
-            f"mode={res.mode} guardrail={res.guardrail} provider={r_.provider if r_ else '-'} "
-            f"fallback={r_.fallback_level if r_ else '-'} tokens={(r_.tokens_in + r_.tokens_out) if r_ else 0}"
-        )
+        if res.budget_exceeded:  # refused by the daily budget: no model answered, so this ask is an error
+            outcome, reason = "error", "budget-exceeded"
+        else:
+            outcome = outcome or ("denied" if res.guardrail.startswith("blocked") else "success")
+            reason = (
+                f"mode={res.mode} guardrail={res.guardrail} provider={r_.provider if r_ else '-'} "
+                f"fallback={r_.fallback_level if r_ else '-'} tokens={(r_.tokens_in + r_.tokens_out) if r_ else 0}"
+            )[:200]
+        payload = _payload(res, cid, mid, round(cost, 6))
+        decision.audited = True  # from here a failure adds no event: this record is written, or the failure stands
         record_audit(
             d,
             p,
             request,
             action="ai-query",
-            resource=f"Conversation/{cid}",
-            outcome=outcome or ("denied" if res.guardrail.startswith("blocked") else "success"),
-            reason=reason[:200],
+            resource=audit.path_resource("Conversation", cid),
+            outcome=outcome,
+            reason=reason,
         )
-        return _payload(res, cid, mid, round(cost, 6))
+        return payload
+
+    def settle_or_fail(
+        d: Deps,
+        p: Principal,
+        request: Request,
+        body: AskBody,
+        cid: str,
+        res: AskResult,
+        role: str,
+        names: NameLookup,
+        decision: _Decision,
+        outcome: str = "",
+    ) -> dict[str, Any]:
+        """`settle`. A failure before its own audit record is recorded as the one error event of the ask."""
+        decision.settling = True
+        try:
+            return settle(d, p, request, body, cid, res, role, names, decision, outcome)
+        except Exception:
+            if not decision.audited:
+                _audit_failed_ask(d, p, request, cid, "settle-failed")
+            raise
 
     def budget_response(request: Request, res: AskResult) -> JSONResponse:
         resp = problem_response(request, error_info("ai-budget-exceeded"))
@@ -132,8 +211,19 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         keep = {k: v for k, v in resp.headers.items() if k.lower() in ("x-request-id", "retry-after")}
         return JSONResponse(body_, status_code=503, headers=keep, media_type="application/problem+json")
 
+    def apply_retired_notice(d: Deps, body: AskBody, scope: Scope, res: AskResult) -> None:
+        if res.answered or res.mode != "no-context":
+            return
+        retired = d.kb.find_retired_matches(body.question, scope.departments, scope.role)
+        if retired:
+            titles = ", ".join(f"«{x['title']}»" for x in retired)
+            res.answer = (
+                f"Cảnh báo: Tài liệu liên quan ({titles}) đã bị gỡ bỏ và không còn được áp dụng. "
+                "Vui lòng không sử dụng phác đồ cũ này và liên hệ khoa hoặc quản trị viên để cập nhật bản mới nhất."
+            )
+
     def sse_response(
-        d: Deps, p: Principal, request: Request, body: AskBody, cid: str, scope: Scope, role: str
+        d: Deps, p: Principal, request: Request, body: AskBody, cid: str, scope: Scope, role: str, names: NameLookup
     ) -> Response:
         res = AskResult(False, NO_ANSWER, [])
         clock = d.extras.get("clock", time.monotonic)
@@ -146,18 +236,23 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             res,
             clock,
             d.extras.get("on_first_token", usage.on_first_token),
+            names,
         )
+        decision = _Decision()
         try:
             first = next(events)  # blocks until the first token (or the end), so a 503 can still be a status code
-        except BaseException:
+        except BaseException as exc:
             events.close()
+            names.cancel()
+            if isinstance(exc, Exception):  # the stream never started: the one decision on this request is an error
+                _audit_failed_ask(d, p, request, cid, "stream-failed-before-first-token")
             raise
         if isinstance(first, FinalEvent) and res.budget_exceeded:
-            settle(d, p, request, body, cid, res, role)
+            names.cancel()
+            settle_or_fail(d, p, request, body, cid, res, role, names, decision)
             return budget_response(request, res)
 
         def body_iter() -> Iterator[bytes]:
-            finished = False
             shown = False
             try:
                 ev: AskEvent | None = first
@@ -170,10 +265,10 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                         usage.STREAM_RESETS.labels(reason=ev.reason).inc()
                         yield _ev("reset", {})
                     else:
+                        apply_retired_notice(d, body, scope, res)
                         if not shown and res.answer and res.mode in ("no-context", "guardrail"):
                             yield _ev("token", {"text": res.answer})  # no model ran: the fixed notice
-                        payload = settle(d, p, request, body, cid, res, role)
-                        finished = True
+                        payload = settle_or_fail(d, p, request, body, cid, res, role, names, decision)
                         yield from _tail(payload)
                         return
                     ev = next(events, None)
@@ -182,11 +277,12 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 yield _ev("error", {"code": "ai-unavailable"})
             finally:
                 events.close()
-                if not finished:  # client left or the stream broke: the tokens already spent are still accounted
+                if not decision.settling:  # client left or stream broke before settling: tokens spent still count
                     try:
-                        settle(d, p, request, body, cid, res, role, outcome="error")
+                        settle_or_fail(d, p, request, body, cid, res, role, names, decision, outcome="error")
                     except Exception as exc:  # noqa: BLE001
                         LOG.warning("could not settle aborted stream: %s", type(exc).__name__)
+                names.cancel()
 
         return StreamingResponse(
             body_iter(),
@@ -201,40 +297,94 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         d = deps()
         own = d.directory.departments(p)
         if body.department and body.department != HOSPITAL_WIDE and body.department not in own:
+            record_audit(
+                d,
+                p,
+                request,
+                action="ai-query",
+                resource="Assistant",
+                outcome="denied",
+                reason="department-not-permitted",
+            )
             raise ShpError("forbidden")
         departments = (body.department,) if body.department else own
         role = "doctor" if "doctor" in p.roles else "nurse"
         cid = conv.open_conversation(d.db, p.subject, body.conversationId, "assistant")
         scope = Scope(role, departments)
+        names = name_lookup.start(d.directory, p)  # after the checks that can refuse the request
         if "text/event-stream" in request.headers.get("accept", ""):
-            return sse_response(d, p, request, body, cid, scope, role)
-        res = ask(d.router, d.index, d.embedder, body.question, scope)
-        payload = settle(d, p, request, body, cid, res, role)
+            return sse_response(d, p, request, body, cid, scope, role, names)
+        decision = _Decision()
+        try:
+            res = ask(d.router, d.index, d.embedder, body.question, scope, names)
+            apply_retired_notice(d, body, scope, res)
+            payload = settle_or_fail(d, p, request, body, cid, res, role, names, decision)
+        except Exception:
+            # the conversation is already open: a failure before settling is recorded once, as an error
+            if not decision.settling:
+                _audit_failed_ask(d, p, request, cid, "ask-failed")
+            raise
+        finally:
+            names.cancel()
         if res.budget_exceeded:
             return budget_response(request, res)
         return payload
 
-    def _feedback(message_id: str, body: FeedbackBody, p: Principal, replace: bool) -> Response:
-        conv.feedback(deps().db, p.subject, message_id, body.rating, body.comment, replace)
+    def _feedback(request: Request, message_id: str, body: FeedbackBody, p: Principal, replace: bool) -> Response:
+        d = deps()
+        try:
+            conv.feedback(d.db, p.subject, message_id, body.rating, body.comment, replace)
+        except ShpError as exc:
+            audit_miss(d, p, request, exc, action="update", resource="Message")
+            if exc.info.code != "not-found":
+                record_audit(d, p, request, action="update", resource="Message", outcome="error", reason=exc.info.code)
+            raise
+        record_audit(d, p, request, action="update", resource="Message")
         return Response(status_code=204)
 
     @r.post("/messages/{message_id}/feedback", status_code=204)
-    def feedback(message_id: str, body: FeedbackBody, p: Annotated[Principal, Depends(owner)]) -> Response:
-        return _feedback(message_id, body, p, False)
+    def feedback(
+        request: Request, message_id: str, body: FeedbackBody, p: Annotated[Principal, Depends(owner_write)]
+    ) -> Response:
+        return _feedback(request, message_id, body, p, False)
 
     @r.put("/messages/{message_id}/feedback", status_code=204)
-    def feedback_update(message_id: str, body: FeedbackBody, p: Annotated[Principal, Depends(owner)]) -> Response:
-        return _feedback(message_id, body, p, True)
+    def feedback_update(
+        request: Request, message_id: str, body: FeedbackBody, p: Annotated[Principal, Depends(owner_write)]
+    ) -> Response:
+        return _feedback(request, message_id, body, p, True)
 
     @r.get("/conversations")
     def conversations(
-        p: Annotated[Principal, Depends(owner)], kind: Literal["assistant", "booking-bot"] | None = None
+        request: Request,
+        p: Annotated[Principal, Depends(owner_read)],
+        kind: Literal["assistant", "booking-bot"] | None = None,
     ) -> dict[str, Any]:
-        return {"items": conv.list_conversations(deps().db, p.subject, kind)}
+        d = deps()
+        try:
+            items = conv.list_conversations(d.db, p.subject, kind)
+        except Exception:
+            # One decision, one event: a failed read is recorded as an error and not as a success.
+            record_audit(d, p, request, action="read", resource="Conversation", outcome="error", reason="query-failed")
+            raise
+        record_audit(d, p, request, action="read", resource="Conversation")
+        return {"items": items}
 
     @r.get("/conversations/{conversation_id}")
-    def conversation(conversation_id: str, p: Annotated[Principal, Depends(owner)]) -> dict[str, Any]:
-        return conv.get_conversation(deps().db, p.subject, conversation_id)
+    def conversation(
+        request: Request, conversation_id: str, p: Annotated[Principal, Depends(owner_read)]
+    ) -> dict[str, Any]:
+        d = deps()
+        try:
+            found = conv.get_conversation(d.db, p.subject, conversation_id)
+        except ShpError as exc:
+            audit_miss(d, p, request, exc, action="read", resource="Conversation")
+            raise
+        except Exception:
+            record_audit(d, p, request, action="read", resource="Conversation", outcome="error", reason="query-failed")
+            raise
+        record_audit(d, p, request, action="read", resource="Conversation")
+        return found
 
     @r.get("/usage")
     def usage_report(

@@ -2,6 +2,7 @@ import { Button, Group, Text } from '@mantine/core';
 import { useQuery } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { listMyProfiles, type ManagedProfile } from '@/api/clinical';
 import { vnDate } from '@/api/vnTime';
 import { Card, EmptyState, Loading, PageHeader, ProblemAlert } from '@/components/ui';
@@ -61,27 +62,70 @@ export function RelativesPage() {
               </tr>
             </thead>
             <tbody>
-              {list.map((p) => (
-                <tr key={p.profileId}>
-                  <td className="strong">{p.displayName ?? p.patientId}</td>
-                  <td>{t(`relatives.rel.${p.relationship}`, { defaultValue: p.relationship })}</td>
-                  <td>{scopeLabel(p)}</td>
-                  <td>{expiresLabel(p)}</td>
-                  <td className="tight">
-                    {p.relationship !== 'self' && (
-                      <Button
-                        size="xs"
-                        variant="subtle"
-                        color="red"
-                        style={{ color: '#a61e1e' }}
-                        onClick={() => setRevoking(p)}
-                      >
-                        {t('relatives.revoke')}
-                      </Button>
-                    )}
-                  </td>
-                </tr>
-              ))}
+              {list.map((p) => {
+                const isPending = p.status === 'pending';
+                return (
+                  <tr key={p.profileId}>
+                    <td className="strong">
+                      <Group gap="xs" wrap="wrap">
+                        <span>{p.displayName ?? p.patientId}</span>
+                        {isPending && <span className="shp-chip shp-chip--warn">Chờ xác nhận OTP</span>}
+                      </Group>
+                    </td>
+                    <td>{t(`relatives.rel.${p.relationship}`, { defaultValue: p.relationship })}</td>
+                    <td>{scopeLabel(p)}</td>
+                    <td>{expiresLabel(p)}</td>
+                    <td className="tight">
+                      <Group gap={6} wrap="nowrap" justify="flex-end">
+                        {isPending ? (
+                          <>
+                            <Button size="xs" variant="default" disabled>
+                              {t('nav.myAppointments')}
+                            </Button>
+                            <Button size="xs" variant="light" disabled>
+                              {t('nav.book')}
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            <Button
+                              size="xs"
+                              variant="default"
+                              component={Link}
+                              to={
+                                p.relationship === 'self'
+                                  ? '/appointments'
+                                  : `/appointments?patient=${encodeURIComponent(`Patient/${p.patientId}`)}`
+                              }
+                            >
+                              {t('nav.myAppointments')}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="light"
+                              component={Link}
+                              to={`/book?patient=${encodeURIComponent(`Patient/${p.patientId}`)}`}
+                            >
+                              {t('nav.book')}
+                            </Button>
+                          </>
+                        )}
+                        {p.relationship !== 'self' && (
+                          <Button
+                            size="xs"
+                            variant="subtle"
+                            color="red"
+                            style={{ color: '#a61e1e' }}
+                            onClick={() => setRevoking(p)}
+                          >
+                            {t('relatives.revoke')}
+                          </Button>
+                        )}
+                      </Group>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         )}

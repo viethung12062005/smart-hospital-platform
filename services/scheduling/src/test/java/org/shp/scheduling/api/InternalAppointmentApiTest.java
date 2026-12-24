@@ -278,13 +278,16 @@ class InternalAppointmentApiTest {
 
   @Test
   @DisplayName(
-      "S18: clinical and ml service tokens read full Appointment with actor.role=system audit")
+      "S18: clinical, ml and notification service tokens read full Appointment with actor.role=system audit")
   void clinicalAndMlServiceTokensReadAppointmentAndEmitSystemAudit() throws Exception {
     String clinicalToken =
         serviceToken("svc-clinical-sa", "svc-clinical", List.of("internal.scheduling"));
     String mlToken = serviceToken("svc-ml-sa", "svc-ml", List.of("internal.scheduling"));
 
-    for (String token : List.of(clinicalToken, mlToken)) {
+    String notificationToken =
+        serviceToken("svc-ntf-sa", "svc-notification", List.of("internal.scheduling"));
+
+    for (String token : List.of(clinicalToken, mlToken, notificationToken)) {
       var res = call("GET", appointmentId.toString(), token);
       assertThat(res.statusCode()).isEqualTo(200);
       assertThat(res.headers().firstValue(HttpHeaders.CONTENT_TYPE).orElse(""))
@@ -302,8 +305,8 @@ class InternalAppointmentApiTest {
         .atMost(Duration.ofSeconds(10))
         .untilAsserted(() -> {
           List<JsonNode> events = auditEvents();
-          assertThat(events).hasSize(2);
-          for (String expectedSubject : List.of("svc-clinical-sa", "svc-ml-sa")) {
+          assertThat(events).hasSize(3);
+          for (String expectedSubject : List.of("svc-clinical-sa", "svc-ml-sa", "svc-ntf-sa")) {
             assertThat(events)
                 .anySatisfy(evt -> {
                   JsonNode data = evt.path("data");
@@ -328,7 +331,7 @@ class InternalAppointmentApiTest {
         List.of(
             serviceToken("svc-ai-sa", "svc-ai", List.of("internal.scheduling")),
             serviceToken("svc-doc-sa", "svc-document", List.of("internal.scheduling")),
-            serviceToken("svc-ntf-sa", "svc-notification", List.of("internal.scheduling")),
+            serviceToken("svc-ntf-sa", "svc-notification", List.of("internal.clinical")),
             serviceToken("svc-aud-sa", "svc-audit", List.of("internal.scheduling")),
             serviceToken("svc-clinical-sa", "svc-clinical", List.of("internal.clinical")),
             serviceToken("svc-no-azp-sa", null, List.of("internal.scheduling")),

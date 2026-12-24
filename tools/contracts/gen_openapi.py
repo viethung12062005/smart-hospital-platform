@@ -177,6 +177,31 @@ SERVICE_SCHEMAS = {"audit": {
             "nextCursor": {"type": ["string", "null"], "description": "Opaque; null on the last page"},
         },
     },
+    # 05-storage-audit-blob §1.3, A7 and A8.
+    "PatientAccessLogItem": {
+        "type": "object",
+        "required": ["occurredAt", "actorRole", "actorName", "department", "action", "purposeOfUse", "emergencyAccess",
+                     "dpoReviewStatus"],
+        "properties": {
+            "occurredAt": string(format="date-time"),
+            "actorRole": enum(["doctor", "nurse"]),
+            "actorName": {"type": ["string", "null"], "description": "Display name; null when it cannot be resolved"},
+            "department": {"type": ["string", "null"]},
+            "action": enum(AUDIT_ACTIONS),
+            "purposeOfUse": enum(PURPOSES_OF_USE),
+            "emergencyAccess": {"type": "boolean"},
+            "dpoReviewStatus": {"type": ["string", "null"], "enum": ["pending", "reviewed", None],
+                                "description": "Null for a row that is not an emergency access"},
+        },
+    },
+    "PatientAccessLogPage": {
+        "type": "object",
+        "required": ["items", "nextCursor"],
+        "properties": {
+            "items": {"type": "array", "maxItems": 100, "items": {"$ref": "#/components/schemas/PatientAccessLogItem"}},
+            "nextCursor": {"type": ["string", "null"], "description": "Opaque; null on the last page"},
+        },
+    },
 }, "clinical": {
     "BreakGlassSessionList": {
         "type": "object",
@@ -188,9 +213,166 @@ SERVICE_SCHEMAS = {"audit": {
             "additionalProperties": False,
         }}},
     },
+    # Internal lookups (09 §4). The examples are the bodies the consumers' contract tests read.
+    "InternalIdentity": {
+        "type": "object",
+        "required": ["fhirUser", "roles", "disabled", "linkedProfiles"],
+        "properties": {
+            "fhirUser": string(pattern="^(Patient|Practitioner)/[A-Za-z0-9-]{1,64}$"),
+            "roles": {"type": "array", "items": string(), "description": "Empty for a link written before roles were stored"},
+            "disabled": {"type": "boolean"},
+            "linkedProfiles": {"type": "array", "items": {
+                "type": "object",
+                "required": ["patientId", "relationship", "scope"],
+                "properties": {
+                    "patientId": string(),
+                    "relationship": enum(["guardian", "proxy"]),
+                    "scope": enum(["booking", "records", "full"]),
+                    "expiresAt": {"type": ["string", "null"], "format": "date-time"},
+                },
+            }},
+        },
+    },
+    "CareCheck": {
+        "type": "object",
+        "required": ["care"],
+        "properties": {
+            "care": {"type": "boolean"},
+            "via": string(enum=["appointment", "encounter", "break-glass"], description="Only when care is true"),
+            "validUntil": string(format="date-time", description="Only when care is true"),
+        },
+        "if": {"properties": {"care": {"const": True}}, "required": ["care"]},
+        "then": {"required": ["via", "validUntil"]},
+        "else": {"not": {"anyOf": [{"required": ["via"]}, {"required": ["validUntil"]}]}},
+        "additionalProperties": False,
+    },
+    "PractitionerRoleSummary": {
+        "type": "object",
+        "required": ["id", "specialty", "code", "active"],
+        "properties": {
+            "id": string(),
+            "specialty": {"type": ["string", "null"], "description": "Code of the specialty code system"},
+            "code": {"type": ["string", "null"], "description": "Code of the practitioner-role code system"},
+            "active": {"type": "boolean"},
+        },
+        "additionalProperties": False,
+    },
+    "PatientContact": {
+        "type": "object",
+        "required": ["phone", "email", "locale"],
+        "properties": {
+            "phone": {"type": ["string", "null"], "description": "E.164"},
+            "email": {"type": ["string", "null"]},
+            "locale": enum(["vi", "en"]),
+        },
+        "additionalProperties": False,
+    },
+    "PatientAgeBand": {
+        "type": "object",
+        "required": ["ageBand"],
+        "properties": {"ageBand": string(pattern=r"^(\d{1,3}-\d{1,3}|unknown)$", description="unknown without a birth date")},
+        "additionalProperties": False,
+    },
 }}
 
+
+def ref(name: str) -> dict:
+    return {"$ref": f"#/components/schemas/{name}"}
+
+
+def internal_lookup(description: str, schema: dict, examples: dict[str, object], *, drop: tuple[str, ...] = ("400",),
+                    parameters: tuple[dict, ...] = (), audited: bool = False) -> dict:
+    """An internal read: no conflict, body or rate-limit errors; the answer is not to be stored by HTTP caches."""
+    responses: dict[str, dict] = {"200": {
+        "description": description,
+        "headers": {"Cache-Control": {"required": True, "schema": {"const": "no-store"}}},
+        "content": {"application/json": {
+            "schema": schema, "examples": {name: {"value": value} for name, value in examples.items()}}},
+    }}
+    if not audited:
+        responses["403"] = {
+            "description": "Insufficient permission",
+            "content": {"application/problem+json": {"schema": ref("Problem")}},
+        }
+    return {
+        "parameters": list(parameters),
+        "drop_responses": ["409", "422", "429", *drop],
+        "responses": responses,
+    }
+
+
+def fhir_id() -> dict:
+    return string(pattern="^[A-Za-z0-9-]{1,64}$")  # a new dict each time, so the YAML dump writes no anchors
+
+
+DOCUMENT_UPLOAD_SESSION_SCHEMA = {
+    "type": "object",
+    "required": ["uploadId", "documentId", "upload"],
+    "properties": {
+        "uploadId": string(format="uuid"),
+        "documentId": string(format="uuid"),
+        "upload": {
+            "type": "object",
+            "required": ["method", "url", "headers", "expiresAt"],
+            "properties": {
+                "method": {"const": "PUT"},
+                "url": string(format="uri-reference"),
+                "headers": {
+                    "type": "object",
+                    "additionalProperties": string(),
+                },
+                "expiresAt": string(format="date-time"),
+            },
+        },
+    },
+}
+
 OPERATIONS = {
+    ("clinical", "C30"): internal_lookup(
+        "The account's link, always read from the database", ref("InternalIdentity"),
+        {"patient": {"fhirUser": "Patient/0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e01", "roles": ["patient"], "disabled": False,
+                     "linkedProfiles": [{"patientId": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02", "relationship": "proxy",
+                                         "scope": "booking", "expiresAt": "2027-11-01T00:00:00Z"}]}}),
+    ("clinical", "C34"): internal_lookup(
+        "The patient's current consent for the purpose, read from the database on every call", {
+            "type": "object", "required": ["patientId", "purpose", "granted", "version", "termsVersion", "recordedAt"],
+            "additionalProperties": False,
+            "properties": {"patientId": string(format="uuid"), "purpose": string(minLength=1, maxLength=64),
+                           "granted": {"type": "boolean"}, "version": {"type": "integer", "minimum": 0},
+                           "termsVersion": {"type": ["string", "null"]},
+                           "recordedAt": {"type": ["string", "null"], "format": "date-time"}}},
+        {"granted": {"patientId": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02", "purpose": "ai-processing", "granted": True,
+                     "version": 2, "termsVersion": "2026-06", "recordedAt": "2026-11-20T02:15:00Z"},
+         "absent": {"patientId": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e02", "purpose": "ai-processing", "granted": False,
+                    "version": 0, "termsVersion": None, "recordedAt": None}},
+        drop=("404",),  # the handler never returns 404: an unknown patient is granted: false
+        parameters=(query_param("purpose", {"type": "string", "enum": ["ai-processing"]},
+                                "Processing purpose; ai-processing is the only value", required=True),)),
+    ("clinical", "C37"): internal_lookup(
+        "Whether the practitioner has care of the patient now", ref("CareCheck"),
+        {"care": {"care": True, "via": "appointment", "validUntil": "2026-12-31T00:00:00Z"}, "none": {"care": False}},
+        drop=("404",),  # an unknown practitioner or patient is care: false
+        parameters=(query_param("practitioner", fhir_id(), "Practitioner id", required=True),
+                    query_param("patient", fhir_id(), "Patient id", required=True))),
+    ("clinical", "C38"): internal_lookup(
+        "The practitioner's roles, inactive ones included; empty when there are none",
+        {"type": "array", "items": ref("PractitionerRoleSummary")},
+        {"roles": [{"id": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e03", "specialty": "cardiology", "code": "doctor", "active": True},
+                   {"id": "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e04", "specialty": "dermatology", "code": "doctor", "active": False}],
+         "none": []}),
+    ("clinical", "C39"): internal_lookup(
+        "Contact information; every call is audited", ref("PatientContact"),
+        {"contact": {"phone": "+84900000001", "email": "synthetic.patient@example.org", "locale": "vi"},
+         "noEmail": {"phone": "+84900000002", "email": None, "locale": "en"}},
+        audited=True),
+    ("clinical", "C40"): internal_lookup(
+        "The ten-year age band, counted in Vietnam time", ref("PatientAgeBand"),
+        {"band": {"ageBand": "30-39"}, "unknown": {"ageBand": "unknown"}}),
+    ("clinical", "C41"): internal_lookup(
+        "The practitioner's display name and primary active department, for the access log", {
+            "type": "object", "required": ["displayName", "department"], "additionalProperties": False,
+            "properties": {"displayName": string(), "department": string()}},
+        {"summary": {"displayName": "BS. Nguyen Minh Anh", "department": "Cardiology"}}),
     ("clinical", "C20"): {
         "drop_responses": ["200"],  # a session is created: 201, never 200
         "responses": {
@@ -229,8 +411,85 @@ OPERATIONS = {
 
     ("document", "D1"): {
         "success_status": "201",
+        "parameters": [{
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": True,
+            "schema": string(minLength=8, maxLength=128, pattern="^[\\x21-\\x7E]{8,128}$"),
+            "description": "Stable key for idempotent upload creation and replay: 8-128 printable ASCII "
+                           "characters, no whitespace.",
+        }],
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": {
+                "type": "object",
+                "required": [
+                    "patientId", "type", "fileName",
+                    "contentType", "size", "sha256",
+                ],
+                "properties": {
+                    "patientId": string(format="uuid"),
+                    # Optional fields may be omitted or null (UploadRequest.text).
+                    "encounterId": {"type": ["string", "null"], "format": "uuid"},
+                    # LOINC document types accepted by UploadRequest.TYPES.
+                    "type": enum(["11502-2", "18748-4", "57833-6", "57133-1", "34133-9", "51851-4"]),
+                    "title": {"type": ["string", "null"], "minLength": 1, "maxLength": 200},
+                    "description": {"type": ["string", "null"], "minLength": 1, "maxLength": 1000},
+                    "fileName": string(minLength=1, maxLength=255),
+                    "contentType": enum([
+                        "application/pdf",
+                        "image/jpeg",
+                        "image/png",
+                    ]),
+                    "size": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20971520,
+                    },
+                    "sha256": string(
+                        pattern="^[0-9a-f]{64}$",
+                        description="SHA-256 checksum, 64 lowercase hexadecimal characters",
+                    ),
+                },
+            }}},
+        },
         "responses": {
-            "200": {"description": "Same Idempotency-Key and body as an earlier request: same ids, new link"},
+            "201": {
+                "description": "New upload session created",
+                "content": {"application/json": {"schema": {
+                    "$ref": "#/components/schemas/DocumentUploadSession"
+                }}},
+            },
+            "200": {
+                "description": "Idempotent replay: same ids, freshly signed upload link",
+                "content": {"application/json": {"schema": {
+                    "$ref": "#/components/schemas/DocumentUploadSession"
+                }}},
+            },
+            "409": {
+                "description": "Key reused with a different body, or invalid-state-transition: the upload session of this key is expired, completed or removed; start again with a new key",
+                "content": {"application/problem+json": {"schema": {
+                    "$ref": "#/components/schemas/Problem"
+                }}},
+            },
+            "413": {
+                "description": "Declared file size outside the allowed range",
+                "content": {"application/problem+json": {"schema": {
+                    "$ref": "#/components/schemas/Problem"
+                }}},
+            },
+            "415": {
+                "description": "Unsupported file content type",
+                "content": {"application/problem+json": {"schema": {
+                    "$ref": "#/components/schemas/Problem"
+                }}},
+            },
+            "428": {
+                "description": "Required Idempotency-Key is missing",
+                "content": {"application/problem+json": {"schema": {
+                    "$ref": "#/components/schemas/Problem"
+                }}},
+            },
         },
     },
     ("document", "D2"): {
@@ -241,6 +500,18 @@ OPERATIONS = {
                         "type": "object", "required": ["documentId", "state"],
                         "properties": {"documentId": string(format="uuid"), "state": enum(["scanning"])}}}}},
         },
+    },
+    ("document", "D11"): {
+        "description": (
+            "Streams the document bytes when SHP_BLOB_SAME_ORIGIN_PROXY=true. Use the url returned by D5 unchanged: "
+            "it is signed for one document and one caller and is valid for 5 minutes. "
+            "A missing, altered or expired link, or a link issued to another user, returns 403 forbidden (audited)."
+        ),
+        "parameters": [
+            query_param("exp", {"type": "integer", "format": "int64"}, "Link expiry in epoch milliseconds", required=True),
+            query_param("sig", string(minLength=1),
+                        "Unpadded base64url HMAC-SHA256 over the document id, the caller subject and exp", required=True),
+        ],
     },
     ("audit", "A2"): {
         "description": (
@@ -403,6 +674,18 @@ OPERATIONS = {
             "application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}}}
             for code, description in (("412", "If-Match version conflict"), ("428", "Required precondition missing"))},
     },
+} | {
+    ("audit", op): {
+        "parameters": [
+            query_param("limit", {"type": "integer", "minimum": 1, "maximum": 100, "default": 20}, "Page size"),
+            query_param("cursor", string(minLength=1, maxLength=2048), "nextCursor of the previous page"),
+        ],
+        "responses": {
+            "200": {"description": "Accesses of the last 12 months, newest first",
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PatientAccessLogPage"}}}},
+        },
+    }
+    for op in ("A7", "A8")
 }
 
 
@@ -483,7 +766,11 @@ def build(service: str, ops: list[dict]) -> dict:
         "servers": [{"url": "https://api.{env}.shp.example.org", "variables": {"env": {"default": "uat"}}}],
         "security": [{"oidc": []}],
         "paths": paths,
-        "components": {"schemas": SCHEMAS | SERVICE_SCHEMAS.get(service, {}), "securitySchemes": {
+        "components": {"schemas": SCHEMAS | (
+            SERVICE_SCHEMAS.get(service, {})
+            | ({"DocumentUploadSession": DOCUMENT_UPLOAD_SESSION_SCHEMA}
+               if service == "document" else {})
+        ), "securitySchemes": {
             "oidc": {"type": "openIdConnect", "openIdConnectUrl": "https://login.example.org/.well-known/openid-configuration"},
             "workloadIdentity": {"type": "http", "scheme": "bearer", "description": "Workload identity token of the calling service (internal)"}}},
     }

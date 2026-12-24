@@ -25,7 +25,11 @@ paths:
       x-doc: detailed-design/10-api-document.md
       responses:
         '201':
-          description: Success
+          description: New upload session created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentUploadSession'
         '400':
           description: Bad request
           content:
@@ -51,7 +55,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '409':
-          description: Conflict (version/idempotency)
+          description: 'Key reused with a different body, or invalid-state-transition: the upload session of this key is expired, completed or
+            removed; start again with a new key'
           content:
             application/problem+json:
               schema:
@@ -69,7 +74,100 @@ paths:
               schema:
                 $ref: '#/components/schemas/Problem'
         '200':
-          description: 'Same Idempotency-Key and body as an earlier request: same ids, new link'
+          description: 'Idempotent replay: same ids, freshly signed upload link'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentUploadSession'
+        '413':
+          description: Declared file size outside the allowed range
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '415':
+          description: Unsupported file content type
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '428':
+          description: Required Idempotency-Key is missing
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - patientId
+              - type
+              - fileName
+              - contentType
+              - size
+              - sha256
+              properties:
+                patientId:
+                  type: string
+                  format: uuid
+                encounterId:
+                  type:
+                  - string
+                  - 'null'
+                  format: uuid
+                type:
+                  type: string
+                  enum:
+                  - 11502-2
+                  - 18748-4
+                  - 57833-6
+                  - 57133-1
+                  - 34133-9
+                  - 51851-4
+                title:
+                  type:
+                  - string
+                  - 'null'
+                  minLength: 1
+                  maxLength: 200
+                description:
+                  type:
+                  - string
+                  - 'null'
+                  minLength: 1
+                  maxLength: 1000
+                fileName:
+                  type: string
+                  minLength: 1
+                  maxLength: 255
+                contentType:
+                  type: string
+                  enum:
+                  - application/pdf
+                  - image/jpeg
+                  - image/png
+                size:
+                  type: integer
+                  minimum: 1
+                  maximum: 20971520
+                sha256:
+                  type: string
+                  pattern: ^[0-9a-f]{64}$
+                  description: SHA-256 checksum, 64 lowercase hexadecimal characters
+      parameters:
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 8
+          maxLength: 128
+          pattern: ^[\x21-\x7E]{8,128}$
+        description: 'Stable key for idempotent upload creation and replay: 8-128 printable ASCII characters, no whitespace.'
   /api/v1/documents/uploads/{uploadId}/complete:
     post:
       operationId: D2
@@ -449,7 +547,7 @@ paths:
   /internal/v1/documents:
     get:
       operationId: D8
-      summary: List for the timeline
+      summary: List `available` documents for internal timeline / AI summary (optional `releasedOnly=true`)
       tags:
       - document
       x-permission: service `clinical`
@@ -566,6 +664,145 @@ paths:
       x-internal: true
       security:
       - workloadIdentity: []
+  /api/v1/documents/{id}/upload-content:
+    put:
+      operationId: D10
+      summary: Stream upload bytes via same-origin proxy (`SHP_BLOB_SAME_ORIGIN_PROXY=true`)
+      tags:
+      - document
+      x-permission: D (Care), N (the upload creator)
+      x-roles:
+      - doctor
+      - nurse
+      x-doc: detailed-design/10-api-document.md
+      responses:
+        '200':
+          description: Success
+        '400':
+          description: Bad request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Not authenticated
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Insufficient permission (audited)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Conflict (version/idempotency)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Invalid data
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+  /api/v1/documents/{id}/content:
+    get:
+      operationId: D11
+      summary: Stream document bytes via same-origin proxy (`SHP_BLOB_SAME_ORIGIN_PROXY=true`)
+      tags:
+      - document
+      x-permission: as in D3
+      x-roles: []
+      x-doc: detailed-design/10-api-document.md
+      responses:
+        '200':
+          description: Success
+        '400':
+          description: Bad request
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '401':
+          description: Not authenticated
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '403':
+          description: Insufficient permission (audited)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '404':
+          description: Not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '409':
+          description: Conflict (version/idempotency)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '422':
+          description: Invalid data
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+        '429':
+          description: Rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/Problem'
+      description: 'Streams the document bytes when SHP_BLOB_SAME_ORIGIN_PROXY=true. Use the url returned by D5 unchanged: it is signed for one
+        document and one caller and is valid for 5 minutes. A missing, altered or expired link, or a link issued to another user, returns 403
+        forbidden (audited).'
+      parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: exp
+        in: query
+        required: true
+        description: Link expiry in epoch milliseconds
+        schema:
+          type: integer
+          format: int64
+      - name: sig
+        in: query
+        required: true
+        description: Unpadded base64url HMAC-SHA256 over the document id, the caller subject and exp
+        schema:
+          type: string
+          minLength: 1
 components:
   schemas:
     OperationOutcome:
@@ -639,6 +876,39 @@ components:
         traceId:
           type: string
           description: Trace id for log correlation
+    DocumentUploadSession:
+      type: object
+      required:
+      - uploadId
+      - documentId
+      - upload
+      properties:
+        uploadId:
+          type: string
+          format: uuid
+        documentId:
+          type: string
+          format: uuid
+        upload:
+          type: object
+          required:
+          - method
+          - url
+          - headers
+          - expiresAt
+          properties:
+            method:
+              const: PUT
+            url:
+              type: string
+              format: uri-reference
+            headers:
+              type: object
+              additionalProperties:
+                type: string
+            expiresAt:
+              type: string
+              format: date-time
   securitySchemes:
     oidc:
       type: openIdConnect

@@ -1,17 +1,23 @@
 package org.shp.clinical.api;
 
+import io.opentelemetry.api.trace.Span;
 import jakarta.servlet.http.HttpServletRequest;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.regex.Pattern;
+import org.shp.authz.AuthzDecision;
 import org.shp.authz.LinkedProfile;
 import org.shp.authz.Principal;
 import org.shp.authz.ResourceContext;
 import org.shp.clinical.app.ClinicalReads;
 import org.shp.clinical.app.Encounters;
+import org.shp.events.audit.AuditSink;
+import org.shp.events.audit.AuthzAudit;
 import org.shp.web.authz.ResourceContextResolver;
 import org.shp.web.errors.ShpException;
 import org.springframework.context.annotation.Bean;
@@ -83,6 +89,56 @@ class ClinicalFacts {
         throw new ShpException("not-found");
       }
       return care(ResourceContext.builder().patientId(id), id, principal, reads, clock).build();
+    };
+  }
+
+  /**
+   * C32/C33: consent facts for {@code /api/v1/clinical/patients/{id}/consents}. A patient without
+   * an active link to another patient gets 404 (audited as denied, 15 §6); a proxy delegate falls
+   * through to the matrix (403, audited with {@code onBehalfOf}); a guardian matches {@code
+   * CONSENT-*-GUARDIAN}; staff roles fall through to the matrix (403, audited).
+   */
+  @Bean
+  ResourceContextResolver consentFacts(AuditSink audit, Clock clock) {
+    List<String> staffRoles = List.of("doctor", "nurse", "admin", "dpo");
+    return (req, vars, principal) -> {
+      String id = vars.get("id");
+      if (id == null || !ID.matcher(id).matches()) {
+        throw new ShpException("not-found");
+      }
+      Instant now = clock.instant();
+      var b = ResourceContext.builder().patientId(id);
+      boolean staff = staffRoles.stream().anyMatch(principal.roles()::contains);
+      if (!staff && principal.roles().contains("patient") && !id.equals(principal.fhirUserId())) {
+        if (principal.linkTo(id, now).isEmpty()) {
+          String action = "POST".equalsIgnoreCase(req.getMethod()) ? "update" : "read";
+          var span = Span.current().getSpanContext();
+          String traceId = span.isValid() ? span.getTraceId() : null;
+          UUID patientUuid = null;
+          try {
+            patientUuid = UUID.fromString(id);
+          } catch (IllegalArgumentException ignored) {
+            // Non-UUID id; leave patientId null in audit record.
+          }
+          audit.emit(
+              AuthzAudit.fromDecision(
+                  clock,
+                  "clinical",
+                  principal,
+                  AuthzAudit.fhirUserType(principal),
+                  action,
+                  "Consent/" + id,
+                  AuthzDecision.deny("not-own"),
+                  patientUuid,
+                  traceId,
+                  req.getRemoteAddr(),
+                  req.getHeader("User-Agent"),
+                  null));
+          throw new ShpException("not-found");
+        }
+        b.linkedFrom(principal, id, now);
+      }
+      return b.build();
     };
   }
 

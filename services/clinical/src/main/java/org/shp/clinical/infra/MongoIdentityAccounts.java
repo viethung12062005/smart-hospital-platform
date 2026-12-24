@@ -33,6 +33,12 @@ public class MongoIdentityAccounts implements IdentityAccounts {
   }
 
   @Override
+  public boolean existsByFhirUser(String fhirUser) {
+    return fhirUser != null
+        && mongo.exists(Query.query(Criteria.where("fhirUser").is(fhirUser)), COLLECTION);
+  }
+
+  @Override
   public List<IdentityAccount> page(String afterSubject, int limit) {
     Query q = new Query().with(Sort.by("_id")).limit(limit);
     if (afterSubject != null) {
