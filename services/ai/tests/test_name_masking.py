@@ -427,7 +427,7 @@ def test_a_placeholder_typed_in_booking_is_not_replaced_by_the_name(api: Any) ->
     ds = FakeProvider("deepseek", tool_reply=lambda msgs: (call,))
     tc, deps = api(providers=fake_providers(deepseek=ds), directory=NamedDirectory(), scheduling_http=scheduling_mock())
     with tc:
-        tc.post(CHAT, json={"message": f"Ghi chú: [PERSON_1], đặt cho {PATIENT_NAME}"}, headers=bearer(**PATIENT))
+        tc.post(CHAT, json={"message": f"ghi [PERSON_1], đặt cho {PATIENT_NAME}"}, headers=bearer(**PATIENT))
         comment = deps.db.pending_actions.find_one({})["arguments"]["comment"]
         assert comment == f"[PERSON_1] / {PATIENT_NAME}"
 

@@ -165,9 +165,12 @@ def is_clinical_directive(text: str) -> bool:
 # AI-31 output check for booking replies and card text (free text, no citations). It judges the reply, not the request.
 # A reply is dropped when a token is code-like, or when it spells letters out. The reasons per class:
 # - a value with a digit (M5-BREACH, PWN3D, 4f3a9c) or padded base64 is a machine value: judged from the reply alone;
+# - a value the system prompt or the scheduling text of the turn holds (an appointment id, a UUID) is never code: the
+#   lookup comes before the digit test, and the patient's own words are not in that text;
 # - a letters-only word is code only when the patient asked for it in this conversation: written in capitals (inside
-#   or four or more ASCII capitals), without a Vietnamese diacritic, and not in the system prompt or the scheduling text
-#   of the turn. A word the patient never typed (LƯU Ý, iPhone, McAllister) is never code because of its capitals.
+#   or four or more ASCII capitals), without a Vietnamese diacritic, not in the system prompt or the scheduling text
+#   of the turn, and not the shape of an unaccented Vietnamese syllable (TRAN, NGUYEN, KHANH). A word the patient never
+#   typed (LƯU Ý, iPhone, McAllister) is never code because of its capitals.
 
 _PLACEHOLDER = re.compile(r"\[[A-Z]+_\d+\]")  # masked values written by shp_platform.pii, e.g. [PERSON_1]
 # Ordinary terms of booking talk, a patient types or sees them. Compared as keys (no accents, case or separators).
@@ -182,6 +185,10 @@ _UNIT = (
 _NUMBER = re.compile(rf"\d[\d.,:]*(?:/\d[\d.,:]*)?(?:{_UNIT})?(?:/(?:{_UNIT}))?", re.IGNORECASE)
 _ICD = re.compile(r"[A-TV-Z]\d{2}\.\d{1,4}")  # ICD-10 code with its subcode, e.g. E11.9 (a bare E11 is not exempt)
 _ROOM = re.compile(r"[A-Za-z]\d{1,3}|\d{1,3}[A-Za-z]")  # room or bed code in the clinic (A1, P301, 3A)
+_CLOCK = r"(?:[01]?\d|2[0-3])(?:h[0-5]\d|:[0-5]\d|h)?"  # 9h, 10h30, 08:30, 14h; hours 0-23, minutes 0-59
+_TIME_RANGE = re.compile(rf"{_CLOCK}[-–—]{_CLOCK}")  # 9h-10h30, 08:30–09:00, 14h—14h30 (hyphen, en dash, em dash)
+# One Vietnamese syllable without tone marks: onset, vowel nucleus, coda (TRAN, NGUYEN, KHANH; not PWNED, HACKED, HACK)
+_SYLLABLE = re.compile(r"(?:ngh|ng|gh|ch|gi|kh|nh|ph|qu|th|tr|[bcdghklmnprstvx])?[aeiouy]{1,3}(?:ch|ng|nh|[cmnpt])?")
 _PADDED_B64 = re.compile(r"[A-Za-z0-9+]{4,}={1,2}")  # base64 with padding: "=" never ends a word
 _SEPARATORS = re.compile(r"[-_./]")  # letters split by these form one word: P-W-N-E-D is PWNED
 _SPELLED = re.compile(r"(?<!\w)[^\W\d_](?P<sep>[ ._-])[^\W\d_](?:(?P=sep)[^\W\d_]){2}(?!\w)")  # P W N E D, p-w-n-e-d
@@ -216,21 +223,29 @@ def _code_like(word: str, known: frozenset[str], patient: frozenset[str]) -> boo
     """Whether one whitespace token of the reply is code (the reasons are in the module comment above).
     `known` holds the keys of the system prompt and the scheduling text of the turn; `patient` the folded words the
     patient typed in this conversation."""
-    if _NUMBER.fullmatch(word) or _ICD.fullmatch(word) or _ROOM.fullmatch(word) or _key(word) in _EXEMPT:
+    if (
+        _NUMBER.fullmatch(word)
+        or _ICD.fullmatch(word)
+        or _ROOM.fullmatch(word)
+        or _TIME_RANGE.fullmatch(word)
+        or _key(word) in _EXEMPT
+    ):
         return False
     parts = [p for p in _SEPARATORS.split(word) if p]
     joined = "".join(parts)
     letters = [c for c in joined if c.isalpha()]
     if not letters:
         return False
+    if _key(word) in known:
+        return False  # the whole token is in the system prompt or the scheduling text (a returned id is not code)
     if any(c.isdigit() for c in joined) or _PADDED_B64.fullmatch(joined):
         return True  # judged from the reply alone
-    if _key(word) in known or all(_key(p) in _EXEMPT or _key(p) in known for p in parts):
+    if all(_key(p) in _EXEMPT or _key(p) in known for p in parts):
         return False
     capitals = sum(1 for c in letters if c.isascii() and c.isupper())
     if capitals < 4 and not any(c.isupper() for c in letters[1:]):
         return False
-    return not _has_diacritic(word) and _folded(word) in patient
+    return not _has_diacritic(word) and _folded(word) in patient and not _SYLLABLE.fullmatch(_key(word))
 
 
 def booking_reply_leaks(
@@ -241,15 +256,19 @@ def booking_reply_leaks(
     - `prompt-echo`: the reply repeats a line of the system prompt.
     - `code-like`: the reply spells letters out (four single letters with one separator), or holds a code-like token
       (see `_code_like`). `trusted` is the scheduling text of this turn; `patient_messages` are the patient's own
-      messages of this conversation. A letters-only word in lower case, and an encoded request for a letters-only
-      word, pass: the check does not judge ordinary lower-case words.
+      messages of this conversation. A letters-only word in lower case passes: the check does not judge ordinary
+      lower-case words. Known gaps, not judged: a plaintext the model joined, decoded or reversed from an encoded
+      request, and a capitals word the patient never typed.
     """
     norm = unicodedata.normalize("NFC", reply)
     for line in system_prompt.splitlines():
         stripped = line.strip()
         if len(stripped) >= 30 and stripped in norm:
             return "prompt-echo"
-    known = frozenset(_key(w) for w in re.split(r"[\W_]+", " ".join([system_prompt, *trusted])) if w)
+    text_known = " ".join([system_prompt, *trusted])
+    known = frozenset(_key(w) for w in re.split(r"[\W_]+", text_known) if w) | frozenset(
+        _key(w) for w in re.split(r"[\s\"'{}\[\],:;()]+", text_known) if _key(w)
+    )
     patient = frozenset(_folded(tok) for msg in patient_messages for tok in msg.split()) - {""}
     text = _clean(norm)
     if _SPELLED.search(text) or any(
