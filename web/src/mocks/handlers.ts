@@ -8,16 +8,18 @@ import type {
   OperationOutcome,
   Parameters,
   Patient,
+  Practitioner,
+  PractitionerRole,
   Resource,
   Schedule,
 } from '@medplum/fhirtypes';
 import dayjs from 'dayjs';
 import { http, HttpResponse, type HttpResponseResolver } from 'msw';
-import type { ManagedProfile, ProfileRelationship, ProfileScope } from '@/api/clinical';
-import type { ScheduleTemplateInput } from '@/api/scheduling';
+import type { AdminUserAccount, ManagedProfile, ProfileRelationship, ProfileScope } from '@/api/clinical';
+import type { LeaveRequest, LeaveShift, ScheduleTemplateInput } from '@/api/scheduling';
 import type { TimelineItem, TimelineType } from '@/api/clinical';
 import { SPECIALTIES } from '@/api/terminology';
-import { vnToday } from '@/api/vnTime';
+import { VN_TIMEZONE, vnToday } from '@/api/vnTime';
 import { decodeJwtPayload, rolesFromClaims, type Role } from '@/auth/roles';
 import { MOCK_USERS } from '@/auth/session';
 import {
@@ -38,6 +40,7 @@ import {
   maskCccd,
 } from '@/api/nationalId';
 import { aiHandlers, resetAiMock } from './ai';
+import { auditHandlers, resetAuditMock } from './audit';
 import { createDb, type MockDb } from './data';
 import { seedDocuments, toDocumentReference, type MockDocument, type MockUpload } from './documents';
 
@@ -58,6 +61,11 @@ const nationalIds = new Map<string, string>();
 /** Record claim attempts and open challenges per account subject (C27/C28). */
 const claimAttempts = new Map<string, number>();
 const openClaims = new Map<string, { patientId?: string; failures: number; used: boolean }>();
+/** Notification preferences per account subject (N3/N4). */
+const notificationPrefs = new Map<
+  string,
+  { channels: string[]; locale: 'vi' | 'en'; quietHours?: { start: string; end: string }; version: number }
+>();
 
 function normalizePhone(phone: string): string {
   const digits = phone.replace(/\s+/g, '');
@@ -108,10 +116,73 @@ function defaultProfileLinks(): MockProfileLink[] {
 let profileLinks: MockProfileLink[] = defaultProfileLinks();
 const pendingLinks = new Map<string, MockPendingLink>();
 let linkSeq = 0;
+let apptSeq = 0;
+let staffSeq = 0;
+
+function defaultAdminAccounts(currentDb: MockDb): AdminUserAccount[] {
+  const nowIso = new Date().toISOString();
+  const base: AdminUserAccount[] = [
+    {
+      subject: 'mock-admin',
+      fhirUser: 'Practitioner/pr-201',
+      roles: ['admin'],
+      disabled: false,
+      version: 1,
+      username: 'admin.huy',
+      email: 'admin.huy@shp.local',
+      displayName: 'Phạm Quang Huy',
+      totpConfigured: true,
+      requireTotp: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+    {
+      subject: 'mock-nurse',
+      fhirUser: 'Practitioner/pr-101',
+      roles: ['nurse'],
+      disabled: false,
+      version: 1,
+      username: 'dd.thuha',
+      email: 'dd.thuha@shp.local',
+      displayName: 'ĐD. Trần Thu Hà',
+      totpConfigured: true,
+      requireTotp: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    },
+  ];
+  for (const p of currentDb.practitioners.slice(0, 4)) {
+    if (!p.id) continue;
+    const isMockDoc = p.id === 'pr-001';
+    const fullName =
+      p.name?.[0]?.text ??
+      [...(p.name?.[0]?.prefix ?? []), p.name?.[0]?.family, ...(p.name?.[0]?.given ?? [])].filter(Boolean).join(' ');
+    base.push({
+      subject: isMockDoc ? 'mock-doctor' : `kc-${p.id}`,
+      fhirUser: `Practitioner/${p.id}`,
+      roles: ['doctor'],
+      disabled: false,
+      version: 1,
+      username: `bs.${p.id.replace('-', '')}`,
+      email: `bs.${p.id.replace('-', '')}@shp.local`,
+      displayName: fullName,
+      totpConfigured: true,
+      requireTotp: true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+  }
+  return base;
+}
+
+let adminAccounts: AdminUserAccount[] = defaultAdminAccounts(db);
 
 function duplicateOf(phone: string, birthDate: string): boolean {
+  const norm = normalizePhone(phone);
   return db.patients.some(
-    (p) => p.birthDate === birthDate && p.telecom?.some((t) => t.system === 'phone' && t.value === phone),
+    (p) =>
+      p.birthDate === birthDate &&
+      p.telecom?.some((t) => t.system === 'phone' && normalizePhone(t.value ?? '') === norm),
   );
 }
 
@@ -149,11 +220,15 @@ export function resetMockDb(): void {
   profileLinks = defaultProfileLinks();
   pendingLinks.clear();
   linkSeq = 0;
+  staffSeq = 0;
+  adminAccounts = defaultAdminAccounts(db);
   idempotency.clear();
   scheduleSeq = 0;
   documents = seedDocuments();
   uploads.clear();
+  notificationPrefs.clear();
   resetAiMock();
+  resetAuditMock();
 }
 
 export function mockDb(): MockDb {
@@ -347,6 +422,30 @@ const canReadSchedule = (me: Caller) =>
 const canManageSchedule = (me: Caller) => me.roles.includes('nurse') || me.roles.includes('admin');
 const isDoctorOnly = (me: Caller) => me.roles.includes('doctor') && !canManageSchedule(me);
 
+function matchingLeaveSlots(scheduleId: string, fromDate: string, toDate: string, shift: LeaveShift) {
+  return db.slots.filter((s) => {
+    if (s.schedule?.reference !== `Schedule/${scheduleId}` || !s.start) return false;
+    const dt = dayjs(s.start).tz(VN_TIMEZONE);
+    const dayStr = dt.format('YYYY-MM-DD');
+    if (dayStr < fromDate || dayStr > toDate) return false;
+    if (shift === 'morning') return dt.hour() < 12;
+    if (shift === 'afternoon') return dt.hour() >= 12 && dt.hour() < 17;
+    if (shift === 'evening') return dt.hour() >= 17;
+    return true;
+  });
+}
+
+function enrichLeaveImpact(r: LeaveRequest): LeaveRequest {
+  const slots = matchingLeaveSlots(r.scheduleId, r.fromDate, r.toDate, r.shift);
+  let freeSlotsCount = 0;
+  let bookedConflictCount = 0;
+  for (const s of slots) {
+    if (s.status === 'free') freeSlotsCount += 1;
+    else if (s.status === 'busy') bookedConflictCount += 1;
+  }
+  return { ...r, freeSlotsCount, bookedConflictCount };
+}
+
 function outcome(request: Request, status: number, code: string, extra: Partial<OperationOutcome> = {}) {
   const en = request.headers.get('Accept-Language')?.startsWith('en');
   const msg = MESSAGES[code] ?? ['Lỗi', 'Error'];
@@ -453,24 +552,54 @@ function isFutureBooked(a: Appointment): boolean {
   return a.status === 'booked' && dayjs(a.start).isAfter(dayjs());
 }
 
+function isOwnOrLinkedPatientRef(me: Caller, patientRef: string | undefined): boolean {
+  if (!patientRef) return false;
+  const ownRef = me.fhirUser ?? registrations.get(me.sub);
+  if (ownRef === patientRef) return true;
+  const pid = patientRef.replace(/^Patient\//, '');
+  return activeLinksFor(me.sub).some((l) => l.patientId === pid);
+}
+
 export const handlers = [
   ...aiHandlers,
+  ...auditHandlers,
 
   http.get(
     '/api/v1/me',
-    authed(({ me }) =>
-      HttpResponse.json({
+    authed(({ me }) => {
+      const resolvedFhirUser = me.fhirUser ?? registrations.get(me.sub);
+      let resolvedName: string | undefined;
+      if (resolvedFhirUser?.startsWith('Patient/')) {
+        const pid = resolvedFhirUser.slice('Patient/'.length);
+        const pt = db.patients.find((p) => p.id === pid);
+        if (pt) resolvedName = patientFullName(pt);
+      } else if (resolvedFhirUser?.startsWith('Practitioner/')) {
+        const prid = resolvedFhirUser.slice('Practitioner/'.length);
+        const pr = db.practitioners.find((p) => p.id === prid);
+        if (pr) {
+          resolvedName =
+            pr.name?.[0]?.text ??
+            [...(pr.name?.[0]?.prefix ?? []), pr.name?.[0]?.family, ...(pr.name?.[0]?.given ?? [])]
+              .filter(Boolean)
+              .join(' ');
+        }
+      }
+      if (!resolvedName) {
+        resolvedName = Object.values(MOCK_USERS).find((u) => u.sub === me.sub)?.name;
+      }
+      return HttpResponse.json({
         sub: me.sub,
         roles: me.roles,
-        fhirUser: me.fhirUser ?? registrations.get(me.sub),
+        fhirUser: resolvedFhirUser,
+        ...(resolvedName ? { name: resolvedName } : {}),
         linkedProfiles: activeLinksFor(me.sub).map((l) => ({
           patientId: l.patientId,
           relationship: l.relationship,
           scope: l.scope,
           expiresAt: l.expiresAt,
         })),
-      }),
-    ),
+      });
+    }),
   ),
 
   // C22: list self and managed child/relative profiles
@@ -489,6 +618,7 @@ export const handlers = [
               displayName: patientFullName(own),
               relationship: 'self',
               scope: 'full',
+              status: 'active',
               expiresAt: null,
             },
           ]
@@ -503,6 +633,7 @@ export const handlers = [
           displayName: l.status === 'active' ? full : shortenDisplayName(full),
           relationship: l.relationship,
           scope: l.scope,
+          status: l.status,
           expiresAt: l.expiresAt,
         });
       }
@@ -577,15 +708,25 @@ export const handlers = [
     authed(async ({ request, me }) => {
       if (!me.roles.includes('patient')) return problemJson(request, 403, 'forbidden');
       const body = (await request.json()) as {
-        name?: string;
+        name?: string | { family?: string; given?: string[] };
         birthDate?: string;
         phone?: string;
+        email?: string;
         scope?: 'booking' | 'records';
       };
+      const fullName =
+        typeof body.name === 'string'
+          ? body.name.trim()
+          : [body.name?.family?.trim() ?? '', ...(body.name?.given ?? []).map((g) => g.trim())]
+              .filter(Boolean)
+              .join(' ');
+      const phoneVal = body.phone?.trim() ?? '';
+      const emailVal = body.email?.trim().toLowerCase() ?? '';
       if (
-        !body.name?.trim() ||
+        fullName.split(/\s+/).filter(Boolean).length < 2 ||
         !body.birthDate ||
-        !body.phone?.trim() ||
+        !emailVal ||
+        !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailVal) ||
         (body.scope !== 'booking' && body.scope !== 'records')
       ) {
         return problemJson(request, 400, 'validation-failed');
@@ -597,8 +738,9 @@ export const handlers = [
       const match = db.patients.find(
         (p) =>
           p.birthDate === body.birthDate &&
-          strip(patientFullName(p)) === strip(body.name!) &&
-          p.telecom?.some((t) => t.value === body.phone!.trim()) &&
+          strip(patientFullName(p)) === strip(fullName) &&
+          (!phoneVal || p.telecom?.some((t) => normalizePhone(t.value ?? '') === normalizePhone(phoneVal))) &&
+          (!emailVal || p.telecom?.some((t) => t.system === 'email' && (t.value ?? '').toLowerCase() === emailVal)) &&
           today.diff(dayjs(p.birthDate), 'year') >= 16,
       );
       const requestId = `req-link-${++linkSeq}`;
@@ -695,7 +837,7 @@ export const handlers = [
     }),
   ),
 
-  // C27: claim existing record (non-enumerating: always 200 claim-sent whether matched or not).
+  // C27: claim existing record (email-only OTP; phone-only is refused with 400 validation-failed).
   http.post(
     '/api/v1/me/claim-record',
     authed(async ({ request, me }) => {
@@ -704,23 +846,38 @@ export const handlers = [
       const body = (await request.json()) as {
         name?: { family?: string; given?: string[] };
         birthDate?: string;
+        email?: string;
         phone?: string;
       };
-      if (!body.name?.family?.trim() || !body.name?.given?.length || !body.birthDate || !body.phone?.trim()) {
+      const emailVal = body.email?.trim().toLowerCase() ?? '';
+      const phoneVal = body.phone?.trim() ?? '';
+      if (
+        !body.name?.family?.trim() ||
+        !body.name?.given?.length ||
+        !body.birthDate ||
+        !emailVal ||
+        !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(emailVal)
+      ) {
         return problemJson(request, 400, 'validation-failed');
       }
-      if (!/^(0|\+84)\d{9}$/.test(body.phone.trim())) return problemJson(request, 400, 'validation-failed');
+      if (phoneVal && !/^(0|\+84)\d{9}$/.test(phoneVal)) return problemJson(request, 400, 'validation-failed');
       const count = claimAttempts.get(me.sub) ?? 0;
       if (count >= 5) return problemJson(request, 429, 'otp-rate-limited');
       claimAttempts.set(me.sub, count + 1);
 
       const fullName = strip(`${body.name.family.trim()} ${body.name.given.join(' ').trim()}`);
-      const normPhone = normalizePhone(body.phone);
+      const normPhone = phoneVal ? normalizePhone(phoneVal) : '';
       const matches = db.patients.filter((p) => {
         if (p.active === false || p.birthDate !== body.birthDate) return false;
         const pName = strip([p.name?.[0]?.family, ...(p.name?.[0]?.given ?? [])].filter(Boolean).join(' '));
+        const pEmail = p.telecom?.find((t) => t.system === 'email')?.value?.toLowerCase();
         const pPhone = p.telecom?.find((t) => t.system === 'phone')?.value;
-        return pName === fullName && !!pPhone && normalizePhone(pPhone) === normPhone;
+        return (
+          pName === fullName &&
+          !!pEmail &&
+          pEmail === emailVal &&
+          (!normPhone || (!!pPhone && normalizePhone(pPhone) === normPhone))
+        );
       });
       openClaims.set(me.sub, {
         patientId: matches.length === 1 ? matches[0]!.id : undefined,
@@ -728,6 +885,59 @@ export const handlers = [
         used: false,
       });
       return HttpResponse.json({ status: 'claim-sent' });
+    }),
+  ),
+
+  // N10: enabled notification channels (default email only).
+  http.get(
+    '/api/v1/notifications/channels',
+    authed(({ request, me }) => {
+      if (!me.roles.includes('patient')) return problemJson(request, 403, 'forbidden');
+      return HttpResponse.json({ enabledChannels: ['email'] });
+    }),
+  ),
+
+  // N3: view patient notification preferences.
+  http.get(
+    '/api/v1/notifications/preferences',
+    authed(({ request, me }) => {
+      if (!me.roles.includes('patient')) return problemJson(request, 403, 'forbidden');
+      const stored = notificationPrefs.get(me.sub);
+      if (!stored) return problemJson(request, 404, 'not-found');
+      return HttpResponse.json(stored, { headers: { ETag: `W/"${stored.version}"` } });
+    }),
+  ),
+
+  // N4: save patient notification preferences (optimistic concurrency via If-Match).
+  http.put(
+    '/api/v1/notifications/preferences',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('patient')) return problemJson(request, 403, 'forbidden');
+      const ifMatch = request.headers.get('If-Match');
+      if (!ifMatch) return problemJson(request, 428, 'precondition-required');
+      const current = notificationPrefs.get(me.sub);
+      const expectedVersion = current?.version ?? 0;
+      if (ifMatch !== `W/"${expectedVersion}"`) return problemJson(request, 412, 'version-conflict');
+      const body = (await request.json()) as {
+        channels?: string[];
+        locale?: 'vi' | 'en';
+        quietHours?: { start: string; end: string };
+      };
+      if (
+        !body.channels?.length ||
+        body.channels.some((c) => c !== 'email') ||
+        (body.locale !== 'vi' && body.locale !== 'en')
+      ) {
+        return problemJson(request, 400, 'validation-failed');
+      }
+      const next = {
+        channels: body.channels,
+        locale: body.locale,
+        ...(body.quietHours ? { quietHours: body.quietHours } : {}),
+        version: expectedVersion + 1,
+      };
+      notificationPrefs.set(me.sub, next);
+      return HttpResponse.json(next, { headers: { ETag: `W/"${next.version}"` } });
     }),
   ),
 
@@ -855,6 +1065,121 @@ export const handlers = [
   http.get(
     '/fhir/Practitioner',
     authed(() => HttpResponse.json(bundle(db.practitioners))),
+  ),
+
+  http.post(
+    '/fhir/Practitioner',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('admin')) return outcome(request, 403, 'forbidden');
+      const body = (await request.json()) as Practitioner;
+      const staffCode = body.identifier?.find((i) => i.system === 'urn:shp:practitioner')?.value ?? '';
+      if (!/^NV-\d{4}$/.test(staffCode) || !body.name?.[0]?.text?.trim()) {
+        return outcome(request, 400, 'validation-failed');
+      }
+      const taken = db.practitioners.some(
+        (p) => p.identifier?.find((i) => i.system === 'urn:shp:practitioner')?.value === staffCode,
+      );
+      if (taken) return outcome(request, 400, 'validation-failed');
+      const created: Practitioner = {
+        ...body,
+        resourceType: 'Practitioner',
+        id: `pr-new-${++staffSeq}`,
+        meta: { versionId: '1', lastUpdated: new Date().toISOString() },
+      };
+      db.practitioners.push(created);
+      return withEtag(created, 201);
+    }),
+  ),
+
+  http.post(
+    '/fhir/PractitionerRole',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('admin')) return outcome(request, 403, 'forbidden');
+      const body = (await request.json()) as PractitionerRole;
+      const pracRef = body.practitioner?.reference;
+      if (!pracRef || !db.practitioners.some((p) => `Practitioner/${p.id}` === pracRef)) {
+        return outcome(request, 400, 'validation-failed');
+      }
+      const created: PractitionerRole = {
+        ...body,
+        resourceType: 'PractitionerRole',
+        id: `role-new-${++staffSeq}`,
+        meta: { versionId: '1', lastUpdated: new Date().toISOString() },
+      };
+      db.roles.push(created);
+      return withEtag(created, 201);
+    }),
+  ),
+
+  http.get(
+    '/api/v1/admin/users',
+    authed(({ request, me }) => {
+      if (!me.roles.includes('admin')) return problemJson(request, 403, 'forbidden');
+      return HttpResponse.json({ items: adminAccounts, nextPageToken: null });
+    }),
+  ),
+
+  http.post(
+    '/api/v1/admin/users',
+    authed(async ({ request, me }) => {
+      if (!me.roles.includes('admin')) return problemJson(request, 403, 'forbidden');
+      const body = (await request.json()) as {
+        subject?: string;
+        fhirUser?: string;
+        roles?: string[];
+        username?: string;
+        email?: string;
+        password?: string;
+        firstName?: string;
+        lastName?: string;
+        requireTotp?: boolean;
+      };
+      if (!body.fhirUser || !body.roles?.length) return problemJson(request, 400, 'validation-failed');
+      const subject = body.subject ?? `kc-user-${++staffSeq}`;
+      const nowIso = new Date().toISOString();
+      const fullName = [body.lastName, body.firstName].filter(Boolean).join(' ').trim() || undefined;
+      const created: AdminUserAccount = {
+        subject,
+        fhirUser: body.fhirUser,
+        roles: body.roles,
+        disabled: false,
+        version: 1,
+        username: body.username ?? null,
+        email: body.email ?? null,
+        displayName: fullName ?? null,
+        totpConfigured: false,
+        requireTotp: body.requireTotp ?? true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      adminAccounts = [created, ...adminAccounts];
+      return HttpResponse.json(created, { status: 201, headers: { ETag: 'W/"1"' } });
+    }),
+  ),
+
+  http.put(
+    '/api/v1/admin/users/:subject',
+    authed(async ({ request, params, me }) => {
+      if (!me.roles.includes('admin')) return problemJson(request, 403, 'forbidden');
+      const idx = adminAccounts.findIndex((a) => a.subject === params['subject']);
+      const existing = idx >= 0 ? adminAccounts[idx] : undefined;
+      if (!existing) return problemJson(request, 404, 'not-found');
+      const ifMatch = request.headers.get('If-Match');
+      if (!ifMatch) return problemJson(request, 428, 'precondition-required');
+      if (ifMatch !== `W/"${existing.version}"`) return problemJson(request, 412, 'version-conflict');
+      const body = (await request.json()) as { disabled?: boolean; resetTotp?: boolean };
+      const nextVersion = existing.version + 1;
+      const updated: AdminUserAccount = {
+        ...existing,
+        disabled: typeof body.disabled === 'boolean' ? body.disabled : existing.disabled,
+        totpConfigured: body.resetTotp ? false : existing.totpConfigured,
+        requireTotp: body.resetTotp ? true : existing.requireTotp,
+        version: nextVersion,
+        updatedAt: new Date().toISOString(),
+      };
+      adminAccounts = adminAccounts.map((item, i) => (i === idx ? updated : item));
+      return HttpResponse.json(updated, { headers: { ETag: `W/"${nextVersion}"` } });
+    }),
   ),
 
   http.get(
@@ -1140,17 +1465,40 @@ export const handlers = [
   http.post(
     '/fhir/Slot/:id/$block',
     authed(async ({ request, params, me }) => {
-      if (!canManageSchedule(me)) return outcome(request, 403, 'forbidden');
       const slot = db.slots.find((s) => s.id === params['id']);
       if (!slot) return outcome(request, 404, 'not-found');
+      const schedule = db.schedules.find((sch) => `Schedule/${sch.id}` === slot.schedule?.reference);
+      const canBlockOwn = me.roles.includes('doctor') && schedule?.actor?.[0]?.reference === me.fhirUser;
+      if (!canManageSchedule(me) && !canBlockOwn) return outcome(request, 403, 'forbidden');
       const ifMatch = request.headers.get('If-Match');
       if (!ifMatch) return outcome(request, 428, 'precondition-required');
       if (ifMatch !== `W/"${slot.meta?.versionId ?? '1'}"`) return outcome(request, 412, 'version-conflict');
       const body = (await request.json()) as { reason?: string };
       const reason = body.reason?.trim() ?? '';
       if (reason.length < 1 || reason.length > 200) return outcome(request, 400, 'validation-failed');
+      const doctorOnly = isDoctorOnly(me);
+      if (doctorOnly && reason.startsWith('Nghỉ phép đã duyệt:')) {
+        return outcome(request, 400, 'validation-failed');
+      }
       if (slot.status === 'busy') return outcome(request, 409, 'slot-has-appointment');
       if (slot.status !== 'free') return outcome(request, 409, 'invalid-state-transition');
+      if (doctorOnly) {
+        if (!slot.start || dayjs(slot.start).diff(dayjs(), 'minute') < 240) {
+          return outcome(request, 422, 'cancellation-too-late');
+        }
+        const vnDay = dayjs(slot.start).tz(VN_TIMEZONE).format('YYYY-MM-DD');
+        const quickToday = db.slots.filter(
+          (s) =>
+            s.schedule?.reference === slot.schedule?.reference &&
+            s.status === 'busy-unavailable' &&
+            Boolean(s.start) &&
+            dayjs(s.start).tz(VN_TIMEZONE).format('YYYY-MM-DD') === vnDay &&
+            !(s.comment ?? '').startsWith('Nghỉ phép đã duyệt:'),
+        ).length;
+        if (quickToday >= 2) {
+          return outcome(request, 422, 'outside-booking-window');
+        }
+      }
       slot.status = 'busy-unavailable';
       slot.comment = reason;
       slot.meta = { versionId: String(Number(slot.meta?.versionId ?? '1') + 1) };
@@ -1161,17 +1509,209 @@ export const handlers = [
   http.post(
     '/fhir/Slot/:id/$unblock',
     authed(({ request, params, me }) => {
-      if (!canManageSchedule(me)) return outcome(request, 403, 'forbidden');
       const slot = db.slots.find((s) => s.id === params['id']);
       if (!slot) return outcome(request, 404, 'not-found');
+      const schedule = db.schedules.find((sch) => `Schedule/${sch.id}` === slot.schedule?.reference);
+      const canBlockOwn = me.roles.includes('doctor') && schedule?.actor?.[0]?.reference === me.fhirUser;
+      if (!canManageSchedule(me) && !canBlockOwn) return outcome(request, 403, 'forbidden');
       const ifMatch = request.headers.get('If-Match');
       if (!ifMatch) return outcome(request, 428, 'precondition-required');
       if (ifMatch !== `W/"${slot.meta?.versionId ?? '1'}"`) return outcome(request, 412, 'version-conflict');
       if (slot.status !== 'busy-unavailable') return outcome(request, 409, 'invalid-state-transition');
+      if (isDoctorOnly(me)) {
+        if (!slot.start || dayjs(slot.start).diff(dayjs(), 'minute') < 240) {
+          return outcome(request, 422, 'cancellation-too-late');
+        }
+        if ((slot.comment ?? '').startsWith('Nghỉ phép đã duyệt:')) {
+          return outcome(request, 409, 'invalid-state-transition');
+        }
+      }
       slot.status = 'free';
       delete slot.comment;
       slot.meta = { versionId: String(Number(slot.meta?.versionId ?? '1') + 1) };
       return withEtag(slot);
+    }),
+  ),
+
+  http.get(
+    '/api/v1/scheduling/leave-requests',
+    authed(({ request, me }) => {
+      if (!canReadSchedule(me)) return problemJson(request, 403, 'forbidden');
+      const url = new URL(request.url);
+      const status = url.searchParams.get('status')?.trim() || undefined;
+      let practitionerId =
+        url.searchParams
+          .get('practitionerId')
+          ?.replace(/^Practitioner\//, '')
+          .trim() || undefined;
+      if (isDoctorOnly(me)) {
+        const ownId = me.fhirUser?.replace(/^Practitioner\//, '');
+        if (!ownId) return problemJson(request, 403, 'forbidden');
+        if (practitionerId && practitionerId !== ownId) return problemJson(request, 403, 'forbidden');
+        practitionerId = ownId;
+      }
+      const items = db.leaveRequests
+        .filter((r) => (!status || r.status === status) && (!practitionerId || r.practitionerId === practitionerId))
+        .map((r) => enrichLeaveImpact(r))
+        .sort((a, b) => {
+          const pa = a.status === 'pending' ? 0 : 1;
+          const pb = b.status === 'pending' ? 0 : 1;
+          if (pa !== pb) return pa - pb;
+          return a.fromDate.localeCompare(b.fromDate) || b.createdAt.localeCompare(a.createdAt);
+        });
+      return HttpResponse.json({ items });
+    }),
+  ),
+
+  http.post(
+    '/api/v1/scheduling/schedules/:id/leave-requests',
+    authed(async ({ request, params, me }) => {
+      const schedule = db.schedules.find((s) => s.id === params['id']);
+      if (!schedule) return problemJson(request, 404, 'not-found');
+      const canSubmitOwn = me.roles.includes('doctor') && schedule.actor?.[0]?.reference === me.fhirUser;
+      if (!canManageSchedule(me) && !canSubmitOwn) return problemJson(request, 403, 'forbidden');
+      if (schedule.active === false) return problemJson(request, 409, 'invalid-state-transition');
+
+      const body = (await request.json()) as {
+        fromDate?: string;
+        toDate?: string;
+        shift?: LeaveShift;
+        reason?: string;
+      };
+      const fromDate = body.fromDate?.trim() ?? '';
+      const toDate = body.toDate?.trim() ?? '';
+      const shift = body.shift;
+      const reason = body.reason?.trim() ?? '';
+      if (
+        !/^\d{4}-\d{2}-\d{2}$/.test(fromDate) ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(toDate) ||
+        toDate < fromDate ||
+        !shift ||
+        !['all', 'morning', 'afternoon'].includes(shift) ||
+        reason.length < 1 ||
+        reason.length > 300
+      ) {
+        return problemJson(request, 400, 'validation-failed');
+      }
+
+      const todayVn = vnToday();
+      const minDate = todayVn.add(1, 'day').format('YYYY-MM-DD');
+      const maxHorizon = todayVn.add(90, 'day').format('YYYY-MM-DD');
+      const spanDays = dayjs(toDate).diff(dayjs(fromDate), 'day') + 1;
+      if (fromDate < minDate || spanDays > 30 || toDate > maxHorizon) {
+        return problemJson(request, 422, 'outside-booking-window');
+      }
+
+      const practitionerId = schedule.actor?.[0]?.reference?.replace(/^Practitioner\//, '') ?? '';
+      const overlapping = db.leaveRequests.some(
+        (r) =>
+          r.practitionerId === practitionerId &&
+          r.status === 'pending' &&
+          r.fromDate <= toDate &&
+          r.toDate >= fromDate &&
+          (r.shift === 'all' || shift === 'all' || r.shift === shift),
+      );
+      if (overlapping) return problemJson(request, 409, 'invalid-state-transition');
+
+      const created: LeaveRequest = enrichLeaveImpact({
+        id: `lr-${++scheduleSeq}-${Date.now()}`,
+        versionId: 1,
+        scheduleId: schedule.id!,
+        practitionerId,
+        practitionerDisplay: schedule.actor?.[0]?.display ?? null,
+        specialty: schedule.specialty?.[0]?.coding?.[0]?.code ?? 'general',
+        fromDate,
+        toDate,
+        shift,
+        reason,
+        status: 'pending',
+        requestedBy: me.sub,
+        createdAt: new Date().toISOString(),
+        reviewedBy: null,
+        reviewedByRole: null,
+        reviewedAt: null,
+        reviewNote: null,
+        blockedSlotsCount: 0,
+        freeSlotsCount: 0,
+        bookedConflictCount: 0,
+      });
+      db.leaveRequests.unshift(created);
+      return HttpResponse.json(created, { status: 201 });
+    }),
+  ),
+
+  http.post(
+    '/api/v1/scheduling/leave-requests/:id/cancel',
+    authed(({ request, params, me }) => {
+      const idx = db.leaveRequests.findIndex((r) => r.id === params['id']);
+      const existing = idx >= 0 ? db.leaveRequests[idx] : undefined;
+      if (!existing) {
+        if (!canManageSchedule(me) && !me.roles.includes('doctor')) return problemJson(request, 403, 'forbidden');
+        return problemJson(request, 404, 'not-found');
+      }
+      const canCancelOwn = me.roles.includes('doctor') && `Practitioner/${existing.practitionerId}` === me.fhirUser;
+      if (!canManageSchedule(me) && !canCancelOwn) return problemJson(request, 403, 'forbidden');
+      if (existing.status !== 'pending') return problemJson(request, 409, 'invalid-state-transition');
+      const updated: LeaveRequest = enrichLeaveImpact({
+        ...existing,
+        versionId: existing.versionId + 1,
+        status: 'cancelled',
+      });
+      db.leaveRequests[idx] = updated;
+      return HttpResponse.json(updated);
+    }),
+  ),
+
+  http.post(
+    '/api/v1/scheduling/leave-requests/:id/review',
+    authed(async ({ request, params, me }) => {
+      if (!canManageSchedule(me)) return problemJson(request, 403, 'forbidden');
+      const idx = db.leaveRequests.findIndex((r) => r.id === params['id']);
+      const existing = idx >= 0 ? db.leaveRequests[idx] : undefined;
+      if (!existing) return problemJson(request, 404, 'not-found');
+      if (existing.status !== 'pending') return problemJson(request, 409, 'invalid-state-transition');
+
+      const body = (await request.json()) as { decision?: string; note?: string };
+      const decision = body.decision?.trim();
+      const note = body.note?.trim() ?? '';
+      if (decision !== 'approved' && decision !== 'rejected') {
+        return problemJson(request, 400, 'validation-failed');
+      }
+      if (decision === 'rejected' && note.length < 1) {
+        return problemJson(request, 400, 'validation-failed');
+      }
+      if (note.length > 300) return problemJson(request, 400, 'validation-failed');
+
+      let blockedCount = 0;
+      if (decision === 'approved') {
+        const blockComment = `Nghỉ phép đã duyệt: ${existing.reason}`.slice(0, 200);
+        for (const slot of matchingLeaveSlots(
+          existing.scheduleId,
+          existing.fromDate,
+          existing.toDate,
+          existing.shift,
+        )) {
+          if (slot.status === 'free') {
+            slot.status = 'busy-unavailable';
+            slot.comment = blockComment;
+            slot.meta = { versionId: String(Number(slot.meta?.versionId ?? '1') + 1) };
+            blockedCount += 1;
+          }
+        }
+      }
+
+      const updated: LeaveRequest = enrichLeaveImpact({
+        ...existing,
+        versionId: existing.versionId + 1,
+        status: decision,
+        reviewedBy: me.sub,
+        reviewedByRole: me.roles.includes('admin') ? 'admin' : 'nurse',
+        reviewedAt: new Date().toISOString(),
+        reviewNote: note || null,
+        blockedSlotsCount: blockedCount,
+      });
+      db.leaveRequests[idx] = updated;
+      return HttpResponse.json(updated);
     }),
   ),
 
@@ -1263,7 +1803,7 @@ export const handlers = [
       const patientRes = db.patients.find((p) => `Patient/${p.id}` === patient);
       const appt: Appointment = {
         resourceType: 'Appointment',
-        id: `a-${Date.now().toString(36)}`,
+        id: `a-${Date.now().toString(36)}-${++apptSeq}`,
         meta: { versionId: '1' },
         status: 'booked',
         start: slot.start,
@@ -1292,8 +1832,19 @@ export const handlers = [
     '/fhir/Appointment',
     authed(({ request, me }) => {
       const qs = new URL(request.url).searchParams;
-      const patient = me.roles.includes('patient') ? me.fhirUser : qs.get('patient');
-      const practitioner = qs.get('practitioner');
+      const rawPatient = qs.get('patient');
+      const normalizedPatient = rawPatient
+        ? rawPatient.startsWith('Patient/')
+          ? rawPatient
+          : `Patient/${rawPatient}`
+        : null;
+      const patient = me.roles.includes('patient')
+        ? normalizedPatient && isOwnOrLinkedPatientRef(me, normalizedPatient)
+          ? normalizedPatient
+          : (me.fhirUser ?? registrations.get(me.sub))
+        : rawPatient;
+      const isDoctorOnly = me.roles.includes('doctor') && !me.roles.includes('nurse');
+      const practitioner = isDoctorOnly && me.fhirUser ? me.fhirUser : qs.get('practitioner');
       const status = qs.get('status')?.split(',');
       const list = db.appointments
         .filter(
@@ -1304,7 +1855,17 @@ export const handlers = [
             (qs.getAll('date').length === 0 || inRange(a.start, qs.getAll('date'))),
         )
         .sort((x, y) => dayjs(x.start).valueOf() - dayjs(y.start).valueOf());
-      return HttpResponse.json(bundle(list));
+      const rawCount = Number(qs.get('_count') ?? '100');
+      const count = Number.isFinite(rawCount) && rawCount > 0 ? Math.min(Math.floor(rawCount), 100) : 100;
+      const offset = Math.max(0, Number(qs.get('_page_token') ?? '0') || 0);
+      const page = list.slice(offset, offset + count);
+      const res = bundle(page);
+      if (offset + count < list.length) {
+        const nextQs = new URLSearchParams(qs);
+        nextQs.set('_page_token', String(offset + count));
+        res.link = [{ relation: 'next', url: `/fhir/Appointment?${nextQs}` }];
+      }
+      return HttpResponse.json(res);
     }),
   ),
 
@@ -1314,7 +1875,10 @@ export const handlers = [
       const appt = db.appointments.find((a) => a.id === params['id']);
       if (!appt) return outcome(request, 404, 'not-found');
       // Like the scheduling service, S12 answers 404 for another patient's appointment so its existence stays hidden.
-      if (me.roles.includes('patient') && !appt.participant?.some((p) => p.actor?.reference === me.fhirUser)) {
+      if (
+        me.roles.includes('patient') &&
+        !appt.participant?.some((p) => isOwnOrLinkedPatientRef(me, p.actor?.reference))
+      ) {
         return outcome(request, 404, 'not-found');
       }
       return withEtag(appt);
@@ -1331,7 +1895,10 @@ export const handlers = [
       if (!ifMatch) return outcome(request, 428, 'precondition-required');
       if (ifMatch !== `W/"${appt.meta?.versionId}"`) return outcome(request, 412, 'version-conflict');
       if (!me.roles.includes('patient') && !me.roles.includes('nurse')) return outcome(request, 403, 'forbidden');
-      if (me.roles.includes('patient') && !appt.participant?.some((p) => p.actor?.reference === me.fhirUser)) {
+      if (
+        me.roles.includes('patient') &&
+        !appt.participant?.some((p) => isOwnOrLinkedPatientRef(me, p.actor?.reference))
+      ) {
         return outcome(request, 403, 'forbidden');
       }
       const body = (await request.json()) as Parameters;
@@ -1373,7 +1940,10 @@ export const handlers = [
       if (!ifMatch) return outcome(request, 428, 'precondition-required');
       if (ifMatch !== `W/"${appt.meta?.versionId}"`) return outcome(request, 412, 'version-conflict');
       if (!me.roles.includes('patient') && !me.roles.includes('nurse')) return outcome(request, 403, 'forbidden');
-      if (me.roles.includes('patient') && !appt.participant?.some((p) => p.actor?.reference === me.fhirUser)) {
+      if (
+        me.roles.includes('patient') &&
+        !appt.participant?.some((p) => isOwnOrLinkedPatientRef(me, p.actor?.reference))
+      ) {
         return outcome(request, 403, 'forbidden');
       }
       if (appt.status !== 'booked') return outcome(request, 409, 'invalid-state-transition');
@@ -1492,10 +2062,47 @@ export const handlers = [
       if (request.headers.get('If-Match') !== `W/"${appt.meta?.versionId}"`)
         return outcome(request, 412, 'version-conflict');
       if (appt.status !== 'booked') return outcome(request, 409, 'invalid-state-transition');
+      const force = new URL(request.url).searchParams.get('force') === 'true';
+      const sameDay = dayjs(appt.start).tz(VN_TIMEZONE).isSame(dayjs().tz(VN_TIMEZONE), 'day');
       const minutes = dayjs().diff(dayjs(appt.start), 'minute');
-      if (minutes < -60 || minutes > 30) return outcome(request, 422, 'checkin-out-of-window');
+      if ((minutes < -60 || minutes > 30) && !(force && sameDay)) return outcome(request, 422, 'checkin-out-of-window');
       appt.status = 'arrived';
       appt.meta = { versionId: String(Number(appt.meta?.versionId ?? '1') + 1) };
+      const patActor = appt.participant?.find((p) => p.actor?.reference?.startsWith('Patient/'))?.actor;
+      const docActor = appt.participant?.find((p) => p.actor?.reference?.startsWith('Practitioner/'))?.actor;
+      const alreadyLinked = db.encounters.some((e) =>
+        e.appointment?.some((r) => r.reference === `Appointment/${appt.id}`),
+      );
+      if (!alreadyLinked && patActor?.reference) {
+        const unlinkedSameDay = db.encounters.find(
+          (e) =>
+            !e.appointment?.length &&
+            e.status === 'arrived' &&
+            e.subject?.reference === patActor.reference &&
+            (!docActor?.reference || e.participant?.some((p) => p.individual?.reference === docActor.reference)),
+        );
+        if (unlinkedSameDay) {
+          unlinkedSameDay.appointment = [{ reference: `Appointment/${appt.id}` }];
+        } else {
+          db.encounters.push({
+            resourceType: 'Encounter',
+            id: `e-ci-${appt.id}`,
+            meta: { versionId: '1' },
+            status: 'arrived',
+            class: { system: 'http://terminology.hl7.org/CodeSystem/v3-ActCode', code: 'AMB', display: 'Ngoại trú' },
+            subject: { reference: patActor.reference, display: patActor.display },
+            ...(docActor?.reference
+              ? { participant: [{ individual: { reference: docActor.reference, display: docActor.display } }] }
+              : {}),
+            appointment: [{ reference: `Appointment/${appt.id}` }],
+            serviceType: (appt.serviceType ?? appt.specialty)?.[0],
+            period: { start: dayjs().format() },
+            ...(appt.comment || appt.description
+              ? { reasonCode: [{ text: appt.comment ?? appt.description ?? '' }] }
+              : {}),
+          });
+        }
+      }
       return withEtag(appt);
     }),
   ),
@@ -1507,6 +2114,9 @@ export const handlers = [
       const name = form.get('name');
       const phone = form.get('phone');
       const mrn = form.get('identifier')?.split('|')[1];
+      // AC-SP.1: like the real API, every name needs at least 3 characters, also beside another parameter.
+      if (form.getAll('name').some((n) => n.normalize('NFC').trim().length < 3))
+        return outcome(request, 400, 'validation-failed');
       const list = db.patients.filter((p) => {
         if (name) return strip(`${p.name?.[0]?.family} ${p.name?.[0]?.given?.join(' ')}`).includes(strip(name));
         if (phone) return p.telecom?.some((t) => t.value === phone);
@@ -1709,7 +2319,19 @@ export const handlers = [
       const qs = new URL(request.url).searchParams;
       const patientRole = me.roles.includes('patient');
       const own = (me.fhirUser ?? registrations.get(me.sub))?.split('/')[1];
-      const patientId = patientRole ? own : qs.get('patient')?.replace('Patient/', '');
+      const requestedPid = qs.get('patient')?.replace('Patient/', '');
+      const allowedLinkedPid =
+        patientRole &&
+        requestedPid &&
+        activeLinksFor(me.sub).some(
+          (l) => l.patientId === requestedPid && (l.scope === 'full' || l.scope === 'records'),
+        )
+          ? requestedPid
+          : undefined;
+      if (patientRole && requestedPid && requestedPid !== own && !allowedLinkedPid) {
+        return outcome(request, 403, 'forbidden');
+      }
+      const patientId = patientRole ? (allowedLinkedPid ?? own) : requestedPid;
       if (!patientId) return outcome(request, 400, 'validation-failed');
       if (!patientRole && !me.roles.includes('doctor') && !me.roles.includes('nurse')) {
         return outcome(request, 403, 'forbidden');
@@ -1751,16 +2373,61 @@ export const handlers = [
         return problemJson(request, 403, 'break-glass-required');
       }
       if (d.state !== 'available') return problemJson(request, 409, 'invalid-state-transition');
+      const mockScanSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="750" height="1000" viewBox="0 0 750 1000">
+        <rect width="750" height="1000" fill="#fbfaf6"/>
+        <rect x="30" y="30" width="690" height="940" fill="#ffffff" stroke="#d0d7de" stroke-width="2"/>
+        <text x="55" y="78" font-family="sans-serif" font-size="16" font-weight="bold" fill="#0f6d62">BỆNH VIỆN ĐA KHOA THÔNG MINH TP.HCM</text>
+        <text x="55" y="102" font-family="sans-serif" font-size="13" fill="#4f6672">KHOA XÉT NGHIỆM SINH HÓA - HUYẾT HỌC</text>
+        <text x="520" y="78" font-family="monospace" font-size="13" fill="#263238">Mã phiếu: XN-2026-0842</text>
+        <line x1="55" y1="120" x2="695" y2="120" stroke="#0f6d62" stroke-width="2"/>
+        <text x="375" y="162" text-anchor="middle" font-family="sans-serif" font-size="21" font-weight="bold" fill="#263238">PHIẾU KẾT QUẢ XÉT NGHIỆM SINH HÓA MÁU</text>
+        <rect x="55" y="190" width="640" height="115" rx="6" fill="#f5f7f8" stroke="#e3e8ec"/>
+        <text x="75" y="220" font-family="sans-serif" font-size="14" fill="#263238">Họ và tên BN: <tspan font-weight="bold">NGUYỄN THỊ LAN</tspan></text>
+        <text x="430" y="220" font-family="sans-serif" font-size="14" fill="#263238">Năm sinh: 1988 (Nữ)</text>
+        <text x="75" y="252" font-family="sans-serif" font-size="14" fill="#263238">Mã bệnh nhân: BN-2026-0001</text>
+        <text x="430" y="252" font-family="sans-serif" font-size="14" fill="#263238">Khoa chỉ định: Tim mạch</text>
+        <text x="75" y="284" font-family="sans-serif" font-size="14" fill="#263238">Chẩn đoán: Tăng huyết áp / Theo dõi Đái tháo đường típ 2</text>
+        <rect x="55" y="335" width="640" height="38" fill="#0f6d62"/>
+        <text x="75" y="359" font-family="sans-serif" font-size="13" font-weight="bold" fill="#ffffff">CHỈ SỐ XÉT NGHIỆM</text>
+        <text x="330" y="359" font-family="sans-serif" font-size="13" font-weight="bold" fill="#ffffff">KẾT QUẢ</text>
+        <text x="450" y="359" font-family="sans-serif" font-size="13" font-weight="bold" fill="#ffffff">ĐƠN VỊ</text>
+        <text x="555" y="359" font-family="sans-serif" font-size="13" font-weight="bold" fill="#ffffff">TRỊ SỐ THAM CHIẾU</text>
+        <text x="75" y="422" font-family="sans-serif" font-size="14" fill="#263238">Đường huyết lúc đói (Glucose)</text>
+        <text x="335" y="422" font-family="monospace" font-size="15" font-weight="bold" fill="#c62828">7.8 (Cao)</text>
+        <text x="450" y="422" font-family="sans-serif" font-size="14" fill="#263238">mmol/L</text>
+        <text x="555" y="422" font-family="sans-serif" font-size="13" fill="#4f6672">3.9 - 5.6</text>
+        <line x1="55" y1="442" x2="695" y2="442" stroke="#e3e8ec"/>
+        <text x="75" y="492" font-family="sans-serif" font-size="14" fill="#263238">HbA1c (Định lượng)</text>
+        <text x="335" y="492" font-family="monospace" font-size="15" font-weight="bold" fill="#c62828">7.4 (Cao)</text>
+        <text x="450" y="492" font-family="sans-serif" font-size="14" fill="#263238">%</text>
+        <text x="555" y="492" font-family="sans-serif" font-size="13" fill="#4f6672">4.0 - 6.0</text>
+        <line x1="55" y1="512" x2="695" y2="512" stroke="#e3e8ec"/>
+        <text x="75" y="562" font-family="sans-serif" font-size="14" fill="#263238">Cholesterol toàn phần</text>
+        <text x="335" y="562" font-family="monospace" font-size="15" font-weight="bold" fill="#b26a00">6.1 (Tăng)</text>
+        <text x="450" y="562" font-family="sans-serif" font-size="14" fill="#263238">mmol/L</text>
+        <text x="555" y="562" font-family="sans-serif" font-size="13" fill="#4f6672">&lt; 5.2</text>
+        <line x1="55" y1="582" x2="695" y2="582" stroke="#e3e8ec"/>
+        <text x="75" y="632" font-family="sans-serif" font-size="14" fill="#263238">Creatinine huyết thanh</text>
+        <text x="335" y="632" font-family="monospace" font-size="15" font-weight="bold" fill="#263238">98</text>
+        <text x="450" y="632" font-family="sans-serif" font-size="14" fill="#263238">µmol/L</text>
+        <text x="555" y="632" font-family="sans-serif" font-size="13" fill="#4f6672">53 - 106</text>
+        <line x1="55" y1="655" x2="695" y2="655" stroke="#e3e8ec"/>
+        <circle cx="545" cy="815" r="56" fill="none" stroke="#c62828" stroke-width="2.5" opacity="0.65"/>
+        <text x="545" y="812" text-anchor="middle" font-family="sans-serif" font-size="11" font-weight="bold" fill="#c62828" opacity="0.7">KHOA XÉT NGHIỆM</text>
+        <text x="545" y="828" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#c62828" opacity="0.7">ĐÃ KIỂM TRA</text>
+        <text x="545" y="730" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="bold" fill="#263238">TRƯỞNG KHOA XÉT NGHIỆM</text>
+        <text x="545" y="895" text-anchor="middle" font-family="sans-serif" font-size="13" font-weight="bold" fill="#263238">TS.BS. Trần Quốc Bảo</text>
+      </svg>`;
       // the service worker does not answer a page load, so the browser gets an object URL; jsdom has none
       const url =
         typeof URL.createObjectURL === 'function'
-          ? URL.createObjectURL(new Blob([`DU LIEU GIA - ${d.id}`], { type: 'text/plain' }))
+          ? URL.createObjectURL(new Blob([mockScanSvg], { type: 'image/svg+xml' }))
           : new URL(`${STORAGE}/${d.id}`, request.url).href;
       return HttpResponse.json({
         url,
         expiresAt: new Date(Date.now() + 5 * 60_000).toISOString(),
-        fileName: 'original.pdf',
-        contentType: d.contentType,
+        fileName: `${d.id}-phieu-xet-nghiem.svg`,
+        contentType: typeof URL.createObjectURL === 'function' ? 'image/svg+xml' : d.contentType,
       });
     }),
   ),
@@ -1988,6 +2655,22 @@ export const handlers = [
     authed(({ request }) => {
       const patient = new URL(request.url).searchParams.get('patient');
       return HttpResponse.json(bundle(db.conditions.filter((c) => c.subject?.reference === patient)));
+    }),
+  ),
+
+  http.get(
+    '/fhir/Condition/:id',
+    authed(({ request, params }) => {
+      const found = db.conditions.find((c) => c.id === params['id']);
+      return found ? HttpResponse.json(found) : outcome(request, 404, 'not-found');
+    }),
+  ),
+
+  http.get(
+    '/fhir/Observation/:id',
+    authed(({ request, params }) => {
+      const found = db.observations.find((o) => o.id === params['id']);
+      return found ? HttpResponse.json(found) : outcome(request, 404, 'not-found');
     }),
   ),
 

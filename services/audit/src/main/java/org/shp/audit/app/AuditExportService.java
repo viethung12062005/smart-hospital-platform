@@ -1,5 +1,6 @@
 package org.shp.audit.app;
 
+import java.io.InputStream;
 import java.time.Clock;
 import java.time.Instant;
 import org.shp.audit.domain.AuditExport;
@@ -85,6 +86,36 @@ public class AuditExportService {
 
     return new ExportState(
         job.id(), status, null, null, job.expiresAt(), job.rowCount(), job.errorCode());
+  }
+
+  /**
+   * Opens a download stream for a completed, unexpired export.
+   *
+   * <p>The caller must first verify ownership and current authorization.
+   */
+  public InputStream openDownload(AuditExport job) {
+
+    if (job.status() != AuditExportStatus.COMPLETED) {
+      throw new ShpException("invalid-state-transition", "Audit export is not ready for download");
+    }
+
+    if (job.expiresAt() == null || job.blobName() == null) {
+      throw new ShpException("dependency-unavailable", "Invalid completed export state");
+    }
+
+    if (!job.expiresAt().isAfter(clock.instant())) {
+      throw new ShpException("not-found", "Audit export has expired");
+    }
+
+    try {
+      return blobStore.getObject().openStream(job.blobName(), job.expiresAt());
+
+    } catch (ShpException e) {
+      throw e;
+
+    } catch (RuntimeException e) {
+      throw new ShpException("dependency-unavailable", "Audit export storage is unavailable");
+    }
   }
 
   private AuditExportBlobStore.SignedUrl download(AuditExport job) {

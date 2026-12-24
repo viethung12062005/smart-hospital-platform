@@ -49,12 +49,68 @@ class HttpOtpClientTest {
   }
 
   @Test
+  void sendSelectsEmailChannelHintWhenDestinationIsAnEmailAddress() {
+    server
+        .expect(requestTo("http://notification/internal/v1/otp/send"))
+        .andExpect(method(HttpMethod.POST))
+        .andExpect(
+            content()
+                .json(
+                    """
+                    { "purpose": "link-relative", "channelHint": "email",
+                      "destination": "relative@example.org", "locale": "vi" }
+                    """))
+        .andRespond(
+            withSuccess(
+                "{\"challengeId\":\"ch-email-1\",\"channel\":\"email\"}",
+                MediaType.APPLICATION_JSON));
+    assertThat(client.send("link-relative", "relative@example.org", "vi")).isEqualTo("ch-email-1");
+    server.verify();
+  }
+
+  @Test
   void sendRefusedWith429IsRateLimited() {
     server
         .expect(requestTo("http://notification/internal/v1/otp/send"))
         .andRespond(withStatus(HttpStatus.TOO_MANY_REQUESTS));
     assertThatThrownBy(() -> client.send("claim-record", "+84901000061", "vi"))
         .isInstanceOf(OtpClient.RateLimited.class);
+  }
+
+  @Test
+  void sendRefusedWith400DisabledChannelIsChannelUnsupported() {
+    server
+        .expect(requestTo("http://notification/internal/v1/otp/send"))
+        .andRespond(
+            withStatus(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(
+                    """
+                    { "title": "validation-failed",
+                      "status": 400,
+                      "detail": "Phone verification codes are not enabled; please use an email address." }
+                    """));
+    assertThatThrownBy(() -> client.send("claim-record", "+84901000061", "vi"))
+        .isInstanceOf(OtpClient.ChannelUnsupported.class)
+        .hasMessageContaining("not enabled");
+  }
+
+  @Test
+  void sendRefusedWith400EmailValidationFailureIsNotChannelUnsupported() {
+    server
+        .expect(requestTo("http://notification/internal/v1/otp/send"))
+        .andRespond(
+            withStatus(HttpStatus.BAD_REQUEST)
+                .contentType(MediaType.APPLICATION_PROBLEM_JSON)
+                .body(
+                    """
+                    { "title": "validation-failed",
+                      "status": 400,
+                      "detail": "Invalid email address" }
+                    """));
+    assertThatThrownBy(() -> client.send("claim-record", "bad@invalid", "vi"))
+        .isInstanceOf(IllegalStateException.class)
+        .isNotInstanceOf(OtpClient.ChannelUnsupported.class);
   }
 
   @Test

@@ -26,6 +26,10 @@ from typing import Any
 
 import pika
 import pytest
+from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from shp_platform import events
 from shp_platform.bus import DLX, EXCHANGE, RabbitBus, start_consumer
@@ -33,6 +37,7 @@ from shp_platform.events import InMemoryInbox, InMemoryVersionTracker, Outcome
 from shp_platform.testing import docker_available
 
 ROOT = Path(__file__).resolve().parents[3]
+TRACER = TracerProvider().get_tracer("qualification")
 DEFAULT_RABBITMQ_IMAGE = "mirror.gcr.io/library/rabbitmq:4.1"
 APPOINTMENT_BOOKED_TYPE = "shp.scheduling.appointment-booked.v1"
 NO_SHOW_SCORED_TYPE = "shp.ml.no-show-scored.v1"
@@ -308,7 +313,7 @@ def test_04_retry_to_dlq_on_persistent_handler_error(rabbit_cluster: RabbitClust
 
     def bus_handler(body: bytes, attempt: int) -> Outcome:
         attempts.append(attempt)
-        res = events.consume(body, consumer, failing_handler, inbox, attempt)
+        res = events.consume(body, consumer, failing_handler, inbox, attempt, tracer=TRACER)
         outcomes.append(res.outcome)
         return res.outcome
 
@@ -367,7 +372,7 @@ def test_05_inbox_deduplication_and_version_tracker(rabbit_cluster: RabbitCluste
         processed_versions.append(int(evt["data"]["version"]))
 
     def bus_handler(body: bytes, attempt: int) -> Outcome:
-        res = events.consume(body, consumer, handle_event, inbox, attempt, version_tracker=tracker)
+        res = events.consume(body, consumer, handle_event, inbox, attempt, version_tracker=tracker, tracer=TRACER)
         results.append((json.loads(body)["id"], res.outcome, res.reason))
         return res.outcome
 
@@ -455,3 +460,35 @@ def test_06_broker_restart_reconnects_publisher_and_consumer(rabbit_cluster: Rab
         stop.set()
         thread.join(timeout=10)
         bus.close()
+
+
+def test_trace_context_survives_rabbitmq(rabbit_cluster: RabbitCluster) -> None:
+    bus = RabbitBus(rabbit_cluster.url)
+    consumer = f"trace-{uuid.uuid4().hex[:8]}"
+    stop = threading.Event()
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("test")
+    inbox = InMemoryInbox()
+
+    def handle(body: bytes, attempt: int) -> Outcome:
+        return events.consume(body, consumer, lambda _: None, inbox, attempt, tracer=tracer).outcome
+
+    thread = start_consumer(bus, consumer, [APPOINTMENT_BOOKED_TYPE], handle, stop, reconnect_delay=0.2)
+    try:
+        _wait_for_binding(rabbit_cluster, consumer, APPOINTMENT_BOOKED_TYPE)
+        with tracer.start_as_current_span("producer") as producer:
+            evt = _booked_event()
+        bus.publish(evt)
+        _wait_until(lambda: len(exporter.get_finished_spans()) == 2)
+        child = exporter.get_finished_spans()[-1]
+        assert child.kind is trace.SpanKind.CONSUMER
+        assert child.parent is not None
+        assert child.parent.span_id == producer.get_span_context().span_id
+        assert child.context.trace_id == producer.get_span_context().trace_id
+    finally:
+        stop.set()
+        thread.join(timeout=10)
+        bus.close()
+        provider.shutdown()

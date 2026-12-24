@@ -70,6 +70,12 @@ describe('self-registration (patient)', () => {
 
     expect(await screen.findByText('Có thể đã có hồ sơ')).toBeInTheDocument();
     expect(mockDb().patients).toHaveLength(before);
+
+    // AC-01.2: the self-claim of the existing record is offered and opens the claim flow.
+    const claim = screen.getByRole('link', { name: 'Liên kết hồ sơ đã có' });
+    expect(claim).toHaveAttribute('href', '/claim-record');
+    await user.click(claim);
+    expect(await screen.findByRole('heading', { name: 'Tôi đã từng khám tại bệnh viện' })).toBeInTheDocument();
   });
 
   it('keeps the Idempotency-Key after a 5xx so that the retry is the same request', async () => {
@@ -134,7 +140,7 @@ describe('my profile (patient)', () => {
     expect(await screen.findByText('Đã lưu hồ sơ')).toBeInTheDocument();
     const p = mockDb().patients.find((x) => x.id === 'p-001')!;
     expect(p.meta?.versionId).toBe('2');
-    expect(p.telecom?.find((t) => t.system === 'phone')?.value).toBe('0987654321');
+    expect(p.telecom?.find((t) => t.system === 'phone')?.value).toBe('+84987654321');
   });
 
   it('reports a stale version (412), reloads it and saves on the retry', async () => {
@@ -152,12 +158,19 @@ describe('my profile (patient)', () => {
     expect(await screen.findByText('Đã lưu hồ sơ')).toBeInTheDocument();
     const p = mockDb().patients.find((x) => x.id === 'p-001')!;
     expect(p.meta?.versionId).toBe('6');
-    expect(p.telecom?.find((t) => t.system === 'phone')?.value).toBe('0987654321');
+    expect(p.telecom?.find((t) => t.system === 'phone')?.value).toBe('+84987654321');
   });
 });
 
 describe('front-desk registration (nurse)', () => {
-  it('creates a record and offers to open it', async () => {
+  it('creates a record complying with strict FHIR Patient profile rules and offers to open it', async () => {
+    let postedBody: Record<string, unknown> | undefined;
+    server.use(
+      http.post('/fhir/Patient', async ({ request }) => {
+        postedBody = (await request.clone().json()) as Record<string, unknown>;
+        return undefined;
+      }),
+    );
     const user = userEvent.setup();
     renderApp('/registration', 'nurse');
     const before = mockDb().patients.length;
@@ -165,6 +178,15 @@ describe('front-desk registration (nurse)', () => {
     await user.click(screen.getByRole('button', { name: 'Đăng ký' }));
     expect(await screen.findByRole('link', { name: 'Mở hồ sơ' })).toBeInTheDocument();
     expect(mockDb().patients).toHaveLength(before + 1);
+    expect(postedBody).toMatchObject({
+      resourceType: 'Patient',
+      active: true,
+      name: [{ use: 'official', text: 'Pham Minh Chau', family: 'Pham', given: ['Minh', 'Chau'] }],
+      telecom: [{ system: 'phone', value: '+84933444555' }],
+      communication: [{ language: { coding: [{ system: 'urn:ietf:bcp:47', code: 'vi' }] } }],
+    });
+    expect((postedBody?.communication as Record<string, unknown>[])[0]).not.toHaveProperty('preferred');
+    expect(postedBody).not.toHaveProperty('address');
   });
 
   it('reports a duplicate on 422 and creates nothing without an override', async () => {

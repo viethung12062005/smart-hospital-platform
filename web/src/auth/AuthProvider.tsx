@@ -1,8 +1,10 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { getConfig } from '@/config';
 import { AuthContext, type AuthState } from './context';
 import type { SessionUser } from './roles';
 import * as session from './session';
+import { useIdleSignOut } from './useIdleSignOut';
 
 export function AuthProvider({ children }: { readonly children: ReactNode }) {
   const [user, setUser] = useState<SessionUser | undefined>();
@@ -26,6 +28,16 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
     };
   }, []);
 
+  const queryClient = useQueryClient();
+  /** Clears the screen and cached patient data first: a hanging identity provider must not keep them visible. */
+  const endSession = useCallback(async () => {
+    queryClient.clear();
+    setUser(undefined);
+    await session.signOut().catch(() => undefined);
+  }, [queryClient]);
+
+  useIdleSignOut(user, () => void endSession());
+
   const value = useMemo<AuthState>(
     () => ({
       user,
@@ -33,13 +45,12 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
       mode,
       refresh,
       signIn: (returnTo) => session.signIn(returnTo),
+      signUp: (returnTo) => session.signUp(returnTo),
       signInAs: (role) => setUser(session.signInMock(role)),
-      signOut: async () => {
-        await session.signOut();
-        setUser(undefined);
-      },
+      signInNewPatientMock: () => setUser(session.signInMockNewPatient()),
+      signOut: endSession,
     }),
-    [user, loading, mode, refresh],
+    [user, loading, mode, refresh, endSession],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

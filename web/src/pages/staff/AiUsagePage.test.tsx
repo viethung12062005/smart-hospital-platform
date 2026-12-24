@@ -70,3 +70,20 @@ describe('AI usage (administrator)', () => {
     expect(await screen.findByText('Bạn không có quyền xem trang này.')).toBeInTheDocument();
   });
 });
+
+describe('AI usage task names', () => {
+  it('names the extraction task the AI service records', async () => {
+    server.use(
+      http.get('/api/v1/ai/usage', () =>
+        HttpResponse.json({
+          items: [
+            { key: 'extraction', requests: 5, inputTokens: 1000, outputTokens: 100, costUsd: 0.01, fallbackRate: 0 },
+          ],
+        }),
+      ),
+    );
+    renderApp('/ai-usage', 'admin');
+
+    expect(await screen.findByText('Bóc tách tài liệu y tế (OCR + LLM)')).toBeInTheDocument();
+  });
+});

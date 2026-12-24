@@ -21,6 +21,7 @@ import org.shp.notification.app.DpoContactResolver;
 import org.shp.notification.app.NotificationChannel;
 import org.shp.notification.app.NotificationMessage;
 import org.shp.notification.app.NotificationResult;
+import org.shp.notification.config.NotificationChannelSettings;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -71,7 +72,8 @@ class DpoAlertWorkLoopIntegrationTest {
 
     mongo.dropCollection(COLLECTION);
 
-    queue = new MongoDpoAlertQueue(mongo, CLOCK);
+    var bothChannels = new NotificationChannelSettings(List.of("email", "push"));
+    queue = new MongoDpoAlertQueue(mongo, CLOCK, bothChannels);
     queue.ensureCollections();
 
     emailCalls.set(0);
@@ -117,9 +119,9 @@ class DpoAlertWorkLoopIntegrationTest {
           }
         };
 
-    var sender = new DpoAlertSender(List.of(email, push));
+    var sender = new DpoAlertSender(List.of(email, push), bothChannels, true);
 
-    worker = new DpoAlertWorkLoop(queue, sender);
+    worker = new DpoAlertWorkLoop(queue, sender, bothChannels, null);
   }
 
   private void enqueue() {
@@ -326,7 +328,9 @@ class DpoAlertWorkLoopIntegrationTest {
         new org.springframework.transaction.support.TransactionTemplate(
             new org.springframework.data.mongodb.MongoTransactionManager(factory));
 
-    var transactionalQueue = new MongoDpoAlertQueue(transactionalMongo, CLOCK);
+    var transactionalQueue =
+        new MongoDpoAlertQueue(
+            transactionalMongo, CLOCK, new NotificationChannelSettings(List.of("email", "push")));
 
     var service = new org.shp.notification.app.DpoAlertService(transactionalQueue, tx);
 

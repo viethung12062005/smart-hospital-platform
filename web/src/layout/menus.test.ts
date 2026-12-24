@@ -9,7 +9,10 @@ describe('menu by role', () => {
     expect(hrefs(['patient'])).toEqual([
       '/',
       '/profile',
+      '/notifications/preferences',
       '/documents',
+      '/privacy',
+      '/my-access-log',
       '/doctors',
       '/slots',
       '/book',
@@ -18,16 +21,17 @@ describe('menu by role', () => {
     ]);
   });
 
-  it('a doctor sees the queue, schedule, patients, encounters and the assistant', () => {
+  it('a doctor sees the queue, schedule, patients, encounters and the assistant (not KB governance)', () => {
     expect(hrefs(['doctor'])).toEqual([
       '/',
       '/queue',
       '/schedule',
       '/patients',
       '/encounters',
+      '/staff/extractions',
       '/assistant',
-      '/knowledge',
     ]);
+    expect(hrefs(['doctor'])).not.toContain('/knowledge');
   });
 
   it('a nurse sees front-desk registration', () => {
@@ -35,12 +39,18 @@ describe('menu by role', () => {
     expect(hrefs(['patient'])).not.toContain('/registration');
   });
 
-  it('an administrator sees the schedule, the knowledge base and AI cost', () => {
-    expect(hrefs(['admin'])).toEqual(['/', '/schedule', '/knowledge', '/ai-usage']);
+  it('an administrator sees the schedule, knowledge base, AI cost, staff accounts and audit', () => {
+    expect(hrefs(['admin'])).toEqual(['/', '/schedule', '/knowledge', '/ai-usage', '/staff-accounts', '/audit']);
   });
 
-  it('the DPO has no business menu besides the home page', () => {
-    expect(hrefs(['dpo'])).toEqual(['/']);
+  it('the DPO sees the home page and audit management', () => {
+    expect(hrefs(['dpo'])).toEqual(['/', '/audit']);
+  });
+
+  it('does not expose audit management to clinical or patient roles', () => {
+    expect(hrefs(['patient'])).not.toContain('/audit');
+    expect(hrefs(['doctor'])).not.toContain('/audit');
+    expect(hrefs(['nurse'])).not.toContain('/audit');
   });
 
   it('picks the longest matching link', () => {

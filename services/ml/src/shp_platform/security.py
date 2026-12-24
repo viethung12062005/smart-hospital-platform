@@ -21,6 +21,14 @@ from shp_platform.errors import ShpError
 
 ALL_ROLES = frozenset({"patient", "doctor", "nurse", "admin", "dpo"})
 STAFF_ROLES = frozenset({"doctor", "nurse", "admin", "dpo"})
+# Roles that never receive clinical data (contracts/authz/matrix.yaml header, line 30: "admin/dpo may never touch
+# clinical data"; matrix `clinical: true`).
+# An account that also holds a clinical role is refused on clinical routes: deny wins, the other role does not
+# open them.
+CLINICAL_BARRED_ROLES = frozenset({"admin", "dpo"})
+# Why a dependency refused the caller; passed to the service's audit hook (NFR-SEC5: refusals are audited too).
+REASON_FORBIDDEN_ROLE = "forbidden-role"
+REASON_CLINICAL_ROLE_BARRED = "clinical-role-barred"
 ALGORITHMS = ["RS256", "PS256", "ES256"]
 # Audience of user (interactive) tokens; every service accepts it in addition to its own service audience.
 SHARED_AUDIENCE = "shp-api"
@@ -69,11 +77,18 @@ class Principal:
     def is_staff(self) -> bool:
         return bool(self.roles & STAFF_ROLES)
 
+    @property
+    def is_clinically_barred(self) -> bool:
+        """True when the account holds admin or dpo: it is refused on every clinical route, whatever else it holds."""
+        return bool(self.roles & CLINICAL_BARRED_ROLES)
+
     def has_any(self, roles: Iterable[str]) -> bool:
         return bool(self.roles & frozenset(roles))
 
 
 KeyResolver = Callable[[str], Any]  # token -> public key for signature verification
+# (request, principal, reason) -> None: records the refusal; it runs before the 403 is raised.
+DenyHook = Callable[[Request, Principal, str], None]
 
 
 def jwks_key_resolver(settings: AuthSettings) -> KeyResolver:
@@ -138,15 +153,28 @@ class Authenticator:
             raise ShpError("unauthenticated")
         return verify_token(token.strip(), self.settings, self._key_resolver())
 
-    def require_roles(self, *roles: str) -> Callable[..., Principal]:
+    def require_roles(
+        self, *roles: str, clinical: bool = False, on_deny: DenyHook | None = None
+    ) -> Callable[..., Principal]:
+        """Allow the caller when it holds one of `roles`.
+
+        `clinical=True` marks a route that returns patient data: an account holding admin or dpo is refused there even
+        when it also holds an allowed role (deny wins). `on_deny` is called with the reason before the 403, so the
+        service can write its audit record for the refusal."""
         unknown = set(roles) - ALL_ROLES
         if unknown:
             raise ValueError(f"invalid role: {sorted(unknown)}")
 
-        def dependency(principal: Annotated[Principal, Depends(self.principal)]) -> Principal:
+        def dependency(request: Request, principal: Annotated[Principal, Depends(self.principal)]) -> Principal:
             if not principal.has_any(roles):
-                raise ShpError("forbidden")
-            return principal
+                reason = REASON_FORBIDDEN_ROLE
+            elif clinical and principal.is_clinically_barred:
+                reason = REASON_CLINICAL_ROLE_BARRED
+            else:
+                return principal
+            if on_deny is not None:
+                on_deny(request, principal, reason)
+            raise ShpError("forbidden")
 
         return dependency
 

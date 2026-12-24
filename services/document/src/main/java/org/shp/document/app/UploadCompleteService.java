@@ -1,15 +1,20 @@
 package org.shp.document.app;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
 import java.util.Base64;
 import java.util.Date;
+import java.util.List;
 import org.bson.Document;
 import org.shp.data.mongo.MongoMessaging;
 import org.shp.document.domain.BlobStore;
 import org.shp.document.domain.DocumentFileValidator;
 import org.shp.web.errors.ShpException;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -43,6 +48,94 @@ public class UploadCompleteService {
       throw new ShpException("not-found");
     }
     return session.getString("patientId");
+  }
+
+  /** The patient of a document being uploaded via same-origin proxy, for authorization facts. */
+  public String patientOfDocument(String documentId) {
+    Document doc = mongo.findById(documentId, Document.class, UploadService.DOCUMENTS);
+    if (doc == null) {
+      throw new ShpException("not-found");
+    }
+    return doc.getString("patientId");
+  }
+
+  /**
+   * Same-origin upload stream ({@code PUT /api/v1/documents/{id}/upload-content}): enforces upload
+   * session ownership, open/expiry state, allowed Content-Type, and size bounds before streaming to
+   * {@link BlobStore}.
+   */
+  public void uploadContent(
+      String documentId,
+      String subject,
+      String contentTypeHeader,
+      long contentLength,
+      InputStream bodyStream) {
+    Document document = mongo.findById(documentId, Document.class, UploadService.DOCUMENTS);
+    if (document == null) {
+      throw new ShpException("not-found");
+    }
+    Document session =
+        mongo.findOne(
+            Query.query(Criteria.where("documentId").is(documentId))
+                .with(Sort.by(Sort.Direction.DESC, "expiresAt")),
+            Document.class,
+            UploadService.SESSIONS);
+    if (session == null) {
+      throw new ShpException("not-found");
+    }
+    if (!subject.equals(session.getString("createdBy"))) {
+      throw new ShpException("forbidden");
+    }
+    Date expiresAt = session.getDate("expiresAt");
+    if (!"open".equals(session.getString("state"))
+        || expiresAt == null
+        || !expiresAt.toInstant().isAfter(clock.instant())) {
+      throw new ShpException("invalid-state-transition");
+    }
+    requirePendingDocument(document, session);
+
+    Document blob = document.get("blob", Document.class);
+    String expectedType = blob.getString("contentType");
+    List<String> allowedTypes = session.getList("allowedTypes", String.class);
+    String actualType = contentTypeHeader == null ? "" : contentTypeHeader.split(";", 2)[0].trim();
+    if (actualType.isEmpty()
+        || !expectedType.equalsIgnoreCase(actualType)
+        || (allowedTypes != null
+            && allowedTypes.stream().noneMatch(t -> t.equalsIgnoreCase(actualType)))) {
+      throw new ShpException("invalid-file-type");
+    }
+
+    long expectedSize = blob.get("size", Number.class).longValue();
+    long maxAllowed = Math.min(expectedSize, DocumentFileValidator.MAX_SIZE);
+    if (expectedSize <= 0 || expectedSize > DocumentFileValidator.MAX_SIZE) {
+      throw new ShpException("file-too-large");
+    }
+    if (contentLength > DocumentFileValidator.MAX_SIZE || contentLength > expectedSize) {
+      throw new ShpException("file-too-large");
+    }
+    if (contentLength == 0 || (contentLength > 0 && contentLength != expectedSize)) {
+      throw new ShpException("validation-failed");
+    }
+
+    String container = blob.getString("container");
+    String path = session.getString("blobPath");
+    try {
+      if (contentLength == expectedSize) {
+        blobs.putStream(container, path, bodyStream, expectedSize, expectedType);
+      } else {
+        byte[] buffered = bodyStream.readNBytes((int) maxAllowed + 1);
+        if (buffered.length > expectedSize) {
+          throw new ShpException("file-too-large");
+        }
+        if (buffered.length != expectedSize) {
+          throw new ShpException("validation-failed");
+        }
+        blobs.putStream(
+            container, path, new ByteArrayInputStream(buffered), expectedSize, expectedType);
+      }
+    } catch (IOException e) {
+      throw new ShpException("validation-failed");
+    }
   }
 
   public Result complete(String uploadId, String subject) {

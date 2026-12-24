@@ -31,13 +31,13 @@ class OllamaEmbedder:
         self.model = model
         self.dimensions = dimensions
         self._url = base_url.rstrip("/") + "/api/embed"
-        self._http = http or httpx.Client(timeout=30.0)
+        self._http = http or httpx.Client(timeout=90.0)
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         out: list[list[float]] = []
-        for i in range(0, len(texts), 16):
+        for i in range(0, len(texts), 4):
             try:
-                res = self._http.post(self._url, json={"model": self.model, "input": list(texts[i : i + 16])})
+                res = self._http.post(self._url, json={"model": self.model, "input": list(texts[i : i + 4])})
             except httpx.HTTPError as exc:
                 raise EmbeddingError(type(exc).__name__) from exc
             if res.status_code != 200:

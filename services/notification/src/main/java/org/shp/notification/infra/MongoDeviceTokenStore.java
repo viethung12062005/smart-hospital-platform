@@ -6,6 +6,7 @@ import java.util.Optional;
 import java.util.UUID;
 import org.bson.Document;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -58,6 +59,20 @@ public class MongoDeviceTokenStore {
 
   public Optional<Document> find(String tokenId) {
     return Optional.ofNullable(mongo.findById(tokenId, Document.class, COLLECTION));
+  }
+
+  /** Returns the most recently seen device token for {@code ownerRef}, if any. */
+  public Optional<String> findLatestToken(String ownerRef) {
+    Query query =
+        Query.query(Criteria.where("ownerRef").is(ownerRef))
+            .with(Sort.by(Sort.Direction.DESC, "lastSeenAt"))
+            .limit(1);
+    Document doc = mongo.findOne(query, Document.class, COLLECTION);
+    if (doc == null) {
+      return Optional.empty();
+    }
+    String token = doc.getString("token");
+    return (token == null || token.isBlank()) ? Optional.empty() : Optional.of(token);
   }
 
   public boolean delete(String tokenId) {

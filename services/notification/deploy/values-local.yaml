@@ -6,4 +6,5 @@ env:
   # Audience isolation (ADR-0017): this service accepts tokens issued for svc-notification (service tokens) and shp-api (user tokens).
   OIDC_AUDIENCE: svc-notification
   OTEL_SERVICE_NAME: notification
+  SPRING_PROFILES_ACTIVE: local
   SPRING_MONGODB_URI: mongodb://mongodb.shp-deps.svc.cluster.local:27017/?directConnection=true

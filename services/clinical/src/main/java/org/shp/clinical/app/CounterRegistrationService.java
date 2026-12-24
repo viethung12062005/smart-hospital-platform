@@ -2,14 +2,19 @@ package org.shp.clinical.app;
 
 import io.opentelemetry.api.trace.Span;
 import java.time.Clock;
+import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
+import org.bson.Document;
 import org.hl7.fhir.r4.model.ContactPoint;
+import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.Patient;
 import org.shp.authz.AuthzDecision;
 import org.shp.authz.Principal;
 import org.shp.clinical.infra.PatientRepository;
 import org.shp.data.mongo.MongoOutbox;
 import org.shp.data.mongo.MongoResourceStore.Entry;
+import org.shp.data.mongo.search.SearchIndexes;
 import org.shp.events.audit.AuditActions;
 import org.shp.events.audit.AuditRecord;
 import org.shp.events.audit.AuditRecordBuilder;
@@ -17,7 +22,10 @@ import org.shp.events.audit.AuditSink;
 import org.shp.events.audit.AuthzAudit;
 import org.shp.fhir.FhirJson;
 import org.shp.web.errors.ShpException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.TransactionSystemException;
 
 /**
  * 09 C3 (US-003): a nurse creates a record at the counter for a patient who has no account. The
@@ -40,6 +48,7 @@ public class CounterRegistrationService {
 
   private final PatientRepository patients;
   private final DuplicatePatientCheck duplicates;
+  private final NationalIdRules nationalIds;
   private final MongoOutbox outbox;
   private final AuditSink audit;
   private final Clock clock;
@@ -47,11 +56,13 @@ public class CounterRegistrationService {
   public CounterRegistrationService(
       PatientRepository patients,
       DuplicatePatientCheck duplicates,
+      NationalIdRules nationalIds,
       MongoOutbox outbox,
       AuditSink audit,
       Clock clock) {
     this.patients = patients;
     this.duplicates = duplicates;
+    this.nationalIds = nationalIds;
     this.outbox = outbox;
     this.audit = audit;
     this.clock = clock;
@@ -72,21 +83,61 @@ public class CounterRegistrationService {
           "validation-failed",
           "forceCreate needs X-Duplicate-Override-Reason of 10 to " + MAX_REASON + " characters.");
     }
+    // CLN-30: the CCCD never stays in the stored resource; validate consent/rules and encrypt into
+    // search fields instead.
+    List<Identifier> cccd =
+        draft.getIdentifier().stream()
+            .filter(i -> NationalIdRules.SYSTEM.equals(i.getSystem()))
+            .toList();
+    if (cccd.size() > 1) {
+      throw new ShpException(
+          "validation-failed", "Patient.identifier[cccd] is allowed at most once.");
+    }
+    draft.getIdentifier().removeIf(i -> NationalIdRules.SYSTEM.equals(i.getSystem()));
+
     patients.validateDraft(draft);
     boolean suspected =
         duplicates.isSuspected(phone(draft), draft.getBirthDateElement().getValueAsString());
     if (suspected && !forceCreate) {
       throw new ShpException("duplicate-patient-suspected");
     }
-    return patients.create(
-        draft,
-        "User/" + nurse.subject(),
-        null,
-        created -> {
-          if (suspected) {
-            outbox.add(auditOverride(created.id(), reason, nurse).toCloudEvent(clock));
-          }
-        });
+    Document nationalId =
+        cccd.size() == 1 ? nationalIds.accept(true, cccd.get(0), draft, null) : null;
+    for (int attempt = 1; ; attempt++) {
+      try {
+        return patients.create(
+            draft,
+            "User/" + nurse.subject(),
+            null,
+            nationalId,
+            created -> {
+              if (suspected) {
+                outbox.add(auditOverride(created.id(), reason, nurse).toCloudEvent(clock));
+              }
+            });
+      } catch (DuplicateKeyException race) {
+        if (nationalId != null
+            && race.getMessage() != null
+            && race.getMessage().contains(SearchIndexes.IX_PATIENTS_NATIONAL_ID_HASH)) {
+          throw NationalIdRules.duplicate();
+        }
+        throw race;
+      } catch (DataIntegrityViolationException | TransactionSystemException e) {
+        if (nationalId == null || !PatientService.isWriteConflict(e)) {
+          throw e;
+        }
+        if (attempt >= PatientService.WRITE_CONFLICT_TRIES) {
+          throw new ShpException("dependency-unavailable", null, Duration.ofSeconds(1));
+        }
+        try {
+          Thread.sleep(25L * attempt);
+        } catch (InterruptedException ie) {
+          Thread.currentThread().interrupt();
+          throw new ShpException("dependency-unavailable", null, Duration.ofSeconds(1));
+        }
+        nationalId = nationalIds.accept(true, cccd.get(0), draft, null);
+      }
+    }
   }
 
   /**

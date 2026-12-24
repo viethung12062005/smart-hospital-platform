@@ -114,10 +114,12 @@ describe('encounter screen (WEB-22: C11, C13, C16)', () => {
     expect(screen.queryByRole('button', { name: 'Lưu sinh hiệu' })).not.toBeInTheDocument();
   });
 
-  it('the encounter list opens the visit', async () => {
+  it('the encounter list opens the visit and scopes a doctor to their own encounters only', async () => {
     const user = userEvent.setup();
     renderApp('/encounters', 'doctor');
     const row = (await screen.findByText('Đau đầu kéo dài')).closest('tr') as HTMLElement;
+    // e-004 ('Khám sức khỏe định kỳ') belongs to pr-003, not pr-001: must not clutter pr-001's encounter list
+    expect(screen.queryByText('Khám sức khỏe định kỳ')).not.toBeInTheDocument();
     await user.click(within(row).getByRole('link', { name: /\d/ }));
     expect(await screen.findByRole('button', { name: 'Bắt đầu khám' })).toBeInTheDocument();
   });

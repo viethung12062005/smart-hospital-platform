@@ -1,5 +1,6 @@
 package org.shp.clinical.messaging;
 
+import io.opentelemetry.api.OpenTelemetry;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Consumer;
@@ -38,9 +39,16 @@ class AppointmentConsumerConfig {
 
   @Bean
   Consumer<Message<byte[]>> appointmentEvents(
-      MongoInbox inbox, CareRelationshipService care, EncounterIntake encounters) {
+      OpenTelemetry telemetry,
+      MongoInbox inbox,
+      CareRelationshipService care,
+      EncounterIntake encounters) {
     return EventConsumers.idempotent(
-        CareRelationshipService.CONSUMER, types(), inbox::handleOnce, dispatch(care, encounters));
+        telemetry,
+        CareRelationshipService.CONSUMER,
+        types(),
+        inbox::handleOnce,
+        dispatch(care, encounters));
   }
 
   /** Routes an accepted event to its handler. */

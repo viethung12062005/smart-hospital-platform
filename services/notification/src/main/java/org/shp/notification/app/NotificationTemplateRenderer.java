@@ -74,11 +74,26 @@ public class NotificationTemplateRenderer {
             "Missing required template variable: " + variableName);
       }
 
+      if (containsControlOrNewline(value)) {
+        throw new NotificationTemplateException(
+            "Template variable must be single-line without control characters: " + variableName);
+      }
+
       matcher.appendReplacement(rendered, Matcher.quoteReplacement(value));
     }
 
     matcher.appendTail(rendered);
     return rendered.toString();
+  }
+
+  private static boolean containsControlOrNewline(String value) {
+    for (int i = 0; i < value.length(); i++) {
+      char c = value.charAt(i);
+      if (c < 0x20 || c == 0x7F) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private String loadTemplate(ReminderKind kind, String locale) {

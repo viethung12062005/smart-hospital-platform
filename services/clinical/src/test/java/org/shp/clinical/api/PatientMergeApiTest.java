@@ -5,15 +5,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.net.http.HttpResponse;
 import java.util.List;
 import org.bson.Document;
+import org.hl7.fhir.r4.model.BooleanType;
 import org.hl7.fhir.r4.model.ContactPoint.ContactPointSystem;
 import org.hl7.fhir.r4.model.DateType;
 import org.hl7.fhir.r4.model.Enumerations.AdministrativeGender;
+import org.hl7.fhir.r4.model.Extension;
 import org.hl7.fhir.r4.model.HumanName.NameUse;
+import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.Patient;
 import org.hl7.fhir.r4.model.Patient.LinkType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.shp.clinical.ClinicalApiTestBase;
+import org.shp.clinical.app.NationalIdRules;
 import org.shp.clinical.infra.PatientRepository;
 import org.shp.events.CloudEvents;
 import org.shp.events.EventSchemas;
@@ -138,5 +142,50 @@ class PatientMergeApiTest extends ClinicalApiTestBase {
     assertThat(merge(token(owner, "patient"), source, target).statusCode()).isEqualTo(403);
     assertThat(merge(null, source, target).statusCode()).isEqualTo(401);
     assertThat(PatientRepository.toFhir(patients.find(source).orElseThrow()).getActive()).isTrue();
+  }
+
+  @Test
+  void mergeTransfersNationalIdToTargetAndHistoryNeverLeaksCccd() throws Exception {
+    String rawCccd = "079080009876";
+    String nurseToken = token(nurse, "nurse");
+
+    // Record CCCD on source via PUT (with consent)
+    var getSrc = call("GET", "/fhir/Patient/" + source, nurseToken, null);
+    assertThat(getSrc.statusCode()).isEqualTo(200);
+    Patient srcFhir = FhirJson.parse(getSrc.body(), Patient.class);
+    Identifier cccd = new Identifier().setSystem(NationalIdRules.SYSTEM).setValue(rawCccd);
+    cccd.addExtension(new Extension(NationalIdRules.CONSENT, new BooleanType(true)));
+    srcFhir.addIdentifier(cccd);
+    srcFhir.setMeta(null);
+    var putSrc =
+        call(
+            "PUT",
+            "/fhir/Patient/" + source,
+            nurseToken,
+            FhirJson.serialize(srcFhir),
+            "Content-Type",
+            "application/fhir+json",
+            "If-Match",
+            getSrc.headers().firstValue("ETag").orElseThrow());
+    assertThat(putSrc.statusCode()).as(putSrc.body()).isEqualTo(200);
+
+    // Merge source (with CCCD) into target (without CCCD) -> must succeed and transfer CCCD
+    var merged = merge(nurseToken, source, target);
+    assertThat(merged.statusCode()).as(merged.body()).isEqualTo(200);
+
+    var targetSearch = patients.find(target).orElseThrow().search();
+    var sourceSearch = patients.find(source).orElseThrow().search();
+    assertThat(targetSearch.getString("nationalIdHash")).isNotBlank();
+    assertThat(sourceSearch.getString("nationalIdHash")).isNull();
+
+    // Target read by nurse returns masked CCCD, never raw
+    var getTarget = call("GET", "/fhir/Patient/" + target, nurseToken, null);
+    assertThat(getTarget.statusCode()).isEqualTo(200);
+    assertThat(getTarget.body()).contains("********9876").doesNotContain(rawCccd);
+
+    // History snapshots must never expose raw CCCD even if legacy rows exist
+    var hist = call("GET", "/fhir/Patient/" + source + "/_history", nurseToken, null);
+    assertThat(hist.statusCode()).isEqualTo(200);
+    assertThat(hist.body()).doesNotContain(rawCccd);
   }
 }

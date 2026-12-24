@@ -41,7 +41,7 @@ final class SlotUnavailableResponder {
             ex.practitionerId(),
             ex.slotId(),
             now,
-            now.plus(BookingService.BOOKING_WINDOW),
+            BookingService.bookingWindowEnd(now),
             BookingController.SUGGESTIONS);
     String traceId = traceId();
     var issue = new LinkedHashMap<String, Object>();

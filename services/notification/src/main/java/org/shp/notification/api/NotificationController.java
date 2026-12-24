@@ -64,6 +64,13 @@ class NotificationController {
     devices.unregister(tokenId);
   }
 
+  /** N10: view currently enabled notification channels (default email only). */
+  @GetMapping("/channels")
+  @RequireShpAuthz(resource = "NotificationPreference", action = "read")
+  Map<String, List<String>> getEnabledChannels() {
+    return Map.of("enabledChannels", preferences.enabledChannels());
+  }
+
   /** N3: view the caller's own preferences. */
   @GetMapping("/preferences")
   @RequireShpAuthz(resource = "NotificationPreference", action = "read")

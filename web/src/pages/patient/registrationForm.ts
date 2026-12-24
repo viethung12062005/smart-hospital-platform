@@ -3,8 +3,9 @@ import { ApiError } from '@/api/client';
 
 export type RegistrationDraft = Omit<RegistrationInput, 'gender'> & { gender: RegistrationInput['gender'] | '' };
 
-/** Vietnamese mobile or landline number: 0xxxxxxxxx or +84xxxxxxxxx (the server checks it again). */
-const PHONE = /^(0|\+84)\d{9}$/;
+/** Vietnamese mobile number: 0[3|5|7|8|9]xxxxxxxx or +84[3|5|7|8|9]xxxxxxxx (the server checks it again). */
+export const VN_MOBILE_PHONE_RE = /^(0|\+84)[35789]\d{8}$/;
+const PHONE = VN_MOBILE_PHONE_RE;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export type FieldErrors = Partial<Record<'family' | 'given' | 'phone' | 'email' | 'gender' | 'birthDate', string>>;
@@ -31,9 +32,9 @@ export function isDuplicate(error: unknown): boolean {
   return error instanceof ApiError && error.code === 'duplicate-patient-suspected';
 }
 
-/** C3 accepts an override reason of 10 to 200 characters. */
+/** C3 accepts an override reason of 10 to 180 ASCII characters. */
 const OVERRIDE_REASON_MIN = 10;
-export const OVERRIDE_REASON_MAX = 200;
+export const OVERRIDE_REASON_MAX = 180;
 /** An HTTP header carries printable ASCII only; a value with diacritics cannot be sent in X-Duplicate-Override-Reason. */
 const HEADER_SAFE = /^[\x20-\x7e]*$/;
 

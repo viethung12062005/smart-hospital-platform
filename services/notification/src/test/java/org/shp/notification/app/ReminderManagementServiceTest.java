@@ -298,12 +298,12 @@ class ReminderManagementServiceTest {
             new Document("attemptNo", 1)
                 .append("channel", "push")
                 .append("provider", "fake")
-                .append("outcome", "failed")
+                .append("outcome", "failed-transient")
                 .append("errorCode", "provider-unavailable")
                 .append("providerMessageId", "secret-device-token"),
             new Document("attemptNo", 2)
                 .append("channel", "email")
-                .append("outcome", "failed")
+                .append("outcome", "failed-transient")
                 .append("errorCode", "provider-timeout")
                 .append("providerMessageId", "patient@example.test"));
 

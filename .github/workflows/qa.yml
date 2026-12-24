@@ -24,6 +24,37 @@ env:
   ZAP_IMAGE: ghcr.io/zaproxy/zaproxy@sha256:030d3df57735dacbb83464854758e674dd9ad01d79d12a129a8e58b1fd384238
   K6_IMAGE: grafana/k6@sha256:23f2279054c3e01535455c4d92914a625df12aeb631ea0e3ea7a43f96bcbc843
 jobs:
+  # AUD-08 / TC-SEC-26: hash-chain tampering detection on Azurite.
+  audit-integrity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@dded0888837ed1f317902acf8a20df0ad188d165 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Detect altered and missing audit batches on Azurite
+        run: |
+          mvn -B -ntp \
+            -pl services/audit -am \
+            -Dtest=AuditIntegrityCheckTest,AuditVerifyToolTest \
+            -Dsurefire.failIfNoSpecifiedTests=false \
+            test
+
+      - name: Upload audit test reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: audit-integrity-results
+          path: services/audit/target/surefire-reports/
+          retention-days: 14
+
   trace:
     runs-on: ubuntu-latest
     timeout-minutes: 10

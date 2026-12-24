@@ -49,7 +49,11 @@ import tools.jackson.databind.ObjectMapper;
 /** N1-N4 through the real controller, authorization matrix and MongoDB (synthetic identities). */
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = {"shp.auth.authority=https://idp.test/realms/shp", "shp.auth.audience=shp-api"})
+    properties = {
+      "shp.auth.authority=https://idp.test/realms/shp",
+      "shp.auth.audience=shp-api",
+      "shp.notification.enabled-channels=push,email,sms"
+    })
 @Import(NotificationApiTest.Auth.class)
 @Testcontainers
 class NotificationApiTest {
@@ -334,6 +338,11 @@ class NotificationApiTest {
     assertThat(got.get("quietHours").get("start").asString()).isEqualTo("22:00");
     assertThat(mongo.findById(PATIENT_A, Document.class, "preferences").getString("quietEnd"))
         .isEqualTo("07:00");
+
+    var channelsRes = call("GET", "/api/v1/notifications/channels", t, null);
+    assertThat(channelsRes.statusCode()).isEqualTo(200);
+    assertThat(json(channelsRes).get("enabledChannels").toString())
+        .isEqualTo("[\"push\",\"email\",\"sms\"]");
   }
 
   @Test
@@ -355,6 +364,23 @@ class NotificationApiTest {
     assertThat(json(ok).get("version").asLong()).isEqualTo(2);
     // the same version cannot be used twice
     assertThat(call("PUT", PREFS, t, VI_PUSH_EMAIL_SMS, "W/\"1\"").statusCode()).isEqualTo(412);
+  }
+
+  @Test
+  void aStoredDocumentWithoutAVersionCanBeUpdatedOnceWithVersionZero() throws Exception {
+    var t = token("patient", "pat-a");
+    call("PUT", PREFS, t, VI_PUSH_EMAIL_SMS, "W/\"0\"");
+    mongo
+        .getCollection("preferences")
+        .updateMany(new Document(), new Document("$unset", new Document("version", "")));
+    assertThat(call("GET", PREFS, t, null).headers().firstValue("ETag")).hasValue("W/\"0\"");
+
+    var other = "{\"channels\":[\"sms\"],\"locale\":\"en\"}";
+    var put = call("PUT", PREFS, t, other, "W/\"0\"");
+    assertThat(put.statusCode()).isEqualTo(200);
+    assertThat(put.headers().firstValue("ETag")).hasValue("W/\"1\"");
+    assertThat(call("PUT", PREFS, t, VI_PUSH_EMAIL_SMS, "W/\"0\"").statusCode()).isEqualTo(412);
+    assertThat(json(call("GET", PREFS, t, null)).get("locale").asString()).isEqualTo("en");
   }
 
   @Test

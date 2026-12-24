@@ -74,6 +74,8 @@ class InternalDocumentApiTest {
     seed("b", true, "available", "2026-02-01T00:00:00Z");
     seed("c", false, "available", "2026-03-01T00:00:00Z");
     seed("d", true, "scanning", "2026-04-01T00:00:00Z");
+    seed("e", false, "quarantined", "2026-05-01T00:00:00Z");
+    seed("f", false, "pending-upload", "2026-06-01T00:00:00Z");
   }
 
   void seed(String id, boolean released, String state, String at) {
@@ -128,15 +130,33 @@ class InternalDocumentApiTest {
             "internal.document");
     assertThat(full.statusCode()).isEqualTo(200);
     var items = DocumentUploadApiTest.JSON.readTree(full.body()).get("items");
-    assertThat(items.size()).isEqualTo(2);
-    assertThat(items.get(0).get("id").asString()).isEqualTo("b");
-    assertThat(items.get(0).get("title").asString()).isEqualTo("b");
+    assertThat(items.size()).isEqualTo(3);
+    assertThat(items.get(0).get("id").asString()).isEqualTo("c");
+    assertThat(items.get(0).get("title").asString()).isEqualTo("c");
     assertThat(items.get(0).get("category").asString()).isEqualTo("test");
-    assertThat(items.get(0).get("uploadedAt").asString()).isEqualTo("2026-02-01T00:00:00Z");
-    assertThat(items.get(1).get("id").asString()).isEqualTo("a");
-    assertThat(items.get(1).get("title").asString()).isEqualTo("a");
+    assertThat(items.get(0).get("uploadedAt").asString()).isEqualTo("2026-03-01T00:00:00Z");
+    assertThat(items.get(1).get("id").asString()).isEqualTo("b");
+    assertThat(items.get(1).get("title").asString()).isEqualTo("b");
     assertThat(items.get(1).get("category").asString()).isEqualTo("test");
-    assertThat(items.get(1).get("uploadedAt").asString()).isEqualTo("2026-01-01T00:00:00Z");
+    assertThat(items.get(1).get("uploadedAt").asString()).isEqualTo("2026-02-01T00:00:00Z");
+    assertThat(items.get(2).get("id").asString()).isEqualTo("a");
+    assertThat(items.get(2).get("title").asString()).isEqualTo("a");
+    assertThat(items.get(2).get("category").asString()).isEqualTo("test");
+    assertThat(items.get(2).get("uploadedAt").asString()).isEqualTo("2026-01-01T00:00:00Z");
+    assertThat(full.body())
+        .doesNotContain("\"id\":\"d\"")
+        .doesNotContain("\"id\":\"e\"")
+        .doesNotContain("\"id\":\"f\"");
+
+    var releasedOnly =
+        get(
+            "/internal/v1/documents?patient=" + PATIENT + "&limit=1000&releasedOnly=true",
+            "svc-clinical",
+            "internal.document");
+    assertThat(releasedOnly.statusCode()).isEqualTo(200);
+    assertThat(DocumentUploadApiTest.JSON.readTree(releasedOnly.body()).get("items").size())
+        .isEqualTo(2);
+    assertThat(releasedOnly.body()).doesNotContain("\"id\":\"c\"");
 
     var limited =
         get(
@@ -144,7 +164,7 @@ class InternalDocumentApiTest {
             "svc-clinical",
             "internal.document");
     assertThat(limited.statusCode()).isEqualTo(200);
-    assertThat(limited.body()).contains("\"id\":\"b\"").doesNotContain("\"id\":\"a\"");
+    assertThat(limited.body()).contains("\"id\":\"c\"").doesNotContain("\"id\":\"b\"");
 
     assertThat(
             get("/internal/v1/documents?patient=" + PATIENT, "svc-ai", "internal.document")
@@ -155,11 +175,12 @@ class InternalDocumentApiTest {
         .isEqualTo(403);
 
     List<AuditRecord> records = AUDIT.records();
-    assertThat(records).hasSize(4);
+    assertThat(records).hasSize(5);
     assertAudit(records.get(0), AuditActions.SUCCESS, PATIENT_ID, "Document");
     assertAudit(records.get(1), AuditActions.SUCCESS, PATIENT_ID, "Document");
-    assertAudit(records.get(2), AuditActions.DENIED, PATIENT_ID, "Document");
+    assertAudit(records.get(2), AuditActions.SUCCESS, PATIENT_ID, "Document");
     assertAudit(records.get(3), AuditActions.DENIED, PATIENT_ID, "Document");
+    assertAudit(records.get(4), AuditActions.DENIED, PATIENT_ID, "Document");
   }
 
   @Test

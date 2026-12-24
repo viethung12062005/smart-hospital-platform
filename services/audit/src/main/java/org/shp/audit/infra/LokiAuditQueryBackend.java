@@ -10,9 +10,11 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.shp.audit.domain.AuditQuery;
 import org.shp.audit.domain.AuditQueryCursor;
 import org.shp.web.errors.ShpException;
@@ -24,23 +26,34 @@ public final class LokiAuditQueryBackend implements AuditQueryBackend {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
-  private static final int FETCH_LIMIT = 5000;
+  static final int DEFAULT_FETCH_LIMIT = 1000;
+  static final long MAX_CHUNK_NANOS = Duration.ofDays(7).toNanos();
   private static final int MAX_REQUESTS = 64;
   private static final Duration QUERY_TIMEOUT = Duration.ofSeconds(15);
   private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(10);
 
+  private record FetchedRow(long nanos, Map<String, Object> row) {}
+
   private final HttpClient http;
   private final String endpoint;
   private final Duration queryTimeout;
+  private final int fetchLimit;
 
   public LokiAuditQueryBackend(String baseUrl) {
-    this(baseUrl, QUERY_TIMEOUT);
+    this(baseUrl, QUERY_TIMEOUT, DEFAULT_FETCH_LIMIT);
   }
 
   LokiAuditQueryBackend(String baseUrl, Duration queryTimeout) {
-    this.queryTimeout = queryTimeout;
-    this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+    this(baseUrl, queryTimeout, DEFAULT_FETCH_LIMIT);
+  }
 
+  LokiAuditQueryBackend(String baseUrl, Duration queryTimeout, int fetchLimit) {
+    if (fetchLimit < 1) {
+      throw new IllegalArgumentException("fetchLimit must be positive");
+    }
+    this.queryTimeout = queryTimeout;
+    this.fetchLimit = fetchLimit;
+    this.http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     this.endpoint = baseUrl.replaceAll("/+$", "") + "/loki/api/v1/query_range";
   }
 
@@ -52,23 +65,33 @@ public final class LokiAuditQueryBackend implements AuditQueryBackend {
       long start = nanos(query.from());
 
       Instant upper = position == null ? query.to() : position.occurredAt();
-
       long end = Math.addExact(nanos(upper), 1);
 
-      List<Map<String, Object>> rows = new ArrayList<>();
+      int target = query.limit() + 1;
+      String expression = AuditQueryExpressions.logql(query);
+      List<Map<String, Object>> collected = new ArrayList<>(target);
+      Set<String> seenIds = new HashSet<>();
+      int[] requests = {0};
 
-      collect(
-          AuditQueryExpressions.logql(query),
-          start,
-          end,
-          query,
-          position,
-          rows,
-          new int[] {0},
-          deadline);
+      long chunkEnd = end;
+      while (chunkEnd > start && collected.size() < target) {
+        long chunkStart = chunkEnd - start > MAX_CHUNK_NANOS ? chunkEnd - MAX_CHUNK_NANOS : start;
+        collectChunk(
+            expression,
+            chunkStart,
+            chunkEnd,
+            query,
+            position,
+            target,
+            collected,
+            seenIds,
+            requests,
+            deadline);
+        chunkEnd = chunkStart;
+      }
 
       remainingTimeout(deadline);
-      return AuditQueryRows.page(rows, query, position);
+      return List.copyOf(collected);
 
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
@@ -79,55 +102,95 @@ public final class LokiAuditQueryBackend implements AuditQueryBackend {
     }
   }
 
-  private void collect(
+  private void collectChunk(
       String expression,
-      long start,
-      long end,
+      long chunkStart,
+      long chunkEnd,
       AuditQuery query,
       AuditQueryCursor.Position position,
-      List<Map<String, Object>> rows,
+      int target,
+      List<Map<String, Object>> collected,
+      Set<String> seenIds,
       int[] requests,
       long deadline)
       throws IOException, InterruptedException {
 
-    if (start >= end) {
-      return;
-    }
+    long currentEnd = chunkEnd;
+    while (chunkStart < currentEnd && collected.size() < target) {
+      remainingTimeout(deadline);
 
-    remainingTimeout(deadline);
-
-    if (++requests[0] > MAX_REQUESTS) {
-      throw unavailable();
-    }
-
-    List<Map<String, Object>> fetched = fetch(expression, start, end, deadline);
-
-    if (fetched.size() >= FETCH_LIMIT) {
-      long span = end - start;
-
-      // The backend cannot prove completeness at this timestamp.
-      if (span <= 1) {
+      if (++requests[0] > MAX_REQUESTS) {
         throw unavailable();
       }
 
-      long middle = start + span / 2;
-
-      // Process newer records before older records.
-      collect(expression, middle, end, query, position, rows, requests, deadline);
-
-      if (AuditQueryRows.page(rows, query, position).size() < query.limit() + 1) {
-
-        collect(expression, start, middle, query, position, rows, requests, deadline);
+      List<FetchedRow> fetched = fetch(expression, chunkStart, currentEnd, deadline);
+      if (fetched.isEmpty()) {
+        return;
       }
 
-      return;
-    }
+      if (fetched.size() < fetchLimit) {
+        appendMatching(fetched, Long.MIN_VALUE, query, position, target, collected, seenIds);
+        return;
+      }
 
-    rows.addAll(
-        fetched.stream().filter(row -> AuditQueryRows.matches(row, query, position)).toList());
+      long minNanos = Long.MAX_VALUE;
+      long maxNanos = Long.MIN_VALUE;
+      for (FetchedRow item : fetched) {
+        if (item.nanos() < minNanos) {
+          minNanos = item.nanos();
+        }
+        if (item.nanos() > maxNanos) {
+          maxNanos = item.nanos();
+        }
+      }
+
+      // The backend cannot prove completeness when a single nanosecond is saturated.
+      if (minNanos >= maxNanos || currentEnd - chunkStart <= 1) {
+        throw unavailable();
+      }
+
+      // Loki direction=backward returns newest entries first, so every record strictly newer than
+      // minNanos in (minNanos, currentEnd) is complete and can be retained immediately.
+      appendMatching(fetched, minNanos, query, position, target, collected, seenIds);
+      if (collected.size() >= target) {
+        return;
+      }
+
+      currentEnd = Math.min(Math.addExact(minNanos, 1L), currentEnd - 1L);
+    }
   }
 
-  private List<Map<String, Object>> fetch(String expression, long start, long end, long deadline)
+  private static void appendMatching(
+      List<FetchedRow> fetched,
+      long strictlyNewerThanNanos,
+      AuditQuery query,
+      AuditQueryCursor.Position position,
+      int target,
+      List<Map<String, Object>> collected,
+      Set<String> seenIds) {
+
+    boolean added = false;
+    for (FetchedRow item : fetched) {
+      if (item.nanos() <= strictlyNewerThanNanos) {
+        continue;
+      }
+      Map<String, Object> row = item.row();
+      if (AuditQueryRows.matches(row, query, position)
+          && seenIds.add(AuditQueryRows.eventId(row))) {
+        collected.add(row);
+        added = true;
+      }
+    }
+
+    if (added) {
+      collected.sort(AuditQueryRows.ORDER);
+      if (collected.size() > target) {
+        collected.subList(target, collected.size()).clear();
+      }
+    }
+  }
+
+  private List<FetchedRow> fetch(String expression, long start, long end, long deadline)
       throws IOException, InterruptedException {
 
     URI uri =
@@ -140,7 +203,7 @@ public final class LokiAuditQueryBackend implements AuditQueryBackend {
                 + "&end="
                 + end
                 + "&limit="
-                + FETCH_LIMIT
+                + fetchLimit
                 + "&direction=backward");
 
     HttpRequest request =
@@ -165,7 +228,7 @@ public final class LokiAuditQueryBackend implements AuditQueryBackend {
       throw unavailable();
     }
 
-    List<Map<String, Object>> rows = new ArrayList<>();
+    List<FetchedRow> rows = new ArrayList<>();
 
     for (JsonNode stream : streams) {
       JsonNode values = stream.path("values");
@@ -188,7 +251,7 @@ public final class LokiAuditQueryBackend implements AuditQueryBackend {
     return rows;
   }
 
-  private static Map<String, Object> parseRow(JsonNode line) {
+  private static FetchedRow parseRow(JsonNode line) {
     if (!line.isObject()) {
       throw unavailable();
     }
@@ -221,10 +284,10 @@ public final class LokiAuditQueryBackend implements AuditQueryBackend {
       row.put(column, value.isNull() || value.isMissingNode() ? null : value.asString(""));
     }
 
-    AuditQueryRows.timestamp(row);
+    Instant ts = AuditQueryRows.timestamp(row);
     AuditQueryRows.eventId(row);
 
-    return row;
+    return new FetchedRow(nanos(ts), row);
   }
 
   private static long nanos(Instant value) {

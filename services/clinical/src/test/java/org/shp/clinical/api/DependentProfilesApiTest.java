@@ -83,22 +83,37 @@ class DependentProfilesApiTest extends ClinicalApiTestBase {
   /** AC-DP.2: valid information under 16 with the declaration → record created, linked. */
   @Test
   void aChildUnder16IsCreatedAndLinkedToTheGuardian() throws Exception {
+    // Warm IdentityResolver cache before creating dependent
+    assertThat(
+            JSON.readTree(call("GET", "/api/v1/me", token(account, "patient"), null).body())
+                .get("linkedProfiles")
+                .size())
+        .isZero();
+
     var res = create(child("Van Nam", yearsAgo(8, 0), true));
     assertThat(res.statusCode()).as(res.body()).isEqualTo(201);
     JsonNode body = JSON.readTree(res.body());
     assertThat(body.get("relationship").asString()).isEqualTo("guardian");
     assertThat(body.get("scope").asString()).isEqualTo("full");
+    assertThat(body.get("status").asString()).isEqualTo("active");
     String childId = body.get("patientId").asString();
     Patient c = PatientRepository.toFhir(patients.find(childId).orElseThrow());
     assertThat(c.getNameFirstRep().getText()).isEqualTo("Le Van Nam");
     assertThat(c.getTelecomFirstRep().getValue()).isEqualTo("+84901000051"); // the guardian's
     assertThat(links()).isEqualTo(1);
 
+    // IdentityResolver cache was evicted so /api/v1/me reflects the dependent immediately
+    JsonNode me = JSON.readTree(call("GET", "/api/v1/me", token(account, "patient"), null).body());
+    assertThat(me.get("linkedProfiles")).hasSize(1);
+    assertThat(me.get("linkedProfiles").get(0).get("patientId").asString()).isEqualTo(childId);
+
     JsonNode list =
         JSON.readTree(call("GET", "/api/v1/me/profiles", token(account, "patient"), null).body());
     assertThat(list).hasSize(2);
     assertThat(list.get(0).get("relationship").asString()).isEqualTo("self");
+    assertThat(list.get(0).get("status").asString()).isEqualTo("active");
     assertThat(list.get(1).get("patientId").asString()).isEqualTo(childId);
+    assertThat(list.get(1).get("status").asString()).isEqualTo("active");
   }
 
   /** AC-DP.1: 16 or older → rejected. */
@@ -109,6 +124,18 @@ class DependentProfilesApiTest extends ClinicalApiTestBase {
     assertThat(res.body()).contains("not-a-dependent");
     assertThat(create(child("Van Nho", yearsAgo(16, 1), true)).statusCode())
         .isEqualTo(201); // one day short
+  }
+
+  /** TC-AC-DP.1: age 17 → 422 and nothing is created. */
+  @Test
+  void aSeventeenYearOldIsRefusedAndNothingIsCreated() throws Exception {
+    long patientsBefore = mongo.count(new Query(), "patients");
+    long linksBefore = mongo.count(new Query(), "profile_links");
+    var res = create(child("Van Muoi Bay", yearsAgo(17, 0), true));
+    assertThat(res.statusCode()).as(res.body()).isEqualTo(422);
+    assertThat(res.body()).contains("not-a-dependent");
+    assertThat(mongo.count(new Query(), "patients")).isEqualTo(patientsBefore);
+    assertThat(mongo.count(new Query(), "profile_links")).isEqualTo(linksBefore);
   }
 
   /** AC-DP.3: an 11th profile is rejected. */
@@ -161,5 +188,6 @@ class DependentProfilesApiTest extends ClinicalApiTestBase {
     JsonNode list =
         JSON.readTree(call("GET", "/api/v1/me/profiles", token(account, "patient"), null).body());
     assertThat(list.get(1).get("displayName").asString()).isEqualTo("N. V. An");
+    assertThat(list.get(1).get("status").asString()).isEqualTo("pending");
   }
 }

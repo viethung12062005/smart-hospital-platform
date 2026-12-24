@@ -62,11 +62,27 @@ public class InternalLookups {
     return Optional.of(reads.roles(practitionerId));
   }
 
-  /** Empty when the patient does not exist (404). */
+  /** Empty when the practitioner does not exist (404). */
+  public Optional<ClinicalReads.PractitionerSummary> practitionerSummary(String practitionerId) {
+    return reads.practitionerSummary(practitionerId);
+  }
+
+  /**
+   * Empty when the patient does not exist (404). When the patient has no email of their own (such
+   * as a child dependent profile), resolves the current email of an authorised (active,
+   * non-expired) guardian at lookup time without copying it onto the child record.
+   */
   public Optional<Contact> contact(String patientId) {
+    Instant now = Instant.now(clock);
     return reads
         .patient(patientId)
-        .map(p -> new Contact(p.phone(), p.email(), locale(p.language())));
+        .map(p -> {
+          String email = p.email();
+          if (email == null || email.isBlank()) {
+            email = reads.activeGuardianEmail(patientId, now).orElse(null);
+          }
+          return new Contact(p.phone(), email, locale(p.language()));
+        });
   }
 
   /** Empty when the patient does not exist (404); {@code unknown} without a birth date. */

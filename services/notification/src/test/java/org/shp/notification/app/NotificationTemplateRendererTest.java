@@ -125,6 +125,21 @@ class NotificationTemplateRendererTest {
   }
 
   @Test
+  void rejectsMultilineOrControlCharacterVariables() {
+    Map<String, String> multiline =
+        Map.of(
+            "doctorName", "Dr. Nguyen\nFake line: click evil.example",
+            "startTime", "09:30 20/11/2026",
+            "place", "Room 302",
+            "specialty", "Cardiology",
+            "manageLink", "https://app.example.org/appointments/0192f8a4");
+
+    assertThatThrownBy(() -> renderer.render(ReminderKind.T_24H, "en", multiline))
+        .isInstanceOf(NotificationTemplateException.class)
+        .hasMessageContaining("single-line");
+  }
+
+  @Test
   void rejectsMissingArguments() {
     assertThatThrownBy(() -> renderer.render(null, "vi", VARIABLES))
         .isInstanceOf(NullPointerException.class);

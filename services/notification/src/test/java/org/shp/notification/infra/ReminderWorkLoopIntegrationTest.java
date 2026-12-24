@@ -25,7 +25,11 @@ import org.testcontainers.utility.DockerImageName;
 
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = {"shp.auth.authority=https://idp.test/realms/shp", "shp.auth.audience=shp-api"})
+    properties = {
+      "shp.auth.authority=https://idp.test/realms/shp",
+      "shp.auth.audience=shp-api",
+      "shp.notification.reminders.dispatch.enabled=false"
+    })
 @Testcontainers
 class ReminderWorkLoopIntegrationTest {
 

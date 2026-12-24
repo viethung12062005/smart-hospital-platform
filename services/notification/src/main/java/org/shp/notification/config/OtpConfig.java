@@ -19,6 +19,7 @@ import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
+import org.springframework.core.env.Environment;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.index.Index;
@@ -39,6 +40,8 @@ class OtpConfig {
       List<OtpChannel> channels,
       Clock clock,
       OtpDeliveryMetrics deliveryMetrics,
+      NotificationChannelSettings channelSettings,
+      Environment environment,
       @Value("${shp.otp.hmac-key:}") String hmacKey) {
     byte[] key;
     if (hmacKey.isBlank()) {
@@ -48,7 +51,9 @@ class OtpConfig {
     } else {
       key = hmacKey.getBytes(StandardCharsets.UTF_8);
     }
-    return new OtpService(store, channels, clock, key, deliveryMetrics);
+    boolean allowSimulated = NotificationProductionGuardConfig.isLocalOrTestProfile(environment);
+    return new OtpService(
+        store, channels, clock, key, deliveryMetrics, channelSettings, allowSimulated);
   }
 
   /** Callers of N8/N9: clinical, and Keycloak's authenticator client. */

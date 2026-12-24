@@ -25,6 +25,7 @@ import {
 } from '@/api/clinical';
 import { vnToday } from '@/api/vnTime';
 import { ProblemAlert } from '@/components/ui';
+import { VN_MOBILE_PHONE_RE } from './registrationForm';
 
 /** C23: add a dependent child (< 16 years old) with mandatory guardian declaration. */
 export function AddChildModal(props: { readonly onClose: () => void }) {
@@ -136,12 +137,13 @@ export function AddChildModal(props: { readonly onClose: () => void }) {
   );
 }
 
-/** C24 -> C25: request an OTP to an adult relative's phone on file, then confirm with the 6-digit OTP. */
+/** C24 -> C25: request an OTP to an adult relative's email or phone on file, then confirm with the 6-digit OTP. */
 export function AddRelativeModal(props: { readonly onClose: () => void }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [name, setName] = useState('');
   const [birthDate, setBirthDate] = useState('');
+  const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [scope, setScope] = useState<'booking' | 'records'>('booking');
   const [requestId, setRequestId] = useState<string | undefined>();
@@ -150,7 +152,14 @@ export function AddRelativeModal(props: { readonly onClose: () => void }) {
   const [submittedStep2, setSubmittedStep2] = useState(false);
 
   const reqMut = useMutation({
-    mutationFn: () => requestRelativeLink({ name, birthDate, phone, scope }),
+    mutationFn: () =>
+      requestRelativeLink({
+        name,
+        birthDate,
+        phone: phone.trim() || undefined,
+        email: email.trim() || undefined,
+        scope,
+      }),
     onSuccess: (res) => {
       setRequestId(res.requestId);
     },
@@ -169,7 +178,14 @@ export function AddRelativeModal(props: { readonly onClose: () => void }) {
     },
   });
 
-  const step1Valid = !!name.trim() && !!birthDate && !!phone.trim();
+  const nameParts = name.trim().split(/\s+/).filter(Boolean);
+  const nameValid = nameParts.length >= 2;
+  const trimmedEmail = email.trim();
+  const trimmedPhone = phone.trim();
+  const emailInvalid = Boolean(trimmedEmail) && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(trimmedEmail);
+  const phoneInvalid = Boolean(trimmedPhone) && !VN_MOBILE_PHONE_RE.test(trimmedPhone);
+  const phoneOnlyError = submittedStep1 && !trimmedEmail && Boolean(trimmedPhone);
+  const step1Valid = nameValid && !!birthDate && Boolean(trimmedEmail) && !emailInvalid && !phoneInvalid;
   const otpValid = /^\d{6}$/.test(otp.trim());
 
   function submitRequest(e: FormEvent): void {
@@ -186,33 +202,66 @@ export function AddRelativeModal(props: { readonly onClose: () => void }) {
     confirmMut.mutate();
   }
 
+  const reqErrorCopy = {
+    'validation-failed': t('relatives.errEmailRequiredForOtp'),
+  };
+
   return (
-    <Modal opened onClose={props.onClose} title={t('relatives.relativeTitle')}>
+    <Modal opened onClose={props.onClose} title={t('relatives.relativeTitle')} size="lg">
       {!requestId ? (
         <form onSubmit={submitRequest} noValidate>
           <Stack gap="sm">
             <Text size="sm" c="dimmed">
               {t('relatives.relativeHint')}
             </Text>
-            <TextInput
-              label={t('relatives.fullName')}
-              value={name}
-              onChange={(e) => setName(e.currentTarget.value)}
-              error={submittedStep1 && !name.trim() ? t('relatives.errRequired') : undefined}
-            />
             <SimpleGrid cols={{ base: 1, sm: 2 }}>
               <TextInput
+                required
+                label={t('relatives.fullName')}
+                placeholder={t('relatives.fullNamePlaceholder')}
+                value={name}
+                onChange={(e) => setName(e.currentTarget.value)}
+                error={
+                  submittedStep1 && !name.trim()
+                    ? t('relatives.errRequired')
+                    : submittedStep1 && !nameValid
+                      ? t('relatives.errFullName')
+                      : undefined
+                }
+              />
+              <TextInput
+                required
                 type="date"
                 label={t('relatives.birthDate')}
                 value={birthDate}
                 onChange={(e) => setBirthDate(e.currentTarget.value)}
                 error={submittedStep1 && !birthDate ? t('relatives.errRequired') : undefined}
               />
+            </SimpleGrid>
+            <SimpleGrid cols={{ base: 1, sm: 2 }}>
               <TextInput
-                label={t('relatives.phone')}
+                required
+                type="email"
+                label={t('relatives.emailLabel')}
+                placeholder="email@example.com"
+                value={email}
+                onChange={(e) => setEmail(e.currentTarget.value)}
+                error={
+                  phoneOnlyError
+                    ? t('relatives.errEmailRequiredForOtp')
+                    : submittedStep1 && !trimmedEmail
+                      ? t('relatives.errRequired')
+                      : submittedStep1 && emailInvalid
+                        ? t('profile.errEmail')
+                        : undefined
+                }
+              />
+              <TextInput
+                label={t('relatives.phoneOptional')}
+                placeholder="0901234567"
                 value={phone}
                 onChange={(e) => setPhone(e.currentTarget.value)}
-                error={submittedStep1 && !phone.trim() ? t('relatives.errRequired') : undefined}
+                error={submittedStep1 && phoneInvalid ? t('profile.errPhone') : undefined}
               />
             </SimpleGrid>
             <Radio.Group
@@ -233,7 +282,7 @@ export function AddRelativeModal(props: { readonly onClose: () => void }) {
                 />
               </Stack>
             </Radio.Group>
-            <ProblemAlert error={reqMut.error} />
+            <ProblemAlert error={reqMut.error} messages={reqErrorCopy} />
             <Group justify="flex-end" mt="xs">
               <Button variant="default" onClick={props.onClose} disabled={reqMut.isPending}>
                 {t('common.cancel')}
@@ -248,7 +297,7 @@ export function AddRelativeModal(props: { readonly onClose: () => void }) {
         <form onSubmit={submitConfirm} noValidate>
           <Stack gap="sm">
             <Alert color="blue" variant="light">
-              {t('relatives.otpSent')}
+              {t('relatives.otpSentEmail', { email: trimmedEmail })}
             </Alert>
             <TextInput
               label={t('relatives.otpLabel')}

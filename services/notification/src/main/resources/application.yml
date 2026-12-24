@@ -3,20 +3,60 @@
 spring:
   application:
     name: notification
+  task:
+    scheduling:
+      pool:
+        # Four independent @Scheduled jobs: reminder dispatch, reminder recovery, DPO alert dispatch, DPO alert recovery.
+        size: ${SHP_SCHEDULING_POOL_SIZE:4}
   mongodb:
     uri: ${SPRING_MONGODB_URI:mongodb://localhost:27117/?directConnection=true}
     database: notification
+  mail:
+    properties:
+      mail:
+        smtp:
+          connectiontimeout: ${SHP_SMTP_CONNECT_TIMEOUT_MS:5000}
+          timeout: ${SHP_SMTP_READ_TIMEOUT_MS:15000}
+          writetimeout: ${SHP_SMTP_WRITE_TIMEOUT_MS:15000}
   cloud:
     function:
-      definition: appointmentEvents
+      definition: appointmentEvents;breakGlassAlertEvents
     stream:
       bindings:
         appointmentEvents-in-0:
           destination: shp-events
           group: notification
+        breakGlassAlertEvents-in-0:
+          destination: shp-events
+          group: notification-dpo-alerts
+      rabbit:
+        bindings:
+          appointmentEvents-in-0:
+            consumer:
+              binding-routing-key: shp.scheduling.appointment-booked.v1,shp.scheduling.appointment-cancelled.v1,shp.scheduling.appointment-rescheduled.v1,shp.document.document-released.v1,shp.clinical.patient-merged.v1,shp.ml.no-show-scored.v1
+          breakGlassAlertEvents-in-0:
+            consumer:
+              binding-routing-key: shp.audit.break-glass-alert.v1
 shp:
   clinical:
     url: ${SHP_CLINICAL_URL:http://clinical}
+  scheduling:
+    url: ${SHP_SCHEDULING_URL:http://scheduling}
+  notification:
+    enabled-channels: ${SHP_NOTIFICATION_ENABLED_CHANNELS:email}
+    reminders:
+      dispatch:
+        enabled: ${SHP_REMINDER_DISPATCH_ENABLED:true}
+      poll-interval-ms: ${SHP_REMINDER_POLL_INTERVAL_MS:15000}
+      recovery-interval-ms: ${SHP_REMINDER_RECOVERY_INTERVAL_MS:60000}
+      max-lateness: ${SHP_REMINDER_MAX_LATENESS:PT2H}
+      manage-base-url: ${SHP_REMINDER_MANAGE_BASE_URL:https://shp.local/appointments}
+      concurrency: ${SHP_REMINDER_CONCURRENCY:16}
+      max-sends-per-second: ${SHP_REMINDER_MAX_SENDS_PER_SECOND:20.0}
+      shutdown-timeout: ${SHP_REMINDER_SHUTDOWN_TIMEOUT:PT20S}
+    dpo-alerts:
+      poll-interval-ms: ${SHP_DPO_ALERT_POLL_INTERVAL_MS:15000}
+      recovery-interval-ms: ${SHP_DPO_ALERT_RECOVERY_INTERVAL_MS:60000}
   otp:
     zalo:
       mode: ${SHP_OTP_ZALO_MODE:fake}
@@ -30,6 +70,7 @@ shp:
       monthly-budget: ${SHP_OTP_SMS_MONTHLY_BUDGET:0}
     email:
       mode: ${SHP_OTP_EMAIL_MODE:fake}
+      from: ${SHP_OTP_EMAIL_FROM:${shp.notification.channel.email.from:}}
 
 server:
   port: 8080

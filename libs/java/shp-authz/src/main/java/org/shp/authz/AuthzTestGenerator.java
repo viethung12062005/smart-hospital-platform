@@ -87,6 +87,21 @@ public final class AuthzTestGenerator {
   }
 
   /**
+   * Principal that holds the cell's role together with {@code extraRoles} (for example admin or
+   * dpo). Use with {@link #staffCombinations()} to test the combined-role rule.
+   */
+  public static Principal principal(AuthzTestCase testCase, Set<String> extraRoles) {
+    Set<String> roles = new LinkedHashSet<>(extraRoles);
+    roles.add(testCase.role());
+    return new Principal("subject-1", roles, SELF);
+  }
+
+  /** Non-empty subsets of admin and dpo: {admin}, {dpo}, {admin, dpo}, in that order. */
+  public static List<Set<String>> staffCombinations() {
+    return List.of(Set.of("admin"), Set.of("dpo"), Set.of("admin", "dpo"));
+  }
+
+  /**
    * Context that makes precisely the predicates in {@link AuthzTestCase#holding()} hold and the
    * ones in {@link AuthzTestCase#failing()} fail, for the predicates the (resource, action) pair
    * uses. Predicates outside both sets are unconstrained. {@code now} must be the engine's clock

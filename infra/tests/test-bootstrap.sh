@@ -55,8 +55,16 @@ case "$*" in
   *"get nodes"*) echo "k3d-shp-server-0 Ready control-plane 1m v1" ;;
   *"get namespace argocd"*) [[ -f "${ENVDIR}/ns-argocd" ]] || exit 1 ;;
   *"create namespace argocd"*) touch "${ENVDIR}/ns-argocd" ;;
+  *"rollout status deployment/argocd-server"*) [[ "${ARGOCD_NOT_READY:-0}" == "1" ]] && exit 1 ;;
+  *"get service -A"*) [[ "${LB_443:-0}" == "1" ]] && printf '80\n443\n' ;;
+  *"get crd gateways.gateway.networking.k8s.io"*) [[ "${GATEWAY_CRD:-0}" == "1" ]] || exit 1 ;;
+  *"get gateways.gateway.networking.k8s.io -A"*) [[ "${GATEWAY_HTTPS_READY:-0}" == "1" ]] && printf 'True\n' ;;
   *"apply -f "*) printf '%s\n' "$*" >>"${ENVDIR}/applied" ;;
-  *"get cronjob"* | *"get statefulset"* | *"get crd"*) exit 1 ;;
+  *"get cronjob "*)
+    for c in ${CRONJOBS:-}; do [[ " $* " == *" get cronjob ${c} "* ]] && exit 0; done
+    exit 1
+    ;;
+  *"get statefulset"* | *"get crd"*) exit 1 ;;
 esac
 exit 0
 EOF
@@ -87,13 +95,18 @@ for a in "$@"; do
 done
 exit 0
 EOF
+  cat >"${ENVDIR}/bin/curl" <<'EOF'
+#!/usr/bin/env bash
+echo "curl $*" >>"${CALLS}"
+[[ "${CURL_FAIL:-0}" == "1" ]] && exit 7
+exit 0
+EOF
   printf '#!/usr/bin/env bash\necho aarch64\n' >"${ENVDIR}/bin/uname"
-  printf '#!/usr/bin/env bash\nexit 0\n' >"${ENVDIR}/bin/curl"
   chmod +x "${ENVDIR}"/bin/*
   export PATH="${ENVDIR}/bin:${ORIG_PATH}"
   export SHP_ROOT="${ENVDIR}/shp" SHP_SKIP_DOCKER=1 SHP_SKIP_TOOLS=1 SHP_SKIP_ARGOCD=1 MIN_FREE_GB=1
   export DOCKER_DAEMON_JSON="${ENVDIR}/daemon.json" SS_BUSY=""
-  unset SHP_PLAN SHP_GITOPS_DIR
+  unset SHP_PLAN SHP_GITOPS_DIR SHP_REQUIRE_HTTPS_PROBE CURL_FAIL ARGOCD_NOT_READY LB_443 GATEWAY_CRD GATEWAY_HTTPS_READY
 }
 ORIG_PATH="${PATH}"
 
@@ -177,6 +190,7 @@ check "argocd local does not call git" calls_lack "^git "
 check "argocd local creates argocd namespace" calls_have "^kubectl --context k3d-shp create namespace argocd$"
 check "argocd local runs helm upgrade --install with context k3d-shp and values" calls_have "^helm upgrade --install argocd argo-cd --kube-context k3d-shp .* -f ${GITOPS}/bootstrap/argocd-values-oci.yaml "
 check "argocd local applies root-oci.yaml with context k3d-shp" calls_have "^kubectl --context k3d-shp apply -f ${GITOPS}/bootstrap/root-oci.yaml$"
+check "argocd local checks argocd-server rollout status" calls_have "^kubectl --context k3d-shp -n argocd rollout status deployment/argocd-server "
 check "argocd local tracks apply -f" grep -q "bootstrap/root-oci.yaml" "${ENVDIR}/applied"
 check "argocd local kubectl uses only context k3d-shp" bash -c "! grep '^kubectl ' '${CALLS}' | grep -v -- '--context k3d-shp '"
 : >"${CALLS}"
@@ -186,9 +200,10 @@ check "argocd local second run skips create namespace" calls_lack "create namesp
 check "argocd local second run still runs helm upgrade --install" calls_have "^helm upgrade --install argocd argo-cd --kube-context k3d-shp "
 check "argocd local second run still applies root-oci.yaml" calls_have "^kubectl --context k3d-shp apply -f ${GITOPS}/bootstrap/root-oci.yaml$"
 
-# --- argocd: default git clone path when SHP_GITOPS_DIR is unset
+# --- argocd: default git clone path when SHP_SKIP_ARGOCD and SHP_GITOPS_DIR are unset
 new_env
-SHP_SKIP_ARGOCD=0 "${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
+unset SHP_SKIP_ARGOCD
+"${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
 check "argocd git clone exits 0" test $? -eq 0
 check "argocd git clone fetches shp-gitops" calls_have "^git clone --depth 1 --branch main https://github.com/viethung12062005/shp-gitops.git "
 check "argocd git clone runs helm with cloned values" calls_have "^helm upgrade --install argocd argo-cd --kube-context k3d-shp .* -f .*/shp-gitops/bootstrap/argocd-values-oci.yaml "
@@ -217,6 +232,37 @@ check "argocd missing root-oci reports missing file" grep -q "missing .*bootstra
 check "argocd missing root-oci runs no helm" calls_lack "^helm "
 check "argocd missing root-oci runs no apply" calls_lack "apply -f"
 
+# --- self_test: initial bootstrap does not hard-fail HTTPS probe before 443 listener / TLS exists
+new_env
+CURL_FAIL=1 SHP_SKIP_ARGOCD=0 "${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
+check "self_test skips HTTPS probe when no 443 listener exists" test $? -eq 0
+check "self_test does not invoke curl https://127.0.0.1 before 443 listener" calls_lack "curl .*https://127.0.0.1"
+check "self_test logs HTTPS skip notice" grep -q "NOTICE: skipping https://127.0.0.1 probe" "${ENVDIR}/out"
+
+new_env
+CURL_FAIL=1 LB_443=1 GATEWAY_CRD=1 GATEWAY_HTTPS_READY=0 "${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
+check "self_test skips HTTPS probe while Gateway https listener is unprogrammed" test $? -eq 0
+check "self_test logs notice while TLS cert is pending" grep -q "NOTICE: skipping https://127.0.0.1 probe" "${ENVDIR}/out"
+
+new_env
+LB_443=1 GATEWAY_CRD=1 GATEWAY_HTTPS_READY=1 "${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
+check "self_test probes https://127.0.0.1 once Gateway https listener is Programmed" test $? -eq 0
+check "self_test invoked curl https://127.0.0.1 when listener active" calls_have "curl -ksS -o /dev/null https://127.0.0.1"
+
+new_env
+CURL_FAIL=1 LB_443=1 "${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
+check "self_test fails when active 443 listener does not answer" test $? -ne 0
+check "self_test reports https://127.0.0.1 failure" grep -q "https://127.0.0.1 does not answer" "${ENVDIR}/out"
+
+new_env
+CURL_FAIL=1 SHP_REQUIRE_HTTPS_PROBE=1 "${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
+check "self_test fails when SHP_REQUIRE_HTTPS_PROBE=1 and 443 fails" test $? -ne 0
+
+new_env
+ARGOCD_NOT_READY=1 SHP_SKIP_ARGOCD=0 "${BOOT}/install-k3d.sh" >"${ENVDIR}/out" 2>&1
+check "self_test fails when argocd-server is not Ready" test $? -ne 0
+check "self_test reports argocd-server failure" grep -q "Argo CD server deployment is not Ready" "${ENVDIR}/out"
+
 # --- uninstall: deletes only cluster shp; data kept unless purge
 new_env
 touch "${ENVDIR}/cluster"
@@ -243,6 +289,16 @@ check "shp-down exits 0" test "${rc}" -eq 0
 check "shp-down stops cluster shp" calls_have "cluster stop shp"
 check "shp-down never prunes or stops containers" calls_lack "docker stop"
 check "shp-down kubectl uses only context k3d-shp" bash -c "! grep '^kubectl ' '${CALLS}' | grep -v -- '--context k3d-shp '"
+# --- shp-down: one job per backup CronJob that exists, with the real shp-backups names
+new_env
+touch "${ENVDIR}/cluster"
+CRONJOBS="backup-postgres-scheduling backup-postgres-keycloak backup-mongodb" "${BOOT}/shp-down.sh" >"${ENVDIR}/out" 2>&1
+check "shp-down with backups exits 0" test $? -eq 0
+for cj in backup-postgres-scheduling backup-postgres-keycloak backup-mongodb; do
+  check "shp-down runs ${cj}" calls_have "-n data create job ${cj}-down-.*--from=cronjob/${cj}"
+done
+check "shp-down skips a disabled CronJob" calls_lack "create job backup-rabbitmq"
+
 new_env
 "${BOOT}/shp-down.sh" >"${ENVDIR}/out" 2>&1
 check "shp-down refuses without a cluster" test $? -ne 0

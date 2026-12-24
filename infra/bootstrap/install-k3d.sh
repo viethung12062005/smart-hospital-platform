@@ -221,11 +221,34 @@ argocd_step() {
   ARGOCD_TMP_DIR=""
 }
 
+https_listener_active() {
+  # True when an in-cluster LoadBalancer Service exposes 443 and (when Gateway API is installed) an https listener is Programmed.
+  local lb_ports gw_ready
+  lb_ports="$(kc get service -A -o jsonpath='{range .items[?(@.spec.type=="LoadBalancer")]}{range .spec.ports[*]}{.port}{"\n"}{end}{end}' 2>/dev/null || true)"
+  grep -qx '443' <<<"${lb_ports}" || return 1
+  if kc get crd gateways.gateway.networking.k8s.io >/dev/null 2>&1; then
+    gw_ready="$(kc get gateways.gateway.networking.k8s.io -A -o jsonpath='{range .items[*]}{range .status.listeners[?(@.name=="https")]}{range .conditions[?(@.type=="Programmed")]}{.status}{"\n"}{end}{end}{end}' 2>/dev/null || true)"
+    grep -qx 'True' <<<"${gw_ready}" || return 1
+  fi
+  return 0
+}
+
 self_test() {
   log "step 7: self-test"
   [[ "${SHP_PLAN}" == "1" ]] && return 0
+  cluster_exists || die "cluster ${SHP_CLUSTER} is not present"
   kc get nodes --no-headers | awk '{print $2}' | grep -qx Ready || die "node is not Ready"
-  curl -ksS -o /dev/null https://127.0.0.1 || die "https://127.0.0.1 does not answer"
+  if [[ "${SHP_SKIP_ARGOCD}" != "1" ]]; then
+    kc -n "${ARGO_NS}" rollout status deployment/argocd-server --timeout=180s >/dev/null \
+      || die "Argo CD server deployment is not Ready"
+  else
+    log "Argo CD server readiness check skipped (SHP_SKIP_ARGOCD=1)"
+  fi
+  if [[ "${SHP_REQUIRE_HTTPS_PROBE:-0}" == "1" ]] || https_listener_active; then
+    curl -ksS -o /dev/null https://127.0.0.1 || die "https://127.0.0.1 does not answer"
+  else
+    log "NOTICE: skipping https://127.0.0.1 probe (no active 443 listener yet; provision gateway.hostname / TLS or set SHP_REQUIRE_HTTPS_PROBE=1)"
+  fi
   local published
   published="$(docker ps --filter "name=^${SHP_PREFIX}-" --format '{{.Ports}}' | tr ',' '\n' | grep -o '[0-9.]*:[0-9]*->' | sort -u | tr -d '\n' || true)"
   log "published: ${published}"

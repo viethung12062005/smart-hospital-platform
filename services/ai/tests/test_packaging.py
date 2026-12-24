@@ -32,5 +32,5 @@ def test_every_data_file_of_shp_ai_is_package_data() -> None:
 def test_every_prompt_task_has_a_template() -> None:
     prompts = ROOT / "src" / "shp_ai" / "prompts"
     tasks = sorted(d.name for d in prompts.iterdir() if d.is_dir() and d.name != "__pycache__")
-    assert tasks == ["booking-agent", "patient-summary", "rag-answer"]
+    assert tasks == ["booking-agent", "extraction", "patient-summary", "rag-answer"]
     assert all(any((prompts / t).glob("v*.md")) for t in tasks)

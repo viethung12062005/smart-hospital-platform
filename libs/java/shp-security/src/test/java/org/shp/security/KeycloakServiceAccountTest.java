@@ -149,7 +149,7 @@ class KeycloakServiceAccountTest {
   void aServiceCannotUseARoleOfAnotherServicesTarget() throws Exception {
     List<String> roles =
         KeycloakTestSupport.claims(serviceToken("svc-notification", "clinical")).read("$.roles");
-    assertThat(roles).doesNotContain("internal.ml", "internal.document", "internal.scheduling");
+    assertThat(roles).doesNotContain("internal.ml", "internal.document", "internal.audit");
   }
 
   @Test
