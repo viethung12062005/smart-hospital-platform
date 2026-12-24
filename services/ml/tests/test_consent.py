@@ -95,6 +95,8 @@ def test_no_show_scoring_requires_consent_and_fails_closed(mongo_uri: str, regis
     assert len(audits) == 1
     assert audits[0]["payload"]["data"]["outcome"] == "denied"
     assert audits[0]["payload"]["data"]["reason"] == "consent-required"
+    # The envelope id is the record's eventId (the audit service rejects any other id).
+    assert audits[0]["payload"]["id"] == audits[0]["payload"]["data"]["eventId"]
 
     # 2. Granted: scoring succeeds and emits E10
     consent_state["granted"] = True

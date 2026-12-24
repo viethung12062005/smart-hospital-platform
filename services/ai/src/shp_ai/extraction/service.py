@@ -377,7 +377,7 @@ class ExtractionPipeline:
             purpose_of_use="HOPERAT",
             reason=reason,
         )
-        evt = events.create("ai", audit.EVENT_TYPE, f"Patient/{patient_id}", rec)
+        evt = audit.to_event(rec)
         with self._deps.client.start_session() as s:
             with s.start_transaction():
                 mongo.add_to_outbox(self._deps.db, s, evt)

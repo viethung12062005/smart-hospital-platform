@@ -292,6 +292,10 @@ def test_api_m1_refusals_are_audited_as_denied(mongo_uri: str, registry: FileReg
         if o["payload"]["data"]["outcome"] == "denied"
     ]
     assert len(denied) == 3, denied
+    # main._audit builds the envelope with audit.to_event: id = eventId, subject = Audit/<eventId>.
+    for o in db.outbox.find({"eventType": "shp.audit.recorded.v1"}):
+        assert o["payload"]["id"] == o["payload"]["data"]["eventId"]
+        assert o["payload"]["subject"] == f"Audit/{o['payload']['data']['eventId']}"
     assert all(d["resource"] == "Appointment" and d["reason"] == "forbidden-role" for d in denied)
     assert all(d["action"] == "read" and d["actor"]["subject"] for d in denied)
     assert appt not in str(denied)

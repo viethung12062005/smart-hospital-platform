@@ -146,6 +146,7 @@ def test_drift_creates_request_and_retrain_registers_candidate_only(
     assert Path(done["datasetPath"]).exists() and done["datasetSha256"] in done["datasetPath"]
     audit_evt = db.outbox.find_one({"eventType": "shp.audit.recorded.v1"})
     events.validate(audit_evt["payload"])
+    assert audit_evt["payload"]["id"] == audit_evt["payload"]["data"]["eventId"]  # the audit service's rule
     assert audit_evt["payload"]["data"]["actor"]["role"] == "system"
     state = db.retrain_state.find_one({"_id": "no-show"})
     assert state["running"] is False and len(state["autoRuns"]) == 1

@@ -50,7 +50,12 @@ def _data_schema_path(event_type: str) -> str:
 
 
 def create(
-    service: str, event_type: str, subject: str, data: dict[str, Any], traceparent: str | None = None
+    service: str,
+    event_type: str,
+    subject: str,
+    data: dict[str, Any],
+    traceparent: str | None = None,
+    event_id: str | None = None,
 ) -> dict[str, Any]:
     if not service:
         raise EventError("service is required")
@@ -59,7 +64,7 @@ def create(
         raise EventError(f"type must be shp.<context>.<event>.v<N>: {event_type}")
     evt: dict[str, Any] = {
         "specversion": "1.0",
-        "id": str(uuid7()),
+        "id": event_id or str(uuid7()),
         "source": f"/services/{service}",
         "type": event_type,
         "subject": subject,

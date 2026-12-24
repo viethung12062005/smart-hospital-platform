@@ -136,7 +136,10 @@ def build(
 
 
 def to_event(record: dict[str, Any], traceparent: str | None = None) -> dict[str, Any]:
-    """Wrap as an E11 CloudEvent (subject = Audit/<eventId>, like Java's AuditRecord.toEvent)."""
+    """Wrap as an E11 CloudEvent (id = eventId, subject = Audit/<eventId>, like Java's AuditRecord.toEvent).
+
+    The audit service rejects a record when the envelope id is not its eventId."""
     from shp_platform import events
 
-    return events.create(record["service"], EVENT_TYPE, f"Audit/{record['eventId']}", record, traceparent)
+    event_id = record["eventId"]
+    return events.create(record["service"], EVENT_TYPE, f"Audit/{event_id}", record, traceparent, event_id=event_id)

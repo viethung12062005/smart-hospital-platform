@@ -243,10 +243,10 @@ def test_extraction_withdrawal_between_queueing_and_processing_retry_and_fail_cl
         assert len(fetch_calls) == 0
         assert len(ocr_calls) == 0
         assert len(model_calls) == 0
-        assert (
-            deps.db.outbox.count_documents({"eventType": audit.EVENT_TYPE, "payload.data.reason": "consent-required"})
-            == 1
-        )
+        refusals = list(deps.db.outbox.find({"eventType": audit.EVENT_TYPE, "payload.data.reason": "consent-required"}))
+        assert len(refusals) == 1
+        # The envelope id is the record's eventId (the audit service rejects any other id).
+        assert refusals[0]["payload"]["id"] == refusals[0]["payload"]["data"]["eventId"]
 
         # 3. Admin retry while consent is withdrawn -> 403 consent-required, job stays failed
         r_retry = tc.post(f"/api/v1/ai/extractions/{job_id}/retry", headers=bearer(**ADMIN))

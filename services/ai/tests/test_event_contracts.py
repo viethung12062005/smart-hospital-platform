@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator, FormatChecker
 from opentelemetry.sdk.trace import TracerProvider
 
-from shp_ai.deps import Deps
+from shp_ai.deps import Deps, record_audit
 from shp_ai.directory import StaticDirectory
 from shp_ai.extraction.jobs import COLLECTION, DOC_TYPE_LAB_RESULT, EVENT_TYPE, JobStatus, create_job
 from shp_ai.extraction.service import ingest_document_uploaded
@@ -25,6 +25,7 @@ from shp_ai.kb.service import NewDocument
 from shp_platform import events
 from shp_platform.events import Outcome
 from shp_platform.llm import ChatMessage, FakeProvider
+from shp_platform.security import Principal
 
 from .conftest import bearer, fake_providers
 
@@ -258,3 +259,15 @@ def test_e11_audit_events_from_ai_service_are_valid_and_leak_nothing(api: Any) -
         ):
             assert leaked not in dumped, f"audit event leaks {leaked!r}"
         assert not ({"question", "prompt", "answer", "messages"} & set(evt["data"]))
+
+
+def test_audit_outbox_event_id_is_the_record_event_id(make_deps: Callable[..., Deps]) -> None:
+    """The audit service rejects a record whose envelope id differs from data.eventId (05-storage-audit-blob §1)."""
+    deps = make_deps()
+    principal = Principal(subject="dr-cardio", roles=frozenset({"doctor"}), token="")  # noqa: S106 - unused
+    record_audit(deps, principal, None, action="ai-query", resource="Conversation")
+    evt = deps.db.outbox.find_one({"eventType": AUDIT_TYPE})["payload"]
+    assert list(ENVELOPE.iter_errors(evt)) == []
+    assert list(AUDIT_RECORDED.iter_errors(evt["data"])) == []
+    assert evt["id"] == evt["data"]["eventId"]
+    assert evt["subject"] == f"Audit/{evt['data']['eventId']}"
