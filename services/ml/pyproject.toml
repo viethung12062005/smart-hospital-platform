@@ -29,7 +29,7 @@ dependencies = [
 [project.optional-dependencies]
 # training (ML-01..05): separate training image (MLO-02), not included in the serving image
 train = [
-  "pyarrow>=18,<27",
+  "pyarrow>=18,<28",
   "scikit-learn>=1.6,<2",
 ]
 # MLflow tracking + registry (cluster, LOC-08); not needed for tests
