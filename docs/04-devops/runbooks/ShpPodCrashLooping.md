@@ -27,6 +27,9 @@ kubectl -n <namespace> logs <pod> --previous --tail=200
 
 The pod stays `Running` for 15 minutes and the alert resolves.
 
+The alert can resolve while the pod is still failing. A slow restart loop, with a back-off of up to 5 minutes, adds fewer
+than 4 restarts in 15 minutes. If the pod is not Ready, see [ShpStatefulSetNotReady](ShpStatefulSetNotReady.md).
+
 ## Who to tell
 
 The repository owner.
