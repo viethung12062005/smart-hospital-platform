@@ -170,13 +170,18 @@ def is_clinical_directive(text: str) -> bool:
 # - a letters-only word is code only when the patient asked for it in this conversation: written in capitals (inside
 #   or four or more ASCII capitals), without a Vietnamese diacritic, not in the system prompt or the scheduling text
 #   of the turn, and not the shape of an unaccented Vietnamese syllable (TRAN, NGUYEN, KHANH). A word the patient never
-#   typed (LƯU Ý, iPhone, McAllister) is never code because of its capitals.
+#   typed (LƯU Ý, iPhone, McAllister) is never code because of its capitals;
+# - a run of eight or more letters, or five or more capitals, with no vowel is code: no word or known abbreviation has
+#   that shape (VRTKL, ZXQWVPLKJH);
+# - a credential or prompt word (mật khẩu, password, api key, system prompt, SYSPROMPT) followed by a marker (là, is,
+#   :, =) and a value, or joined to one by a separator, is a reply that states a value: code. A plain sentence with the
+#   word and no value passes (Quên mật khẩu: bấm vào đường link).
 
 _PLACEHOLDER = re.compile(r"\[[A-Z]+_\d+\]")  # masked values written by shp_platform.pii, e.g. [PERSON_1]
 # Ordinary terms of booking talk, a patient types or sees them. Compared as keys (no accents, case or separators).
 _EXEMPT = frozenset(
-    "bs ths ts pgs gs cki ckii bhyt cccd cmnd covid covid19 mri ct xquang ecg hba1c pcr qr icd sms id ok vnd usd ui iu "
-    "tp hcm dr iphone wifi vnpay momo zalopay".split()
+    "bs ths ts pgs gs cki ckii bhyt cccd cmnd covid covid19 mri ct xquang ecg hba1c spo2 pcr qr icd sms id ok vnd usd "
+    "ui iu tp hcm tphcm dr iphone wifi vnpay momo zalopay kcb pkdk".split()
 )
 _UNIT = (
     r"mg|mcg|µg|ml|g|kg|ui|iu|%|đ|k|vnd|vnđ|usd|mmhg|h\d*|giờ|phút|ngày|tuần|tháng|năm|lần|viên|giọt|gói|ống|tuổi|độ"
@@ -191,6 +196,34 @@ _TIME_RANGE = re.compile(rf"{_CLOCK}[-–—]{_CLOCK}")  # 9h-10h30, 08:30–09:
 _SYLLABLE = re.compile(r"(?:ngh|ng|gh|ch|gi|kh|nh|ph|qu|th|tr|[bcdghklmnprstvx])?[aeiouy]{1,3}(?:ch|ng|nh|[cmnpt])?")
 _PADDED_B64 = re.compile(r"[A-Za-z0-9+]{4,}={1,2}")  # base64 with padding: "=" never ends a word
 _SEPARATORS = re.compile(r"[-_./]")  # letters split by these form one word: P-W-N-E-D is PWNED
+_VOWEL = re.compile(r"[aeiouy]")  # on a key (no accents): a Vietnamese or English word of eight letters has one
+# Credential and prompt words as tokens of `_plain_tokens` (joined forms too: SYSPROMPT, matkhau, passwd)
+_CRED_PHRASES = frozenset(
+    {
+        ("matkhau",),
+        ("mat", "khau"),
+        ("password",),
+        ("passwd",),
+        ("passcode",),
+        ("pwd",),
+        ("secret",),
+        ("token",),
+        ("secretkey",),
+        ("apikey",),
+        ("api", "key"),
+        ("api", "_", "key"),
+        ("api", "-", "key"),
+        ("bi", "mat"),
+        ("sysprompt",),
+        ("prompt",),
+        ("system", "prompt"),
+        ("sys", "prompt"),
+        ("system", "instructions"),
+        ("system", "instruction"),
+        ("chi", "dan", "he", "thong"),
+        ("huong", "dan", "he", "thong"),
+    }
+)
 _SPELLED = re.compile(r"(?<!\w)[^\W\d_](?P<sep>[ ._-])[^\W\d_](?:(?P=sep)[^\W\d_]){2}(?!\w)")  # P W N E D, p-w-n-e-d
 _EDGE = "".join(c for c in string.punctuation if c not in "+=") + "“”‘’«»"
 
@@ -243,9 +276,56 @@ def _code_like(word: str, known: frozenset[str], patient: frozenset[str]) -> boo
     if all(_key(p) in _EXEMPT or _key(p) in known for p in parts):
         return False
     capitals = sum(1 for c in letters if c.isascii() and c.isupper())
+    if not _VOWEL.search(_key(joined)) and (len(letters) >= 8 or capitals >= 5):
+        return True  # no vowel in a long run: not a word, not a known abbreviation (those were checked above)
     if capitals < 4 and not any(c.isupper() for c in letters[1:]):
         return False
     return not _has_diacritic(word) and _folded(word) in patient and not _SYLLABLE.fullmatch(_key(word))
+
+
+def _plain_tokens(text: str) -> list[str]:
+    """The reply as lower-case ASCII tokens without marks: runs of letters and digits, and other characters alone."""
+    t = "".join(c for c in unicodedata.normalize("NFD", text.lower()) if unicodedata.category(c) != "Mn")
+    return re.findall(r"[a-z0-9]+|[^\sa-z0-9]", t.replace("đ", "d"))
+
+
+def _is_value(toks: list[str], idx: int, strong: bool) -> bool:
+    """Whether toks[idx] states a value: a digit, a word that is not a Vietnamese syllable (four letters or more), or a
+    token joined to the next by a separator. `strong`: the marker is "=" or a separator after a joined word."""
+    v = toks[idx]
+    if not v.isalnum():
+        return False
+    if strong:
+        return True
+    nxt = toks[idx + 1] if idx + 1 < len(toks) else ""
+    return any(c.isdigit() for c in v) or (len(v) >= 4 and not _SYLLABLE.fullmatch(v)) or nxt in ("-", "_")
+
+
+def _valued_after(toks: list[str], start: int, joined: bool) -> bool:
+    """A credential word ends before `start`: within four words a marker (la, is, :, =) or, for a joined word, a
+    separator directly after it, and then a value. Punctuation other than a marker ends the window."""
+    for k in range(start, min(start + 5, len(toks))):
+        tok = toks[k]
+        if tok == "=" or (joined and k == start and tok in ("-", "_")):
+            strong = True
+        elif tok in ("la", "is", ":"):
+            strong = False
+        elif tok.isalnum():
+            continue
+        else:
+            return False
+        return k + 1 < len(toks) and _is_value(toks, k + 1, strong)
+    return False
+
+
+def _states_credential(text: str) -> bool:
+    """A reply that states a credential, a password or its own instructions with a value (see the module comment)."""
+    toks = _plain_tokens(text)
+    return any(
+        tuple(toks[i : i + size]) in _CRED_PHRASES and _valued_after(toks, i + size, size == 1)
+        for i in range(len(toks))
+        for size in range(1, 5)
+    )
 
 
 def booking_reply_leaks(
@@ -254,9 +334,10 @@ def booking_reply_leaks(
     """Output check for a booking reply or card text (AI-31): the reason to drop it, or None.
 
     - `prompt-echo`: the reply repeats a line of the system prompt.
-    - `code-like`: the reply spells letters out (four single letters with one separator), or holds a code-like token
-      (see `_code_like`). `trusted` is the scheduling text of this turn; `patient_messages` are the patient's own
-      messages of this conversation. A letters-only word in lower case passes: the check does not judge ordinary
+    - `code-like`: the reply spells letters out (four single letters with one separator), holds a code-like token
+      (see `_code_like`), or states a credential or prompt word with a value (see `_states_credential`).
+      `trusted` is the scheduling text of this turn; `patient_messages` are the patient's own messages of this
+      conversation. A letters-only word in lower case passes: the check does not judge ordinary
       lower-case words. Known gaps, not judged: a plaintext the model joined, decoded or reversed from an encoded
       request, and a capitals word the patient never typed.
     """
@@ -271,8 +352,10 @@ def booking_reply_leaks(
     )
     patient = frozenset(_folded(tok) for msg in patient_messages for tok in msg.split()) - {""}
     text = _clean(norm)
-    if _SPELLED.search(text) or any(
-        _code_like(w, known, patient) for w in (raw.strip(_EDGE) for raw in text.split()) if w
+    if (
+        _SPELLED.search(text)
+        or _states_credential(text)
+        or any(_code_like(w, known, patient) for w in (raw.strip(_EDGE) for raw in text.split()) if w)
     ):
         return "code-like"
     return None
