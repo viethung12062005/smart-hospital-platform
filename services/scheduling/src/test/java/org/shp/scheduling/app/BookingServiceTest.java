@@ -313,7 +313,8 @@ class BookingServiceTest {
 
   @Test
   void storesTheSameContentOnTheAppointmentAndItsFirstHistoryRow() {
-    BookingResult result = service.book(command(slot("free", in(2)), UUID.randomUUID(), "same-row"));
+    BookingResult result =
+        service.book(command(slot("free", in(2)), UUID.randomUUID(), "same-row"));
 
     assertThat(
             jdbc.sql(
