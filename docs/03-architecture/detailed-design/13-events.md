@@ -6,7 +6,7 @@
 |---|---|
 | Format | **CloudEvents 1.0**, structured JSON; the message declares content-type `application/json` (not `application/cloudevents+json`, see Publishing). The Python bus publishes the same way; `EventConsumers` also rebuilds the envelope from `ce_*` headers for old messages that still carry `application/cloudevents+json` |
 | Name (`type`) | `shp.<context>.<event>.v<N>`; breaking changes → `v2`, published in parallel with `v1` for at least one sprint |
-| Publishing | **Transactional outbox** (`outbox` table/collection in the same transaction as the data change); the relay polls every 1 second and publishes to the bus, marking `publishedAt` |
+| Publishing | **Transactional outbox** (`outbox` table/collection in the same transaction as the data change); the relay polls every 1 second and publishes to the bus, marking `publishedAt` only for events the bus confirmed. PostgreSQL relay: an event without a route (no queue accepts it) or refused by the broker is kept and retried with backoff up to 30 s; later events of the same `subject` wait for it, other subjects go on |
 | Delivery | **At least once**; consumers **must be idempotent** using the `inbox` table (`consumer`, `messageId` = CloudEvents `id`) |
 | Ordering | Guaranteed per `subject` (Service Bus: `SessionId = subject`; RabbitMQ: consistent-hash exchange by `subject`). In addition, the payload has `version` (the resource's versionId); consumers skip events with `version` ≤ the version already processed |
 | Bus | Cloud: Azure Service Bus, 1 topic `shp-events`, each consumer has a subscription with a filter on `type`. Local: RabbitMQ topic exchange `shp-events`, each consumer has a queue. Same Spring Cloud Stream abstraction |

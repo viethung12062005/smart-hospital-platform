@@ -125,9 +125,14 @@ CREATE TABLE outbox (
     occurred_at   timestamptz NOT NULL,
     published_at  timestamptz,
     attempts      smallint    NOT NULL DEFAULT 0,
-    last_error    text
+    last_error    text,
+    next_attempt_at timestamptz                           -- retry time of a failed row; NULL = never failed (V006)
 );
 CREATE INDEX ix_outbox_unpublished ON outbox (occurred_at) WHERE published_at IS NULL;
+-- V006: per-subject order check, due retries, and the failed rows that hold back their subject
+CREATE INDEX ix_outbox_unpublished_subject ON outbox (subject, occurred_at, id) WHERE published_at IS NULL;
+CREATE INDEX ix_outbox_retry_due ON outbox (next_attempt_at, id) WHERE published_at IS NULL AND next_attempt_at IS NOT NULL;
+CREATE INDEX ix_outbox_retry_subject ON outbox (subject, occurred_at, id) WHERE published_at IS NULL AND next_attempt_at IS NOT NULL;
 
 -- Idempotency for $book, $cancel, $reschedule
 CREATE TABLE idempotency_key (
@@ -190,8 +195,40 @@ UPDATE slot SET status = 'free', version_id = version_id + 1, last_updated = now
 |---|---|---|---|
 | Generate slots | 01:00 daily (Vietnam time) | `INSERT INTO slot ... ON CONFLICT DO NOTHING` for each weekly template, days from `horizon_end + 1` to today + 30 | Exclusion constraint blocks duplicates; safe to rerun |
 | Mark no-show | every 5 minutes | `UPDATE appointment SET status = 'noshow' ... WHERE id IN (SELECT id FROM appointment WHERE status = 'booked' AND end_at < now() - interval '30 minutes' LIMIT 500 FOR UPDATE SKIP LOCKED)` | Emits `appointment-status-changed.v1` |
-| Publish outbox | continuous (1-second poll) | `SELECT ... FROM outbox WHERE published_at IS NULL ORDER BY occurred_at LIMIT 100 FOR UPDATE SKIP LOCKED` | Multiple replicas run in parallel without duplication |
+| Publish outbox | continuous (1-second poll) | Claim query below (`OutboxRelay.CLAIM`), 100 rows, `FOR UPDATE SKIP LOCKED` | Multiple replicas run in parallel without duplication; at most one row per `subject` in a round |
 | Cleanup | 02:00 daily | delete published `outbox` > 7 days, `idempotency_key` > 24 hours, `free` slots past > 90 days | |
+
+Outbox claim, in outline (at least once, order per `subject`):
+
+```sql
+WITH candidates AS (
+    -- rows that never failed, without the later events of a failed subject
+    (SELECT id, occurred_at, subject, occurred_at AS due_at FROM outbox o
+      WHERE published_at IS NULL AND next_attempt_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM outbox f WHERE f.published_at IS NULL AND f.next_attempt_at IS NOT NULL
+                          AND f.subject = o.subject AND (f.occurred_at, f.id) < (o.occurred_at, o.id))
+      ORDER BY occurred_at, id LIMIT $window)
+    UNION ALL
+    -- failed rows whose retry time has come and that no older row of the subject blocks
+    (SELECT id, occurred_at, subject, next_attempt_at FROM outbox d
+      WHERE published_at IS NULL AND next_attempt_at <= $now
+        AND NOT EXISTS (SELECT 1 FROM outbox e WHERE e.published_at IS NULL AND e.subject = d.subject
+                          AND (e.occurred_at, e.id) < (d.occurred_at, d.id))
+      ORDER BY next_attempt_at, id LIMIT $window))
+SELECT o.* FROM candidates c JOIN outbox o ON o.id = c.id
+ WHERE o.published_at IS NULL AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= $now)
+   AND NOT EXISTS (SELECT 1 FROM outbox e WHERE e.published_at IS NULL AND e.subject = c.subject
+                     AND (e.occurred_at, e.id) < (c.occurred_at, c.id))      -- oldest of its subject only
+ ORDER BY c.due_at, c.id LIMIT 100
+   FOR UPDATE OF o SKIP LOCKED;
+```
+
+A row that is not confirmed gets `attempts + 1`, `last_error` and `next_attempt_at` (1 s, doubled each time, at most 30 s). The
+retry time is in the table, so it holds after a restart and on every replica. New events and due retries are taken in the order in
+which they became due, so neither starves the other.
+
+The relay keeps a transaction open while it waits for the broker, so the migration that adds the column sets
+`lock_timeout = '2s'`: it gives up rather than make new bookings queue behind its `ALTER TABLE`, and the next start retries.
 
 ## 4. Main read queries and indexes used
 

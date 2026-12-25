@@ -19,6 +19,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
+import org.shp.events.EventPublisher;
+import org.shp.events.StoredEvent;
 import org.shp.scheduling.domain.AgeBandClient;
 
 /** SCH-23 (US-015): the relay adds {@code ageBand} to appointment-booked, without blocking it. */
@@ -130,5 +132,90 @@ class AgeBandEnrichingPublisherTest {
 
     assertThat(published).containsExactly(cancelled);
     assertThat(lookups).hasValue(0);
+  }
+
+  @Test
+  void aBatchRewritesOnlyTheBookedEvent() {
+    var forwarded = new ArrayList<StoredEvent>();
+    EventPublisher delegate =
+        new EventPublisher() {
+          @Override
+          public void publish(CloudEvent e) {
+            throw new AssertionError("batch expected");
+          }
+
+          @Override
+          public List<RuntimeException> publishBatch(List<StoredEvent> events) {
+            forwarded.addAll(events);
+            return java.util.Collections.nCopies(events.size(), null);
+          }
+        };
+    AgeBandClient client = id -> Optional.of("40-49");
+    var batching = new AgeBandEnrichingPublisher(delegate, client, Clock.systemUTC());
+    var other = stored(event("shp.scheduling.appointment-cancelled.v1"));
+    var booked = stored(event(AgeBandEnrichingPublisher.BOOKED));
+
+    assertThat(batching.publishBatch(List.of(other, booked))).containsExactly(null, null);
+
+    assertThat(forwarded.get(0)).isSameAs(other);
+    assertThat(forwarded.get(1).toCloudEvent().data().path("ageBand").asString())
+        .isEqualTo("40-49");
+  }
+
+  @Test
+  void slowLookupsStopAtTheBatchBudgetAndTheRestIsNotAttempted() {
+    var now = new java.util.concurrent.atomic.AtomicReference<>(Instant.EPOCH);
+    Clock ticking =
+        new Clock() {
+          @Override
+          public java.time.ZoneId getZone() {
+            return ZoneOffset.UTC;
+          }
+
+          @Override
+          public Clock withZone(java.time.ZoneId zone) {
+            return this;
+          }
+
+          @Override
+          public Instant instant() {
+            return now.get();
+          }
+        };
+    AgeBandClient slow =
+        id -> {
+          now.set(now.get().plusSeconds(6));
+          return Optional.of("40-49");
+        };
+    EventPublisher delegate =
+        new EventPublisher() {
+          @Override
+          public void publish(CloudEvent e) {
+            throw new AssertionError("batch expected");
+          }
+
+          @Override
+          public List<RuntimeException> publishBatch(List<StoredEvent> events) {
+            return java.util.Collections.nCopies(events.size(), null);
+          }
+        };
+    var events =
+        java.util.stream.IntStream.range(0, 5)
+            .mapToObj(n ->
+                stored(
+                    CloudEvents.create(
+                        "scheduling",
+                        AgeBandEnrichingPublisher.BOOKED,
+                        "Appointment/" + n,
+                        Map.of("patientId", java.util.UUID.randomUUID().toString()))))
+            .toList();
+
+    // two look-ups of 6 s pass the 10 s budget: the other three rows wait for the next round
+    assertThat(new AgeBandEnrichingPublisher(delegate, slow, ticking).publishBatch(events))
+        .hasSize(2);
+  }
+
+  private static StoredEvent stored(CloudEvent e) {
+    return new StoredEvent(e.id(), e.type(), e.subject(), CloudEvents.toJson(e));
   }
 }

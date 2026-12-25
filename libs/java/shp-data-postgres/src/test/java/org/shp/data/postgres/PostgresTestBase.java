@@ -3,6 +3,8 @@ package org.shp.data.postgres;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
@@ -24,6 +26,9 @@ abstract class PostgresTestBase {
           DockerImageName.parse(
                   System.getenv().getOrDefault("SHP_TEST_POSTGRES_IMAGE", "postgres:16-alpine"))
               .asCompatibleSubstituteFor("postgres"));
+  static final Path RETRY_MIGRATION =
+      Path.of(
+          "../../../services/scheduling/src/main/resources/db/migration/V006__outbox_retry_time.sql");
   static final JdbcClient JDBC;
   static final TransactionTemplate TX;
 
@@ -38,6 +43,8 @@ abstract class PostgresTestBase {
         PostgresTestBase.class.getResourceAsStream(
             "/db/shp-messaging/postgres/V0_1__shp_messaging.sql")) {
       JDBC.sql(new String(in.readAllBytes(), StandardCharsets.UTF_8)).update();
+      // the retry column and the relay's indexes: the real scheduling migration, not a copy
+      JDBC.sql(Files.readString(RETRY_MIGRATION)).update();
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }

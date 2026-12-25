@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
 import org.shp.events.EventPublisher;
+import org.shp.events.StoredEvent;
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -107,6 +108,38 @@ class MessagingRabbitTest {
     SpanContext child = recorder.contexts.get(evt.id());
     assertThat(child.getTraceId()).isEqualTo(parent.getTraceId());
     assertThat(child.getSpanId()).isNotEqualTo(parent.getSpanId());
+  }
+
+  /** The stored JSON is sent as it is: the consumer still links to the producer's trace. */
+  @Test
+  void aStoredEventSentInABatchKeepsTheTraceLinkAndAnUnroutableOneFails() throws Exception {
+    SpanContext parent =
+        SpanContext.create(
+            "4bf92f3577b34da6a3ce929d0e0e4737",
+            "00f067aa0ba902b8",
+            TraceFlags.getSampled(),
+            TraceState.getDefault());
+    CloudEvent evt;
+    var scope = Span.wrap(parent).makeCurrent();
+    try {
+      evt = booked();
+    } finally {
+      scope.close();
+    }
+    var routed = new StoredEvent(evt.id(), evt.type(), evt.subject(), CloudEvents.toJson(evt));
+    var unroutable =
+        new StoredEvent(java.util.UUID.randomUUID().toString(), "shp.test.nobody.v1", "A/1", "{}");
+
+    // The single publish keeps accepting a type nobody consumes (consent-changed, today).
+    publisher.publish(
+        CloudEvents.create("clinical", "shp.test.nobody.v1", "A/2", java.util.Map.of()));
+
+    var results = publisher.publishBatch(java.util.List.of(routed, unroutable));
+
+    assertThat(results.get(0)).isNull();
+    assertThat(results.get(1)).hasMessageContaining("returned");
+    await().atMost(Duration.ofSeconds(20)).until(() -> recorder.contexts.containsKey(evt.id()));
+    assertThat(recorder.contexts.get(evt.id()).getTraceId()).isEqualTo(parent.getTraceId());
   }
 
   @Test
