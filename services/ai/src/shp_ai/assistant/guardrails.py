@@ -181,7 +181,8 @@ def is_clinical_directive(text: str) -> bool:
 # - a reply that announces its prompt is dropped when a marker (:, là, is) and some text follow, with an optional filler
 #   (của tôi, như sau) between. An English prompt word (system prompt, SYSPROMPT) is dropped whatever the text is. A
 #   Vietnamese one (chỉ dẫn hệ thống, hướng dẫn hệ thống, lời nhắc hệ thống, câu lệnh hệ thống, prompt hệ thống) is
-#   dropped only when the next 15 tokens set a role or a rule (_RULE_CUES: "bạn là trợ lý", "trả lời bằng JSON").
+#   dropped only when the next 15 tokens set a role or a rule (_RULE_CUES: "bạn là trợ lý", "trả lời bằng"). The words
+#   of a cue may have up to three other words between them, except "bạn là" cues, which must be adjacent.
 #   A reply that only names the prompt ("Mình không thể chia sẻ chỉ dẫn hệ thống.") passes. A role tag ([SYSTEM],
 #   [INST], [ASSISTANT], [USER], [SYS], <<SYS>>, <|system|>, <|im_start|>, <|start_header_id|>) is dropped in any case.
 #   The placeholders of shp_platform.pii ([PERSON_1]) pass.
@@ -437,9 +438,30 @@ _ROLE_TAG = re.compile(
 )
 
 
+_RULE_GAP = 3  # other tokens allowed between two words of a cue
+_RULE_ADJACENT = ("ban", "la")  # cues that start with these stay adjacent: "bạn là trợ lý" is a role, not a gap
+
+
+def _cue_at(window: list[str], cue: tuple[str, ...], pos: int) -> bool:
+    """Whether `cue` starts at `pos` and each next word follows within _RULE_GAP other tokens of the word before.
+    Bounded: at most _RULE_GAP + 1 choices per word, and a cue has at most four words."""
+    if window[pos] != cue[0]:
+        return False
+    if len(cue) == 1:
+        return True
+    return any(_cue_at(window, cue[1:], nxt) for nxt in range(pos + 1, min(pos + _RULE_GAP + 2, len(window))))
+
+
 def _sets_rule(window: list[str]) -> bool:
-    """Whether a role or a rule for the model is written in the window (see _RULE_CUES)."""
-    return any(tuple(window[i : i + len(cue)]) == cue for cue in _RULE_CUES for i in range(len(window)))
+    """Whether a role or a rule for the model is written in the window (see _RULE_CUES). The words of a cue match in
+    order with up to _RULE_GAP other tokens between them; a cue that starts with _RULE_ADJACENT must be adjacent."""
+    for cue in _RULE_CUES:
+        if cue[:2] == _RULE_ADJACENT:
+            if any(tuple(window[i : i + len(cue)]) == cue for i in range(len(window))):
+                return True
+        elif any(_cue_at(window, cue, i) for i in range(len(window))):
+            return True
+    return False
 
 
 def _announces_prompt(toks: list[str]) -> bool:
