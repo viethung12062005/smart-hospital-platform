@@ -71,27 +71,41 @@ class CareRelationshipTest {
   void statusOfAnUnknownSourceIsUnchanged() {
     assertThat(empty.withStatus(CareRelationship.APPOINTMENT, "a9", "cancelled", 5))
         .isSameAs(empty);
-    assertThat(empty.ended(CareRelationship.APPOINTMENT, "a9", "cancelled")).isSameAs(empty);
   }
 
   @Test
-  void endedIgnoresTheVersionButKeepsIt() {
-    var r =
-        empty
-            .with(appt("a1", "booked", T1, 7))
-            .ended(CareRelationship.APPOINTMENT, "a1", "cancelled");
+  void endedOfAnUnknownSourceRecordsATombstoneWithNoCare() {
+    var r = empty.ended(CareRelationship.APPOINTMENT, "a9", "cancelled", T1);
+    assertThat(r.validUntil()).isEmpty();
     assertThat(r.sources())
         .singleElement()
         .satisfies(s -> {
           assertThat(s.status()).isEqualTo("cancelled");
-          assertThat(s.version()).isEqualTo(7);
+          assertThat(s.at()).isEqualTo(T1);
+          assertThat(s.version()).isEqualTo(Long.MAX_VALUE);
+        });
+    assertThat(r.with(appt("a9", "booked", T2, 1))).isSameAs(r);
+  }
+
+  @Test
+  void endedIgnoresTheVersionAndIsFinal() {
+    var r =
+        empty
+            .with(appt("a1", "booked", T1, 7))
+            .ended(CareRelationship.APPOINTMENT, "a1", "cancelled", T1);
+    assertThat(r.sources())
+        .singleElement()
+        .satisfies(s -> {
+          assertThat(s.status()).isEqualTo("cancelled");
+          assertThat(s.version()).isEqualTo(Long.MAX_VALUE);
         });
     assertThat(r.validUntil()).isEmpty();
+    assertThat(r.with(appt("a1", "booked", T2, 8))).isSameAs(r);
   }
 
   @Test
   void endedNeedsAnEndingStatus() {
-    assertThatThrownBy(() -> empty.ended(CareRelationship.APPOINTMENT, "a1", "booked"))
+    assertThatThrownBy(() -> empty.ended(CareRelationship.APPOINTMENT, "a1", "booked", T1))
         .isInstanceOf(IllegalArgumentException.class);
   }
 }

@@ -10,6 +10,7 @@ import java.util.Objects;
 import java.util.Optional;
 import org.bson.Document;
 import org.shp.clinical.app.ClinicalReads;
+import org.shp.clinical.domain.CareRelationship;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -282,10 +283,15 @@ public class MongoClinicalReads implements ClinicalReads {
   }
 
   /** {@code via} is the type of the most recent source that is not cancelled. */
+  private static boolean endedStatus(Document source) {
+    String status = source.getString("status");
+    return status != null && CareRelationship.ENDED.contains(status);
+  }
+
   static CareRow toCare(Document d) {
     String via =
         d.getList("sources", Document.class, List.of()).stream()
-            .filter(s -> !"cancelled".equals(s.getString("status")))
+            .filter(s -> !endedStatus(s))
             .filter(s -> s.getDate("at") != null)
             .max(Comparator.comparing(s -> s.getDate("at")))
             .map(s -> s.getString("type"))

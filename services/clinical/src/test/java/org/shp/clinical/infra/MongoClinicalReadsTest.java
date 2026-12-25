@@ -80,6 +80,21 @@ class MongoClinicalReadsTest {
   }
 
   @Test
+  void careViaSkipsAMissedAppointment() {
+    Date until = Date.from(Instant.parse("2027-11-20T02:00:00Z"));
+    Document row =
+        new Document("_id", "p1|q1")
+            .append("validUntil", until)
+            .append(
+                "sources",
+                List.of(
+                    source("encounter", "finished", "2026-11-12T02:00:00Z"),
+                    source("appointment", "noshow", "2026-11-15T02:00:00Z")));
+    assertThat(MongoClinicalReads.toCare(row))
+        .isEqualTo(new CareRow(until.toInstant(), "encounter"));
+  }
+
+  @Test
   void careIdIsPractitionerThenPatient() {
     assertThat(MongoClinicalReads.careId("p1", "q1")).isEqualTo("p1|q1");
   }

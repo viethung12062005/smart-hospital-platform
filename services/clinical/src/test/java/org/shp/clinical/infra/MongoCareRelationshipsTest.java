@@ -36,6 +36,16 @@ class MongoCareRelationshipsTest {
     Document d = MongoCareRelationships.toDocument(r);
     assertThat(d.containsKey("validUntil")).isTrue();
     assertThat(d.get("validUntil")).isNull();
+    assertThat(MongoCareRelationships.fromDocument(d)).isEqualTo(r);
+  }
+
+  @Test
+  void rescheduleTombstoneRoundTripsWithNullValidUntil() {
+    var r = CareRelationship.empty("p1", "q1").ended("appointment", "a1", "cancelled", T1);
+    Document d = MongoCareRelationships.toDocument(r);
+    assertThat(d.containsKey("validUntil")).isTrue();
+    assertThat(d.get("validUntil")).isNull();
+    assertThat(MongoCareRelationships.fromDocument(d)).isEqualTo(r);
   }
 
   @Test
