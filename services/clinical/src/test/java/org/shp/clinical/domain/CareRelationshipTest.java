@@ -88,7 +88,7 @@ class CareRelationshipTest {
   }
 
   @Test
-  void endedIgnoresTheVersionButKeepsIt() {
+  void endedIgnoresTheVersionAndIsFinal() {
     var r =
         empty
             .with(appt("a1", "booked", T1, 7))
@@ -97,9 +97,10 @@ class CareRelationshipTest {
         .singleElement()
         .satisfies(s -> {
           assertThat(s.status()).isEqualTo("cancelled");
-          assertThat(s.version()).isEqualTo(7);
+          assertThat(s.version()).isEqualTo(Long.MAX_VALUE);
         });
     assertThat(r.validUntil()).isEmpty();
+    assertThat(r.with(appt("a1", "booked", T2, 8))).isSameAs(r);
   }
 
   @Test

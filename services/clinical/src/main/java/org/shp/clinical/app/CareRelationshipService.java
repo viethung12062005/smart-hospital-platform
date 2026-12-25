@@ -1,6 +1,7 @@
 package org.shp.clinical.app;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Set;
 import org.shp.clinical.domain.CareRelationship;
 import org.shp.clinical.domain.CareRelationship.Source;
@@ -67,29 +68,41 @@ public class CareRelationshipService {
     saveIfChanged(current, next);
   }
 
-  /** E3: one event = cancel the old appointment + book the new one (13 §3). */
+  /**
+   * E3: one event = cancel the old appointment + book the new one (13 §3). The new slot may belong
+   * to another practitioner and the event names only that one, so the old appointment is ended in
+   * whichever document holds it.
+   *
+   * <p>When none holds it yet (this event overtook the booking), the old practitioner is unknown.
+   * The tombstone then goes to the new practitioner's document, which this event writes anyway:
+   * {@link #addAppointment} looks in every document of the patient, so it still stops the late
+   * booking.
+   */
   void onRescheduled(JsonNode data) {
     String practitionerId = text(data, "practitionerId");
     String patientId = text(data, "patientId");
-    var current =
-        store
-            .find(practitionerId, patientId)
-            .orElse(CareRelationship.empty(practitionerId, patientId));
-    var next =
-        current
-            .ended(
-                CareRelationship.APPOINTMENT,
-                text(data, "oldAppointmentId"),
-                "cancelled",
-                Instant.parse(text(data, "oldStart")))
-            .with(
-                new Source(
-                    CareRelationship.APPOINTMENT,
-                    text(data, "newAppointmentId"),
-                    "booked",
-                    Instant.parse(text(data, "newStart")),
-                    version(data)));
-    saveIfChanged(current, next);
+    String oldAppointmentId = text(data, "oldAppointmentId");
+    Instant oldStart = Instant.parse(text(data, "oldStart"));
+    List<CareRelationship> holders =
+        store.findBySource(patientId, CareRelationship.APPOINTMENT, oldAppointmentId);
+    if (holders.isEmpty()) {
+      holders =
+          List.of(
+              store
+                  .find(practitionerId, patientId)
+                  .orElse(CareRelationship.empty(practitionerId, patientId)));
+    }
+    for (CareRelationship current : holders) {
+      saveIfChanged(
+          current,
+          current.ended(CareRelationship.APPOINTMENT, oldAppointmentId, "cancelled", oldStart));
+    }
+    addAppointment(
+        practitionerId,
+        patientId,
+        text(data, "newAppointmentId"),
+        Instant.parse(text(data, "newStart")),
+        version(data));
   }
 
   /**
@@ -110,9 +123,20 @@ public class CareRelationshipService {
     }
   }
 
-  /** Adds or refreshes an appointment source (also used for the new appointment of E3). */
+  /**
+   * Adds or refreshes an appointment source (also used for the new appointment of E3). Does nothing
+   * when any document of the patient has this appointment ended at this version or a newer one: a
+   * later reschedule may have left its tombstone under another practitioner.
+   */
   private void addAppointment(
       String practitionerId, String patientId, String appointmentId, Instant start, long version) {
+    boolean alreadyEnded =
+        store.findBySource(patientId, CareRelationship.APPOINTMENT, appointmentId).stream()
+            .flatMap(r -> r.source(CareRelationship.APPOINTMENT, appointmentId).stream())
+            .anyMatch(s -> CareRelationship.ENDED.contains(s.status()) && s.version() >= version);
+    if (alreadyEnded) {
+      return;
+    }
     var current =
         store
             .find(practitionerId, patientId)

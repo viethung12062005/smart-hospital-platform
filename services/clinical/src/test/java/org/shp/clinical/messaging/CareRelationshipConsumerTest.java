@@ -20,6 +20,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.shp.clinical.app.CareRelationshipService;
 import org.shp.clinical.app.CareRelationships;
 import org.shp.clinical.domain.CareRelationship;
@@ -46,6 +48,10 @@ class CareRelationshipConsumerTest {
   static final String APPT_2 = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e05";
   static final Instant START_1 = Instant.parse("2026-12-03T01:15:00Z");
   static final Instant START_2 = Instant.parse("2026-12-10T01:15:00Z");
+  static final Instant START_3 = Instant.parse("2026-12-17T01:15:00Z");
+  static final String PRAC_2 = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e13";
+  static final String PRAC_3 = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e23";
+  static final String APPT_3 = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e15";
 
   /** In-memory {@code care_relationships}, counting writes. */
   static final class MemoryStore implements CareRelationships {
@@ -238,6 +244,61 @@ class CareRelationshipConsumerTest {
         .contains(Instant.parse("2026-12-04T01:15:00Z").plus(CareRelationship.VALIDITY));
   }
 
+  // ---------- E3 across practitioners: the new slot may be another doctor's ----------
+
+  @Test
+  void rescheduleToAnotherPractitionerMovesCare() throws IOException {
+    deliver(booked(APPT_1, START_1, 1));
+    deliver(rescheduled(APPT_1, APPT_2, PRAC_2, START_1, START_2));
+
+    assertThat(validUntil(PRAC)).isEmpty();
+    assertThat(validUntil(PRAC_2)).contains(START_2.plus(CareRelationship.VALIDITY));
+    assertThat(status(PRAC, APPT_1)).isEqualTo("cancelled");
+  }
+
+  @Test
+  void rescheduleToAnotherPractitionerKeepsOtherCareOfTheOldOne() throws IOException {
+    deliver(booked(APPT_3, START_1, 1));
+    deliver(booked(APPT_1, START_2, 1));
+    deliver(rescheduled(APPT_1, APPT_2, PRAC_2, START_2, START_3));
+
+    assertThat(validUntil(PRAC)).contains(START_1.plus(CareRelationship.VALIDITY));
+    assertThat(status(PRAC, APPT_1)).isEqualTo("cancelled");
+    assertThat(validUntil(PRAC_2)).contains(START_3.plus(CareRelationship.VALIDITY));
+  }
+
+  @Test
+  void rescheduleToAnotherPractitionerBeforeTheBookingGivesNoCareToTheOldOne() throws IOException {
+    deliver(rescheduled(APPT_1, APPT_2, PRAC_2, START_1, START_2));
+    deliver(booked(APPT_1, START_1, 1));
+
+    assertThat(validUntil(PRAC)).isEmpty();
+    assertThat(validUntil(PRAC_2)).contains(START_2.plus(CareRelationship.VALIDITY));
+  }
+
+  /** A (P1) → B (P2) → C (P3): every delivery order of the three events leaves only C active. */
+  @ParameterizedTest
+  @ValueSource(strings = {"012", "021", "102", "120", "201", "210"})
+  void twoReschedulesInAnyOrderLeaveOnlyTheLastAppointment(String order) throws IOException {
+    List<CloudEvent> events =
+        List.of(
+            booked(APPT_1, START_1, 1),
+            rescheduled(APPT_1, APPT_2, PRAC_2, START_1, START_2),
+            rescheduled(APPT_2, APPT_3, PRAC_3, START_2, START_3));
+    for (char i : order.toCharArray()) {
+      deliver(events.get(i - '0'));
+    }
+
+    assertThat(validUntil(PRAC)).isEmpty();
+    assertThat(validUntil(PRAC_2)).isEmpty();
+    assertThat(validUntil(PRAC_3)).contains(START_3.plus(CareRelationship.VALIDITY));
+    assertThat(store.rows.values())
+        .flatExtracting(CareRelationship::sources)
+        .filteredOn(s -> !CareRelationship.ENDED.contains(s.status()))
+        .extracting(CareRelationship.Source::id)
+        .containsExactly(APPT_3);
+  }
+
   // ---------- E5: no-show ends the source, fulfilled keeps it ----------
 
   @Test
@@ -299,6 +360,35 @@ class CareRelationshipConsumerTest {
     data.put("end", start.plusSeconds(900).toString());
     data.put("version", version);
     return event("appointment-booked", data);
+  }
+
+  /** As scheduling publishes it: new appointment, version 1, the practitioner of the new slot. */
+  CloudEvent rescheduled(
+      String oldId, String newId, String newPractitionerId, Instant oldStart, Instant newStart)
+      throws IOException {
+    ObjectNode data = example("appointment-rescheduled");
+    data.put("oldAppointmentId", oldId);
+    data.put("newAppointmentId", newId);
+    data.put("practitionerId", newPractitionerId);
+    data.put("patientId", PAT);
+    data.put("oldStart", oldStart.toString());
+    data.put("newStart", newStart.toString());
+    data.put("newEnd", newStart.plusSeconds(900).toString());
+    data.put("version", 1);
+    return event("appointment-rescheduled", data);
+  }
+
+  Optional<Instant> validUntil(String practitionerId) {
+    return store.find(practitionerId, PAT).flatMap(CareRelationship::validUntil);
+  }
+
+  String status(String practitionerId, String appointmentId) {
+    return store
+        .find(practitionerId, PAT)
+        .orElseThrow()
+        .source("appointment", appointmentId)
+        .orElseThrow()
+        .status();
   }
 
   CloudEvent cancelled(String appointmentId, long version) throws IOException {

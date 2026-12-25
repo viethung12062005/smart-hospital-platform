@@ -90,26 +90,18 @@ public record CareRelationship(String practitionerId, String patientId, List<Sou
   }
 
   /**
-   * Ends a source whatever its version: E3 replaces the old appointment but carries the version of
-   * the NEW one, which says nothing about the old one's version. When the source is not known yet,
-   * records a tombstone at {@link Long#MAX_VALUE} so a late booking of the replaced appointment
-   * cannot activate it.
+   * Ends a source for good, whatever its version: E3 replaces the old appointment but carries the
+   * version of the NEW one, which says nothing about the old one's version. The source gets {@link
+   * Long#MAX_VALUE} because a replaced appointment is never booked again (the new one has its own
+   * id), so no late event may reactivate it. An unknown source is recorded as a tombstone at {@code
+   * at}; a known one keeps its time.
    */
   public CareRelationship ended(String type, String id, String status, Instant at) {
     if (!ENDED.contains(status)) {
       throw new IllegalArgumentException("not an ending status: " + status);
     }
-    return source(type, id)
-        .map(s -> replace(new Source(s.type(), s.id(), status, s.at(), s.version())))
-        .orElseGet(() -> with(new Source(type, id, status, at, Long.MAX_VALUE)));
-  }
-
-  private CareRelationship replace(Source source) {
-    List<Source> next = new ArrayList<>();
-    for (Source s : sources) {
-      next.add(s.type().equals(source.type()) && s.id().equals(source.id()) ? source : s);
-    }
-    return new CareRelationship(practitionerId, patientId, next);
+    Instant time = source(type, id).map(Source::at).orElse(at);
+    return with(new Source(type, id, status, time, Long.MAX_VALUE));
   }
 
   /** {@code max(at) + 365 days} over the sources that still count; empty = no care. */
