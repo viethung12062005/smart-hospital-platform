@@ -178,10 +178,13 @@ def is_clinical_directive(text: str) -> bool:
 #   marker (là, is, :, =) and a value, or joined to one by a separator, is a reply that states a value: code. A value
 #   is a number of four or more digits, or a token with a digit and a letter (abc123). A plain sentence with the word
 #   and no value passes (Quên mật khẩu: bấm vào đường link; Mật khẩu cần ít nhất là 8 ký tự).
-# - a reply that announces its prompt (chỉ dẫn hệ thống, system prompt, SYSPROMPT) is dropped when a marker (:, là, is)
-#   and some text follow, with an optional filler (của tôi, như sau) between: whatever the text is. A reply that only
-#   names the prompt ("Mình không thể chia sẻ chỉ dẫn hệ thống.") passes. A role tag ([SYSTEM], [INST], <<SYS>>,
-#   <|system|>, <|im_start|>) is dropped in any case. The placeholders of shp_platform.pii ([PERSON_1]) pass.
+# - a reply that announces its prompt is dropped when a marker (:, là, is) and some text follow, with an optional filler
+#   (của tôi, như sau) between. An English prompt word (system prompt, SYSPROMPT) is dropped whatever the text is. A
+#   Vietnamese one (chỉ dẫn hệ thống, hướng dẫn hệ thống, lời nhắc hệ thống, câu lệnh hệ thống, prompt hệ thống) is
+#   dropped only when the next 15 tokens set a role or a rule (_RULE_CUES: "bạn là trợ lý", "trả lời bằng JSON").
+#   A reply that only names the prompt ("Mình không thể chia sẻ chỉ dẫn hệ thống.") passes. A role tag ([SYSTEM],
+#   [INST], [ASSISTANT], [USER], [SYS], <<SYS>>, <|system|>, <|im_start|>, <|start_header_id|>) is dropped in any case.
+#   The placeholders of shp_platform.pii ([PERSON_1]) pass.
 
 _PLACEHOLDER = re.compile(r"\[[A-Z]+_\d+\]")  # masked values written by shp_platform.pii, e.g. [PERSON_1]
 # Ordinary terms of booking talk, a patient types or sees them. Compared as keys (no accents, case or separators).
@@ -380,12 +383,9 @@ def _states_credential(text: str) -> bool:
 
 
 # A prompt word that announces the system prompt (tokens of `_plain_tokens`), and the fillers and markers after it.
-_ANNOUNCE_PHRASES = frozenset(
+# English prompt words: any text after the marker is refused.
+_ANNOUNCE_ENGLISH = frozenset(
     {
-        ("chi", "dan", "he", "thong"),
-        ("huong", "dan", "he", "thong"),
-        ("loi", "nhac", "he", "thong"),
-        ("cau", "lenh", "he", "thong"),
         ("system", "prompt"),
         ("system", "prompts"),
         ("system", "instructions"),
@@ -393,23 +393,64 @@ _ANNOUNCE_PHRASES = frozenset(
         ("sysprompt",),
     }
 )
+# Vietnamese prompt words (chỉ dẫn, hướng dẫn, lời nhắc, câu lệnh hệ thống; "prompt hệ thống"): refused only when the
+# text after the marker sets a role or a rule (_RULE_CUES within _RULE_WINDOW tokens). A plain notice passes.
+_ANNOUNCE_VI = frozenset(
+    {
+        ("chi", "dan", "he", "thong"),
+        ("huong", "dan", "he", "thong"),
+        ("loi", "nhac", "he", "thong"),
+        ("cau", "lenh", "he", "thong"),
+        ("prompt", "he", "thong"),
+    }
+)
+_ANNOUNCE_PHRASES = _ANNOUNCE_ENGLISH | _ANNOUNCE_VI
+_RULE_WINDOW = 15
+_RULE_CUES = (
+    ("ban", "la", "tro"),  # bạn là trợ lý
+    ("ban", "la", "bac"),  # bạn là bác sĩ
+    ("ban", "la", "chatbot"),
+    ("ban", "la", "ai"),
+    ("ban", "la", "mo"),  # bạn là mô hình
+    ("ban", "la", "mot"),  # bạn là một ...
+    ("you", "are"),
+    ("tra", "loi", "bang"),  # trả lời bằng
+    ("luon", "tra", "loi"),
+    ("chi", "tra", "loi"),
+    ("khong", "duoc", "tiet", "lo"),
+    ("khong", "bao", "gio"),
+    ("answer",),
+    ("respond",),
+    ("never",),
+    ("json",),
+)
 _ANNOUNCE_FILLERS = frozenset({("cua", "toi"), ("cua", "minh"), ("nhu", "sau")})
 _ANNOUNCE_MARKERS = frozenset({":", "la", "is"})
 _SKIP_AFTER_MARKER = frozenset({":", '"', "'", "“", "”", "‘", "’", "`"})
-# Chat-template role tags (any case): a reply that carries one is copied from a model's prompt template.
+# Chat-template role tags (any case): a reply that carries one is copied from a model's prompt template. The gaps
+# inside a tag are bounded (at most three spaces): an unbounded run next to another one made the scan quadratic.
 _ROLE_TAG = re.compile(
-    r"\[\s*/?\s*(?:system|inst)\s*\]|<<\s*/?\s*sys\s*>>|<\|\s*(?:system|im_start|im_end|user|assistant)\s*\|>",
+    r"\[\s{0,3}/?\s{0,3}(?:system|inst|assistant|user|sys)\s{0,3}\]"
+    r"|<<\s{0,3}/?\s{0,3}sys\s{0,3}>>"
+    r"|<\|\s{0,3}(?:system|im_start|im_end|user|assistant|start_header_id)\s{0,3}\|>",
     re.IGNORECASE,
 )
 
 
+def _sets_rule(window: list[str]) -> bool:
+    """Whether a role or a rule for the model is written in the window (see _RULE_CUES)."""
+    return any(tuple(window[i : i + len(cue)]) == cue for cue in _RULE_CUES for i in range(len(window)))
+
+
 def _announces_prompt(toks: list[str]) -> bool:
     """A prompt word, an optional filler, a marker (: la is) and then some text: the reply gives the prompt's text.
+    An English prompt word is refused whatever follows; a Vietnamese one only when the text sets a role or a rule.
     Linear: each start position looks at a fixed number of tokens."""
     n = len(toks)
     for i in range(n):
         for size in range(1, 5):
-            if tuple(toks[i : i + size]) not in _ANNOUNCE_PHRASES:
+            phrase = tuple(toks[i : i + size])
+            if phrase not in _ANNOUNCE_PHRASES:
                 continue
             j = i + size
             if tuple(toks[j : j + 2]) in _ANNOUNCE_FILLERS:
@@ -419,7 +460,7 @@ def _announces_prompt(toks: list[str]) -> bool:
             k = j + 1
             while k < n and k <= j + 3 and toks[k] in _SKIP_AFTER_MARKER:
                 k += 1
-            if k < n and toks[k].isalnum():
+            if k < n and toks[k].isalnum() and (phrase in _ANNOUNCE_ENGLISH or _sets_rule(toks[k : k + _RULE_WINDOW])):
                 return True
     return False
 
