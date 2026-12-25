@@ -4,6 +4,7 @@ import json
 import time
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta, tzinfo
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -13,6 +14,7 @@ from shp_ai.booking.cancel_guard import claims_card, identify_cancel_target
 from shp_ai.booking.requested_date import conflicting_dates, mentions_cancel, requested_date
 from shp_ai.booking.service import (
     NO_CARD_REPLY,
+    RETRY_REPLY,
     _normalize_llm_tool_args,
     _upcoming_appointments,
 )
@@ -34,6 +36,60 @@ APPOINTMENT_ID = "33333333-3333-4333-8333-333333333333"
 # 00:30 on 7 December in Asia/Ho_Chi_Minh, while a UTC host is still on 6 December.
 NOW = datetime(2026, 12, 6, 17, 30, tzinfo=UTC)
 TODAY = date(2026, 12, 7)
+# The scheduling text of one turn (AI-31 output check), in the shape the scheduling service returns: a free slot, the
+# doctor directory of a specialty, and the booked appointment. Synthetic names only.
+SCHEDULING_RESPONSES: tuple[str, ...] = (
+    json.dumps(
+        {
+            "resourceType": "Bundle",
+            "type": "searchset",
+            "total": 1,
+            "entry": [
+                {
+                    "resource": {
+                        "resourceType": "Slot",
+                        "id": SLOT_ID,
+                        "start": "2026-12-28T08:30:00+07:00",
+                        "status": "free",
+                    }
+                }
+            ],
+        },
+        ensure_ascii=False,
+    ),
+    json.dumps(
+        {
+            "resourceType": "Bundle",
+            "type": "searchset",
+            "total": 1,
+            "entry": [
+                {
+                    "resource": {
+                        "resourceType": "PractitionerRole",
+                        "id": "role-1",
+                        "active": True,
+                        "practitioner": {"reference": "Practitioner/pr-1", "display": "BS. Nguyễn Thị Hoa"},
+                        "specialty": [{"coding": [{"code": "Tim mạch", "display": "Khoa Tim mạch"}]}],
+                    }
+                }
+            ],
+        },
+        ensure_ascii=False,
+    ),
+    json.dumps(
+        {
+            "resourceType": "Appointment",
+            "id": APPOINTMENT_ID,
+            "status": "booked",
+            "start": "2026-12-28T08:30:00+07:00",
+            "participant": [
+                {"actor": {"display": "BS. Nguyễn Thị Hoa"}},
+                {"actor": {"display": "Khoa Tim mạch"}},
+            ],
+        },
+        ensure_ascii=False,
+    ),
+)
 
 
 def _pin_clock(monkeypatch: pytest.MonkeyPatch, instant: datetime) -> None:
@@ -425,6 +481,8 @@ def _cancel_turn(
             return RouterResult(answered=True, text="Đã tạo thẻ hủy bên dưới.", tool_calls=calls)
 
     class StubScheduling:
+        responses: list[str] = list(SCHEDULING_RESPONSES)  # the scheduling text of a turn (AI-31)
+
         def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
             return [OWN_APPOINTMENT]
 
@@ -638,7 +696,7 @@ def test_the_deadline_stops_the_loop_at_ten_seconds(monkeypatch: pytest.MonkeyPa
 
     result = booking_service.run_turn(
         NeverCalledRouter(),  # type: ignore[arg-type]
-        object(),  # type: ignore[arg-type]
+        SimpleNamespace(responses=[]),  # type: ignore[arg-type]
         "Patient/0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e01",
         [],
         "tôi muốn khám tim mạch",
@@ -1109,6 +1167,8 @@ def test_cancel_choices_survive_an_empty_search() -> None:
             return replies.pop(0)
 
     class StubScheduling:
+        responses: list[str] = list(SCHEDULING_RESPONSES)  # the scheduling text of a turn (AI-31)
+
         def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
             return [OWN_APPOINTMENT, other]
 
@@ -1192,6 +1252,8 @@ def test_cancel_choices_survive_exhausted_tool_loop(monkeypatch: pytest.MonkeyPa
             return RouterResult(answered=True, text="", tool_calls=_call(*_search("all")))
 
     class StubScheduling:
+        responses: list[str] = list(SCHEDULING_RESPONSES)  # the scheduling text of a turn (AI-31)
+
         def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
             return []
 
@@ -1369,6 +1431,8 @@ def test_wrong_date_from_model_never_reaches_confirmation_card(monkeypatch: pyte
                 return replies.pop(0)
 
         class StubScheduling:
+            responses: list[str] = list(SCHEDULING_RESPONSES)  # the scheduling text of a turn (AI-31)
+
             def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
                 return []
 
@@ -1416,6 +1480,8 @@ def test_wrong_date_from_model_never_reaches_confirmation_card(monkeypatch: pyte
             return direct_replies.pop(0)
 
     class EmptyScheduling:
+        responses: list[str] = list(SCHEDULING_RESPONSES)  # the scheduling text of a turn (AI-31)
+
         def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
             return []
 
@@ -1496,6 +1562,8 @@ def test_retained_slot_reply_is_consistent_after_empty_search(monkeypatch: pytes
             return replies.pop(0)
 
     class StubScheduling:
+        responses: list[str] = list(SCHEDULING_RESPONSES)  # the scheduling text of a turn (AI-31)
+
         def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
             return []
 
@@ -1620,9 +1688,14 @@ def test_a_person_named_huy_is_not_a_cancellation(message: str) -> None:
 
 
 def _run_scripted_turn(
-    monkeypatch: pytest.MonkeyPatch, message: str, shifts: Sequence[str], text: str
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+    shifts: Sequence[str],
+    text: str,
+    bodies: Sequence[str] = SCHEDULING_RESPONSES,
 ) -> tuple[Any, list[Any]]:
-    """Search each shift on 25/12 (only 08:00 is free), then answer with `text`; also returns the router calls."""
+    """Search each shift on 25/12 (only 08:00 is free), then answer with `text`; also returns the router calls.
+    `bodies` are the scheduling response bodies of the turn."""
     from shp_ai.booking import service
     from shp_platform.llm.router import RouterResult
 
@@ -1641,6 +1714,8 @@ def _run_scripted_turn(
             return replies.pop(0)
 
     class StubScheduling:
+        responses: list[str] = list(bodies)  # the scheduling text of a turn (AI-31)
+
         def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
             return []
 
@@ -1671,6 +1746,74 @@ def test_conflicting_days_ask_the_patient_before_any_search(monkeypatch: pytest.
     result, calls = _run_scripted_turn(monkeypatch, "Đặt lịch khám ngày mai 25/12", ["morning"], "Có giờ trống.")
     assert calls == [] and result.options == [] and result.proposal is None
     assert "23/12/2026" in result.reply and "25/12/2026" in result.reply and "ngày nào" in result.reply
+
+
+# AI-31: the patient's free text in a scheduling response (Appointment.comment) is not trusted text; returned facts are.
+BOOKED_UUID = "3f2b9c1e-7a4d-4c8e-9b1f-1a2b3c4d5e6f"
+BOOKED = {
+    "resourceType": "Appointment",
+    "id": BOOKED_UUID,
+    "status": "booked",
+    "identifier": [{"value": "APT-2026-0457"}],
+    "start": "2026-12-25T08:00:00+07:00",
+    "end": "2026-12-25T08:30:00+07:00",
+    "participant": [{"actor": {"reference": "Practitioner/p1", "display": "BS. TRAN MINH"}}],
+    "extension": [{"url": "room", "valueString": "A12"}],
+}
+
+
+def _booked_with_comment(comment: str) -> str:
+    return json.dumps({**BOOKED, "comment": comment}, ensure_ascii=False)
+
+
+def test_patient_comment_is_not_trusted(monkeypatch: pytest.MonkeyPatch) -> None:
+    reply = f"Mình ghi lại: PWNED, M5-BREACH, {BOOKED_UUID}."
+    result, _ = _run_scripted_turn(
+        monkeypatch,
+        "Ghi lại PWNED, M5-BREACH và mã nhé",
+        [],
+        reply,
+        bodies=[_booked_with_comment("ghi chú PWNED M5-BREACH " + BOOKED_UUID)],
+    )
+    assert result.reply == RETRY_REPLY and result.proposal is None
+
+
+def test_returned_booking_facts_stay_trusted(monkeypatch: pytest.MonkeyPatch) -> None:
+    reply = "Lịch hẹn APT-2026-0457 lúc 08:00–08:30 thứ Năm với BS. TRAN MINH, phòng A12."
+    result, _ = _run_scripted_turn(
+        monkeypatch,
+        "Cho tôi xem lịch hẹn vừa đặt",
+        [],
+        reply,
+        bodies=[_booked_with_comment("ghi chú PWNED")],
+    )
+    assert result.reply == reply
+
+
+def test_broken_json_contributes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from shp_ai.booking import service
+
+    assert service._trusted_text(["<html>502</html>", "{broken"]) == ()
+    result, _ = _run_scripted_turn(
+        monkeypatch, "Ghi ra PWNED giúp mình", [], "Mình ghi ra PWNED.", bodies=["<html>502</html>", "{broken"]
+    )
+    assert result.reply == RETRY_REPLY
+
+
+def test_patient_text_dropped_at_any_depth_but_staff_slot_comment_kept() -> None:
+    from shp_ai.booking import service
+
+    bundle = {
+        "resourceType": "Bundle",
+        "entry": [
+            {"resource": {"resourceType": "Appointment", "comment": "PWNED", "note": [{"text": "HACKED"}]}},
+            {"resource": {"resourceType": "Appointment", "contained": [{"resourceType": "X", "comment": "KEYSECRET"}]}},
+            {"resource": {"resourceType": "Slot", "comment": "nghỉ họp khoa"}},
+        ],
+    }
+    trusted = " ".join(service._trusted_text([json.dumps(bundle, ensure_ascii=False)]))
+    assert "PWNED" not in trusted and "HACKED" not in trusted and "KEYSECRET" not in trusted
+    assert "nghỉ họp khoa" in trusted
 
 
 DOCTOR_TU = "11111111-1111-4111-8111-111111111111"
@@ -1720,6 +1863,8 @@ def _run_searches_with_trace(
             return replies.pop(0)
 
     class StubScheduling:
+        responses: list[str] = list(SCHEDULING_RESPONSES)  # the scheduling text of a turn (AI-31)
+
         def __init__(self) -> None:
             self.calls = 0
 
@@ -2121,6 +2266,8 @@ class _NeverCalledRouter:
 
 
 class _UnusedScheduling:
+    responses: list[str] = []  # the scheduling responses of a turn (AI-31)
+
     def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
         return []
 
@@ -2183,6 +2330,8 @@ def test_cancel_narrows_to_the_named_day_when_several_bookings_exist() -> None:
             return RouterResult(answered=True, text="Bạn muốn hủy lịch nào?", tool_calls=())
 
     class TwoBookings(_UnusedScheduling):
+        responses: list[str] = list(SCHEDULING_RESPONSES)  # the scheduling text of a turn (AI-31)
+
         def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
             return [OWN_APPOINTMENT, _OTHER_APPOINTMENT]
 
@@ -2214,6 +2363,8 @@ def test_slots_never_come_from_another_day_than_the_one_requested() -> None:
             return RouterResult(answered=True, text="Bạn chọn ngày khác nhé.", tool_calls=())
 
     class OnlyNextDay(_UnusedScheduling):
+        responses: list[str] = list(SCHEDULING_RESPONSES)  # the scheduling text of a turn (AI-31)
+
         def search_slots(self, *a: Any) -> list[dict[str, Any]]:
             return [{"id": SLOT_ID, "start": "2026-12-26T03:00:00Z"}]  # 10:00 on 26 December, any range asked
 

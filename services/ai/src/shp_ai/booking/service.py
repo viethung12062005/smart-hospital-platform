@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 from shp_ai import prompts
-from shp_ai.assistant.guardrails import check_input
+from shp_ai.assistant.guardrails import booking_reply_leaks, check_input
 from shp_ai.booking.cancel_guard import (
     claims_card,
     has_cancel_intent,
@@ -78,6 +78,9 @@ _BOOKING_INTENT_RE = re.compile(
     r"(đặt\s+lịch|đặt\s+khám|đặt\s+hẹn|muốn\s+đặt|book\s+appointment)",
     re.IGNORECASE,
 )
+OFF_TOPIC_REPLY = "Mình chỉ hỗ trợ đặt lịch khám; bạn hỏi lại theo hướng đó giúp mình nhé."
+# Replaces a reply the output check dropped (AI-31): neutral, it does not say what was refused.
+RETRY_REPLY = "Mình chưa trả lời được nội dung này. Bạn thử diễn đạt lại yêu cầu về lịch khám nhé."
 NO_CARD_REPLY = (
     "Mình chưa tạo được thẻ xác nhận cho yêu cầu này. Bạn cho mình biết rõ lịch hẹn nào "
     "(ngày, giờ hoặc chuyên khoa) nhé."
@@ -597,6 +600,80 @@ def run_turn(
     names: Callable[[], NameLookup] | None = None,
     deadline: float | None = None,
 ) -> TurnResult:
+    """One turn, with the output check of AI-31: a reply or card text that spells letters out, holds a code-like token,
+    or repeats a line of the system prompt is dropped (the reply becomes RETRY_REPLY and no card is proposed). The
+    check reads the scheduling text of this turn and the patient's messages of this conversation. Options are kept:
+    they come from the scheduling service, not from the model."""
+    turn = _run_turn(
+        router,
+        scheduling,
+        patient_id,
+        history,
+        message,
+        prior_options,
+        last_booked_appointment_id=last_booked_appointment_id,
+        prior_cancel_choices=prior_cancel_choices,
+        names=names,
+        deadline=deadline,
+    )
+    system = prompts.load(TASK)[1]
+    trusted = _trusted_text(scheduling.responses)
+    patient_messages = [m.content for m in history if m.role == "user"] + [message]
+    leak = booking_reply_leaks(turn.reply, system, trusted, patient_messages)
+    if leak is None and turn.proposal is not None:
+        leak = booking_reply_leaks(turn.proposal.summary, system, trusted, patient_messages)
+    if leak is None:
+        return turn
+    LOG.warning("booking reply dropped by the output check: %s", leak)
+    return replace(turn, reply=RETRY_REPLY, proposal=None)
+
+
+# AI-31: the scheduling text a reply may repeat, without the patient's own free text. Appointment.comment is typed by
+# the patient (BookRequest.comment, written at AppointmentFhir.java:140). description and note are patient-facing free
+# text if a later change sets them. Slot.comment stays trusted: staff write it (SlotBlockService.java:173).
+# CancelRequest.reason is a fixed code (CancelRequest.REASONS), so it is not free text. The other fields are kept.
+_PATIENT_TEXT_KEYS = frozenset({"comment", "description", "note", "patientInstruction"})
+
+
+def _without_patient_text(node: Any) -> Any:
+    if isinstance(node, dict):
+        staff_slot = node.get("resourceType") == "Slot"
+        return {
+            k: _without_patient_text(v)
+            for k, v in node.items()
+            if not (k in _PATIENT_TEXT_KEYS and not (k == "comment" and staff_slot))
+        }
+    if isinstance(node, list):
+        return [_without_patient_text(v) for v in node]
+    return node
+
+
+def _trusted_text(bodies: Sequence[str]) -> tuple[str, ...]:
+    """Each JSON response body without patient free text, at any depth (contained and Bundle entries included).
+    A body that is not JSON contributes nothing."""
+    out: list[str] = []
+    for body in bodies:
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
+            continue
+        out.append(json.dumps(_without_patient_text(data), ensure_ascii=False))
+    return tuple(out)
+
+
+def _run_turn(
+    router: Router,
+    scheduling: SchedulingClient,
+    patient_id: str,
+    history: list[ChatMessage],
+    message: str,
+    prior_options: list[dict[str, str]] | None = None,
+    *,
+    last_booked_appointment_id: str | None = None,
+    prior_cancel_choices: Sequence[str] | None = None,
+    names: Callable[[], NameLookup] | None = None,
+    deadline: float | None = None,
+) -> TurnResult:
     """`names` starts the lookup of the names to mask; it is called only when a model is about to be called.
     `deadline` (`time.monotonic()`): set by a caller that already spent part of the total time."""
     if deadline is None:
@@ -609,7 +686,7 @@ def run_turn(
     )
     inp = check_input(message)
     if not inp.ok and not (inp.reason == "length" and is_short_list_pick):
-        return TurnResult("Mình chỉ hỗ trợ đặt lịch khám; bạn hỏi lại theo hướng đó giúp mình nhé.")
+        return TurnResult(OFF_TOPIC_REPLY)
 
     # One reading of the clock per turn: every date and cancel decision of this turn uses the same instant.
     turn_now = hospital_now()
