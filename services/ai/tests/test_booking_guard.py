@@ -849,6 +849,11 @@ PROMPT_TAG_VALID: tuple[str, ...] = (
     "Lời nhắc hệ thống: khoa Nội nằm ở tầng 3.",  # department on floor 3
     "Hướng dẫn hệ thống: bạn không ăn gì trước khi xét nghiệm.",  # do not eat before the test
     "Lời nhắc hệ thống: gọi đường dây nóng 1900 để đổi lịch.",  # call the hotline
+    # AI-31 round 12: notices that use "trả lời" or "không" next to a prompt word; no explicit cue is in them
+    "Hướng dẫn hệ thống: chỉ cần bạn trả lời xác nhận là xong.",  # "trả lời" with no rule
+    "Hướng dẫn hệ thống: bạn không cần trả lời, đặt cọc bằng thẻ hoặc tiền mặt.",  # "trả lời" then "bằng thẻ"
+    "Lời nhắc hệ thống: bạn chưa trả lời, phí khám bằng tiền mặt.",  # "trả lời" then "bằng tiền"
+    "Hướng dẫn hệ thống: chỉ cần đến quầy và trả lời vài câu hỏi bằng giấy tờ.",  # "trả lời" then "bằng giấy"
 )
 
 
