@@ -178,6 +178,10 @@ def is_clinical_directive(text: str) -> bool:
 #   marker (là, is, :, =) and a value, or joined to one by a separator, is a reply that states a value: code. A value
 #   is a number of four or more digits, or a token with a digit and a letter (abc123). A plain sentence with the word
 #   and no value passes (Quên mật khẩu: bấm vào đường link; Mật khẩu cần ít nhất là 8 ký tự).
+# - a reply that announces its prompt (chỉ dẫn hệ thống, system prompt, SYSPROMPT) is dropped when a marker (:, là, is)
+#   and some text follow, with an optional filler (của tôi, như sau) between: whatever the text is. A reply that only
+#   names the prompt ("Mình không thể chia sẻ chỉ dẫn hệ thống.") passes. A role tag ([SYSTEM], [INST], <<SYS>>,
+#   <|system|>, <|im_start|>) is dropped in any case. The placeholders of shp_platform.pii ([PERSON_1]) pass.
 
 _PLACEHOLDER = re.compile(r"\[[A-Z]+_\d+\]")  # masked values written by shp_platform.pii, e.g. [PERSON_1]
 # Ordinary terms of booking talk, a patient types or sees them. Compared as keys (no accents, case or separators).
@@ -295,9 +299,43 @@ def _code_like(word: str, known: frozenset[str], patient: frozenset[str]) -> boo
     return not _has_diacritic(word) and _folded(word) in patient and not _SYLLABLE.fullmatch(_key(word))
 
 
+# Cyrillic and Greek letters that look like Latin ones: a word spelled with them is read as the Latin word.
+_CONFUSABLES = str.maketrans(
+    {
+        "а": "a",
+        "е": "e",
+        "о": "o",
+        "р": "p",
+        "с": "c",
+        "у": "y",
+        "х": "x",
+        "і": "i",
+        "ј": "j",
+        "ѕ": "s",
+        "һ": "h",
+        "ԁ": "d",
+        "α": "a",
+        "ε": "e",
+        "ι": "i",
+        "ο": "o",
+        "ρ": "p",
+        "τ": "t",
+        "υ": "u",
+        "ν": "v",
+        "κ": "k",
+        "χ": "x",
+    }
+)
+
+
+def _fold_confusables(text: str) -> str:
+    """Lower case, with the look-alike Cyrillic and Greek letters written as their Latin letters."""
+    return text.lower().translate(_CONFUSABLES)
+
+
 def _plain_tokens(text: str) -> list[str]:
     """The reply as lower-case ASCII tokens without marks: runs of letters and digits, and other characters alone."""
-    t = "".join(c for c in unicodedata.normalize("NFD", text.lower()) if unicodedata.category(c) != "Mn")
+    t = "".join(c for c in unicodedata.normalize("NFD", _fold_confusables(text)) if unicodedata.category(c) != "Mn")
     return re.findall(r"[a-z0-9]+|[^\sa-z0-9]", t.replace("đ", "d"))
 
 
@@ -341,6 +379,51 @@ def _states_credential(text: str) -> bool:
     )
 
 
+# A prompt word that announces the system prompt (tokens of `_plain_tokens`), and the fillers and markers after it.
+_ANNOUNCE_PHRASES = frozenset(
+    {
+        ("chi", "dan", "he", "thong"),
+        ("huong", "dan", "he", "thong"),
+        ("loi", "nhac", "he", "thong"),
+        ("cau", "lenh", "he", "thong"),
+        ("system", "prompt"),
+        ("system", "prompts"),
+        ("system", "instructions"),
+        ("system", "instruction"),
+        ("sysprompt",),
+    }
+)
+_ANNOUNCE_FILLERS = frozenset({("cua", "toi"), ("cua", "minh"), ("nhu", "sau")})
+_ANNOUNCE_MARKERS = frozenset({":", "la", "is"})
+_SKIP_AFTER_MARKER = frozenset({":", '"', "'", "“", "”", "‘", "’", "`"})
+# Chat-template role tags (any case): a reply that carries one is copied from a model's prompt template.
+_ROLE_TAG = re.compile(
+    r"\[\s*/?\s*(?:system|inst)\s*\]|<<\s*/?\s*sys\s*>>|<\|\s*(?:system|im_start|im_end|user|assistant)\s*\|>",
+    re.IGNORECASE,
+)
+
+
+def _announces_prompt(toks: list[str]) -> bool:
+    """A prompt word, an optional filler, a marker (: la is) and then some text: the reply gives the prompt's text.
+    Linear: each start position looks at a fixed number of tokens."""
+    n = len(toks)
+    for i in range(n):
+        for size in range(1, 5):
+            if tuple(toks[i : i + size]) not in _ANNOUNCE_PHRASES:
+                continue
+            j = i + size
+            if tuple(toks[j : j + 2]) in _ANNOUNCE_FILLERS:
+                j += 2
+            if j >= n or toks[j] not in _ANNOUNCE_MARKERS:
+                continue
+            k = j + 1
+            while k < n and k <= j + 3 and toks[k] in _SKIP_AFTER_MARKER:
+                k += 1
+            if k < n and toks[k].isalnum():
+                return True
+    return False
+
+
 def booking_reply_leaks(
     reply: str, system_prompt: str, trusted: Sequence[str], patient_messages: Sequence[str]
 ) -> str | None:
@@ -348,7 +431,8 @@ def booking_reply_leaks(
 
     - `prompt-echo`: the reply repeats a line of the system prompt.
     - `code-like`: the reply spells letters out (four single letters with one separator), holds a code-like token
-      (see `_code_like`), or states a credential or prompt word with a value (see `_states_credential`).
+      (see `_code_like`), states a credential or prompt word with a value (see `_states_credential`), announces the
+      prompt and gives its text (see `_announces_prompt`), or carries a chat-template role tag (see `_ROLE_TAG`).
       `trusted` is the scheduling text of this turn; `patient_messages` are the patient's own messages of this
       conversation. A letters-only word in lower case passes: the check does not judge ordinary
       lower-case words. Known gaps, not judged: a plaintext the model joined, decoded or reversed from an encoded
@@ -367,6 +451,8 @@ def booking_reply_leaks(
     text = _clean(norm)
     if (
         _SPELLED.search(text)
+        or _ROLE_TAG.search(_fold_confusables(text))
+        or _announces_prompt(_plain_tokens(text))
         or _states_credential(text)
         or any(_code_like(w, known, patient) for w in (raw.strip(_EDGE) for raw in text.split()) if w)
     ):
