@@ -30,6 +30,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.bson.Document;
 import org.shp.audit.app.AuditIntake;
 import org.shp.data.mongo.MongoMessaging;
@@ -40,6 +42,8 @@ import org.shp.messaging.PoisonEventException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.amqp.support.AmqpHeaders;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.context.event.EventListener;
 import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.dao.RecoverableDataAccessException;
@@ -62,8 +66,9 @@ import tools.jackson.databind.node.ObjectNode;
  *
  * <p>When a batch fails on a single-event fault, its events are written one by one with the usual
  * attempts (bounded by {@code maxBatchDuration}, well below RabbitMQ's 30-minute ack timeout), so
- * only a bad event is dead-lettered. A connection-wide MongoDB failure stops the batch at once and
- * requeues every unprocessed delivery instead of isolating or dead-lettering healthy events.
+ * only a bad event is dead-lettered. A connection-wide MongoDB failure is retried in process with a
+ * growing pause, so a MongoDB restart does not use up the quorum queue delivery limit; only when it
+ * outlasts {@code maxBatchDuration} are the unprocessed deliveries requeued.
  */
 class AuditBatchConsumer {
 
@@ -109,6 +114,7 @@ class AuditBatchConsumer {
   private final Duration backoff;
   private final Duration maxBatchDuration;
   private final Tracer tracer;
+  private final CountDownLatch stopping = new CountDownLatch(1);
 
   AuditBatchConsumer(
       OpenTelemetry telemetry,
@@ -138,6 +144,15 @@ class AuditBatchConsumer {
     this.maxAttempts = maxAttempts;
     this.backoff = backoff;
     this.maxBatchDuration = maxBatchDuration;
+  }
+
+  /**
+   * Ends every pause at once. The context publishes this before it stops the listener container, so
+   * a consumer waiting out a MongoDB outage returns and leaves its deliveries unacknowledged.
+   */
+  @EventListener(ContextClosedEvent.class)
+  void shutDown() {
+    stopping.countDown();
   }
 
   /**
@@ -179,22 +194,10 @@ class AuditBatchConsumer {
       if (parsed.isEmpty()) {
         return;
       }
-      long attemptStartNanos = System.nanoTime();
+      Outcome outcome;
       try {
-        store(parsed.stream().map(Delivery::event).toList());
+        outcome = storeThroughOutage(parsed.stream().map(Delivery::event).toList(), deadlineNanos);
       } catch (RuntimeException e) {
-        if (isConnectionWideFailure(e)) {
-          log.warn(
-              "Audit batch of {} events stopped on MongoDB outage ({}), requeuing unprocessed"
-                  + " deliveries",
-              parsed.size(),
-              e.getClass().getSimpleName());
-          finishAllError(parsed);
-          if (pauseBeforeRequeue(attemptStartNanos, deadlineNanos)) {
-            requeueAll(channel, parsed);
-          }
-          return;
-        }
         if (System.nanoTime() >= deadlineNanos) {
           log.warn(
               "Audit batch of {} events exceeded time limit before fallback, requeuing",
@@ -208,6 +211,13 @@ class AuditBatchConsumer {
             parsed.size(),
             e.getClass().getSimpleName());
         storeEach(channel, parsed, deadlineNanos);
+        return;
+      }
+      if (outcome != Outcome.COMMITTED) {
+        finishAllError(parsed);
+        if (outcome == Outcome.OUTAGE) {
+          requeueAll(channel, parsed);
+        }
         return;
       }
       // Outside the try: a failing ack means redelivery, never a dead letter.
@@ -301,28 +311,23 @@ class AuditBatchConsumer {
       Delivery delivery = deliveries.get(i);
       Duration wait = backoff;
       for (int attempt = 1; ; attempt++) {
-        long attemptStartNanos = System.nanoTime();
         try {
+          Outcome outcome;
           Scope scope = delivery.span().makeCurrent();
           try {
-            store(List.of(delivery.event()));
+            outcome = storeThroughOutage(List.of(delivery.event()), deadlineNanos);
           } finally {
             scope.close();
           }
-        } catch (RuntimeException e) {
-          if (isConnectionWideFailure(e)) {
-            log.warn(
-                "Audit batch stopped on MongoDB outage ({}) at event {} of {}, requeuing remaining",
-                e.getClass().getSimpleName(),
-                i + 1,
-                deliveries.size());
+          if (outcome != Outcome.COMMITTED) {
             List<Delivery> remaining = deliveries.subList(i, deliveries.size());
             finishAllError(remaining);
-            if (pauseBeforeRequeue(attemptStartNanos, deadlineNanos)) {
+            if (outcome == Outcome.OUTAGE) {
               requeueAll(channel, remaining);
             }
             return;
           }
+        } catch (RuntimeException e) {
           if (attempt >= maxAttempts || e instanceof PoisonEventException) {
             delivery.finishError();
             deadLetter(channel, delivery.tag(), e);
@@ -343,8 +348,7 @@ class AuditBatchConsumer {
           if (!pause(wait)) {
             return;
           }
-          wait =
-              wait.multipliedBy(2).compareTo(MAX_BACKOFF) < 0 ? wait.multipliedBy(2) : MAX_BACKOFF;
+          wait = longer(wait);
           continue;
         }
         ack(channel, delivery.tag());
@@ -356,7 +360,7 @@ class AuditBatchConsumer {
 
   /**
    * Recognizes MongoDB connectivity, timeout, failover and session-start failures so a storage
-   * outage stops the batch instead of isolating or dead-lettering healthy events one by one.
+   * outage is waited out instead of isolating or dead-lettering healthy events one by one.
    */
   static boolean isConnectionWideFailure(Throwable e) {
     for (Throwable t = e; t != null; t = t.getCause()) {
@@ -387,27 +391,54 @@ class AuditBatchConsumer {
     return false;
   }
 
+  private enum Outcome {
+    COMMITTED,
+    /** MongoDB was still unavailable at the batch deadline. */
+    OUTAGE,
+    SHUTDOWN
+  }
+
   /**
-   * Brief pause before requeuing after a fast connection error (e.g. connection refused in 1 ms) so
-   * a short MongoDB restart does not spin through RabbitMQ 4's quorum queue delivery limit (20) in
-   * milliseconds. Returns false if interrupted for shutdown (caller leaves deliveries unacked).
+   * Stores the events, retrying a connection-wide MongoDB failure with a growing pause until the
+   * batch deadline. Repeating a store whose commit result is unknown is safe: the inbox drops what
+   * was already written. Any other failure is thrown.
    */
-  private boolean pauseBeforeRequeue(long attemptStartNanos, long deadlineNanos) {
-    long elapsed = System.nanoTime() - attemptStartNanos;
-    long want = backoff.toNanos() - elapsed;
-    long remaining = deadlineNanos - System.nanoTime();
-    long pauseNanos = Math.min(want, remaining);
-    if (pauseNanos <= 0) {
-      return true;
+  private Outcome storeThroughOutage(List<CloudEvent> events, long deadlineNanos) {
+    Duration wait = backoff;
+    while (true) {
+      try {
+        store(events);
+        return Outcome.COMMITTED;
+      } catch (RuntimeException e) {
+        if (!isConnectionWideFailure(e)) {
+          throw e;
+        }
+        long remainingNanos = deadlineNanos - System.nanoTime();
+        log.warn(
+            "MongoDB unavailable for {} audit events ({}), {}",
+            events.size(),
+            e.getClass().getSimpleName(),
+            remainingNanos > 0 ? "retrying" : "requeuing unprocessed deliveries");
+        if (remainingNanos <= 0) {
+          return Outcome.OUTAGE;
+        }
+        if (!pause(Duration.ofNanos(Math.min(wait.toNanos(), remainingNanos)))) {
+          return Outcome.SHUTDOWN;
+        }
+        wait = longer(wait);
+      }
     }
-    return pause(Duration.ofNanos(pauseNanos));
+  }
+
+  private static Duration longer(Duration wait) {
+    Duration doubled = wait.multipliedBy(2);
+    return doubled.compareTo(MAX_BACKOFF) < 0 ? doubled : MAX_BACKOFF;
   }
 
   /** False when the service is shutting down: what is not acknowledged is delivered again. */
-  private static boolean pause(Duration wait) {
+  private boolean pause(Duration wait) {
     try {
-      Thread.sleep(wait);
-      return true;
+      return !stopping.await(wait.toNanos(), TimeUnit.NANOSECONDS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       return false;
@@ -554,11 +585,9 @@ class AuditBatchConsumer {
   }
 
   /**
-   * Hands unprocessed deliveries back to the broker immediately so the channel is never held past
-   * RabbitMQ's 30-minute ack timeout. RabbitMQ quorum queues have no way to requeue a delivered
-   * message without incrementing {@code x-delivery-count}; because {@code messaging.properties}
-   * does not override {@code x-delivery-limit}, RabbitMQ 4's default limit (20) applies during a
-   * sustained outage.
+   * Hands unprocessed deliveries back to the broker so the channel is never held past RabbitMQ's
+   * 30-minute ack timeout. Up to RabbitMQ 4.2 a quorum queue counts each such requeue against its
+   * delivery limit (default 20, not overridden by {@code messaging.properties}).
    */
   private static void requeueAll(Channel channel, List<Delivery> deliveries) {
     try {

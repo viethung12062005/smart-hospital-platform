@@ -14,6 +14,7 @@ import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
@@ -23,6 +24,8 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import com.mongodb.ConnectionString;
 import com.mongodb.MongoClientSettings;
+import com.mongodb.MongoSocketReadException;
+import com.mongodb.ServerAddress;
 import com.mongodb.client.MongoClients;
 import com.rabbitmq.client.Channel;
 import io.opentelemetry.api.OpenTelemetry;
@@ -210,6 +213,43 @@ class AuditBatchDeliveryTest {
   }
 
   @Test
+  void aCommitWithUnknownResultIsRetriedAndWritesOnce() throws Exception {
+    AtomicBoolean lost = new AtomicBoolean(true);
+    var losingReply =
+        new MongoTransactionManager(mongo.getMongoDatabaseFactory()) {
+          @Override
+          protected void doCommit(MongoTransactionObject transaction) throws Exception {
+            super.doCommit(transaction);
+            if (lost.getAndSet(false)) {
+              throw new MongoSocketReadException("reply lost", new ServerAddress());
+            }
+          }
+        };
+    var retrying =
+        new AuditBatchConsumer(
+            OpenTelemetry.noop(),
+            mongo,
+            new TransactionTemplate(losingReply),
+            clock,
+            intake,
+            2,
+            Duration.ofMillis(10));
+    Channel channel = mock(Channel.class);
+
+    retrying.receive(batch(channel, ids(3)));
+
+    assertThat(lost).isFalse();
+    for (long tag = 0; tag < 3; tag++) {
+      verify(channel).basicAck(tag, false);
+    }
+    verifyNoMoreInteractions(channel);
+    assertThat(count("audit_spool")).isEqualTo(3);
+    assertThat(count(MongoMessaging.INBOX)).isEqualTo(3);
+    assertThat(count(MongoPatientAccessLogStore.COLLECTION)).isEqualTo(3);
+    assertThat(count(MongoPatientAccessLogStore.PENDING_COLLECTION)).isZero();
+  }
+
+  @Test
   void anEventThatCannotBeWrittenIsDeadLetteredAloneAfterTheAttempts() throws Exception {
     List<UUID> ids = ids(3);
     String bad = ids.get(1).toString();
@@ -230,6 +270,8 @@ class AuditBatchDeliveryTest {
     verify(channel).basicAck(0, false);
     verify(channel).basicNack(1, false, false);
     verify(channel).basicAck(2, false);
+    // The batch, event 0, the bad event twice (default max-attempts=2) and event 2.
+    verify(intake, times(5)).recordAll(anyList());
     // Nothing is requeued, so healthy messages do not use up the quorum queue delivery limit.
     verifyNoMoreInteractions(channel);
     // The failed transaction left no inbox marker behind.
@@ -255,8 +297,19 @@ class AuditBatchDeliveryTest {
         .when(intake)
         .recordAll(anyList());
 
+    // A time limit that is already over at the first failure: requeue instead of retrying.
+    var noTimeToRetry =
+        new AuditBatchConsumer(
+            OpenTelemetry.noop(),
+            mongo,
+            tx,
+            clock,
+            intake,
+            2,
+            Duration.ofMillis(10),
+            Duration.ofMillis(1));
     Channel first = mock(Channel.class);
-    consumer.receive(batchOf(first, bodies));
+    noTimeToRetry.receive(batchOf(first, bodies));
 
     // Every transactional collection rolled back cleanly; nothing projected.
     assertThat(count(MongoMessaging.INBOX)).isZero();
@@ -401,7 +454,7 @@ class AuditBatchDeliveryTest {
   }
 
   @Test
-  void mongoOutageWithFullBatchStopsAtOnceWithinTimeLimitAndRequeuesAll() throws Exception {
+  void mongoOutagePastTheTimeLimitRequeuesAllAndDeadLettersNothing() throws Exception {
     int unusedPort;
     try (ServerSocket socket = new ServerSocket(0)) {
       unusedPort = socket.getLocalPort();
@@ -437,7 +490,9 @@ class AuditBatchDeliveryTest {
       outageConsumer.receive(batch(channel, fullBatch));
       Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
 
-      assertThat(elapsed).isLessThan(Duration.ofSeconds(5));
+      // Retried in process up to the 5 s limit. The last attempt may start at the limit and takes
+      // the transaction helper's up to eight tries, each with its own driver timeout.
+      assertThat(elapsed).isBetween(Duration.ofSeconds(5), Duration.ofSeconds(15));
       verify(channel, never()).basicAck(anyLong(), anyBoolean());
       verify(channel, never()).basicNack(anyLong(), anyBoolean(), eq(false));
       for (long tag = 0; tag < 100; tag++) {

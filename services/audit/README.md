@@ -42,11 +42,15 @@ alert outbox rows and `patient_access_log_pending` rows. After the commit, `pati
 pending rows, and messages are acknowledged only after the commit so a crash redelivers them and the inbox drops duplicates. A
 message that fails envelope, schema or `eventId` checks is dead-lettered alone (`basic.nack` with `requeue=false`, so the dead
 letter carries `x-death` but no exception headers; unvalidated event ids are logged as `<invalid>`). A connection-wide MongoDB
-failure stops the batch at once and requeues every unprocessed delivery (`basic.nack` with `requeue=true`, after a brief pause on
-fast errors); RabbitMQ quorum queues still increment `x-delivery-count` on requeue, so RabbitMQ 4's default `x-delivery-limit`
-(20, not overridden by `messaging.properties`) eventually dead-letters them during a prolonged outage. Any other batch failure
-writes events one by one with up to `SHP_MESSAGING_IN_PROCESS_ATTEMPTS` attempts inside a 2-minute batch cap (well below RabbitMQ's
-30-minute ack timeout): only failing events are dead-lettered and remaining deliveries are requeued if the cap or an outage hits.
+failure is retried inside the process with pauses growing from 1 s to 10 s, so a MongoDB restart uses one delivery. Only when
+it lasts past the 2-minute batch cap (the last attempt adds up to eight
+transaction tries, each bounded by the driver's server selection timeout, 30 s by default; still well below RabbitMQ's 30-minute
+ack timeout) are the unprocessed deliveries requeued (`basic.nack` with `requeue=true`). Up to RabbitMQ 4.2 a quorum
+queue counts each requeue, so there the default `x-delivery-limit` (20, not overridden by `messaging.properties`) still
+dead-letters them in an outage of about 40 minutes or more. Shutdown ends the pause at once and leaves the deliveries unacknowledged. The binding has
+`max-attempts: 1`, so the framework does not repeat a batch. Any other batch failure writes events one by one with up to
+`SHP_MESSAGING_IN_PROCESS_ATTEMPTS` attempts inside the same batch cap: only failing events are dead-lettered and remaining
+deliveries are requeued if the cap is reached.
 `auditEvent` runs one message through the same code and is not bound (tests).
 
 Throughput benchmark (needs Docker, not part of the build), from the repository root:

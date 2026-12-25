@@ -14,6 +14,8 @@ spring:
           consumer:
             # Deliveries are written in batches (AuditBatchConsumer).
             batch-mode: true
+            # AuditBatchConsumer retries by itself; a repeat on a dead channel only redoes the writes.
+            max-attempts: 1
       rabbit:
         bindings:
           auditEvents-in-0:

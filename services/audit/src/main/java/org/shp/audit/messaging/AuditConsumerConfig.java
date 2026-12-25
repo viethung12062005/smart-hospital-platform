@@ -50,7 +50,8 @@ class AuditConsumerConfig {
   private static final Duration REPAIR_INTERVAL = Duration.ofSeconds(5);
   private static final Logger log = LoggerFactory.getLogger(AuditConsumerConfig.class);
 
-  @Bean
+  // Indexes first: the listener and the flush job use the spool as soon as the context starts.
+  @Bean(initMethod = "ensureCollections")
   AuditSpool auditSpool(MongoTemplate mongo, Clock clock) {
     return new AuditSpool(mongo, clock);
   }
@@ -108,7 +109,6 @@ class AuditConsumerConfig {
 
   @Bean
   ApplicationRunner auditCollections(
-      AuditSpool spool,
       AuditBlobProperties blob,
       MongoBreakGlassReviewStore reviews,
       MongoPatientAccessLogStore accessLogStore,
@@ -116,7 +116,6 @@ class AuditConsumerConfig {
       PatientAccessLogRepairJob repair,
       @Value("${shp.patient-access-log.backfill-enabled:false}") boolean backfillEnabled) {
     return args -> {
-      spool.ensureCollections();
       reviews.ensureCollections();
       accessLogStore.ensureCollections();
       repair.start();
