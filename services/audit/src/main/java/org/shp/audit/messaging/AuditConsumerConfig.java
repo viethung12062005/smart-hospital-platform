@@ -4,7 +4,6 @@ import com.azure.storage.blob.BlobContainerClient;
 import io.opentelemetry.api.OpenTelemetry;
 import java.time.Clock;
 import java.time.Duration;
-import java.util.Set;
 import java.util.function.Consumer;
 import org.shp.audit.app.AuditBatchFlusher;
 import org.shp.audit.app.AuditIntake;
@@ -21,8 +20,6 @@ import org.shp.audit.infra.AuditSpool;
 import org.shp.audit.infra.MongoBreakGlassReviewStore;
 import org.shp.audit.infra.MongoPatientAccessLogStore;
 import org.shp.audit.infra.WormAuditLog;
-import org.shp.data.mongo.MongoInbox;
-import org.shp.messaging.EventConsumers;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -36,6 +33,7 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.messaging.Message;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Audit pipeline (05-storage-audit-blob §1.2, 13-events E11): the consumer validates each {@code
@@ -52,7 +50,8 @@ class AuditConsumerConfig {
   private static final Duration REPAIR_INTERVAL = Duration.ofSeconds(5);
   private static final Logger log = LoggerFactory.getLogger(AuditConsumerConfig.class);
 
-  @Bean
+  // Indexes first: the listener and the flush job use the spool as soon as the context starts.
+  @Bean(initMethod = "ensureCollections")
   AuditSpool auditSpool(MongoTemplate mongo, Clock clock) {
     return new AuditSpool(mongo, clock);
   }
@@ -67,15 +66,27 @@ class AuditConsumerConfig {
   }
 
   @Bean
-  Consumer<Message<byte[]>> auditEvents(
-      OpenTelemetry telemetry, MongoInbox inbox, AuditIntake intake) {
-    return EventConsumers.idempotent(
-        telemetry,
-        AuditIntake.CONSUMER,
-        Set.of(AuditIntake.TYPE),
-        (consumer, event, handler) ->
-            intake.handleOnce(inbox::handleOnce, consumer, event, handler),
-        intake::onRecorded);
+  AuditBatchConsumer auditBatchConsumer(
+      OpenTelemetry telemetry,
+      MongoTemplate mongo,
+      TransactionTemplate tx,
+      Clock clock,
+      AuditIntake intake,
+      @Value("${spring.cloud.stream.default.consumer.max-attempts:5}") int maxAttempts) {
+    return new AuditBatchConsumer(
+        telemetry, mongo, tx, clock, intake, maxAttempts, Duration.ofSeconds(1));
+  }
+
+  /** Bound to {@code shp-events} in batch mode (application.yml). */
+  @Bean
+  Consumer<Message<Object>> auditEvents(AuditBatchConsumer consumer) {
+    return consumer::receive;
+  }
+
+  /** One message through the same code, not bound: a failure is thrown to the caller. */
+  @Bean
+  Consumer<Message<byte[]>> auditEvent(AuditBatchConsumer consumer) {
+    return consumer::receiveOne;
   }
 
   @Bean
@@ -98,7 +109,6 @@ class AuditConsumerConfig {
 
   @Bean
   ApplicationRunner auditCollections(
-      AuditSpool spool,
       AuditBlobProperties blob,
       MongoBreakGlassReviewStore reviews,
       MongoPatientAccessLogStore accessLogStore,
@@ -106,7 +116,6 @@ class AuditConsumerConfig {
       PatientAccessLogRepairJob repair,
       @Value("${shp.patient-access-log.backfill-enabled:false}") boolean backfillEnabled) {
     return args -> {
-      spool.ensureCollections();
       reviews.ensureCollections();
       accessLogStore.ensureCollections();
       repair.start();

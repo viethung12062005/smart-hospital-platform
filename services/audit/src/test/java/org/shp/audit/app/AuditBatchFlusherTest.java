@@ -11,10 +11,13 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -333,5 +336,59 @@ class AuditBatchFlusherTest {
                 .onRecorded(wrong))
         .hasMessageContaining("/eventId");
     assertThat(spool.count(instance)).isZero();
+  }
+
+  @Test
+  void burstSpoolKeepsRealReceiveTimeAndPreservesWriteOrderAcrossRestartAndLegacyRows() {
+    String instance = newInstance();
+    // Simulate two legacy rows written before the seq field existed.
+    String legacy1 = "zzzz-legacy-1";
+    String legacy2 = "aaaa-legacy-2";
+    mongo.insert(
+        new Document("_id", legacy1)
+            .append("instance", instance)
+            .append("receivedAt", Date.from(T0.minusSeconds(2)))
+            .append("line", "{\"eventId\":\"" + legacy1 + "\"}"),
+        AuditSpool.SPOOL);
+    mongo.insert(
+        new Document("_id", legacy2)
+            .append("instance", instance)
+            .append("receivedAt", Date.from(T0.minusSeconds(1)))
+            .append("line", "{\"eventId\":\"" + legacy2 + "\"}"),
+        AuditSpool.SPOOL);
+
+    // Burst of 1500 records at the exact same instant must never push receivedAt into the future.
+    var beforeRestart = new AuditSpool(mongo, at(T0));
+    Map<String, String> burst = new LinkedHashMap<>();
+    for (int i = 0; i < 1500; i++) {
+      // Deliberately descending ids so only write order (not _id) preserves insertion order.
+      String id = String.format("00000000-0000-7000-8000-%012d", 2000 - i);
+      burst.put(id, "{\"eventId\":\"" + id + "\"}");
+    }
+    beforeRestart.addAll(instance, burst);
+
+    // Restarted process with a new AuditSpool (even if the clock stepped back by 500 ms).
+    var afterRestart = new AuditSpool(mongo, at(T0.minusMillis(500)));
+    String afterId = "00000000-0000-7000-8000-000000000001";
+    afterRestart.addAll(instance, Map.of(afterId, "{\"eventId\":\"" + afterId + "\"}"));
+
+    List<Document> ordered = afterRestart.next(instance, 2000);
+    assertThat(ordered).hasSize(1503);
+    // Legacy rows without seq come first in receivedAt order.
+    assertThat(ordered.get(0).getString("_id")).isEqualTo(legacy1);
+    assertThat(ordered.get(1).getString("_id")).isEqualTo(legacy2);
+    // Burst records keep exact insertion order and real receivedAt = T0 (not T0 + 1500 ms).
+    List<String> burstIds = List.copyOf(burst.keySet());
+    for (int i = 0; i < burstIds.size(); i++) {
+      Document doc = ordered.get(2 + i);
+      assertThat(doc.getString("_id")).isEqualTo(burstIds.get(i));
+      assertThat(doc.getDate("receivedAt").toInstant()).isEqualTo(T0);
+    }
+    // Record written after restart comes strictly last despite smaller _id and earlier clock.
+    assertThat(ordered.get(1502).getString("_id")).isEqualTo(afterId);
+    assertThat(ordered.get(1502).getDate("receivedAt").toInstant()).isEqualTo(T0.minusMillis(500));
+
+    // Oldest receive time reflects the real wall clock for the 60 s age limit.
+    assertThat(afterRestart.oldest(instance)).contains(T0.minusSeconds(2));
   }
 }

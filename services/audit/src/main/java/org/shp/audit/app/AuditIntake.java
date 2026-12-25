@@ -1,6 +1,9 @@
 package org.shp.audit.app;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
 import org.shp.audit.infra.AuditSpool;
 import org.shp.events.CloudEvent;
 import org.shp.messaging.Inbox;
@@ -18,6 +21,10 @@ public class AuditIntake {
 
   public static final String TYPE = "shp.audit.recorded.v1";
   public static final String CONSUMER = "audit";
+
+  private static final Pattern UUID_PATTERN =
+      Pattern.compile(
+          "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
 
   private static final Logger log = LoggerFactory.getLogger(AuditIntake.class);
 
@@ -56,19 +63,63 @@ public class AuditIntake {
         // The audit record is safe and the pending marker is kept: the repair job retries.
         log.warn(
             "Patient access log projection failed for event {}, will retry: {}",
-            event.id(),
+            safeId(event.id()),
             e.getClass().getSimpleName());
       }
     }
     return first;
   }
 
-  public void onRecorded(CloudEvent event) {
+  /** Returns {@code id} only when it has UUID syntax so unvalidated text never reaches logs. */
+  public static String safeId(String id) {
+    return id != null && UUID_PATTERN.matcher(id).matches() ? id : "<invalid>";
+  }
+
+  private static String safeType(String type) {
+    return TYPE.equals(type) ? type : "<invalid>";
+  }
+
+  /** Rejects an event whose record does not carry its own eventId. */
+  public void verify(CloudEvent event) {
     if (event.data() == null || !event.id().equals(event.data().path("eventId").asString(""))) {
-
-      throw new PoisonEventException(event.id(), event.type(), List.of("data /eventId"));
+      throw new PoisonEventException(
+          safeId(event.id()), safeType(event.type()), List.of("data /eventId"));
     }
+  }
 
+  /**
+   * {@link #onRecorded} for verified, not yet processed events, with one write per collection. Must
+   * run inside the transaction that records their inbox markers.
+   */
+  public void recordAll(List<CloudEvent> events) {
+    Map<String, CloudEvent> unique = new LinkedHashMap<>();
+    events.forEach(e -> unique.putIfAbsent(e.id(), e));
+    Map<String, String> lines = new LinkedHashMap<>();
+    unique.forEach((id, e) -> lines.put(id, e.data().toString()));
+    spool.addAll(instance, lines);
+    unique.values().forEach(reviews::onRecorded);
+    if (accessLog != null) {
+      accessLog.enqueueAll(List.copyOf(unique.values()));
+    }
+  }
+
+  /** Projects committed pending entries for these event ids after the intake transaction. */
+  public void projectPending(List<String> eventIds) {
+    if (accessLog != null && !eventIds.isEmpty()) {
+      try {
+        accessLog.projectPending(eventIds);
+      } catch (RuntimeException e) {
+        // The audit records are safe and the pending markers are kept: the repair job retries.
+        log.warn(
+            "Patient access log projection failed for {} events, will retry: {}",
+            eventIds.size(),
+            e.getClass().getSimpleName());
+      }
+    }
+  }
+
+  public void onRecorded(CloudEvent event) {
+    verify(event);
     spool.add(event.id(), instance, event.data().toString());
 
     reviews.onRecorded(event);

@@ -56,7 +56,7 @@ class BreakGlassReviewIntegrationTest {
   private static final String REASON = "Emergency access required for synthetic patient.";
 
   @Autowired
-  @Qualifier("auditEvents")
+  @Qualifier("auditEvent")
   Consumer<Message<byte[]>> consumer;
 
   @Autowired MongoTemplate mongo;

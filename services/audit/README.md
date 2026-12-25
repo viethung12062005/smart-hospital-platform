@@ -35,6 +35,35 @@ container; the lock is created by IAC-12 in the cloud.
 batch to `WormAuditLog` when `shp.audit-batch.max-records` (5000) records wait or the oldest is `max-age` (60 s) old. Without blob
 settings the service starts, warns once and keeps the records in the spool. Design: `05-storage-audit-blob.md` §1.2.
 
+The binding consumes in batches (`AuditBatchConsumer`, up to 100 deliveries or until 50 ms pass without a new one, `prefetch: 200`):
+one transaction writes the inbox markers, `audit_spool` records (keeping real `receivedAt` for the 60 s age limit and a separate
+monotonic `seq` seeded from the spool on restart for write order; legacy rows without `seq` flush first), break-glass reviews/DPO
+alert outbox rows and `patient_access_log_pending` rows. After the commit, `patient_access_log` is projected only from committed
+pending rows, and messages are acknowledged only after the commit so a crash redelivers them and the inbox drops duplicates. A
+message that fails envelope, schema or `eventId` checks is dead-lettered alone (`basic.nack` with `requeue=false`, so the dead
+letter carries `x-death` but no exception headers; unvalidated event ids are logged as `<invalid>`). A connection-wide MongoDB
+failure is retried inside the process with pauses growing from 1 s to 10 s, so a MongoDB restart uses one delivery. Only when
+it lasts past the 2-minute batch cap (the last attempt adds up to eight
+transaction tries, each bounded by the driver's server selection timeout, 30 s by default; still well below RabbitMQ's 30-minute
+ack timeout) are the unprocessed deliveries requeued (`basic.nack` with `requeue=true`). Up to RabbitMQ 4.2 a quorum
+queue counts each requeue, so there the default `x-delivery-limit` (20, not overridden by `messaging.properties`) still
+dead-letters them in an outage of about 40 minutes or more. Shutdown ends the pause at once and leaves the deliveries unacknowledged. The binding has
+`max-attempts: 1`, so the framework does not repeat a batch. Any other batch failure writes events one by one with up to
+`SHP_MESSAGING_IN_PROCESS_ATTEMPTS` attempts inside the same batch cap: only failing events are dead-lettered and remaining
+deliveries are requeued if the cap is reached.
+
+Only the consumer dead-letters. The binding sets `republish-to-dlq: false`, because the default republishes a whole batch to
+`shp-events.audit.dlq` when the listener throws, for example when the channel or the broker connection drops before the ack.
+When a batch fails in a way not listed above (a failing ack, an unexpected error), the consumer waits 1 s and requeues the
+deliveries still unacknowledged, one by one (a `basic.nack` for a tag that is already settled closes the channel): with manual acks the listener container would leave it on an open channel until the ack timeout, or reject
+it without requeue for exception types it treats as fatal. If the channel is gone, the broker redelivers by itself.
+During shutdown nothing is sent: the deliveries stay unacknowledged and the broker redelivers them when the channel closes. These
+redeliveries count against the delivery limit too, so a failure that repeats on every delivery can still dead-letter the batch.
+`auditEvent` runs one message through the same code and is not bound (tests).
+
+Throughput benchmark (needs Docker, not part of the build), from the repository root:
+`mvn -B -pl services/audit -am test -Dtest=AuditThroughputBench -Daudit.bench=true -Dsurefire.failIfNoSpecifiedTests=false`
+
 ## Patient access log (A7 / A8)
 The intake transaction also puts each entry to project in `patient_access_log_pending`; after the commit the entry is written to
 `patient_access_log` and removed from the pending collection. `PatientAccessLogRepairJob` retries what is left every 5 s on its own

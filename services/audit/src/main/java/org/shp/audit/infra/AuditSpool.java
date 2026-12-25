@@ -4,10 +4,13 @@ import com.mongodb.ClientSessionOptions;
 import com.mongodb.client.ClientSession;
 import java.time.Clock;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.bson.Document;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.BulkOperations;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.index.Index;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -31,6 +34,7 @@ public class AuditSpool {
 
   private final MongoTemplate mongo;
   private final Clock clock;
+  private final Map<String, Long> lastSeq = new HashMap<>();
 
   public AuditSpool(MongoTemplate mongo, Clock clock) {
     this.mongo = mongo;
@@ -51,17 +55,74 @@ public class AuditSpool {
                 .on("instance", Sort.Direction.ASC)
                 .on("receivedAt", Sort.Direction.ASC)
                 .named("ix_spool_instance_received"));
+    mongo
+        .indexOps(SPOOL)
+        .createIndex(
+            new Index()
+                .on("instance", Sort.Direction.ASC)
+                .on("seq", Sort.Direction.ASC)
+                .on("receivedAt", Sort.Direction.ASC)
+                .on("_id", Sort.Direction.ASC)
+                .named("ix_spool_instance_seq"));
   }
 
   /** Adds the record unless its eventId is already there. Joins the caller's transaction. */
   public void add(String eventId, String instance, String line) {
+    long seq = reserveSeqs(instance, 1);
     mongo.upsert(
         Query.query(Criteria.where("_id").is(eventId)),
         new Update()
             .setOnInsert("instance", instance)
             .setOnInsert("receivedAt", Date.from(clock.instant()))
+            .setOnInsert("seq", seq)
             .setOnInsert("line", line),
         SPOOL);
+  }
+
+  /**
+   * {@link #add} for a whole batch in one round trip; {@code lines} maps eventId to record, in
+   * arrival order. Real receive time stays on {@code receivedAt} for the age limit, while a
+   * separate monotonic {@code seq} preserves write order within the same millisecond and across
+   * restarts.
+   */
+  public void addAll(String instance, Map<String, String> lines) {
+    if (lines.isEmpty()) {
+      return;
+    }
+    Date now = Date.from(clock.instant());
+    long seq = reserveSeqs(instance, lines.size());
+    var bulk = mongo.bulkOps(BulkOperations.BulkMode.ORDERED, SPOOL);
+    for (Map.Entry<String, String> entry : lines.entrySet()) {
+      bulk.upsert(
+          Query.query(Criteria.where("_id").is(entry.getKey())),
+          new Update()
+              .setOnInsert("instance", instance)
+              .setOnInsert("receivedAt", now)
+              .setOnInsert("seq", seq++)
+              .setOnInsert("line", entry.getValue()));
+    }
+    bulk.execute();
+  }
+
+  /**
+   * Reserves {@code count} strictly increasing write-order numbers for {@code instance}, seeded
+   * from the highest {@code seq} currently in the spool so a restarted process always appends after
+   * any waiting records.
+   */
+  private synchronized long reserveSeqs(String instance, int count) {
+    Long current = lastSeq.get(instance);
+    if (current == null) {
+      Document highest =
+          mongo.findOne(
+              Query.query(Criteria.where("instance").is(instance))
+                  .with(Sort.by(Sort.Direction.DESC, "seq"))
+                  .limit(1),
+              Document.class,
+              SPOOL);
+      current = highest != null && highest.get("seq") instanceof Number n ? n.longValue() : 0L;
+    }
+    lastSeq.put(instance, current + count);
+    return current + 1;
   }
 
   public long count(String instance) {
@@ -80,11 +141,14 @@ public class AuditSpool {
     return Optional.ofNullable(d).map(x -> x.getDate("receivedAt").toInstant());
   }
 
-  /** The next records in arrival order. */
+  /**
+   * The next records in arrival order. Existing documents written before {@code seq} existed have
+   * missing {@code seq}, which MongoDB sorts before any number, ordered by {@code receivedAt, _id}.
+   */
   public List<Document> next(String instance, int limit) {
     return mongo.find(
         Query.query(Criteria.where("instance").is(instance))
-            .with(Sort.by("receivedAt", "_id"))
+            .with(Sort.by("seq", "receivedAt", "_id"))
             .limit(limit),
         Document.class,
         SPOOL);
@@ -94,7 +158,7 @@ public class AuditSpool {
   public List<Document> unshipped(String instance, int limit) {
     return mongo.find(
         Query.query(Criteria.where("instance").is(instance).and("shipped").ne(true))
-            .with(Sort.by("receivedAt", "_id"))
+            .with(Sort.by("seq", "receivedAt", "_id"))
             .limit(limit),
         Document.class,
         SPOOL);

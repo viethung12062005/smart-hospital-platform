@@ -58,7 +58,7 @@ class AuditPipelineIntegrationTest {
   }
 
   @Autowired
-  @Qualifier("auditEvents")
+  @Qualifier("auditEvent")
   Consumer<Message<byte[]>> consumer;
 
   @Autowired MongoTemplate mongo;

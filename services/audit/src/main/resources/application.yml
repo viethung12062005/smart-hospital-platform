@@ -11,11 +11,26 @@ spring:
         auditEvents-in-0:
           destination: shp-events
           group: audit
+          consumer:
+            # Deliveries are written in batches (AuditBatchConsumer).
+            batch-mode: true
+            # AuditBatchConsumer retries by itself; a repeat on a dead channel only redoes the writes.
+            max-attempts: 1
       rabbit:
         bindings:
           auditEvents-in-0:
             consumer:
               binding-routing-key: shp.audit.recorded.v1
+              # Only AuditBatchConsumer dead-letters. The default republishes a whole batch to the DLQ
+              # when the listener throws, for example when the channel drops before the ack.
+              republish-to-dlq: false
+              # One transaction per batch, acknowledged message by message after the commit. A batch
+              # closes at batch-size messages or after receive-timeout (ms) without a new one.
+              enable-batching: true
+              batch-size: 100
+              receive-timeout: 50
+              prefetch: 200
+              acknowledge-mode: manual
   mongodb:
     uri: ${SPRING_MONGODB_URI:mongodb://localhost:27117/?directConnection=true}
     database: audit

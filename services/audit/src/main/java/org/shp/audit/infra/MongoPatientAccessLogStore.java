@@ -3,12 +3,14 @@ package org.shp.audit.infra;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 import org.bson.Document;
 import org.shp.audit.domain.PatientAccessLogCursor;
 import org.shp.audit.domain.PatientAccessLogEntry;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.BulkOperations;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.index.Index;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -103,6 +105,51 @@ public class MongoPatientAccessLogStore {
         Query.query(Criteria.where("_id").is(entry.eventId())),
         insertOnly(entry).setOnInsert("dueAt", Date.from(dueAt)).setOnInsert("attempts", 0),
         PENDING_COLLECTION);
+  }
+
+  /** {@link #add} for several entries in one round trip. */
+  public void addAll(List<PatientAccessLogEntry> entries) {
+    if (entries.isEmpty()) {
+      return;
+    }
+    var bulk = mongo.bulkOps(BulkOperations.BulkMode.UNORDERED, COLLECTION);
+    for (PatientAccessLogEntry entry : entries) {
+      bulk.upsert(Query.query(Criteria.where("_id").is(entry.eventId())), insertOnly(entry));
+    }
+    bulk.execute();
+  }
+
+  /** {@link #addPending} for several entries in one round trip. */
+  public void addPendingAll(List<PatientAccessLogEntry> entries, Instant dueAt) {
+    if (entries.isEmpty()) {
+      return;
+    }
+    var bulk = mongo.bulkOps(BulkOperations.BulkMode.ORDERED, PENDING_COLLECTION);
+    for (PatientAccessLogEntry entry : entries) {
+      bulk.upsert(
+          Query.query(Criteria.where("_id").is(entry.eventId())),
+          insertOnly(entry).setOnInsert("dueAt", Date.from(dueAt)).setOnInsert("attempts", 0));
+    }
+    bulk.execute();
+  }
+
+  /** Pending entries committed for these event ids, in no particular order. */
+  public List<PatientAccessLogEntry> findPendingByIds(Collection<String> eventIds) {
+    if (eventIds.isEmpty()) {
+      return List.of();
+    }
+    return mongo
+        .find(Query.query(Criteria.where("_id").in(eventIds)), Document.class, PENDING_COLLECTION)
+        .stream()
+        .map(MongoPatientAccessLogStore::toEntry)
+        .toList();
+  }
+
+  public void removePendingAll(List<String> eventIds) {
+    if (eventIds.isEmpty()) {
+      return;
+    }
+    mongo.remove(Query.query(Criteria.where("_id").in(eventIds)), PENDING_COLLECTION);
   }
 
   /** At most {@code limit} entries that are due, longest waiting first (index on dueAt). */
