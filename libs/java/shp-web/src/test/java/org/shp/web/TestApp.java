@@ -38,6 +38,8 @@ import org.shp.web.precondition.RequireIfMatch;
 import org.shp.web.precondition.Versioned;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
@@ -236,6 +238,13 @@ public class TestApp {
     String auditedContextReason(HttpServletRequest req) {
       AuditContext.reason(req, "Emergency, patient unconscious (test)");
       return "ok";
+    }
+
+    /** Same shape as break-glass start: a ResponseEntity, which Spring flushes itself. */
+    @GetMapping("/api/v1/audited-entity")
+    @RequireShpAuthz(resource = "Slot", action = "read")
+    ResponseEntity<Map<String, String>> auditedEntity() {
+      return ResponseEntity.status(HttpStatus.CREATED).body(Map.of("id", "1"));
     }
 
     @GetMapping("/api/v1/unprotected")

@@ -18,7 +18,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.converter.HttpMessageNotWritableException;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -74,6 +77,29 @@ class ClientDisconnectTest {
   @Test
   void otherExceptionIsStillAnError() throws Exception {
     assertServerError(perform("/boom", false), IllegalStateException.class);
+  }
+
+  @Test
+  void serverFailureThatOnlyWrapsADisconnectIsStillAnError() throws Exception {
+    assertServerError(perform("/rollback", false), IllegalStateException.class);
+  }
+
+  /** Called directly: the loop under test must end whatever the cause chain looks like. */
+  @Test
+  @Timeout(value = 5, threadMode = Timeout.ThreadMode.SEPARATE_THREAD)
+  void cyclicCauseChainEndsAsAnError() throws Exception {
+    var first = new IllegalStateException("first");
+    var second = new IllegalStateException("second", first);
+    first.initCause(second);
+    var res = new MockHttpServletResponse();
+
+    new ShpExceptionHandler()
+        .unexpected(
+            new HttpMessageNotWritableException("cycle", first),
+            new MockHttpServletRequest("GET", "/api/v1/x"),
+            res);
+
+    assertServerError(res, HttpMessageNotWritableException.class);
   }
 
   private void assertDisconnect(MockHttpServletResponse res) throws Exception {
@@ -165,6 +191,12 @@ class ClientDisconnectTest {
     @GetMapping("/io")
     void io() throws IOException {
       throw new IOException("Broken pipe");
+    }
+
+    @GetMapping("/rollback")
+    void rollback() {
+      throw new IllegalStateException(
+          "rollback failed", new AsyncRequestNotUsableException("Response not usable"));
     }
 
     @GetMapping("/boom")
