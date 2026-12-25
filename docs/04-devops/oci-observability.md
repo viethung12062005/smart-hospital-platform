@@ -94,6 +94,7 @@ Cause-based alerts that are cheap and actionable:
 | DiskAlmostFull | `/srv/shp` filesystem above 80% (and a prediction of full in 24 h) | warning / critical at 90% |
 | MemoryPressure | node working set above 80% for 15 min, or any OOM kill | warning |
 | PodCrashLooping | restarts more than 3 in 15 min | warning |
+| StatefulSetNotReady | ready replicas below desired for 5 min ([runbook](runbooks/ShpStatefulSetNotReady.md)) | warning |
 | DLQNotEmpty | RabbitMQ dead-letter queue above 0 for 5 min | warning |
 | BackupStale | last success older than 2 hours (hourly job), or restore drill older than 90 days | critical / warning |
 | CertExpiring | less than 14 days (cert-manager) | warning |

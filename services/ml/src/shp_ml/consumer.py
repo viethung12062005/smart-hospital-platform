@@ -241,7 +241,7 @@ class NoShowConsumer:
                 purpose_of_use="HOPERAT",
                 reason=reason,
             )
-            mongo.add_to_outbox(self.db, s, events.create("ml", audit.EVENT_TYPE, f"Patient/{pid}", rec))
+            mongo.add_to_outbox(self.db, s, audit.to_event(rec))
             return
         feats = features_for(
             fact["bookedAt"],

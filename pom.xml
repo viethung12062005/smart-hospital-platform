@@ -65,11 +65,11 @@
          The image scan blocks CRITICAL CVEs with a fix available, so pin the patched version. -->
     <tomcat.version>11.0.30</tomcat.version>
     <!-- Keycloak SPI of identity/keycloak: the version every environment runs (docs/04-devops/keycloak.md), provided by Keycloak at runtime -->
-    <keycloak.version>26.8.3</keycloak.version>
+    <keycloak.version>26.8.4</keycloak.version>
     <!-- Minimum line coverage threshold for each module that has code (CI blocks below it) -->
     <shp.coverage.minimum>0.70</shp.coverage.minimum>
     <!-- Access tokens for the FCM HTTP v1 push adapter of services/notification (ADR-0020) -->
-    <google-auth-library.version>1.59.0</google-auth-library.version>
+    <google-auth-library.version>1.61.0</google-auth-library.version>
   </properties>
 
   <dependencyManagement>
