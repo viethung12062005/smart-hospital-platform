@@ -71,16 +71,24 @@ public final class EventConsumers {
     var tracer = telemetry.getTracer("org.shp.messaging");
     Set<String> accepted = Set.copyOf(types);
     return message -> {
-      CloudEvent event = parse(message);
-      if (event.id() == null || event.type() == null) {
-        throw new PoisonEventException(event.id(), event.type(), List.of("envelope"));
-      }
-      if (!accepted.contains(event.type())) {
-        return; // not this consumer's job
-      }
-      List<String> errors = EventSchemas.validate(event);
-      if (!errors.isEmpty()) {
-        throw new PoisonEventException(event.id(), event.type(), locations(errors));
+      CloudEvent event;
+      try {
+        event = parse(message);
+        if (event.id() == null || event.type() == null) {
+          throw new PoisonEventException(event.id(), event.type(), List.of("envelope"));
+        }
+        if (!accepted.contains(event.type())) {
+          return; // not this consumer's job
+        }
+        List<String> errors = EventSchemas.validate(event);
+        if (!errors.isEmpty()) {
+          throw new PoisonEventException(event.id(), event.type(), locations(errors));
+        }
+      } catch (RuntimeException e) {
+        Span current = Span.current();
+        current.setStatus(StatusCode.ERROR);
+        current.setAttribute("error.type", e.getClass().getName());
+        throw e;
       }
       Context parent =
           W3CTraceContextPropagator.getInstance()
