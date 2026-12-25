@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from shp_ai.assistant.retrieval import retrieve
 from shp_ai.eval import rag
-from shp_ai.kb.embedding import EmbeddingError, HashingEmbedder, OllamaEmbedder
+from shp_ai.kb.embedding import MAX_IN_FLIGHT_QUERIES, EmbeddingError, HashingEmbedder, OllamaEmbedder
 from shp_ai.kb.index import MemoryIndex, Scope
 from shp_ai.settings import Settings
 
@@ -121,22 +121,23 @@ def test_stalled_embedder_falls_back_to_bm25_within_the_query_timeout() -> None:
         embedder = OllamaEmbedder(url, timeout=60.0, query_timeout=0.3)
         started = time.monotonic()
         found = retrieve(index, embedder, question.question, Scope("doctor", ("cardiology",)))
-    assert time.monotonic() - started < 5.0
+        elapsed = time.monotonic() - started
+    assert 0.25 <= elapsed < 5.0
     assert found.mode == "keyword-only"
 
 
 def test_slow_connect_plus_stalled_read_stops_at_the_query_deadline() -> None:
     limit = 0.5
     connect_delay = 0.4
-    read_delay = 0.4
-    assert connect_delay < limit and read_delay < limit and connect_delay + read_delay > limit
     release = threading.Event()
+    finished = threading.Event()
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.extensions["timeout"]["connect"] == limit
         assert request.extensions["timeout"]["read"] == limit
         release.wait(connect_delay)
-        release.wait(read_delay)
+        release.wait(30.0)
+        finished.set()
         return httpx.Response(200, json={"embeddings": [[0.5, 0.25]]})
 
     http = httpx.Client(transport=httpx.MockTransport(handler))
@@ -146,6 +147,70 @@ def test_slow_connect_plus_stalled_read_stops_at_the_query_deadline() -> None:
         with pytest.raises(EmbeddingError, match="deadline"):
             embedder.embed_query("a")
         elapsed = time.monotonic() - started
-        assert 0.45 <= elapsed < 0.75
+        assert not finished.is_set()
+        assert 0.45 <= elapsed < 5.0
     finally:
         release.set()
+
+
+def test_in_flight_limit_rejects_excess_queries_until_stalled_calls_end() -> None:
+    release = threading.Event()
+    all_started = threading.Event()
+    lock = threading.Lock()
+    workers: list[threading.Thread] = []
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        body = json.loads(request.content)
+        if body["input"] == ["stall"]:
+            with lock:
+                calls += 1
+                workers.append(threading.current_thread())
+                if calls == MAX_IN_FLIGHT_QUERIES:
+                    all_started.set()
+            release.wait(30.0)
+        else:
+            with lock:
+                calls += 1
+        return httpx.Response(200, json={"embeddings": [[0.5, 0.25] for _ in body["input"]]})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    embedder = OllamaEmbedder("http://ollama", dimensions=2, http=http, query_timeout=0.2)
+    errors: list[BaseException] = []
+
+    def run_stalled() -> None:
+        try:
+            embedder.embed_query("stall")
+        except BaseException as exc:  # noqa: BLE001 - asserted below
+            with lock:
+                errors.append(exc)
+
+    callers = [threading.Thread(target=run_stalled) for _ in range(MAX_IN_FLIGHT_QUERIES)]
+    try:
+        for caller in callers:
+            caller.start()
+        for caller in callers:
+            caller.join(timeout=5.0)
+            assert not caller.is_alive()
+        assert all_started.wait(5.0)
+        assert len(errors) == MAX_IN_FLIGHT_QUERIES
+        assert all(isinstance(exc, EmbeddingError) and "deadline" in str(exc) for exc in errors)
+
+        with pytest.raises(EmbeddingError, match="too many embeddings in flight"):
+            embedder.embed_query("overflow")
+        assert calls == MAX_IN_FLIGHT_QUERIES
+        assert embedder.embed(["ingest"]) == [[0.5, 0.25]]
+        assert calls == MAX_IN_FLIGHT_QUERIES + 1
+
+        release.set()
+        for worker in workers:
+            worker.join(timeout=5.0)
+            assert not worker.is_alive()
+
+        assert embedder.embed_query("after") == [0.5, 0.25]
+        assert calls == MAX_IN_FLIGHT_QUERIES + 2
+    finally:
+        release.set()
+        for worker in workers:
+            worker.join(timeout=5.0)

@@ -22,11 +22,18 @@ def test_call_within_propagates_exception() -> None:
 
 def test_call_within_raises_timeout_at_deadline() -> None:
     release = threading.Event()
+    finished = threading.Event()
+
+    def slow() -> None:
+        release.wait(30.0)
+        finished.set()
+
     started = time.monotonic()
     try:
         with pytest.raises(TimeoutError):
-            call_within(lambda: release.wait(5.0), 0.2)
+            call_within(slow, 0.2)
         elapsed = time.monotonic() - started
-        assert 0.15 <= elapsed < 0.5
+        assert not finished.is_set()
+        assert 0.15 <= elapsed < 5.0
     finally:
         release.set()

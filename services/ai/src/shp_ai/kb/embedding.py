@@ -7,6 +7,7 @@ for keyword retrieval to work, never used in real environments.
 import hashlib
 import math
 import re
+import threading
 from collections.abc import Sequence
 from typing import Protocol
 
@@ -29,6 +30,7 @@ class Embedder(Protocol):
 
 
 BATCH_SIZE = 2  # a waiting question sits behind at most one request of this size
+MAX_IN_FLIGHT_QUERIES = 8  # caps concurrent question embeddings, abandoned ones included
 
 
 class OllamaEmbedder:
@@ -47,7 +49,8 @@ class OllamaEmbedder:
         picks. Ollama reloads the model when the value changes, so every bge-m3 caller must send the same one. In an
         x86 pre-test fewer threads cost less on a busy node and idle ingest was slower; to be confirmed on the OCI
         node. `timeout` is the HTTP timeout of one ingest batch (per connect and per read); `query_timeout` is the
-        wall-clock limit for the embedding of a question, connect included."""
+        wall-clock limit for the embedding of a question, connect included. At most `MAX_IN_FLIGHT_QUERIES` question
+        embeddings may be in flight at once, abandoned ones included."""
         if num_thread < 0:
             raise ValueError("num_thread must be 0 or more")
         if timeout <= 0 or query_timeout <= 0:
@@ -59,6 +62,7 @@ class OllamaEmbedder:
         self._http = http or httpx.Client()
         self._timeout = timeout
         self._query_timeout = query_timeout
+        self._query_slots = threading.BoundedSemaphore(MAX_IN_FLIGHT_QUERIES)
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         out: list[list[float]] = []
@@ -67,8 +71,17 @@ class OllamaEmbedder:
         return out
 
     def embed_query(self, text: str) -> list[float]:
+        if not self._query_slots.acquire(blocking=False):
+            raise EmbeddingError("too many embeddings in flight")
+
+        def run() -> list[float]:
+            try:
+                return self._request([text], self._query_timeout)[0]
+            finally:
+                self._query_slots.release()
+
         try:
-            return call_within(lambda: self._request([text], self._query_timeout), self._query_timeout)[0]
+            return call_within(run, self._query_timeout)
         except TimeoutError as exc:
             raise EmbeddingError("deadline exceeded") from exc
 
