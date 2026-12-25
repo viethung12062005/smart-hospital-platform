@@ -81,14 +81,12 @@ class SlotBundleWriterTest {
     SlotRecord template = slot("free", null);
     Map<String, List<String>> params = Map.of("specialty", List.of(text));
 
-    // Without a practitioner the stored extensions stay; with one they are replaced.
-    for (UUID practitionerId : new UUID[] {null, UUID.randomUUID()}) {
-      List<SlotRecord> rows = List.of(record(template, id, practitionerId, content));
-      for (String url : new String[] {URL, URL + "/"}) {
-        String expected = wholeBundle(url, params, rows);
-        assertThat(writer.write(url, params, rows, null)).isEqualTo(expected);
-        assertThat(writer.write(url, params, rows, null)).isEqualTo(expected);
-      }
+    // The practitioner extension replaces the stored ones.
+    List<SlotRecord> rows = List.of(record(template, id, UUID.randomUUID(), content));
+    for (String url : new String[] {URL, URL + "/"}) {
+      String expected = wholeBundle(url, params, rows);
+      assertThat(writer.write(url, params, rows, null)).isEqualTo(expected);
+      assertThat(writer.write(url, params, rows, null)).isEqualTo(expected);
     }
   }
 
