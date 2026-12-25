@@ -286,8 +286,8 @@ def authentication_flows(realm: dict[str, Any], env: str) -> None:
     """Add the realm's authentication flows (IAM-10).
 
     A realm import that names any flow replaces Keycloak's defaults, so identity/realm/flows.json holds the complete
-    set of Keycloak 26.8.2 with the staff-MFA sub-flows: see docs/04-devops/keycloak.md section 10 for what differs from
-    stock. The local realm keeps the stock flows (decision N3): the seeded staff users sign in with their password only,
+    set of Keycloak 26.8.2 (unchanged in 26.8.4) with the staff-MFA sub-flows: see
+    docs/04-devops/keycloak.md section 10 for what differs from stock. The local realm keeps the stock flows (decision N3): the seeded staff users sign in with their password only,
     because a flow that demands a second factor from every staff role would lock a developer out of their own cluster.
     The cluster realm, which is where staff actually sign in, gets the staff-MFA flows.
     """

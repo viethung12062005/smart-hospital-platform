@@ -7,7 +7,7 @@ Azure side (PostgreSQL, workload identity, Key Vault secrets): module `keycloak-
 
 | Item | Local (`dev/`, kind `shp-local`) | uat / prod (AKS, Argo CD) |
 |---|---|---|
-| Image | `localhost/shp-keycloak:dev`: Keycloak 26.8.3 plus the SHP provider JAR, built by `make up` from `identity/keycloak/Dockerfile` (IAM-03) | `quay.io/keycloak/keycloak:26.8.2`, pinned by digest in the chart; moves to the SHP image with the follow-up of section 11 |
+| Image | `localhost/shp-keycloak:dev`: Keycloak 26.8.4 plus the SHP provider JAR, built by `make up` from `identity/keycloak/Dockerfile` (IAM-03) | `quay.io/keycloak/keycloak:26.8.2`, pinned by digest in the chart; moves to the SHP image with the follow-up of section 11 |
 | Namespace | `shp-deps` | `shp-iam` (PSA restricted, default-deny NetworkPolicy) |
 | Replicas | 1, `start-dev`, H2 | uat 1, prod 2 (`envs/prod/keycloak.yaml`), `start`, clustering over DNS_PING (`keycloak-headless`) |
 | Database | embedded | dedicated PostgreSQL Flexible Server of IAC-16 (not shared with scheduling) |
@@ -17,7 +17,7 @@ Azure side (PostgreSQL, workload identity, Key Vault secrets): module `keycloak-
 | Mail (forgot password) | Mailpit in `shp-deps` (`mailpit:1025`), nothing leaves the machine | SMTP relay from `${SHP_SMTP_*}` placeholders (section 11) |
 | Secrets | random, in `dev/.local/` | Key Vault `keycloak-db-password`, `keycloak-admin-password` through the Secrets Store CSI driver |
 
-Version pin: Keycloak 26.8.3 is the version the SHP image, the local chart and the container tests run; the chart in
+Version pin: Keycloak 26.8.4 is the version the SHP image, the local chart and the container tests run; the chart in
 `shp-gitops` still pins the stock 26.8.2 image and moves with the switch to the SHP image (section 1, OCI cluster image). Kubernetes
 service-account client authentication (IAM-02) and standard token exchange v2 (IAM-07) are enabled by default there; they do
 not exist in 26.0, which the local chart used before IAM-01.
@@ -26,7 +26,7 @@ not exist in 26.0, which the local chart used before IAM-01.
 
 `identity/keycloak/Dockerfile` has a second target, `optimized`: the same image with `kc.sh build` already run for
 PostgreSQL, so a pod starts with `start --optimized`. The default target is unchanged and still serves local development.
-The `image-arm64` job of `.github/workflows/identity.yml` builds it on an arm64 runner, starts it on PostgreSQL with a
+The `image-arm64` job of `.github/workflows/img-keycloak.yml` builds it on an arm64 runner, starts it on PostgreSQL with a
 memory limit of 896 MiB, imports the prod realm (`tools/identity/smoke-optimized.sh`) and scans it.
 
 Published and wired for OCI: the arm64 image is published and signed as `ghcr.io/viethung12062005/shp-keycloak` (CIT-14),
@@ -155,7 +155,7 @@ application name.
 The OTP endpoints of `notification` require `internal.notification`, the same convention as every other target
 (detailed-design 11 was aligned in IAM-10).
 
-Tested against Keycloak 26.8.2 in containers: `KeycloakServiceAccountTest` (roles and audiences per service, a service token
+Tested against Keycloak 26.8.4 in containers: `KeycloakServiceAccountTest` (roles and audiences per service, a service token
 refused by another service and by the `shp-api` audience, wrong secret, no password grant, the token carries no user role)
 and `KeycloakFederatedClientAuthTest` (cluster realm; a container plays the cluster's OIDC issuer; right ServiceAccount
 accepted; another ServiceAccount, wrong audience, expired token, foreign key and a client secret all refused).
@@ -204,7 +204,7 @@ missing/combined targets. `KeycloakFederatedClientAuthTest` exercises the cluste
 
 ## 9. Hardening (IAM-06)
 
-Realm settings (`identity/realm/base.json`, both environments), each proven in `KeycloakHardeningTest` on Keycloak 26.8.2:
+Realm settings (`identity/realm/base.json`, both environments), each proven in `KeycloakHardeningTest` on Keycloak 26.8.4:
 
 | Control | Setting | Notes |
 |---|---|---|
@@ -256,19 +256,30 @@ follow-up, not a property of the current setup.
 4. **Naming.** The role for the OTP endpoints of `notification` is `internal.notification` (the code and realm convention), not `internal.otp`.
 
 ### How staff MFA is built (supported mechanism, no script, no custom code)
-Researched on Keycloak 26.8.2 through `/admin/serverinfo` and by experiment: the protocol mapper `oidc-amr-mapper` (*Authentication Method Reference (AMR)*) exists and is supported. It
+Researched on Keycloak 26.8.2 (the stock flows are unchanged in 26.8.4) through `/admin/serverinfo` and by experiment: the protocol mapper `oidc-amr-mapper` (*Authentication Method Reference (AMR)*) exists and is supported. It
 emits the reference values configured on the authentication steps that ran: an authenticator execution carries `default.reference.value` (and a max age) in its config, and the mapper writes those
 values into `amr`. Without that config the claim is an empty list. So the realm sets reference value `mfa` on the OTP step and adds the mapper to `shp-web` (and the local `shp-test`, and `svc-ai` for exchanged tokens).
-- `identity/realm/flows.json` holds the complete authentication flows of Keycloak 26.8.2 (a realm import that names any flow replaces the defaults) with these changes, merged by `tools/identity/realm.py` **into the cluster realm only**: the local realm keeps the stock flows (decision N3), because a developer's seeded staff user must sign in with a password on their own machine. `SHP_REQUIRE_MFA_FOR_STAFF` is the one switch both libraries read (the local chart sets `false`). The flows are:
+- `identity/realm/flows.json` holds the complete authentication flows of Keycloak 26.8.2 (unchanged in 26.8.4; a realm import that names any flow replaces the defaults) with these changes, merged by `tools/identity/realm.py` **into the cluster realm only**: the local realm keeps the stock flows (decision N3), because a developer's seeded staff user must sign in with a password on their own machine. `SHP_REQUIRE_MFA_FOR_STAFF` is the one switch both libraries read (the local chart sets `false`). The flows are:
   a conditional sub-flow **Browser - Staff MFA** in `forms` (condition: holds role `mfa-required`; step: OTP form REQUIRED, reference `mfa`). An OTP form step with no enrolled factor makes
   Keycloak start the *Configure OTP* required action, so staff without a factor are forced to enrol. The stock conditional OTP sub-flow now skips staff (they were just asked) and applies to patients who chose to enrol OTP.
   The same pair exists in the direct-grant flow (the `shp-test` client; the local realm has neither, and the MFA test creates a test-only client so it can run against the cluster realm).
 - Staff roles `doctor`, `nurse`, `admin`, `dpo` are composites that include the marker role `mfa-required`, so a user with any staff role (even next to `patient`) is caught by one condition.
   The marker appears in the `roles` claim and is ignored by `ShpJwt` (it keeps only SHP roles).
 - `ShpJwt`, shp-web and the Python library are **unchanged**: they already demand `amr` containing `mfa` for staff.
-- Upgrading Keycloak: `flows.json` pins the stock flows of 26.8.2; on an upgrade regenerate it from a partial export (`/admin/realms/shp/partial-export`) and re-apply the edits (`Browser - Staff MFA`, `Direct Grant - Staff MFA`, the patient exclusion, the reference config).
+- Upgrading Keycloak: `flows.json` pins the stock flows of 26.8.2. The stock flows did not change in 26.8.3 or 26.8.4: a partial export of a
+  fresh realm from each stock image (26.8.2, 26.8.3, 26.8.4), compared without the generated UUIDs, is identical, so `flows.json` was kept
+  as it is. On a future upgrade repeat that comparison; if the stock flows differ, regenerate from a partial export
+  (`/admin/realms/shp/partial-export`) and re-apply the edits (`Browser - Staff MFA`, `Direct Grant - Staff MFA`, the patient exclusion,
+  the reference config). The keycloak.v2 login templates that the SHP theme extends changed in 26.8.4 only in `login-oauth-grant.ftl`
+  (consent form field `code` renamed `session_code`, not overridden by SHP), `resources/css/styles.css` (social provider button layout,
+  QR code size) and two `kcContentWrapperClass`/`kcMarginTopClass` values in `theme.properties` (responsive margins), which the SHP theme
+  inherits; the SHP pages use `template.ftl`, `field.ftl` and `buttons.ftl`, which did not change.
+- 26.8.x upgrade notes checked for this realm (`docs/upgrading` of 26.8.2 to 26.8.4, partly read): the realm has no client policies, so the
+  26.8.4 changes to mandatory PKCE, the secure redirect URI enforcer and the auth-flow enforcer do not apply; Hibernate second-level and
+  query caches are off by default from 26.8.4 (performance only, no data change); the 26.8.2 DCR policy migration means a rolling upgrade
+  is not supported, so the cluster is stopped and upgraded together. Rollback: 26.8.3 started again on a dev-file (H2) data volume that 26.8.4 had started on; PostgreSQL (uat, prod) was not tested, so a rollback there is not proven.
 
-### What is proven (real Keycloak 26.8.2 in a container; `KeycloakStaffMfaTest`, `KeycloakTokenTest`, `KeycloakTokenExchangeTest`, `KeycloakHardeningTest`)
+### What is proven (real Keycloak 26.8.4 in a container; `KeycloakStaffMfaTest`, `KeycloakTokenTest`, `KeycloakTokenExchangeTest`, `KeycloakHardeningTest`)
 - Each staff role: password alone gets no token; password plus a valid TOTP code gets a token with `amr` containing `mfa` that `ShpJwt` accepts as staff; a wrong code is refused.
 - A staff user with no factor cannot get a token by direct grant, and in the browser flow is sent to *Configure OTP* after the password page.
 - A patient signs in with the password only (no OTP page) and passes `ShpJwt` with the MFA rule on; a patient who enrolled OTP is asked for it.
@@ -294,7 +305,7 @@ Keycloak picks the language from `kc_locale`, its locale cookie, the user's `loc
 then the realm default; a browser with no preference gets Vietnamese.
 
 **How it ships.** `identity/keycloak` is a Maven module of the root reactor that builds one provider JAR (`shp-keycloak.jar`).
-`identity/keycloak/Dockerfile` copies it into `/opt/keycloak/providers` of Keycloak 26.8.2 (digest of the 26.8.2-3 rebuild).
+`identity/keycloak/Dockerfile` copies it into `/opt/keycloak/providers` of Keycloak 26.8.4 (digest `sha256:d6fa62cd…bb165`, the 26.8.4 release image). The OS patch stage that pinned glibc, sqlite, nspr and nss was dropped with 26.8.4: that base already carries the patched versions.
 Locally `make up` builds the image, loads it into kind and sets its id as a pod annotation, so a rebuilt image restarts Keycloak.
 A realm that names a theme Keycloak does not have falls back to the default theme, so the stock-image tests in `libs/java/shp-security` still run.
 
@@ -308,7 +319,7 @@ A realm that names a theme Keycloak does not have falls back to the default them
   and `${SHP_SMTP_PASSWORD}` (`overlay-prod.json`), which the chart must set from Key Vault. Keycloak refuses to import the realm
   when `SHP_SMTP_FROM` is not a valid address, so the `shp-gitops` copy of this realm and those chart variables must change together.
 
-**Proven** (`mvn -B -pl identity/keycloak -am verify`, real Keycloak 26.8.2 and Mailpit in containers, with the JAR the image ships):
+**Proven** (`mvn -B -pl identity/keycloak -am verify`, real Keycloak 26.8.4 and Mailpit in containers, with the JAR the image ships):
 `LoginThemeIT` (Vietnamese by default, English for an English browser, the stylesheet is served, the same answer for unknown/wrong/locked,
 forgot password answers the same and mails only the existing account, in Vietnamese) and `ThemeContrastTest` (every text/background pair
 of `shp.css` is at least 4.5:1, WCAG 2.1 AA). An axe-core scan (WCAG 2.1 A/AA rules) of the sign-in, sign-in error, forgot-password and
@@ -317,8 +328,9 @@ of `shp.css` is at least 4.5:1, WCAG 2.1 AA). An axe-core scan (WCAG 2.1 A/AA ru
 **Not done here (follow-up).**
 - Cluster: publishing the image to ACR (a CI image job), pointing `platform/charts/shp-keycloak` in `shp-gitops` at it, and setting the
   `SHP_SMTP_*` variables (mail relay and its Key Vault secret in `shp-infra`). Until then uat/prod run the stock image with the default theme.
-  The CI image job waits for a decision: Keycloak 26.8.2 itself bundles `guava` 33.6.0 (CVE-2026-102554, HIGH, fixed in 33.7.2), which the
-  container scan of the platform templates blocks; no Keycloak release ships the fix yet.
+  Keycloak 26.8.2 bundled `guava` 33.6.0 (CVE-2026-102554, HIGH, fixed in 33.7.2), which the container scan of the platform templates
+  blocks. Keycloak 26.8.3 and 26.8.4 bundle `guava` 33.7.2 (checked in the images, `lib/lib/main`); whether the scan now passes is
+  not verified here, the CI container scan decides.
 - Accounts created with a phone number (IAM-08) have no email; resetting their password by an OTP code belongs to the OTP work (IAM-04, IAM-09).
 
 ## 12. Patient sign-up (IAM-08)
