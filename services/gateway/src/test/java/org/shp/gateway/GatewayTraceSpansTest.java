@@ -20,6 +20,7 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -67,6 +68,12 @@ class GatewayTraceSpansTest {
     } catch (java.io.IOException e) {
       throw new IllegalStateException(e);
     }
+  }
+
+  @BeforeEach
+  void clearCaptured() {
+    SPANS.clear();
+    TRACEPARENTS.clear();
   }
 
   @AfterAll
@@ -135,8 +142,6 @@ class GatewayTraceSpansTest {
       tracers.forceFlush().join(1, TimeUnit.SECONDS);
     }
 
-    System.out.println(
-        "SPANS " + SPANS.stream().map(s -> s.getKind() + ":" + s.getName()).toList());
     assertThat(SPANS)
         .extracting(SpanData::getKind)
         .containsExactlyInAnyOrder(SpanKind.SERVER, SpanKind.CLIENT);

@@ -103,11 +103,6 @@ class MongoOutboxTest extends MongoTestBase {
             .explain(ExplainVerbosity.EXECUTION_STATS)
             .get("executionStats", Document.class);
 
-    System.out.println(
-        "EXPLAIN docs="
-            + stats.get("totalDocsExamined")
-            + " keys="
-            + stats.get("totalKeysExamined"));
     assertThat(((Number) stats.get("totalDocsExamined")).intValue()).isEqualTo(1);
   }
 
