@@ -314,3 +314,22 @@ def test_providers_from_ollama_embed_only() -> None:
 
     both_cloud = _valid_prod_settings(deepseek_api_key="ds-k", gemini_api_key="gm-k")
     assert [p.name for p in providers_from(both_cloud)] == ["deepseek", "gemini"]
+
+
+def test_production_embedder_gets_the_thread_count_and_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    class StopError(Exception):
+        pass
+
+    def spy(*args: Any, **kwargs: Any) -> None:
+        built.append((args, kwargs))
+        raise StopError
+
+    monkeypatch.setattr(wiring, "OpenSearchIndex", lambda *args, **kwargs: object())
+    monkeypatch.setattr(wiring, "build_blob_store", lambda s: object())
+    monkeypatch.setattr(wiring, "OllamaEmbedder", spy)
+    s = _valid_prod_settings(embedding_num_thread=3, embedding_timeout_seconds=150, embedding_query_timeout_seconds=12)
+    with pytest.raises(StopError):
+        wiring.from_settings(s)
+    assert built == [((s.ollama_url, "bge-m3", 1024), {"num_thread": 3, "timeout": 150.0, "query_timeout": 12.0})]

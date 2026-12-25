@@ -56,7 +56,7 @@ def retrieve(index: SearchIndex, embedder: Embedder, query: str, scope: Scope, k
     keyword = index.keyword(query, scope, CANDIDATES)
     mode = "hybrid"
     try:
-        vec = embedder.embed([query])[0]
+        vec = embedder.embed_query(query)
         vector = [h for h in index.vector(vec, scope, CANDIDATES) if h.score >= MIN_COSINE]
     except EmbeddingError:
         vector, mode = [], "keyword-only"

@@ -162,6 +162,10 @@ synthetic seed and 3 days of operation, with the cap the component enforces; *im
 | Host: OS, Docker, k3s server and kubelet, k3d load balancer | 1 000 | 3 072 | 3 072 | (below) | (below) | reserved, not enforced |
 | **Total with host** | **3 810 of 4 000 (95%)** | **17 744 of 24 576 (72%)** | **24 160 of 24 576 (98%)** | | | |
 
+The Ollama CPU figures assume two threads per embedding call (`EMBEDDING_NUM_THREAD`, AI service). That value and the
+`EMBEDDING_TIMEOUT_SECONDS` / `EMBEDDING_QUERY_TIMEOUT_SECONDS` limits ([06-data-ai](../03-architecture/detailed-design/06-data-ai.md)
+section 1.2) can be overridden in `shp-gitops` (`envs/oci/ai/values.yaml`); measure them on the node before changing them.
+
 Reading the totals:
 - **CPU.** Requests plus the host reserve are 3.81 of 4.0 OCPU. The repository rule of GOP-14 ("requests within 3.5") is met by
   the cluster alone (2.81). Peaks above the requests are expected (start-up, backup, OpenSearch indexing) and share the 0.19
