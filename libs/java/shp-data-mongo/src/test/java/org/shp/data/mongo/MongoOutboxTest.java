@@ -3,11 +3,13 @@ package org.shp.data.mongo;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.mongodb.ExplainVerbosity;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -85,6 +87,23 @@ class MongoOutboxTest extends MongoTestBase {
 
   void add(CloudEvent... events) {
     TX.executeWithoutResult(s -> List.of(events).forEach(outbox::add));
+  }
+
+  @Test
+  void claimingReadsOneRecordHoweverLargeTheBacklog() {
+    MongoMessaging.ensureIndexes(DB, MongoMessaging.Store.OUTBOX);
+    TX.executeWithoutResult(s -> IntStream.range(0, 200).forEach(n -> outbox.add(evt(n % 100))));
+    var claim = MongoOutboxRelay.nextPending(Date.from(Instant.now()));
+
+    var stats =
+        DB.getCollection(MongoMessaging.OUTBOX)
+            .find(claim.getQueryObject())
+            .sort(claim.getSortObject())
+            .limit(1)
+            .explain(ExplainVerbosity.EXECUTION_STATS)
+            .get("executionStats", Document.class);
+
+    assertThat(((Number) stats.get("totalDocsExamined")).intValue()).isEqualTo(1);
   }
 
   @Test
