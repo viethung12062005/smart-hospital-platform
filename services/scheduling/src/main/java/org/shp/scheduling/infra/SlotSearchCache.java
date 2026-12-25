@@ -28,6 +28,8 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.data.redis.core.script.RedisScript;
 import org.springframework.stereotype.Component;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -45,6 +47,10 @@ public class SlotSearchCache {
   private static final Logger LOG = LoggerFactory.getLogger(SlotSearchCache.class);
   private static final Duration EPOCH_TTL = Duration.ofHours(24);
   private static final JsonMapper JSON = JsonMapper.builder().build();
+
+  private static final RedisScript<Void> BUMP_EPOCHS =
+      new DefaultRedisScript<>(
+          "for _, k in ipairs(KEYS) do redis.call('INCR', k) redis.call('EXPIRE', k, ARGV[1]) end");
 
   private final SlotSearchRepository repository;
   private final StringRedisTemplate redis;
@@ -201,10 +207,9 @@ public class SlotSearchCache {
     }
 
     try {
-      for (String key : keys) {
-        redis.opsForValue().increment(key);
-        redis.expire(key, EPOCH_TTL);
-      }
+      // One round trip on the shared connection: this runs after commit, while the request still
+      // holds its DB connection.
+      redis.execute(BUMP_EPOCHS, List.copyOf(keys), Long.toString(EPOCH_TTL.toSeconds()));
       invalidationsOk.increment();
     } catch (RuntimeException e) {
       invalidationsError.increment();

@@ -4,7 +4,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -12,16 +11,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
-import org.hl7.fhir.r4.model.Bundle;
-import org.hl7.fhir.r4.model.Extension;
-import org.hl7.fhir.r4.model.Reference;
-import org.hl7.fhir.r4.model.Slot;
 import org.shp.authz.Principal;
 import org.shp.fhir.FhirJson;
 import org.shp.fhir.search.Criterion;
 import org.shp.fhir.search.PageToken;
 import org.shp.fhir.search.PageTokens;
-import org.shp.fhir.search.SearchBundles;
 import org.shp.fhir.search.SearchParser;
 import org.shp.fhir.search.SearchQuery;
 import org.shp.scheduling.app.BookingService;
@@ -56,6 +50,7 @@ public class SlotSearchController {
   private final SlotSearchCache cache;
   private final PageTokens pageTokens;
   private final Clock clock;
+  private final SlotBundleWriter bundles = new SlotBundleWriter();
 
   public SlotSearchController(SlotSearchCache cache, PageTokens pageTokens, Clock clock) {
     this.cache = Objects.requireNonNull(cache, "cache must not be null");
@@ -180,23 +175,8 @@ public class SlotSearchController {
                   new PageToken.Key(KEY_ID, last.id().toString())));
     }
 
-    List<Slot> resources = new ArrayList<>();
-    for (SlotRecord r : page) {
-      Slot slot = FhirJson.parse(r.content(), Slot.class);
-      slot.setId(r.id().toString());
-      slot.setComment(null);
-      if (r.practitionerId() != null) {
-        slot.setExtension(
-            List.of(
-                new Extension(
-                    "https://shp.example.org/fhir/StructureDefinition/practitioner",
-                    new Reference("Practitioner/" + r.practitionerId()))));
-      }
-      resources.add(slot);
-    }
-    Bundle bundle =
-        SearchBundles.searchset(request.getRequestURL().toString(), params, resources, nextToken);
-    return ResponseEntity.ok().contentType(FHIR_MEDIA_TYPE).body(FhirJson.serialize(bundle));
+    String body = bundles.write(request.getRequestURL().toString(), params, page, nextToken);
+    return ResponseEntity.ok().contentType(FHIR_MEDIA_TYPE).body(body);
   }
 
   /** Statuses a non-patient may ask for; default {@code free}. */
