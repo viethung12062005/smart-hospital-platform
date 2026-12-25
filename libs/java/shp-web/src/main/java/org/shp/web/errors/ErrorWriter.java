@@ -4,6 +4,8 @@ import io.opentelemetry.api.trace.Span;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.io.PrintWriter;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -69,7 +71,19 @@ public final class ErrorWriter {
       problem.put("traceId", traceId);
       body = problem;
     }
-    res.getWriter().write(CloudEvents.JSON.writeValueAsString(body));
+    String json = CloudEvents.JSON.writeValueAsString(body);
+    PrintWriter writer;
+    try {
+      writer = res.getWriter();
+    } catch (IllegalStateException streamInUse) {
+      // A failed handler already wrote to the stream: replace its body, unless it is committed.
+      res.resetBuffer();
+      byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+      res.setContentLength(bytes.length); // the failed body may have announced its own length
+      res.getOutputStream().write(bytes);
+      return;
+    }
+    writer.write(json);
   }
 
   static String traceId() {
