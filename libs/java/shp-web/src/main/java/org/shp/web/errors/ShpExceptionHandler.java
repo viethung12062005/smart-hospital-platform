@@ -14,6 +14,7 @@ import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -55,9 +56,25 @@ public class ShpExceptionHandler {
     ErrorWriter.write(req, res, ErrorCatalog.get("validation-failed"), null, null);
   }
 
+  /**
+   * The client closed its connection: not a server fault. The unused response parameter tells
+   * Spring that the request is handled, so nothing is written to the closed response.
+   */
+  @ExceptionHandler(AsyncRequestNotUsableException.class)
+  void disconnected(HttpServletResponse res) {
+    LOG.debug("Client disconnected before the response was written");
+  }
+
   @ExceptionHandler(Exception.class)
   void unexpected(Exception ex, HttpServletRequest req, HttpServletResponse res)
       throws IOException {
+    // A failed body write arrives wrapped in the converter's HttpMessageNotWritableException.
+    for (Throwable cause = ex.getCause(); cause != null; cause = cause.getCause()) {
+      if (cause instanceof AsyncRequestNotUsableException) {
+        disconnected(res);
+        return;
+      }
+    }
     LOG.error("Unhandled exception", ex);
     ErrorWriter.write(req, res, ErrorCatalog.get("internal-error"), null, null);
   }
