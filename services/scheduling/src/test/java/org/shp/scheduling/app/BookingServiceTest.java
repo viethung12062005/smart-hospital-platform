@@ -310,4 +310,17 @@ class BookingServiceTest {
     assertThat(count("SELECT count(*) FROM scheduling.appointment")).isEqualTo(1);
     assertThat(count("SELECT count(*) FROM outbox")).isEqualTo(1);
   }
+
+  @Test
+  void storesTheSameContentOnTheAppointmentAndItsFirstHistoryRow() {
+    BookingResult result = service.book(command(slot("free", in(2)), UUID.randomUUID(), "same-row"));
+
+    assertThat(
+            jdbc.sql(
+                    "SELECT count(*) FROM scheduling.appointment a JOIN scheduling.resource_history h ON h.id = a.id AND h.version_id = a.version_id AND h.last_updated = a.last_updated AND h.changed_by = a.booked_by AND h.content = a.content WHERE a.id = ? AND h.resource_type = 'Appointment' AND h.operation = 'create' AND h.content::text = ?")
+                .params(result.appointment().id(), result.appointment().content())
+                .query(Integer.class)
+                .single())
+        .isEqualTo(1);
+  }
 }

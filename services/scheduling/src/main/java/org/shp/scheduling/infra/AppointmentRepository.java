@@ -51,12 +51,22 @@ public class AppointmentRepository {
    * resource_history} row.
    */
   public String insertWithHistory(AppointmentRecord a, UUID rescheduledFrom) {
-    jdbc.sql(
+    // One statement for both rows: one round trip less while the booking transaction is open.
+    return jdbc.sql(
             """
-            INSERT INTO scheduling.appointment (
-                id, version_id, last_updated, status, slot_id, patient_id, practitioner_id,
-                specialty, start_at, end_at, channel, booked_by, rescheduled_from, content
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+            WITH created AS (
+              INSERT INTO scheduling.appointment (
+                  id, version_id, last_updated, status, slot_id, patient_id, practitioner_id,
+                  specialty, start_at, end_at, channel, booked_by, rescheduled_from, content
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
+              RETURNING id, version_id, last_updated, booked_by, content
+            )
+            INSERT INTO scheduling.resource_history (
+                resource_type, id, version_id, last_updated, operation, changed_by, content
+            )
+            SELECT 'Appointment', id, version_id, last_updated, 'create', booked_by, content
+              FROM created
+            RETURNING content::text
             """)
         .params(
             a.id(),
@@ -73,15 +83,6 @@ public class AppointmentRepository {
             a.bookedBy(),
             rescheduledFrom,
             a.content())
-        .update();
-    return jdbc.sql(
-            """
-            INSERT INTO scheduling.resource_history (
-                resource_type, id, version_id, last_updated, operation, changed_by, content
-            ) VALUES ('Appointment', ?, ?, ?, 'create', ?, ?::jsonb)
-            RETURNING content::text
-            """)
-        .params(a.id(), a.versionId(), Timestamp.from(a.lastUpdated()), a.bookedBy(), a.content())
         .query(String.class)
         .single();
   }
