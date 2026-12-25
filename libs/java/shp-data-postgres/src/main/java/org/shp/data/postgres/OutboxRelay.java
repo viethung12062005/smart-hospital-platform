@@ -84,10 +84,15 @@ public final class OutboxRelay implements SmartLifecycle {
           ORDER BY o.occurred_at, o.id
           LIMIT :window)
           UNION ALL
-          (SELECT id, occurred_at, subject, next_attempt_at
-          FROM outbox
-          WHERE published_at IS NULL AND next_attempt_at <= :now
-          ORDER BY next_attempt_at, id
+          (SELECT d.id, d.occurred_at, d.subject, d.next_attempt_at
+          FROM outbox d
+          WHERE d.published_at IS NULL AND d.next_attempt_at <= :now
+            AND NOT EXISTS (
+                SELECT 1 FROM outbox older
+                WHERE older.published_at IS NULL
+                  AND older.subject = d.subject
+                  AND (older.occurred_at, older.id) < (d.occurred_at, d.id))
+          ORDER BY d.next_attempt_at, d.id
           LIMIT :window)
       )
       SELECT o.id, o.event_type, o.subject, o.payload::text,

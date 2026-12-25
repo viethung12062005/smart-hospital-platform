@@ -209,9 +209,11 @@ WITH candidates AS (
                           AND f.subject = o.subject AND (f.occurred_at, f.id) < (o.occurred_at, o.id))
       ORDER BY occurred_at, id LIMIT $window)
     UNION ALL
-    -- failed rows whose retry time has come
-    (SELECT id, occurred_at, subject, next_attempt_at FROM outbox
+    -- failed rows whose retry time has come and that no older row of the subject blocks
+    (SELECT id, occurred_at, subject, next_attempt_at FROM outbox d
       WHERE published_at IS NULL AND next_attempt_at <= $now
+        AND NOT EXISTS (SELECT 1 FROM outbox e WHERE e.published_at IS NULL AND e.subject = d.subject
+                          AND (e.occurred_at, e.id) < (d.occurred_at, d.id))
       ORDER BY next_attempt_at, id LIMIT $window))
 SELECT o.* FROM candidates c JOIN outbox o ON o.id = c.id
  WHERE o.published_at IS NULL AND (o.next_attempt_at IS NULL OR o.next_attempt_at <= $now)
@@ -224,6 +226,9 @@ SELECT o.* FROM candidates c JOIN outbox o ON o.id = c.id
 A row that is not confirmed gets `attempts + 1`, `last_error` and `next_attempt_at` (1 s, doubled each time, at most 30 s). The
 retry time is in the table, so it holds after a restart and on every replica. New events and due retries are taken in the order in
 which they became due, so neither starves the other.
+
+The relay keeps a transaction open while it waits for the broker, so the migration that adds the column sets
+`lock_timeout = '2s'`: it gives up rather than make new bookings queue behind its `ALTER TABLE`, and the next start retries.
 
 ## 4. Main read queries and indexes used
 

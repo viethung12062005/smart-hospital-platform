@@ -4,6 +4,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -13,6 +14,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -533,6 +535,37 @@ class OutboxTest extends PostgresTestBase {
     assertThat(count("SELECT count(*) FROM outbox WHERE published_at IS NOT NULL")).isEqualTo(100);
     assertThat(count("SELECT count(*) FROM outbox WHERE published_at IS NULL AND attempts = 1"))
         .isEqualTo(100);
+  }
+
+  @Test
+  void dueRetriesBlockedByAnOlderEventDoNotFillTheRetryWindow() {
+    // 1,000 subjects whose v2 failed and is due, each behind a late v1 that was refused and is
+    // still waiting. The batch size of 10 gives a window of 1,000: one retry is queued behind them.
+    var now = T0.plusSeconds(10_000);
+    JDBC.sql(
+            """
+            INSERT INTO outbox (id, event_type, subject, payload, occurred_at, next_attempt_at)
+            SELECT gen_random_uuid(), 'shp.test.v1', 'S/' || n, '{}'::jsonb,
+                CAST(:occurred AS timestamptz) + make_interval(secs => v),
+                CAST(:now AS timestamptz)
+                    + make_interval(secs => CASE v WHEN 1 THEN 3600 ELSE -10 END)
+            FROM generate_series(1, 1000) n, generate_series(1, 2) v\
+            """)
+        .param("occurred", Timestamp.from(T0))
+        .param("now", Timestamp.from(now))
+        .update();
+    var good = evt(1);
+    add(good);
+    JDBC.sql("UPDATE outbox SET next_attempt_at = ? WHERE id = ?")
+        .params(Timestamp.from(now.minusSeconds(1)), UUID.fromString(good.id()))
+        .update();
+    var sent = new ArrayList<String>();
+    var relay =
+        new OutboxRelay(
+            JDBC, TX, e -> sent.add(e.id()), new MutableClock(now), 10, Duration.ofSeconds(1));
+
+    assertThat(relay.relayOnce()).isEqualTo(1);
+    assertThat(sent).containsExactly(good.id());
   }
 
   @Test

@@ -1,6 +1,11 @@
 -- Outbox relay (SCH-32). A refused event keeps its retry time in the row, so the wait survives a
 -- restart and is shared by all replicas. The column is nullable: an older image ignores it.
-SET search_path = scheduling, public;
+-- The relay holds a transaction on outbox while it waits for the broker. A waiting ALTER TABLE
+-- makes every later booking queue behind it, so give up after 2 s: Flyway rolls the whole migration
+-- back and the next start tries again. SET LOCAL ends with that transaction, so Flyway's
+-- connection keeps its own search_path and lock_timeout.
+SET LOCAL lock_timeout = '2s';
+SET LOCAL search_path = scheduling, public;
 
 ALTER TABLE outbox ADD COLUMN IF NOT EXISTS next_attempt_at timestamptz;
 
