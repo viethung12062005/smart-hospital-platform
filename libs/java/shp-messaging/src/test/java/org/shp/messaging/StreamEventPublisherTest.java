@@ -9,6 +9,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.rabbitmq.client.BlockedListener;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -17,10 +18,14 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
+import org.shp.events.EventRejectedException;
 import org.shp.events.StoredEvent;
+import org.springframework.amqp.rabbit.connection.Connection;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
+import org.springframework.amqp.rabbit.connection.ConnectionListener;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.support.AmqpHeaders;
 import org.springframework.cloud.stream.function.StreamBridge;
@@ -72,8 +77,12 @@ class StreamEventPublisherTest {
 
     assertThat(results).hasSize(3);
     assertThat(results.get(0)).isNull();
-    assertThat(results.get(1)).hasMessageContaining("nacked");
-    assertThat(results.get(2)).hasMessageContaining("did not confirm");
+    assertThat(results.get(1))
+        .isInstanceOf(EventRejectedException.class)
+        .hasMessageContaining("nacked");
+    assertThat(results.get(2))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("did not confirm");
     assertThat(sent.get(0).getPayload())
         .isEqualTo(events.get(0).json().getBytes(StandardCharsets.UTF_8));
     assertThat(confirmer.isAlive()).isFalse();
@@ -174,6 +183,42 @@ class StreamEventPublisherTest {
       Thread.interrupted(); // clear in case the test failed before checking
       interrupter.join();
     }
+  }
+
+  @Test
+  void refusesToSendWhileBrokerConnectionIsBlockedAndResumesWhenUnblocked() throws Exception {
+    var bridge = mock(StreamBridge.class);
+    var factory = mock(ConnectionFactory.class);
+    var connection = mock(Connection.class);
+    when(factory.isPublisherConfirms()).thenReturn(true);
+    when(bridge.send(eq(StreamEventPublisher.BINDING), any(Object.class)))
+        .thenAnswer(call -> {
+          confirm(call.getArgument(1), true);
+          return true;
+        });
+
+    var connListenerCaptor = ArgumentCaptor.forClass(ConnectionListener.class);
+    var publisher = new StreamEventPublisher(bridge, factory);
+    org.mockito.Mockito.verify(factory).addConnectionListener(connListenerCaptor.capture());
+
+    var blockedListenerCaptor = ArgumentCaptor.forClass(BlockedListener.class);
+    connListenerCaptor.getValue().onCreate(connection);
+    org.mockito.Mockito.verify(connection).addBlockedListener(blockedListenerCaptor.capture());
+
+    var event = new StoredEvent("e1", "shp.a.b.v1", "A/1", "{}");
+    blockedListenerCaptor.getValue().handleBlocked("low on memory");
+
+    var blockedResults = publisher.publishBatch(List.of(event));
+    assertThat(blockedResults).hasSize(1);
+    assertThat(blockedResults.get(0))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("blocked")
+        .hasMessageContaining("low on memory");
+    verifyNoInteractions(bridge);
+
+    blockedListenerCaptor.getValue().handleUnblocked();
+    var resumedResults = publisher.publishBatch(List.of(event));
+    assertThat(resumedResults).containsExactly((RuntimeException) null);
   }
 
   private static void confirm(Message<byte[]> message, boolean ack) {

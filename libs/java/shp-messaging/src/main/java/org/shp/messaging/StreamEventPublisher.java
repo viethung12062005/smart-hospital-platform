@@ -1,5 +1,7 @@
 package org.shp.messaging;
 
+import com.rabbitmq.client.BlockedListener;
+import com.rabbitmq.client.ShutdownSignalException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -10,8 +12,11 @@ import org.jspecify.annotations.Nullable;
 import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
 import org.shp.events.EventPublisher;
+import org.shp.events.EventRejectedException;
 import org.shp.events.StoredEvent;
+import org.springframework.amqp.rabbit.connection.Connection;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
+import org.springframework.amqp.rabbit.connection.ConnectionListener;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.support.AmqpHeaders;
 import org.springframework.cloud.stream.function.StreamBridge;
@@ -45,6 +50,7 @@ public final class StreamEventPublisher implements EventPublisher {
 
   private final StreamBridge bridge;
   private final @Nullable ConnectionFactory connectionFactory;
+  private volatile @Nullable String blockedReason;
 
   public StreamEventPublisher(StreamBridge bridge) {
     this(bridge, null);
@@ -53,10 +59,51 @@ public final class StreamEventPublisher implements EventPublisher {
   public StreamEventPublisher(StreamBridge bridge, @Nullable ConnectionFactory connectionFactory) {
     this.bridge = bridge;
     this.connectionFactory = connectionFactory;
+    if (connectionFactory != null) {
+      ConnectionFactory publisherFactory = connectionFactory.getPublisherConnectionFactory();
+      registerBlockedListener(publisherFactory != null ? publisherFactory : connectionFactory);
+    }
+  }
+
+  private void registerBlockedListener(ConnectionFactory factory) {
+    BlockedListener blockedListener =
+        new BlockedListener() {
+          @Override
+          public void handleBlocked(String reason) {
+            blockedReason = (reason != null && !reason.isBlank()) ? reason : "broker alarm";
+          }
+
+          @Override
+          public void handleUnblocked() {
+            blockedReason = null;
+          }
+        };
+    factory.addConnectionListener(
+        new ConnectionListener() {
+          @Override
+          public void onCreate(Connection connection) {
+            blockedReason = null;
+            connection.addBlockedListener(blockedListener);
+          }
+
+          @Override
+          public void onClose(Connection connection) {
+            blockedReason = null;
+          }
+
+          @Override
+          public void onShutDown(ShutdownSignalException signal) {
+            blockedReason = null;
+          }
+        });
   }
 
   @Override
   public void publish(CloudEvent event) {
+    String blocked = blockedReason;
+    if (blocked != null) {
+      throw new IllegalStateException("Broker connection is blocked: " + blocked);
+    }
     CorrelationData correlation = correlation(event.id());
     send(event.id(), toMessage(event, correlation));
     if (correlation != null) {
@@ -67,8 +114,10 @@ public final class StreamEventPublisher implements EventPublisher {
   /**
    * Sends every event first, then waits for each confirm under one shared deadline. Without
    * correlated publisher confirms nothing is sent: a row must not be marked as published just
-   * because the channel took it. A send that fails does not stop the others; after {@value
-   * #MAX_SEND_FAILURES} failures in a row the bus is taken as down and the rest is not attempted.
+   * because the channel took it. While the RabbitMQ connection is known to be blocked (memory or
+   * disk alarm), nothing is sent so the relay backs off instead of blocking inside {@code
+   * bridge.send}. A send that fails does not stop the others; after {@value #MAX_SEND_FAILURES}
+   * failures in a row the bus is taken as down and the rest is not attempted.
    */
   @Override
   public List<@Nullable RuntimeException> publishBatch(List<StoredEvent> events) {
@@ -80,12 +129,18 @@ public final class StreamEventPublisher implements EventPublisher {
           new IllegalStateException(
               "Outbox batch needs RabbitMQ with spring.rabbitmq.publisher-confirm-type=correlated"));
     }
+    String blocked = blockedReason;
+    if (blocked != null) {
+      return List.of(new IllegalStateException("Broker connection is blocked: " + blocked));
+    }
     long sendDeadline = System.nanoTime() + SEND_BUDGET_NANOS;
     var correlations = new ArrayList<CorrelationData>(events.size());
     var sendFailures = new ArrayList<@Nullable RuntimeException>(events.size());
     int failedInRow = 0;
     for (StoredEvent event : events) {
-      if (failedInRow == MAX_SEND_FAILURES || System.nanoTime() > sendDeadline) {
+      if (failedInRow == MAX_SEND_FAILURES
+          || System.nanoTime() > sendDeadline
+          || blockedReason != null) {
         break;
       }
       var correlation = new CorrelationData(event.id());
@@ -139,7 +194,7 @@ public final class StreamEventPublisher implements EventPublisher {
   private static void requireRouted(String eventId, CorrelationData correlation) {
     var returned = correlation.getReturned();
     if (returned != null) {
-      throw new IllegalStateException(
+      throw new EventRejectedException(
           "Broker returned event " + eventId + ": " + returned.getReplyText());
     }
   }
@@ -157,9 +212,12 @@ public final class StreamEventPublisher implements EventPublisher {
     } catch (ExecutionException | TimeoutException e) {
       throw new IllegalStateException("Broker did not confirm event " + eventId, e);
     }
-    if (confirm == null || !confirm.ack()) {
-      String reason = confirm != null ? confirm.reason() : "no confirm";
-      throw new IllegalStateException(
+    if (confirm == null) {
+      throw new IllegalStateException("Broker did not confirm event " + eventId + ": no confirm");
+    }
+    if (!confirm.ack()) {
+      String reason = confirm.reason();
+      throw new EventRejectedException(
           "Broker nacked event " + eventId + (reason != null ? ": " + reason : ""));
     }
   }

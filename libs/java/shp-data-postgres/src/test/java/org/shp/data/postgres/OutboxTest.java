@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
 import org.shp.events.EventPublisher;
+import org.shp.events.EventRejectedException;
 import org.shp.events.EventSchemas;
 import org.shp.events.StoredEvent;
 import org.shp.events.Uuids;
@@ -128,7 +129,7 @@ class OutboxTest extends PostgresTestBase {
 
   /** Confirms everything except the listed versions, like a bus that nacks single messages. */
   static final class Nacking implements EventPublisher {
-    final List<List<Integer>> batches = new ArrayList<>();
+    final List<List<Integer>> batches = new java.util.concurrent.CopyOnWriteArrayList<>();
     final Set<Integer> nack = new HashSet<>();
 
     @Override
@@ -143,7 +144,7 @@ class OutboxTest extends PostgresTestBase {
       for (StoredEvent e : events) {
         int version = e.toCloudEvent().data().get("version").asInt();
         versions.add(version);
-        results.add(nack.contains(version) ? new IllegalStateException("nack") : null);
+        results.add(nack.contains(version) ? new EventRejectedException("nack") : null);
       }
       batches.add(versions);
       return results;
@@ -406,5 +407,94 @@ class OutboxTest extends PostgresTestBase {
       r.stop();
     }
     assertThat(r.isRunning()).isFalse();
+  }
+
+  @Test
+  void loopAdvancesPastMoreThanOneBatchOfUnroutableSubjectsWithoutBusyLooping() throws Exception {
+    var pub = new Nacking();
+    for (int i = 1; i <= 105; i++) {
+      pub.nack.add(i);
+    }
+    add(IntStream.rangeClosed(1, 106).mapToObj(OutboxTest::evt).toArray(CloudEvent[]::new));
+    // pollInterval=1s: if loop() backed off after the first 100 failed, their 1s backoff would
+    // already expire during the 2s sleep and row 106 would starve forever.
+    var r = new OutboxRelay(JDBC, TX, pub, Clock.systemUTC(), 100, Duration.ofSeconds(1));
+    r.start();
+    try {
+      long deadline = System.currentTimeMillis() + 3000;
+      while (count("SELECT count(*) FROM outbox WHERE published_at IS NOT NULL") == 0
+          && System.currentTimeMillis() < deadline) {
+        Thread.sleep(20);
+      }
+      assertThat(count("SELECT count(*) FROM outbox WHERE published_at IS NOT NULL")).isEqualTo(1);
+      assertThat(count("SELECT count(*) FROM outbox WHERE published_at IS NULL")).isEqualTo(105);
+      // All 105 remaining rows are waiting: the loop must sleep pollInterval rather than spin.
+      int batchesAfterGoodRow = pub.batches.size();
+      Thread.sleep(250);
+      assertThat(pub.batches.size()).isEqualTo(batchesAfterGoodRow);
+      assertThat(batchesAfterGoodRow).isEqualTo(2);
+    } finally {
+      r.stop();
+    }
+  }
+
+  @Test
+  void blockedSubjectsCapStopsImmediateContinuationAndEvictsExpiredEntries() {
+    var pub = new Nacking();
+    for (int i = 1; i <= 5; i++) {
+      pub.nack.add(i);
+    }
+    add(IntStream.rangeClosed(1, 5).mapToObj(OutboxTest::evt).toArray(CloudEvent[]::new));
+    var clock = new MutableClock(T0);
+    var r = new OutboxRelay(JDBC, TX, pub, clock, 2, Duration.ofSeconds(1), 3);
+
+    // Round 1: rows 1, 2 deferred (waiting=2 < 3) -> continueImmediately=true
+    assertThatThrownBy(r::relayOnce)
+        .isInstanceOfSatisfying(
+            OutboxRelay.OutboxPublishException.class,
+            e -> assertThat(e.continueImmediately()).isTrue());
+    // Round 2: row 3 deferred (waiting=3), row 4 hits cap -> continueImmediately=false
+    assertThatThrownBy(r::relayOnce)
+        .isInstanceOfSatisfying(
+            OutboxRelay.OutboxPublishException.class,
+            e -> assertThat(e.continueImmediately()).isFalse());
+
+    // Once rows 1..3 expire, evicting expired entries makes room for newly failing subjects
+    clock.now = clock.now.plusSeconds(2);
+    pub.nack.remove(1);
+    pub.nack.remove(2);
+    pub.nack.remove(3);
+    assertThat(r.relayOnce()).isEqualTo(2); // rows 1, 2 published
+    assertThatThrownBy(r::relayOnce)
+        .isInstanceOfSatisfying(
+            OutboxRelay.OutboxPublishException.class,
+            e -> {
+              assertThat(e.publishedBeforeFailure()).isEqualTo(1); // row 3 published, row 4 nacked
+              assertThat(e.continueImmediately()).isTrue();
+            });
+  }
+
+  @Test
+  void busDownFailuresBackOffInsteadOfContinuingImmediately() {
+    EventPublisher down =
+        new EventPublisher() {
+          @Override
+          public void publish(CloudEvent event) {
+            throw new AssertionError("the relay publishes in batches");
+          }
+
+          @Override
+          public List<RuntimeException> publishBatch(List<StoredEvent> events) {
+            return List.of(new IllegalStateException("broker unreachable"));
+          }
+        };
+    add(evt(1), evt(2));
+    assertThatThrownBy(() -> relay(down, 100).relayOnce())
+        .isInstanceOfSatisfying(
+            OutboxRelay.OutboxPublishException.class,
+            e -> {
+              assertThat(e.publishedBeforeFailure()).isZero();
+              assertThat(e.continueImmediately()).isFalse();
+            });
   }
 }

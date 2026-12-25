@@ -7,20 +7,35 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
+import org.shp.data.postgres.OutboxRelay;
 import org.shp.data.postgres.PostgresOutbox;
 import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
+import org.shp.events.EventPublisher;
+import org.shp.events.StoredEvent;
+import org.shp.events.Uuids;
+import org.shp.events.audit.AuditActions;
+import org.shp.events.audit.AuditRecord;
+import org.shp.events.audit.AuditRecordBuilder;
+import org.shp.events.audit.AuditSink;
 import org.shp.web.authz.UnprotectedEndpoints;
 import org.springframework.amqp.core.AmqpAdmin;
 import org.springframework.amqp.core.Binding;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -37,8 +52,45 @@ import org.testcontainers.utility.DockerImageName;
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
     properties = {"shp.auth.authority=https://idp.test/realms/shp", "shp.auth.audience=shp-api"})
+@Import(SchedulingApplicationTest.BatchRecorderConfig.class)
 @Testcontainers
 class SchedulingApplicationTest {
+  static final class BatchRecorder {
+    final CopyOnWriteArrayList<List<String>> batches = new CopyOnWriteArrayList<>();
+  }
+
+  @TestConfiguration
+  static class BatchRecorderConfig {
+    @Bean
+    BatchRecorder batchRecorder() {
+      return new BatchRecorder();
+    }
+
+    @Bean
+    static BeanPostProcessor recordEventPublisherBatches(BatchRecorder recorder) {
+      return new BeanPostProcessor() {
+        @Override
+        public Object postProcessAfterInitialization(Object bean, String beanName) {
+          if (bean instanceof EventPublisher delegate) {
+            return new EventPublisher() {
+              @Override
+              public void publish(CloudEvent event) {
+                delegate.publish(event);
+              }
+
+              @Override
+              public List<RuntimeException> publishBatch(List<StoredEvent> events) {
+                recorder.batches.add(events.stream().map(StoredEvent::id).toList());
+                return delegate.publishBatch(events);
+              }
+            };
+          }
+          return bean;
+        }
+      };
+    }
+  }
+
   @Container @ServiceConnection
   static final PostgreSQLContainer DB =
       new PostgreSQLContainer(
@@ -56,6 +108,10 @@ class SchedulingApplicationTest {
 
   @Autowired Environment env;
   @Autowired PostgresOutbox outbox;
+  @Autowired AuditSink auditSink;
+  @Autowired OutboxRelay relay;
+  @Autowired Clock clock;
+  @Autowired BatchRecorder batchRecorder;
   @Autowired TransactionTemplate tx;
   @Autowired JdbcClient jdbc;
   @Autowired ApplicationContext ctx;
@@ -112,37 +168,80 @@ class SchedulingApplicationTest {
   @Test
   void aBatchMarksOnlyTheEventsTheBrokerCouldRoute() {
     String audit = "shp.audit.recorded.v1";
-    String booking = "shp.scheduling.appointment-no-show.v1";
+    String statusChanged = "shp.scheduling.appointment-status-changed.v1";
     var queue = amqp.declareQueue();
     amqp.declareBinding(
-        new Binding(queue.getName(), Binding.DestinationType.QUEUE, "shp-events", booking, null));
+        new Binding(
+            queue.getName(), Binding.DestinationType.QUEUE, "shp-events", statusChanged, null));
+    UUID appointmentId = Uuids.v7(clock);
+    UUID patientId = Uuids.v7(clock);
     CloudEvent routed =
-        CloudEvents.create("scheduling", booking, "Appointment/" + UUID.randomUUID(), Map.of());
-    CloudEvent unroutable =
-        CloudEvents.create("audit", audit, "Audit/" + UUID.randomUUID(), Map.of());
-    tx.executeWithoutResult(s -> {
-      outbox.add(unroutable);
-      outbox.add(routed);
-    });
+        CloudEvents.create(
+            "scheduling",
+            statusChanged,
+            "Appointment/" + appointmentId,
+            Map.of(
+                "appointmentId",
+                appointmentId.toString(),
+                "version",
+                2,
+                "patientId",
+                patientId.toString(),
+                "previousStatus",
+                "booked",
+                "newStatus",
+                "noshow",
+                "changedAt",
+                clock.instant().toString()),
+            clock,
+            null);
+    AuditRecord auditRecord =
+        AuditRecordBuilder.build(
+            clock,
+            "scheduling",
+            AuditActions.UPDATE,
+            AuditActions.SUCCESS,
+            new AuditRecord.Actor("system:no-show-job", "system", null),
+            "Appointment/" + appointmentId,
+            patientId,
+            "TREAT",
+            null,
+            null,
+            null,
+            null);
+    UUID routedId = UUID.fromString(routed.id());
+    UUID auditId = auditRecord.eventId();
 
-    await().atMost(Duration.ofSeconds(20)).until(() -> published(routed));
+    // Pause the background relay while queuing both rows so they are claimed in one batch.
+    relay.stop();
+    try {
+      batchRecorder.batches.clear();
+      auditSink.emit(auditRecord);
+      tx.executeWithoutResult(s -> outbox.add(routed, true));
+    } finally {
+      relay.start();
+    }
+
+    await().atMost(Duration.ofSeconds(20)).until(() -> published(routedId));
     await()
         .atMost(Duration.ofSeconds(20))
         .until(() ->
             jdbc.sql("SELECT attempts > 0 FROM outbox WHERE id = ?")
-                .param(UUID.fromString(unroutable.id()))
+                .param(auditId)
                 .query(Boolean.class)
                 .single());
-    assertThat(published(unroutable)).isFalse();
+    assertThat(batchRecorder.batches)
+        .anySatisfy(batch -> assertThat(batch).contains(routed.id(), auditId.toString()));
+    assertThat(published(auditId)).isFalse();
 
     amqp.declareBinding(
         new Binding(queue.getName(), Binding.DestinationType.QUEUE, "shp-events", audit, null));
-    await().atMost(Duration.ofSeconds(40)).until(() -> published(unroutable));
+    await().atMost(Duration.ofSeconds(40)).until(() -> published(auditId));
   }
 
-  private boolean published(CloudEvent event) {
+  private boolean published(UUID eventId) {
     return jdbc.sql("SELECT published_at IS NOT NULL FROM outbox WHERE id = ?")
-        .param(UUID.fromString(event.id()))
+        .param(eventId)
         .query(Boolean.class)
         .single();
   }
