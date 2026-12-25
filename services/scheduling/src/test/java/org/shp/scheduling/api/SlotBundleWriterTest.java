@@ -37,8 +37,12 @@ class SlotBundleWriterTest {
                 SearchBundles.searchset(
                     URL, params, rows.stream().map(SlotBundleWriter::prepare).toList(), nextToken));
         // Twice: the second call is served from the encoded-resource cache.
-        assertThat(writer.write(URL, params, rows, nextToken)).isEqualTo(expected);
-        assertThat(writer.write(URL, params, rows, nextToken)).isEqualTo(expected);
+        assertThat(writer.write(URL, params, rows, nextToken))
+            .isEqualTo(expected)
+            .doesNotContain("internal note");
+        assertThat(writer.write(URL, params, rows, nextToken))
+            .isEqualTo(expected)
+            .doesNotContain("internal note");
       }
     }
   }
@@ -78,7 +82,7 @@ class SlotBundleWriterTest {
     stored.setOverbooked(false);
     stored.setComment(text);
     String content = FhirJson.serialize(stored);
-    SlotRecord template = slot("free", null);
+    SlotRecord template = slot("free", UUID.randomUUID());
     Map<String, List<String>> params = Map.of("specialty", List.of(text));
 
     // The practitioner extension replaces the stored ones.
@@ -104,7 +108,7 @@ class SlotBundleWriterTest {
   }
 
   @Test
-  void dropsOnlyTheOldestEntriesWhenFull() {
+  void staysWithinTheBoundAndWritesTheSameTextWhenFull() {
     SlotBundleWriter small = new SlotBundleWriter(2);
     List<SlotRecord> rows =
         List.of(
