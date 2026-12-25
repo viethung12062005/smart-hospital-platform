@@ -54,9 +54,10 @@ deliveries are requeued if the cap is reached.
 
 Only the consumer dead-letters. The binding sets `republish-to-dlq: false`, because the default republishes a whole batch to
 `shp-events.audit.dlq` when the listener throws, for example when the channel or the broker connection drops before the ack.
-When a batch fails in a way not listed above (a failing ack, an unexpected error), the consumer waits 1 s and requeues what is
-left unacknowledged: with manual acks the listener container would leave it on an open channel until the ack timeout, or reject
-it without requeue for exception types it treats as fatal. If the channel is gone, the broker redelivers by itself. These
+When a batch fails in a way not listed above (a failing ack, an unexpected error), the consumer waits 1 s and requeues the
+deliveries still unacknowledged, one by one (a `basic.nack` for a tag that is already settled closes the channel): with manual acks the listener container would leave it on an open channel until the ack timeout, or reject
+it without requeue for exception types it treats as fatal. If the channel is gone, the broker redelivers by itself.
+During shutdown nothing is sent: the deliveries stay unacknowledged and the broker redelivers them when the channel closes. These
 redeliveries count against the delivery limit too, so a failure that repeats on every delivery can still dead-letter the batch.
 `auditEvent` runs one message through the same code and is not bound (tests).
 

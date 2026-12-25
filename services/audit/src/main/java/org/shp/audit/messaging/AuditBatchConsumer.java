@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -163,30 +164,38 @@ class AuditBatchConsumer {
     List<?> payloads = (List<?>) batch.getPayload();
     Channel channel = batch.getHeaders().get(AmqpHeaders.CHANNEL, Channel.class);
     List<?> headers = batch.getHeaders().get("amqp_batchedHeaders", List.class);
+    Acknowledger acks = new Acknowledger(channel);
     boolean done = false;
     try {
-      settle(payloads, headers, channel);
+      headers.forEach(own -> acks.unsettled.add(deliveryTag(own)));
+      settle(payloads, headers, acks);
       done = true;
     } catch (RuntimeException e) {
       // Not rethrown: the listener container would reject some exception types without requeue.
       log.error("Audit batch not settled, requeuing: {}", e.getClass().getSimpleName());
     } finally {
       if (!done) {
-        requeueUnsettled(channel, headers);
+        requeueUnsettled(acks);
       }
     }
   }
 
   /**
    * In manual acknowledge mode nobody else settles the deliveries of a failed batch: on a channel
-   * that is still open they would stay unacknowledged until the broker's ack timeout.
+   * that is still open they would stay unacknowledged until the broker's ack timeout. On shutdown
+   * nothing is sent: the broker redelivers when the channel closes, and a requeue now would come
+   * straight back, using up the delivery limit.
    */
-  private void requeueUnsettled(Channel channel, List<?> headers) {
-    pause(backoff);
+  private void requeueUnsettled(Acknowledger acks) {
+    if (!pause(backoff)) {
+      return;
+    }
     try {
-      // Every earlier delivery on this channel is settled, so "up to the last one" is this batch.
-      channel.basicNack(deliveryTag(headers.getLast()), true, true);
-    } catch (IOException | RuntimeException e) {
+      // One by one: the broker closes the channel over a tag that is already settled.
+      for (long tag : List.copyOf(acks.unsettled)) {
+        acks.requeue(tag);
+      }
+    } catch (RuntimeException e) {
       // The channel is gone: the broker redelivers by itself.
       log.warn("Audit batch requeue not sent: {}", e.getClass().getSimpleName());
     }
@@ -196,7 +205,7 @@ class AuditBatchConsumer {
     return ((Number) ((Map<?, ?>) headers).get(AmqpHeaders.DELIVERY_TAG)).longValue();
   }
 
-  private void settle(List<?> payloads, List<?> headers, Channel channel) {
+  private void settle(List<?> payloads, List<?> headers, Acknowledger acks) {
     long deadlineNanos = System.nanoTime() + maxBatchDuration.toNanos();
     List<Delivery> parsed = new ArrayList<>();
     try {
@@ -209,7 +218,7 @@ class AuditBatchConsumer {
               parseAndValidate(
                   MessageBuilder.withPayload((byte[]) payloads.get(i)).copyHeaders(own).build());
           if (event == null) {
-            ack(channel, tag);
+            acks.ack(tag);
             continue;
           }
           Span span = startConsumeSpan(event);
@@ -222,7 +231,7 @@ class AuditBatchConsumer {
           }
           parsed.add(new Delivery(tag, event, span));
         } catch (RuntimeException e) {
-          deadLetter(channel, tag, e);
+          deadLetter(acks, tag, e);
         }
       }
       if (parsed.isEmpty()) {
@@ -237,26 +246,26 @@ class AuditBatchConsumer {
               "Audit batch of {} events exceeded time limit before fallback, requeuing",
               parsed.size());
           finishAllError(parsed);
-          requeueAll(channel, parsed);
+          requeueAll(acks, parsed);
           return;
         }
         log.warn(
             "Audit batch of {} events failed, writing them one by one: {}",
             parsed.size(),
             e.getClass().getSimpleName());
-        storeEach(channel, parsed, deadlineNanos);
+        storeEach(acks, parsed, deadlineNanos);
         return;
       }
       if (outcome != Outcome.COMMITTED) {
         finishAllError(parsed);
         if (outcome == Outcome.OUTAGE) {
-          requeueAll(channel, parsed);
+          requeueAll(acks, parsed);
         }
         return;
       }
       // Outside the try: a failing ack means redelivery, never a dead letter.
       for (Delivery delivery : parsed) {
-        ack(channel, delivery.tag());
+        acks.ack(delivery.tag());
         delivery.finishOk();
       }
     } finally {
@@ -330,7 +339,7 @@ class AuditBatchConsumer {
     }
   }
 
-  private void storeEach(Channel channel, List<Delivery> deliveries, long deadlineNanos) {
+  private void storeEach(Acknowledger acks, List<Delivery> deliveries, long deadlineNanos) {
     for (int i = 0; i < deliveries.size(); i++) {
       if (System.nanoTime() >= deadlineNanos) {
         log.warn(
@@ -339,7 +348,7 @@ class AuditBatchConsumer {
             deliveries.size());
         List<Delivery> remaining = deliveries.subList(i, deliveries.size());
         finishAllError(remaining);
-        requeueAll(channel, remaining);
+        requeueAll(acks, remaining);
         return;
       }
       Delivery delivery = deliveries.get(i);
@@ -357,14 +366,14 @@ class AuditBatchConsumer {
             List<Delivery> remaining = deliveries.subList(i, deliveries.size());
             finishAllError(remaining);
             if (outcome == Outcome.OUTAGE) {
-              requeueAll(channel, remaining);
+              requeueAll(acks, remaining);
             }
             return;
           }
         } catch (RuntimeException e) {
           if (attempt >= maxAttempts || e instanceof PoisonEventException) {
             delivery.finishError();
-            deadLetter(channel, delivery.tag(), e);
+            deadLetter(acks, delivery.tag(), e);
             break;
           }
           long remainingNanos = deadlineNanos - System.nanoTime();
@@ -376,7 +385,7 @@ class AuditBatchConsumer {
                 deliveries.size());
             List<Delivery> remaining = deliveries.subList(i, deliveries.size());
             finishAllError(remaining);
-            requeueAll(channel, remaining);
+            requeueAll(acks, remaining);
             return;
           }
           if (!pause(wait)) {
@@ -385,7 +394,7 @@ class AuditBatchConsumer {
           wait = longer(wait);
           continue;
         }
-        ack(channel, delivery.tag());
+        acks.ack(delivery.tag());
         delivery.finishOk();
         break;
       }
@@ -610,11 +619,39 @@ class AuditBatchConsumer {
     intake.projectPending(events.stream().map(CloudEvent::id).distinct().toList());
   }
 
-  private static void ack(Channel channel, long tag) {
-    try {
-      channel.basicAck(tag, false);
-    } catch (IOException e) {
-      throw new UncheckedIOException(e);
+  /** Settles the deliveries of one batch and keeps the tags that are still unacknowledged. */
+  private static final class Acknowledger {
+    private final Channel channel;
+    private final Set<Long> unsettled = new LinkedHashSet<>();
+
+    Acknowledger(Channel channel) {
+      this.channel = channel;
+    }
+
+    void ack(long tag) {
+      try {
+        channel.basicAck(tag, false);
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+      unsettled.remove(tag);
+    }
+
+    void requeue(long tag) {
+      nack(tag, true);
+    }
+
+    void reject(long tag) {
+      nack(tag, false);
+    }
+
+    private void nack(long tag, boolean requeue) {
+      try {
+        channel.basicNack(tag, false, requeue);
+      } catch (IOException e) {
+        throw new UncheckedIOException(e);
+      }
+      unsettled.remove(tag);
     }
   }
 
@@ -623,17 +660,13 @@ class AuditBatchConsumer {
    * 30-minute ack timeout. Up to RabbitMQ 4.2 a quorum queue counts each such requeue against its
    * delivery limit (default 20, not overridden by {@code messaging.properties}).
    */
-  private static void requeueAll(Channel channel, List<Delivery> deliveries) {
-    try {
-      for (Delivery delivery : deliveries) {
-        channel.basicNack(delivery.tag(), false, true);
-      }
-    } catch (IOException e) {
-      throw new UncheckedIOException(e);
+  private static void requeueAll(Acknowledger acks, List<Delivery> deliveries) {
+    for (Delivery delivery : deliveries) {
+      acks.requeue(delivery.tag());
     }
   }
 
-  private static void deadLetter(Channel channel, long tag, RuntimeException cause) {
+  private static void deadLetter(Acknowledger acks, long tag, RuntimeException cause) {
     // A poison message built by parseAndValidate or AuditIntake.verify carries only a validated
     // UUID (or "<invalid>"), known event type and field pointers; a MongoDB message can contain
     // the document.
@@ -642,10 +675,6 @@ class AuditBatchConsumer {
         cause instanceof PoisonEventException
             ? cause.getMessage()
             : cause.getClass().getSimpleName());
-    try {
-      channel.basicNack(tag, false, false);
-    } catch (IOException e) {
-      throw new UncheckedIOException(e);
-    }
+    acks.reject(tag);
   }
 }

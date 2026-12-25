@@ -178,6 +178,20 @@ class AuditBatchDeliveryTest {
   }
 
   @Test
+  void aFailureDuringShutdownSendsNoNack() throws Exception {
+    var stopping =
+        new AuditBatchConsumer(
+            OpenTelemetry.noop(), mongo, tx, clock, intake, 2, Duration.ofMillis(10));
+    stopping.shutDown();
+    Channel dying = mock(Channel.class);
+    doThrow(new IOException("connection lost")).when(dying).basicAck(anyLong(), anyBoolean());
+
+    stopping.receive(batch(dying, ids(3)));
+
+    verify(dying, never()).basicNack(anyLong(), anyBoolean(), anyBoolean());
+  }
+
+  @Test
   void aCrashBetweenWriteAndAckLosesAndRepeatsNothing() throws Exception {
     List<UUID> ids = ids(5);
     Channel dying = mock(Channel.class);
@@ -185,9 +199,11 @@ class AuditBatchDeliveryTest {
 
     consumer.receive(batch(dying, ids));
     assertThat(count("audit_spool")).isEqualTo(5);
-    // Requeued as a whole, never dead-lettered.
-    verify(dying).basicNack(4, true, true);
-    verify(dying).basicNack(anyLong(), anyBoolean(), anyBoolean());
+    // Every delivery requeued, none dead-lettered.
+    for (long tag = 0; tag < 5; tag++) {
+      verify(dying).basicNack(tag, false, true);
+    }
+    verify(dying, times(5)).basicNack(anyLong(), anyBoolean(), anyBoolean());
 
     Channel channel = mock(Channel.class);
     consumer.receive(batch(channel, ids)); // the broker delivers them again

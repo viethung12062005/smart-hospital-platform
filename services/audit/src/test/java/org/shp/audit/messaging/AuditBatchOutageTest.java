@@ -24,6 +24,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import org.bson.Document;
@@ -222,29 +223,7 @@ class AuditBatchOutageTest {
     var admin = new RabbitAdmin(rabbit);
     List<UUID> ids = ids(20);
     AtomicBoolean failed = new AtomicBoolean();
-    reset(consumer);
-    doAnswer(
-            call -> {
-              Message<?> batch = call.getArgument(0);
-              if (batch.getHeaders().containsKey("failing-channel")) {
-                return call.callRealMethod();
-              }
-              Channel real = batch.getHeaders().get(AmqpHeaders.CHANNEL, Channel.class);
-              // Back into the spy, so the real method sees the replaced channel.
-              ((AuditBatchConsumer) call.getMock())
-                  .receive(
-                      (Message<Object>)
-                          (Message<?>)
-                              org.springframework.messaging.support.MessageBuilder.fromMessage(
-                                      batch)
-                                  .setHeader(
-                                      AmqpHeaders.CHANNEL, failingFirstAck(real, failed, failure))
-                                  .setHeader("failing-channel", true)
-                                  .build());
-              return null;
-            })
-        .when(consumer)
-        .receive(any());
+    failTheFirstAck(failed, failure, new AtomicBoolean(), new AtomicInteger());
 
     publish(ids);
     awaitSettled(admin, () -> spooled(ids).size() == ids.size());
@@ -260,6 +239,45 @@ class AuditBatchOutageTest {
 
   @Test
   @Order(5)
+  void aFailedAckBeforeAPoisonLastMessageKeepsTheChannelOpen() throws Exception {
+    var admin = new RabbitAdmin(rabbit);
+    List<UUID> ids = ids(20);
+    AtomicBoolean failed = new AtomicBoolean();
+    AtomicBoolean channelClosed = new AtomicBoolean();
+    AtomicInteger batchSize = new AtomicInteger();
+    failTheFirstAck(failed, IOException.class, channelClosed, batchSize);
+
+    // Published in one go on one channel, so the poison message is the last of the same batch.
+    rabbit.invoke(channel -> {
+      for (UUID id : ids) {
+        channel.send(
+            "shp-events",
+            "shp.audit.recorded.v1",
+            MessageBuilder.withBody(AuditEvents.bytes(id))
+                .setContentType("application/json")
+                .build());
+      }
+      channel.send(
+          "shp-events",
+          "shp.audit.recorded.v1",
+          MessageBuilder.withBody("not an event".getBytes(StandardCharsets.UTF_8)).build());
+      return null;
+    });
+    Thread.sleep(8000);
+    reset(consumer);
+
+    assertThat(batchSize).hasValue(21);
+    assertThat(failed).isTrue();
+    assertThat(channelClosed).isFalse();
+    assertThat(dead(admin)).isEqualTo(1);
+    assertThat(queued()).isZero();
+    assertThat(spooled(ids))
+        .containsExactlyInAnyOrderElementsOf(ids.stream().map(UUID::toString).toList());
+    admin.purgeQueue(QUEUE + ".dlq");
+  }
+
+  @Test
+  @Order(6)
   void theFrameworkDoesNotRepeatABatchThatThrows() throws Exception {
     reset(consumer);
     doThrow(new UncheckedIOException(new IOException("channel lost")))
@@ -276,7 +294,7 @@ class AuditBatchOutageTest {
   }
 
   @Test
-  @Order(6)
+  @Order(7)
   void shutdownDuringTheBackoffReturnsAtOnceAndKeepsTheDeliveries() throws Exception {
     var own = new CachingConnectionFactory(RABBIT.getHost(), RABBIT.getMappedPort(5672));
     try {
@@ -345,6 +363,41 @@ class AuditBatchOutageTest {
         .forEach(d -> spooled.add(d.getString("_id")));
     spooled.retainAll(wanted);
     return spooled;
+  }
+
+  /** Makes the first ack of the next batch throw; notes its size and whether its channel closes. */
+  @SuppressWarnings("unchecked")
+  private void failTheFirstAck(
+      AtomicBoolean failed,
+      Class<? extends Exception> failure,
+      AtomicBoolean channelClosed,
+      AtomicInteger batchSize) {
+    reset(consumer);
+    doAnswer(
+            call -> {
+              Message<?> batch = call.getArgument(0);
+              if (batch.getHeaders().containsKey("failing-channel")) {
+                return call.callRealMethod();
+              }
+              Channel real = batch.getHeaders().get(AmqpHeaders.CHANNEL, Channel.class);
+              if (batchSize.compareAndSet(0, ((List<?>) batch.getPayload()).size())) {
+                real.addShutdownListener(cause -> channelClosed.set(true));
+              }
+              // Back into the spy, so the real method sees the replaced channel.
+              ((AuditBatchConsumer) call.getMock())
+                  .receive(
+                      (Message<Object>)
+                          (Message<?>)
+                              org.springframework.messaging.support.MessageBuilder.fromMessage(
+                                      batch)
+                                  .setHeader(
+                                      AmqpHeaders.CHANNEL, failingFirstAck(real, failed, failure))
+                                  .setHeader("failing-channel", true)
+                                  .build());
+              return null;
+            })
+        .when(consumer)
+        .receive(any());
   }
 
   private static Channel failingFirstAck(
