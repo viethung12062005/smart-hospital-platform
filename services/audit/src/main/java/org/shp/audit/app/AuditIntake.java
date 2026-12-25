@@ -78,25 +78,27 @@ public class AuditIntake {
    * run inside the transaction that records their inbox markers.
    */
   public void recordAll(List<CloudEvent> events) {
+    Map<String, CloudEvent> unique = new LinkedHashMap<>();
+    events.forEach(e -> unique.putIfAbsent(e.id(), e));
     Map<String, String> lines = new LinkedHashMap<>();
-    events.forEach(e -> lines.put(e.id(), e.data().toString()));
+    unique.forEach((id, e) -> lines.put(id, e.data().toString()));
     spool.addAll(instance, lines);
-    events.forEach(reviews::onRecorded);
+    unique.values().forEach(reviews::onRecorded);
     if (accessLog != null) {
-      accessLog.enqueueAll(events);
+      accessLog.enqueueAll(List.copyOf(unique.values()));
     }
   }
 
-  /** The projection step of {@link #handleOnce} for a committed batch. */
-  public void projectAll(List<CloudEvent> events) {
-    if (accessLog != null) {
+  /** Projects committed pending entries for these event ids after the intake transaction. */
+  public void projectPending(List<String> eventIds) {
+    if (accessLog != null && !eventIds.isEmpty()) {
       try {
-        accessLog.onRecordedAll(events);
+        accessLog.projectPending(eventIds);
       } catch (RuntimeException e) {
         // The audit records are safe and the pending markers are kept: the repair job retries.
         log.warn(
             "Patient access log projection failed for {} events, will retry: {}",
-            events.size(),
+            eventIds.size(),
             e.getClass().getSimpleName());
       }
     }

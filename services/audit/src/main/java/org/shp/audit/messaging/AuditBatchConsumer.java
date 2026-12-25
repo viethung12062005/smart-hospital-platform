@@ -193,8 +193,9 @@ class AuditBatchConsumer {
           }
           return null;
         });
-    // Also for redelivered events: it repairs a crash between the commit and the projection.
-    intake.projectAll(events);
+    // Project only committed pending rows: repairs a crash between commit and projection without
+    // ever projecting a rejected duplicate with different data.
+    intake.projectPending(events.stream().map(CloudEvent::id).distinct().toList());
   }
 
   private static void ack(Channel channel, long tag) {

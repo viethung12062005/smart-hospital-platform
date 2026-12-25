@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
@@ -113,14 +114,21 @@ public class PatientAccessLogService {
     store.addPendingAll(entries(events), clock.instant().plus(REPAIR_DELAY));
   }
 
-  /** {@link #onRecorded(CloudEvent)} for a whole committed batch. */
-  public void onRecordedAll(List<CloudEvent> events) {
-    List<PatientAccessLogEntry> entries = entries(events);
-    if (entries.isEmpty()) {
+  /**
+   * Projects only entries that have a committed row in {@code patient_access_log_pending}, then
+   * removes those pending markers. Rejected duplicates never have a pending row for their own
+   * payload, so they can never appear in {@code patient_access_log}.
+   */
+  public void projectPending(Collection<String> eventIds) {
+    if (eventIds.isEmpty()) {
       return;
     }
-    store.addAll(entries);
-    store.removePendingAll(entries.stream().map(PatientAccessLogEntry::eventId).toList());
+    List<PatientAccessLogEntry> pending = store.findPendingByIds(eventIds);
+    if (pending.isEmpty()) {
+      return;
+    }
+    store.addAll(pending);
+    store.removePendingAll(pending.stream().map(PatientAccessLogEntry::eventId).toList());
   }
 
   private List<PatientAccessLogEntry> entries(List<CloudEvent> events) {
