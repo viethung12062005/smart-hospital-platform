@@ -15,14 +15,14 @@ Most activity is **asynchronous via events**; the API only serves user preferenc
 | N5 | `GET /api/v1/notifications/reminders?appointment={id}` | View the reminders for an appointment | N, A |
 | N6 | `GET /api/v1/notifications/dead-letters` | List of permanently failed reminders | A |
 | N7 | `POST /api/v1/notifications/dead-letters/{id}/retry` | Put back in the queue | A |
-| N8 | `POST /internal/v1/otp/send` | Create and send an OTP code (Zalo first, then SMS, or email) | clinical, Keycloak |
+| N8 | `POST /internal/v1/otp/send` | Create and send an OTP code (enabled channels only; default email) | clinical, Keycloak |
 | N9 | `POST /internal/v1/otp/verify` | Verify the OTP code | clinical, Keycloak |
+| N10 | `GET /api/v1/notifications/channels` | View enabled notification channels | P |
 
 ### N8/N9 OTP (internal, called from clinical and from Keycloak's authenticator)
 `N8` accepts `{ purpose: "register"|"claim-record"|"link-relative"|"change-phone", channelHint: "phone"|"email", destination, locale, context }`
 and returns `{ challengeId, channel, expiresAt }`. `N9` accepts `{ challengeId, code }` and returns `{ ok }`.
-- **Channel:** for phone numbers, try **Zalo** (verification message) first; if Zalo fails, the number does not use Zalo, or there is no delivery result after 30 seconds, send
-  **SMS with the same code**. Email uses the email channel. Each channel is an adapter behind the `OtpChannel` interface; there are fakes for dev and test.
+- **Channel:** governed by the shared `shp.notification.enabled-channels` setting (default `email`). When `email` is the only enabled channel, email requests use the email adapter and `channelHint: "phone"` requests are refused with 400 `validation-failed` (never creating a challenge or claiming a code was sent). If phone channels (`zalo`, `sms`) are enabled, phone numbers try **Zalo** first and fall back to **SMS** within 30 seconds. Each channel is an adapter behind the `OtpChannel` interface; fake adapters are restricted to `local` and `test` profiles and refused outside them.
 - **Code:** 6 secure random digits, only the **hash** (HMAC) is stored in the `otp_challenges` collection (TTL 5 minutes), single use; 5 wrong attempts locks it for 15 minutes
   (429 `otp-locked`). Each number receives at most 5 codes/hour, each IP at most 20 codes/hour (429 `otp-rate-limited`).
 - **Message content:** per versioned template; the authorization message (`link-relative`) states clearly **who** (shortened name) is requesting **which scope**. It does not include medical data.
@@ -41,26 +41,29 @@ Returns the body of N4 for the caller (the patient comes from the identity), wit
 
 ### N4 `PUT /api/v1/notifications/preferences`
 ```json
-{ "channels": ["push", "email", "sms"], "locale": "vi", "quietHours": { "start": "22:00", "end": "07:00" } }
+{ "channels": ["email"], "locale": "vi", "quietHours": { "start": "22:00", "end": "07:00" } }
 ```
 `channels` ≥ 1 element without duplicates, order = priority (later elements are fallback); `quietHours` is optional (omit it to clear). Returns 200 with the saved preferences and the new `version`
 (`ETag: W/"<version>"`). **Optimistic concurrency (07 §3):** the preferences carry an integer `version` (1 on the first save, +1 per change); `If-Match` must hold the current version,
-or `W/"0"` for the very first save. A stale or unknown version → 412 `version-conflict` and nothing is written; a missing header → 428 `precondition-required`. The `t-2h` reminder **ignores** quiet hours. 400 if a channel is outside {push, sms, email}.
+or `W/"0"` for the very first save. A stale or unknown version → 412 `version-conflict` and nothing is written; a missing header → 428 `precondition-required`. The `t-2h` reminder **ignores** quiet hours. 400 if a channel is outside the currently enabled channels (`shp.notification.enabled-channels`, default `email`). Previously saved preferences that name only disabled channels are not rewritten; at dispatch time they resolve to no enabled channel and the reminder ends as `not-deliverable` (no unconsented fallback to `email`) until the patient chooses an enabled channel. Without saved preferences, the enabled reminder channels stay the default.
+
+### N10 `GET /api/v1/notifications/channels`
+Returns `{ "enabledChannels": ["email"] }` reflecting `shp.notification.enabled-channels` (permission: `NotificationPreference:read`, patient role) so the web preference screen offers only enabled channels.
 
 ### N6/N7 Dead-letter
 Item: `{ "reminderId", "kind", "subject": "Appointment/...", "attempts": 5, "lastError": "provider-timeout", "deadLetteredAt" }`
-— contains **no** contact information. `retry` sets `status=scheduled`, `attempts=0`; 409 if the appointment is past its start time.
+— contains **no** contact information. `retry` sets `status=scheduled`, `attempts=0`; for appointment reminders, 409 if the appointment is past its start time or already closed; `cancellation` and `result-available` notices may be retried even without a future `appointmentStart`.
 
 Notification content (multilingual) comes from versioned templates in the repo `templates/<kind>.<locale>.txt`, with variables:
 `{doctorName}`, `{startTime}`, `{place}`, `{specialty}`, `{manageLink}` (the SRS, UC send-reminder, lists the visit time, doctor name, specialty, location and a link to manage the appointment); diagnosis or results are not included in the content (only "a new result is available, open the app to view").
 
 ### Channel providers (NTF-12)
-Each channel is an adapter behind the `NotificationChannel` port. Providers (decided by the project owner):
-- **push** — Firebase Cloud Messaging HTTP v1 (`messages:send`) without automatic retries ([ADR-0020](../adr/0020-fcm-http-v1-without-retries.md)), authenticated with a service account JSON (with `project_id`).
-- **email** — Gmail SMTP with an app password through Spring Mail.
-- **sms** — fake (log only, no content) by default; a Twilio trial can be enabled later by configuration alone.
+Each channel is an adapter behind the `NotificationChannel` port. One shared setting, `shp.notification.enabled-channels` (default `email`), governs reminders, DPO alerts and OTP channels. Adapters for `push`, `sms` and `zalo` remain in the codebase but stay disabled unless listed in `enabled-channels`:
+- **email** — Gmail SMTP with an app password through Spring Mail (enabled by default). Delivery is **at-least-once** if the process stops after the mail server accepted a message but before persistence completes (bounded to at most one automatic resend).
+- **push** — Firebase Cloud Messaging HTTP v1 (`messages:send`) without automatic retries ([ADR-0020](../adr/0020-fcm-http-v1-without-retries.md)), authenticated with a service account JSON (with `project_id`). Disabled by default.
+- **sms** — fake (log only, no content) in local/test; disabled by default.
 
-Configuration: `shp.notification.channel.<push|email|sms>.mode=fake|real`, default `fake` (local and test never contact a provider).
+Configuration: `shp.notification.enabled-channels=email` (default), `shp.notification.channel.<push|email|sms>.mode=fake|real`. Fake adapters are restricted to `local` and `test` profiles and refused at startup outside them.
 `real` requires its settings: push `...push.credentials-json` (service account JSON), email `...email.from` and the standard
 `spring.mail.*` properties. Secrets come only from environment variables or a Kubernetes Secret (Key Vault via CSI in the cloud),
 never from a file in the repository. Real adapters never log the recipient or the content and map provider failures to a
@@ -79,6 +82,8 @@ There is no write/edit/delete endpoint (AC-09.2); writing happens only through e
 | A4 | `GET /api/v1/audit/integrity` | Result of the most recent hash chain check | DPO, A |
 | A5 | `GET /api/v1/audit/break-glass` | List of break-glass sessions awaiting DPO review | DPO, A |
 | A6 | `PUT /api/v1/audit/break-glass/{id}` | Record the DPO review of a break-glass session | DPO (`Audit:review`) |
+| A7 | `GET /api/v1/audit/my-access-log` | Patient views who accessed their own record in the last 12 months | P (`PatientAccessLog:read`) |
+| A8 | `GET /internal/v1/patients/{id}/access-log` | Internal read of a patient's 12-month access log (for personal data export) | clinical (`internal.audit`) |
 
 ### A1 `GET /api/v1/audit/events`
 | Parameter | Note |
@@ -120,6 +125,18 @@ Status `new` → `acknowledged`, permission `Audit:review` (DPO only). Body `{ "
 (`note` 1 to 1000 characters). `If-Match` with the item's version is required (428 if missing, 412 if stale). The transition is
 irreversible; the review is stored in `break_glass_reviews`, separately from the immutable audit records.
 
+### A7 `GET /api/v1/audit/my-access-log` (`view-my-access-log`, AC-AL.1)
+Permission: `PatientAccessLog:read` (`P`, `PATRQT`). Parameters: `limit` (1–100, default 20), `cursor` (keyset by `occurredAt desc, eventId`).
+- The patient filter is **always forced** to the caller's own `fhirUser` patient id (own patient only, no guardian; any `patientId` query param is rejected as `400 unsupported-parameter`).
+- Reads from the `patient_access_log` MongoDB projection (populated right after the AUD-01 consumer transaction, 365-day TTL on `occurredAt`, index `{patientId:1, occurredAt:-1, _id:-1}`).
+- Returns entries from the last 12 months, newest first: `{ "items": [{ "occurredAt", "actorRole", "actorName", "department", "action", "purposeOfUse", "emergencyAccess", "dpoReviewStatus" }], "nextCursor" }`.
+- `actorName` and `department` are resolved from `clinical` (`GET /internal/v1/practitioners/{id}/summary`); never returns raw `actor.subject`, `client.ip`, `client.userAgent`, clinical content, or break-glass `reason`.
+- For emergency access (`emergencyAccess: true`), `dpoReviewStatus` is `"reviewed"` once the DPO acknowledges the break-glass review in `break_glass_reviews`, or `"pending"` otherwise (`null` for non-emergency rows).
+- Writes a `read` audit record (`resource = PatientAccessLog` plus query parameter names, `patientId` = the caller's own patient id, `purposeOfUse = PATRQT`). Target latency ≤ 1 minute from access event (AC-AL.1).
+
+### A8 `GET /internal/v1/patients/{id}/access-log` (internal, called by `svc-clinical` for data export)
+Parameters: `limit` (1–100, default 20), `cursor`. Requires a service token with role `internal.audit` and an allowed caller `azp` (`svc-clinical`; `identity/realm/services.json`), issued for `svc-audit` only (a token with any additional audience, `shp-api` or another service, is refused). Every call, allowed or denied, writes a `read` audit record (actor role `system`, `HOPERAT`, `resource = PatientAccessLog/<id>`). Never routed through the gateway. Returns the same `{ "items", "nextCursor" }` shape and redaction rules as A7 for the requested patient id.
+
 ## 3. ML (`/api/v1/ml` + internal)
 
 ML works mainly through events (see [04](04-db-notification-ml.md) §2.4). The public API is for observation only:
@@ -147,3 +164,8 @@ with the canary analysis of [16](16-mlops.md) §6, and the `production` alias re
 (local, tests) the alias behavior above applies.
 
 The `threshold` is configuration (default 0.60), chosen on the validation set to achieve precision ≥ 0.5 at maximum recall; it is stored with the model version.
+
+### AI-processing consent in ML scoring and training (`manage-consent`, AC-CS.1)
+- Before scoring an appointment on E1 (`appointment-booked.v1`) or E3 (`appointment-rescheduled.v1`), the ML consumer checks C34 (`GET /internal/v1/patients/{id}/consents/check?purpose=ai-processing`) in real time (no cache).
+- If consent is **not granted**, or if the clinical consent endpoint is **unreachable / errors (fail closed)**, ML skips scoring (increments `shp_ml_scoring_skipped_total{reason="consent-required"|"consent-unavailable"}`), writes an audit record (`outcome="denied"` for `consent-required`, `outcome="error"` for `consent-unavailable`), stores no prediction, and emits no E10 (`no-show-scored.v1`). Booking and standard reminders continue unaffected (AC-15.1).
+- ML consumes E13 (`shp.clinical.consent-changed.v1`) to record consent status per patient in `ml.patient_consents`. The training export is an allowlist: it contains only patients with `aiProcessing: true`, so patients who never consented and patients who withdrew are both left out.

@@ -11,6 +11,10 @@
   <artifactId>notification</artifactId>
   <name>notification — Appointment reminders, sending notifications over channels, deduplication</name>
 
+  <properties>
+    <shp.excluded.groups>nfr-p8</shp.excluded.groups>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>org.shp</groupId>
@@ -66,6 +70,13 @@
   <build>
     <finalName>app</finalName>
     <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <excludedGroups>${shp.excluded.groups}</excludedGroups>
+        </configuration>
+      </plugin>
       <plugin>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>

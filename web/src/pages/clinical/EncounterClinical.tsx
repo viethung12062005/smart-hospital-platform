@@ -1,4 +1,5 @@
 import {
+  Alert,
   Badge,
   Button,
   Group,
@@ -9,12 +10,15 @@ import {
   Textarea,
   TextInput,
   Tooltip,
+  type ComboboxItem,
+  type OptionsFilter,
 } from '@mantine/core';
 import type { AllergyIntolerance, Condition, Encounter } from '@medplum/fhirtypes';
 import { notifications } from '@mantine/notifications';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ApiError } from '@/api/client';
 import {
   addAddendum,
   addenda,
@@ -32,11 +36,28 @@ import {
   searchConditions,
 } from '@/api/clinical';
 import { formatDateTime } from '@/api/fhir';
-import { ICD10 } from '@/api/terminology';
+import { conditionCodeDisplay, ICD10, icd10Display, icd10SearchText, stripVietnameseAccents } from '@/api/terminology';
 import { EmptyState, ProblemAlert } from '@/components/ui';
 
-const ICD10_OPTIONS = ICD10.map((c) => ({ value: c.code, label: `${c.code} · ${c.display}` }));
 const ADDENDUM_MAX = 4000;
+
+const ICD10_SEARCH_INDEX = new Map<string, string>(ICD10.map((c) => [c.code, icd10SearchText(c.code)]));
+
+const icd10OptionsFilter: OptionsFilter = ({ options, search }) => {
+  const query = stripVietnameseAccents(search.trim().toLowerCase());
+  if (!query) return options.slice(0, 40);
+  const terms = query.split(/\s+/).filter(Boolean);
+  const matched: ComboboxItem[] = [];
+  for (const item of options) {
+    if (!('value' in item)) continue;
+    const hay = ICD10_SEARCH_INDEX.get(item.value) ?? item.label.toLowerCase();
+    if (terms.every((term) => hay.includes(term))) {
+      matched.push(item);
+      if (matched.length >= 40) break;
+    }
+  }
+  return matched;
+};
 
 /** The visit's Conditions, shared by the diagnosis card and the finish button (one query). */
 function useVisitConditions(patientId: string) {
@@ -57,13 +78,18 @@ export function FinishButton(props: { readonly encounterId: string; readonly pat
     onSuccess: async () => {
       notifications.show({ color: 'teal', message: t('clinical.finished') });
       await queryClient.invalidateQueries({ queryKey: ['encounter', props.encounterId] });
+      void queryClient.invalidateQueries({ queryKey: ['encounters'] });
+      void queryClient.invalidateQueries({ queryKey: ['queue'] });
+      void queryClient.invalidateQueries({ queryKey: ['home-appointments'] });
+      void queryClient.invalidateQueries({ queryKey: ['patient-summary', props.patientId] });
+      void queryClient.invalidateQueries({ queryKey: ['timeline', props.patientId] });
     },
   });
   return (
     <Stack gap={4} align="flex-end">
       <Tooltip label={t('clinical.finishNeedsDiagnosis')} disabled={hasDiagnosis}>
         <span>
-          <Button color="teal" disabled={!hasDiagnosis} loading={finish.isPending} onClick={() => finish.mutate()}>
+          <Button disabled={!hasDiagnosis} loading={finish.isPending} onClick={() => finish.mutate()}>
             {t('clinical.finish')}
           </Button>
         </span>
@@ -84,24 +110,40 @@ export function DiagnosisCard(props: {
   readonly patientId: string;
   readonly editable: boolean;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const conditions = useVisitConditions(props.patientId);
   const [code, setCode] = useState<string | null>(null);
   const [category, setCategory] = useState('encounter-diagnosis');
   const [verification, setVerification] = useState('confirmed');
   const [note, setNote] = useState('');
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['conditions', props.patientId] });
+  const refresh = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['conditions', props.patientId] });
+    void queryClient.invalidateQueries({ queryKey: ['patient-summary', props.patientId] });
+    void queryClient.invalidateQueries({ queryKey: ['timeline', props.patientId] });
+  };
+
+  const icd10Options = useMemo(
+    () =>
+      ICD10.map((c) => ({
+        value: c.code,
+        label: `${c.code} · ${icd10Display(c.code, i18n.language) ?? c.display}`,
+      })),
+    [i18n.language],
+  );
 
   const add = useMutation({
     mutationFn: () => {
-      const concept = ICD10.find((c) => c.code === code);
+      const display = icd10Display(code ?? undefined, 'vi') ?? ICD10.find((c) => c.code === code)?.display;
       const c: Condition = {
         resourceType: 'Condition',
         clinicalStatus: { coding: [{ system: CONDITION_CLINICAL, code: 'active' }] },
         verificationStatus: { coding: [{ system: CONDITION_VERIFICATION, code: verification }] },
         category: [{ coding: [{ system: CONDITION_CATEGORY, code: category }] }],
-        code: { coding: [{ system: ICD10_SYSTEM, code: code ?? '', display: concept?.display }] },
+        code: {
+          coding: [{ system: ICD10_SYSTEM, code: code ?? '', display }],
+          ...(display ? { text: display } : {}),
+        },
         subject: { reference: `Patient/${props.patientId}` },
         encounter: category === 'encounter-diagnosis' ? { reference: `Encounter/${props.encounterId}` } : undefined,
         note: note.trim() ? [{ text: note.trim() }] : undefined,
@@ -114,14 +156,28 @@ export function DiagnosisCard(props: {
       await refresh();
     },
   });
-  const retract = useMutation({ mutationFn: markConditionEnteredInError, onSuccess: refresh });
+  const retract = useMutation({
+    mutationFn: markConditionEnteredInError,
+    onSuccess: refresh,
+    onError: (err) => {
+      if (err instanceof ApiError && err.status === 412) {
+        void queryClient.invalidateQueries({ queryKey: ['conditions', props.patientId] });
+      }
+    },
+  });
 
-  // this visit's diagnoses, then the patient's underlying conditions
-  const shown = (conditions.data ?? []).filter(
-    (c) =>
-      c.encounter?.reference === `Encounter/${props.encounterId}` ||
-      c.category?.[0]?.coding?.[0]?.code === 'problem-list-item',
-  );
+  // this visit's diagnoses first, then the patient's underlying conditions
+  const shown = (conditions.data ?? [])
+    .filter(
+      (c) =>
+        c.encounter?.reference === `Encounter/${props.encounterId}` ||
+        c.category?.[0]?.coding?.[0]?.code === 'problem-list-item',
+    )
+    .sort((a, b) => {
+      const aVisit = a.encounter?.reference === `Encounter/${props.encounterId}` ? 0 : 1;
+      const bVisit = b.encounter?.reference === `Encounter/${props.encounterId}` ? 0 : 1;
+      return aVisit - bVisit;
+    });
 
   return (
     <Stack gap="sm">
@@ -138,11 +194,11 @@ export function DiagnosisCard(props: {
           <Select
             label={t('clinical.icd10')}
             placeholder={t('clinical.icd10Pick')}
-            data={ICD10_OPTIONS}
+            data={icd10Options}
+            filter={icd10OptionsFilter}
             value={code}
             onChange={setCode}
             searchable
-            limit={30}
             nothingFoundMessage={t('common.noData')}
           />
           <Select
@@ -171,31 +227,48 @@ export function DiagnosisCard(props: {
       )}
       <ProblemAlert error={conditions.error} />
       {shown.length === 0 ? (
-        <EmptyState title={t('clinical.noDiagnosis')} />
+        <EmptyState compact title={t('clinical.noDiagnosis')} />
       ) : (
         <ul className="shp-list" aria-label={t('clinical.diagnoses')}>
           {shown.map((c) => {
-            const wrong = c.verificationStatus?.coding?.[0]?.code === 'entered-in-error';
+            const verCode = c.verificationStatus?.coding?.[0]?.code;
+            const wrong = verCode === 'entered-in-error';
             const ofVisit = c.encounter?.reference === `Encounter/${props.encounterId}`;
+            const isUnderlying = c.category?.[0]?.coding?.[0]?.code === 'problem-list-item';
+            const icdCode = c.code?.coding?.[0]?.code;
+            const displayText = conditionCodeDisplay(c.code, i18n.language);
             return (
               <li key={c.id}>
-                <Group justify="space-between" wrap="nowrap">
+                <Group justify="space-between" wrap="nowrap" align="flex-start" gap="xs">
                   <div>
                     <Text td={wrong ? 'line-through' : undefined} fw={600}>
-                      {c.code?.coding?.[0]?.code} · {c.code?.coding?.[0]?.display ?? c.code?.text}
+                      {icdCode ? `${icdCode} · ${displayText}` : displayText}
                     </Text>
-                    <Group gap={6}>
-                      <Badge variant="light" size="sm">
+                    <Group gap={6} mt={2}>
+                      <Badge color={ofVisit ? undefined : 'blue'} variant="light" size="sm">
                         {ofVisit ? t('clinical.visitDiagnosis') : t('clinical.underlying')}
                       </Badge>
+                      {verCode === 'provisional' && (
+                        <Badge color="orange" variant="outline" size="sm">
+                          {t('clinical.provisional')}
+                        </Badge>
+                      )}
                       {wrong && (
                         <Badge color="gray" size="sm">
                           {t('clinical.enteredInError')}
                         </Badge>
                       )}
                     </Group>
+                    {c.note?.[0]?.text && (
+                      <Text size="xs" c="dimmed" mt={2}>
+                        {c.note
+                          .map((n) => n.text)
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </Text>
+                    )}
                   </div>
-                  {props.editable && ofVisit && !wrong && (
+                  {props.editable && (ofVisit || isUnderlying) && !wrong && (
                     <Button
                       variant="subtle"
                       color="red"
@@ -203,7 +276,7 @@ export function DiagnosisCard(props: {
                       loading={retract.isPending && retract.variables?.id === c.id}
                       onClick={() => retract.mutate(c)}
                     >
-                      {t('clinical.markWrong')}
+                      {ofVisit ? t('clinical.markWrong') : 'Ghi nhầm bệnh nền'}
                     </Button>
                   )}
                 </Group>
@@ -216,8 +289,12 @@ export function DiagnosisCard(props: {
   );
 }
 
-/** C18: the patient's allergies; a doctor or a nurse adds one (allergen, criticality, reaction). */
-export function AllergyCard(props: { readonly patientId: string; readonly editable: boolean }) {
+/** C18: the patient's allergies; a doctor or a nurse adds one during an active encounter. */
+export function AllergyCard(props: {
+  readonly patientId: string;
+  readonly editable: boolean;
+  readonly lockedHint?: string;
+}) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const allergies = useQuery({
@@ -244,12 +321,19 @@ export function AllergyCard(props: { readonly patientId: string; readonly editab
       setCriticality(null);
       setReaction('');
       await queryClient.invalidateQueries({ queryKey: ['allergies', props.patientId] });
+      void queryClient.invalidateQueries({ queryKey: ['patient-summary', props.patientId] });
+      void queryClient.invalidateQueries({ queryKey: ['timeline', props.patientId] });
     },
   });
 
   const list = allergies.data ?? [];
   return (
     <Stack gap="sm">
+      {!props.editable && props.lockedHint && (
+        <Alert color="gray" variant="light">
+          <Text size="xs">{props.lockedHint}</Text>
+        </Alert>
+      )}
       {props.editable && (
         <>
           <TextInput
@@ -287,7 +371,7 @@ export function AllergyCard(props: { readonly patientId: string; readonly editab
       )}
       <ProblemAlert error={allergies.error} />
       {list.length === 0 ? (
-        <EmptyState title={t('clinical.noAllergy')} />
+        <EmptyState compact title={t('clinical.noAllergy')} />
       ) : (
         <ul className="shp-list" aria-label={t('patient.allergies')}>
           {list.map((a) => (
@@ -325,13 +409,22 @@ export function AddendumCard(props: {
       setText('');
       notifications.show({ color: 'teal', message: t('clinical.addendumSaved') });
       await queryClient.invalidateQueries({ queryKey: ['encounter', id] });
+      const pid = props.encounter.subject?.reference?.replace(/^Patient\//, '');
+      if (pid) {
+        void queryClient.invalidateQueries({ queryKey: ['timeline', pid] });
+      }
+    },
+    onError: (err) => {
+      if (err instanceof ApiError && err.status === 412) {
+        void queryClient.invalidateQueries({ queryKey: ['encounter', id] });
+      }
     },
   });
   const list = addenda(props.encounter);
   return (
     <Stack gap="sm">
       {list.length === 0 ? (
-        <EmptyState title={t('clinical.noAddendum')} />
+        <EmptyState compact title={t('clinical.noAddendum')} />
       ) : (
         <ul className="shp-list" aria-label={t('clinical.addenda')}>
           {list.map((a, i) => (

@@ -37,7 +37,8 @@ flowchart LR
 
 ## 3. Logs
 
-- JSON logs on stdout with `trace_id`; the collector's `filelog` receiver reads `/var/log/pods` and ships to **Loki** (single
+- One-line JSON logs with `timestamp`, `level`, `service`, `logger`, `message`, `traceId`, and `spanId`. The
+  `trace_id` alias keeps the existing Grafana Loki derived-field link working. The collector's `filelog` receiver reads `/var/log/pods` and ships to **Loki** (single
   binary, filesystem store, 3-day retention, compactor on). Labels: namespace, app, pod, level only; everything else stays in
   the line to keep cardinality low.
 - PII-redacting enricher in every service (OBS-04) and a collector `transform` rule that drops known sensitive keys as a second
@@ -93,6 +94,7 @@ Cause-based alerts that are cheap and actionable:
 | DiskAlmostFull | `/srv/shp` filesystem above 80% (and a prediction of full in 24 h) | warning / critical at 90% |
 | MemoryPressure | node working set above 80% for 15 min, or any OOM kill | warning |
 | PodCrashLooping | restarts more than 3 in 15 min | warning |
+| StatefulSetNotReady | ready replicas below desired for 5 min ([runbook](runbooks/ShpStatefulSetNotReady.md)) | warning |
 | DLQNotEmpty | RabbitMQ dead-letter queue above 0 for 5 min | warning |
 | BackupStale | last success older than 2 hours (hourly job), or restore drill older than 90 days | critical / warning |
 | CertExpiring | less than 14 days (cert-manager) | warning |

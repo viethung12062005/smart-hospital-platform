@@ -12,7 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 /**
- * The sign-up flow on a real Keycloak 26.8.3 with the local realm (IAM-08, ADR-0017): phone number
+ * The sign-up flow on a real Keycloak 26.8.4 with the local realm (IAM-08, ADR-0017): phone number
  * or email, terms of use, an ownership code, then the account. Codes come from the test-only
  * provider in {@code shp-keycloak-test-otp.jar}, which plays notification N8/N9 (IAM-04).
  */
@@ -58,20 +58,22 @@ class SignUpIT {
     assertThat(vi.page())
         .contains("lang=\"vi\"")
         .contains("Đăng ký tài khoản")
-        .contains("Số điện thoại hoặc email")
+        .contains("Địa chỉ email")
         .contains("Điều khoản sử dụng")
         .contains("Tôi đã đọc và đồng ý với Điều khoản sử dụng");
     var en = signUpPage("en");
     assertThat(en.page())
         .contains("lang=\"en\"")
         .contains("Create an account")
+        .contains("Email address")
         .contains("I have read and accept the Terms of use");
   }
 
   @Test
   void termsAndAValidIdentifierAreRequiredAndNothingIsSentWithoutThem() throws Exception {
     var noTerms =
-        signUpPage(null).submit("shp-register-identifier-form", Map.of("identifier", "0901234590"));
+        signUpPage(null)
+            .submit("shp-register-identifier-form", Map.of("identifier", "no-terms@example.test"));
     assertThat(noTerms.page())
         .contains("Bạn cần đồng ý với Điều khoản sử dụng để tiếp tục.")
         .contains("shp-register-identifier-form");
@@ -81,46 +83,40 @@ class SignUpIT {
                 "shp-register-identifier-form",
                 Map.of("identifier", "0123", "termsAccepted", "on"));
     assertThat(badNumber.page())
-        .contains("Nhập số di động Việt Nam hoặc địa chỉ email hợp lệ.")
+        .contains("Nhập địa chỉ email hợp lệ.")
         .doesNotContain("shp-register-code-form");
   }
 
   @Test
-  void phoneSignUpCreatesAVerifiedPatientWhoSignsInWithTheStoredNumber() throws Exception {
-    var b = submitIdentifier("0901 234 501");
-    assertThat(b.page()).contains("shp-register-code-form").contains("+84901234501");
-    assertThat(env.lastCode("+84901234501")).startsWith("register phone vi ");
+  void phoneOnlySignUpIsRefusedAndNeverShowsCodeSent() throws Exception {
+    var vi =
+        signUpPage(null)
+            .submit(
+                "shp-register-identifier-form",
+                Map.of("identifier", "0901 234 501", "termsAccepted", "on"));
+    assertThat(vi.page())
+        .contains("Hiện hệ thống chỉ gửi mã xác minh qua email. Vui lòng nhập địa chỉ email.")
+        .contains("shp-register-identifier-form")
+        .doesNotContain("shp-register-code-form")
+        .doesNotContain("shp-code-sent");
 
-    b.submit("shp-register-code-form", Map.of("code", code("+84901234501")));
-    assertThat(b.page()).contains("shp-register-password-form").contains("Đặt mật khẩu");
-    b.submit(
-        "shp-register-password-form",
-        Map.of("password", PASSPHRASE, "password-confirm", PASSPHRASE));
-    assertThat(b.location()).as("signed in after sign-up").startsWith(Browser.REDIRECT);
-
-    String users = env.admin("GET", "/users?username=%2B84901234501&exact=true", null).body();
-    assertThat(JsonPath.<List<String>>read(users, "$[*].username")).containsExactly("+84901234501");
-    assertThat(JsonPath.<List<List<String>>>read(users, "$[0].attributes.phoneNumber"))
-        .isEqualTo(List.of("+84901234501"));
-    assertThat(JsonPath.<List<String>>read(users, "$[0].attributes.phoneNumberVerified"))
-        .containsExactly("true");
-    assertThat(JsonPath.<List<String>>read(users, "$[0].attributes.terms_and_conditions"))
-        .hasSize(1);
-    String id = JsonPath.read(users, "$[0].id");
-    String roles = env.admin("GET", "/users/" + id + "/role-mappings/realm", null).body();
-    assertThat(JsonPath.<List<String>>read(roles, "$[*].name")).contains("patient");
-
-    var signIn = new Browser(null).openLogin(env.issuer());
-    signIn.submit("kc-form-login", Map.of("username", "+84901234501", "password", PASSPHRASE));
-    assertThat(signIn.location())
-        .as("signed in with the stored +84 username")
-        .startsWith(Browser.REDIRECT);
+    var en =
+        signUpPage("en")
+            .submit(
+                "shp-register-identifier-form",
+                Map.of("identifier", "0901 234 501", "termsAccepted", "on"));
+    assertThat(en.page())
+        .contains(
+            "Verification codes are currently sent by email only. Please enter an email address.")
+        .contains("shp-register-identifier-form")
+        .doesNotContain("shp-register-code-form")
+        .doesNotContain("shp-code-sent");
   }
 
   @Test
-  void aNewPhoneNumberIsStoredOnlyAfterItsCodeAndTheChangeIsAudited() throws Exception {
-    var b = submitIdentifier("0901 234 590");
-    b.submit("shp-register-code-form", Map.of("code", code("+84901234590")));
+  void aNewEmailIsStoredOnlyAfterItsCodeAndPhoneChangeIsRefused() throws Exception {
+    var b = submitIdentifier("contact-old@example.test");
+    b.submit("shp-register-code-form", Map.of("code", code("contact-old@example.test")));
     b.submit(
         "shp-register-password-form",
         Map.of("password", PASSPHRASE, "password-confirm", PASSPHRASE));
@@ -132,27 +128,35 @@ class SignUpIT {
             + KeycloakEnvironment.enc(Browser.REDIRECT)
             + "&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGjSstw-cM"
             + "&code_challenge_method=S256&kc_action=shp-change-contact");
+    // Phone-only contact change is refused and never shows code sent.
     b.submit("shp-change-contact-form", Map.of("identifier", "0901 234 591"));
-    assertThat(env.lastCode("+84901234591")).startsWith("change-phone phone ");
-    String users = env.admin("GET", "/users?username=%2B84901234590&exact=true", null).body();
-    assertThat(JsonPath.<List<String>>read(users, "$[*].username")).containsExactly("+84901234590");
+    assertThat(b.page())
+        .contains("Hiện hệ thống chỉ gửi mã xác minh qua email")
+        .doesNotContain("shp-code-sent");
 
-    b.submit("shp-change-contact-form", Map.of("code", code("+84901234591")));
+    // Email contact change works after verification and is audited.
+    b.submit("shp-change-contact-form", Map.of("identifier", "contact-new@example.test"));
+    assertThat(env.lastCode("contact-new@example.test")).startsWith("change-phone email ");
+    String users =
+        env.admin("GET", "/users?username=contact-old%40example.test&exact=true", null).body();
+    assertThat(JsonPath.<List<String>>read(users, "$[*].username"))
+        .containsExactly("contact-old@example.test");
+
+    b.submit("shp-change-contact-form", Map.of("code", code("contact-new@example.test")));
     assertThat(b.location()).startsWith(Browser.REDIRECT);
-    users = env.admin("GET", "/users?username=%2B84901234591&exact=true", null).body();
-    assertThat(JsonPath.<List<List<String>>>read(users, "$[*].attributes.phoneNumber"))
-        .isEqualTo(List.of(List.of("+84901234591")));
+    users = env.admin("GET", "/users?username=contact-new%40example.test&exact=true", null).body();
+    assertThat(JsonPath.<List<String>>read(users, "$[*].email"))
+        .containsExactly("contact-new@example.test");
 
     String id = JsonPath.read(users, "$[0].id");
-    for (int i = 0; i < 100 && !String.join("", env.auditEvents()).contains("phone-changed"); i++) {
+    for (int i = 0; i < 100 && !String.join("", env.auditEvents()).contains("email-changed"); i++) {
       Thread.sleep(100);
     }
     var events = env.auditEvents().stream().filter(e -> e.contains("User/" + id)).toList();
     assertThat(events)
         .anyMatch(e -> e.contains("\"reason\":\"sign-up\""))
         .anyMatch(e -> e.contains("\"action\":\"login\""))
-        .anyMatch(e -> e.contains("phone-changed"))
-        .noneMatch(e -> e.contains("84901234") || e.contains(PASSPHRASE));
+        .noneMatch(e -> e.contains(PASSPHRASE));
   }
 
   @Test
@@ -199,7 +203,7 @@ class SignUpIT {
 
   @Test
   void wrongCodesLockAndALimitIsShown() throws Exception {
-    var b = submitIdentifier("0901234502");
+    var b = submitIdentifier("lock-test@example.test");
     for (int i = 0; i < 4; i++) {
       b.submit("shp-register-code-form", Map.of("code", "00000" + i));
       assertThat(b.alert()).isEqualTo("Mã xác minh không đúng hoặc đã hết hạn.");
@@ -214,15 +218,16 @@ class SignUpIT {
 
   @Test
   void anotherIdentifierStartsOverAndAWeakPasswordIsRefused() throws Exception {
-    var b = submitIdentifier("0901234503");
+    var b = submitIdentifier("first@example.test");
     b.submit("shp-register-code-other", Map.of("change", ""));
     assertThat(b.page())
         .contains("shp-register-identifier-form")
         .doesNotContain("shp-register-code-form");
 
     b.submit(
-        "shp-register-identifier-form", Map.of("identifier", "0901234504", "termsAccepted", "on"));
-    b.submit("shp-register-code-form", Map.of("code", code("+84901234504")));
+        "shp-register-identifier-form",
+        Map.of("identifier", "second@example.test", "termsAccepted", "on"));
+    b.submit("shp-register-code-form", Map.of("code", code("second@example.test")));
     b.submit(
         "shp-register-password-form",
         Map.of("password", "short-pass", "password-confirm", "short-pass"));

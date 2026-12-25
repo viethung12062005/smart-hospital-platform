@@ -134,6 +134,24 @@ public class AuditExportBlobStore {
     }
   }
 
+  /** Opens a streaming read of an export blob if it exists and has not expired. */
+  public java.io.InputStream openStream(String blobName, Instant exportExpiresAt) {
+    if (!exportExpiresAt.isAfter(clock.instant())) {
+      throw new ShpException("not-found", "Audit export has expired");
+    }
+    try {
+      BlobClient blob = blob(blobName);
+      if (!blob.exists()) {
+        throw new ShpException("not-found");
+      }
+      return blob.openInputStream();
+    } catch (ShpException e) {
+      throw e;
+    } catch (RuntimeException e) {
+      throw unavailable();
+    }
+  }
+
   /** Deletes a report. An already missing blob is harmless. */
   public boolean delete(String blobName) {
 

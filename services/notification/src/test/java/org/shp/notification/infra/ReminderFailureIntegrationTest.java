@@ -219,7 +219,7 @@ class ReminderFailureIntegrationTest {
     verify(transport, times(1)).send(any(MimeMessage.class));
 
     assertEquals(2, deliveries().size());
-    assertEquals("failed", deliveries().get(0).getString("outcome"));
+    assertEquals("failed-transient", deliveries().get(0).getString("outcome"));
     assertEquals("accepted", deliveries().get(1).getString("outcome"));
     assertEquals(1L, acceptedDeliveries());
 

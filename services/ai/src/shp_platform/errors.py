@@ -60,6 +60,20 @@ _CATALOG: dict[str, ErrorInfo] = {
             "Cần truy cập khẩn cấp (break-glass) và nêu lý do.",
             "Break-glass access is required.",
         ),
+        ErrorInfo(
+            "consent-required",
+            403,
+            "forbidden",
+            "Bệnh nhân chưa đồng ý hoặc đã rút lại sự đồng ý xử lý dữ liệu bằng AI.",
+            "The patient has not granted or has withdrawn consent for AI data processing.",
+        ),
+        ErrorInfo(
+            "reauth-required",
+            403,
+            "forbidden",
+            "Cần xác thực lại trong vòng 15 phút trước khi thực hiện thao tác này.",
+            "Recent reauthentication (within 15 minutes) is required.",
+        ),
         ErrorInfo("not-found", 404, "not-found", "Không tìm thấy.", "Not found."),
         ErrorInfo(
             "invalid-state-transition",
@@ -99,6 +113,27 @@ _CATALOG: dict[str, ErrorInfo] = {
         ErrorInfo("file-too-large", 413, "too-costly", "Tệp quá lớn.", "The file is too large."),
         ErrorInfo("invalid-file-type", 415, "invalid", "Loại tệp không được phép.", "File type not allowed."),
         ErrorInfo(
+            "max-future-appointments",
+            422,
+            "business-rule",
+            "Bạn đã đạt số lịch hẹn tương lai tối đa.",
+            "Maximum future appointments reached.",
+        ),
+        ErrorInfo(
+            "outside-booking-window",
+            422,
+            "business-rule",
+            "Ngoài khoảng thời gian cho phép đặt lịch.",
+            "Outside the booking window.",
+        ),
+        ErrorInfo(
+            "cancellation-too-late",
+            422,
+            "business-rule",
+            "Đã quá hạn hủy lịch (ít hơn 2 giờ trước giờ khám).",
+            "Too late to cancel.",
+        ),
+        ErrorInfo(
             "idempotency-key-reused",
             422,
             "business-rule",
@@ -112,6 +147,7 @@ _CATALOG: dict[str, ErrorInfo] = {
             "Yêu cầu xác nhận đã hết hạn.",
             "The confirmation has expired.",
         ),
+        ErrorInfo("precondition-required", 428, "invalid", "Thiếu If-Match.", "If-Match header is required."),
         ErrorInfo(
             "idempotency-key-required", 428, "invalid", "Thiếu Idempotency-Key.", "Idempotency-Key header is required."
         ),

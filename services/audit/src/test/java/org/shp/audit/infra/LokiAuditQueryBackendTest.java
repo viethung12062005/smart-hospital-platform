@@ -72,6 +72,8 @@ class LokiAuditQueryBackendTest {
           if (source != null) {
             long start = queryParameter(requestQuery.get(), "start");
             long end = queryParameter(requestQuery.get(), "end");
+            long limit = queryParameter(requestQuery.get(), "limit");
+            assertThat(end - start).isLessThanOrEqualTo(LokiAuditQueryBackend.MAX_CHUNK_NANOS);
 
             response.set(
                 result(
@@ -83,7 +85,7 @@ class LokiAuditQueryBackendTest {
                         .sorted(
                             java.util.Comparator.comparingLong(LokiAuditQueryBackendTest::rowNanos)
                                 .reversed())
-                        .limit(5000)
+                        .limit(limit)
                         .toList()));
           }
 
@@ -188,7 +190,7 @@ class LokiAuditQueryBackendTest {
 
     assertThat(requestQuery.get())
         .contains(
-            "query={job=\"shp-audit\"}", "direction=backward", "limit=5000", "start=", "end=");
+            "query={job=\"shp-audit\"}", "direction=backward", "limit=1000", "start=", "end=");
   }
 
   @Test
@@ -328,21 +330,18 @@ class LokiAuditQueryBackendTest {
   void saturatedWindowsAreSplitBeforeReturningThePage() {
     List<Map<String, Object>> records = new ArrayList<>();
 
-    for (int i = 1; i <= 4998; i++) {
-      records.add(timedRow(i, "2026-11-02T00:00:00Z"));
+    for (int i = 1; i <= 998; i++) {
+      records.add(timedRow(i, "2026-11-25T00:00:00Z"));
     }
 
-    records.add(timedRow(4999, "2026-11-25T00:00:00Z"));
-    records.add(timedRow(5000, "2026-11-26T00:00:00Z"));
-    records.add(timedRow(5001, "2026-11-27T00:00:00Z"));
+    records.add(timedRow(999, "2026-11-26T00:00:00Z"));
+    records.add(timedRow(1000, "2026-11-27T00:00:00Z"));
 
     dataset.set(records);
 
     var rows = backend.search(query("limit", "2"), null);
 
-    assertThat(rows)
-        .extracting(r -> r.get("EventId"))
-        .containsExactly(id(5001), id(5000), id(4999));
+    assertThat(rows).extracting(r -> r.get("EventId")).containsExactly(id(1000), id(999), id(998));
 
     assertThat(requests.get()).isGreaterThan(1);
   }
@@ -350,20 +349,19 @@ class LokiAuditQueryBackendTest {
   @Test
   void splitWindowsStillDeduplicateEvents() {
     List<Map<String, Object>> records =
-        new ArrayList<>(Collections.nCopies(4998, timedRow(1, "2026-11-02T00:00:00Z")));
+        new ArrayList<>(Collections.nCopies(998, timedRow(1, "2026-11-25T00:00:00Z")));
 
     var newest = timedRow(4, "2026-11-27T00:00:00Z");
 
     records.add(newest);
     records.add(newest);
     records.add(timedRow(3, "2026-11-26T00:00:00Z"));
-    records.add(timedRow(2, "2026-11-25T00:00:00Z"));
 
     dataset.set(records);
 
     assertThat(backend.search(query("limit", "2"), null))
         .extracting(r -> r.get("EventId"))
-        .containsExactly(id(4), id(3), id(2));
+        .containsExactly(id(4), id(3), id(1));
 
     assertThat(requests.get()).isGreaterThan(1);
   }
@@ -371,7 +369,7 @@ class LokiAuditQueryBackendTest {
   @Test
   void olderWindowsAreQueriedWhenMoreUniqueRecordsAreNeeded() {
     List<Map<String, Object>> records =
-        new ArrayList<>(Collections.nCopies(4998, timedRow(1, "2026-11-02T00:00:00Z")));
+        new ArrayList<>(Collections.nCopies(998, timedRow(1, "2026-11-02T00:00:00Z")));
 
     records.add(timedRow(3, "2026-11-27T00:00:00Z"));
     records.add(timedRow(3, "2026-11-27T00:00:00Z"));
@@ -384,6 +382,51 @@ class LokiAuditQueryBackendTest {
         .containsExactly(id(3), id(2), id(1));
 
     assertThat(requests.get()).isGreaterThanOrEqualTo(3);
+  }
+
+  @Test
+  void ninetyDayQueryChunksIntoSevenDayWindowsAndStopsEarlyOncePageIsFull() {
+    List<Map<String, Object>> records = new ArrayList<>();
+    for (int i = 1; i <= 3000; i++) {
+      records.add(timedRow(i, "2026-09-10T00:00:00Z"));
+    }
+    records.add(timedRow(3001, "2026-11-25T00:00:00Z"));
+    records.add(timedRow(3002, "2026-11-26T00:00:00Z"));
+    records.add(timedRow(3003, "2026-11-27T00:00:00Z"));
+    dataset.set(records);
+
+    var ninetyDays =
+        AuditQuery.fromParameters(
+            Map.of(
+                "from", new String[] {"2026-09-01T00:00:00Z"},
+                "to", new String[] {"2026-11-30T00:00:00Z"},
+                "limit", new String[] {"2"}));
+
+    assertThat(backend.search(ninetyDays, null))
+        .extracting(r -> r.get("EventId"))
+        .containsExactly(id(3003), id(3002), id(3001));
+    assertThat(requests.get()).isEqualTo(1);
+  }
+
+  @Test
+  void ninetyDayQueryWalksBackwardChunksToReachOldestRecordsWithinSevenDayLimit() {
+    dataset.set(
+        List.of(
+            timedRow(1, "2026-09-02T12:00:00Z"),
+            timedRow(2, "2026-10-15T12:00:00Z"),
+            timedRow(3, "2026-11-29T12:00:00Z")));
+
+    var ninetyDays =
+        AuditQuery.fromParameters(
+            Map.of(
+                "from", new String[] {"2026-09-01T00:00:00Z"},
+                "to", new String[] {"2026-11-30T00:00:00Z"},
+                "limit", new String[] {"2"}));
+
+    assertThat(backend.search(ninetyDays, null))
+        .extracting(r -> r.get("EventId"))
+        .containsExactly(id(3), id(2), id(1));
+    assertThat(requests.get()).isEqualTo(13);
   }
 
   @Test

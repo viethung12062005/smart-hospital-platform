@@ -28,6 +28,7 @@ test.describe('TC-SEC-09 web security headers', () => {
       expect(csp, 'form-action same origin only').toMatch(/form-action 'self'(;|$)/);
       expect(h['cross-origin-opener-policy']).toBe('same-origin');
       expect(h['cross-origin-embedder-policy']).toBe('require-corp');
+      expect(h['cross-origin-resource-policy']).toBe('same-origin');
       expect(h['server'] ?? '', 'does not reveal the server version').not.toMatch(/\d/);
     });
   }

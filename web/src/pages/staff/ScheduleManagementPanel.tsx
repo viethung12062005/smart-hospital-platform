@@ -1,7 +1,19 @@
-import { Button, Group, Modal, Select, SimpleGrid, Stack, Switch, Text, Textarea, TextInput } from '@mantine/core';
+import {
+  Alert,
+  Button,
+  Group,
+  Modal,
+  Select,
+  SimpleGrid,
+  Stack,
+  Switch,
+  Text,
+  Textarea,
+  TextInput,
+} from '@mantine/core';
 import type { Practitioner, Schedule } from '@medplum/fhirtypes';
 import { notifications } from '@mantine/notifications';
-import { IconCalendarCog, IconEdit, IconPlus, IconTrash } from '@tabler/icons-react';
+import { IconCalendarCog, IconCalendarOff, IconEdit, IconInfoCircle, IconPlus, IconTrash } from '@tabler/icons-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import type { TFunction } from 'i18next';
@@ -62,7 +74,13 @@ function toDraftRow(tpl: ScheduleTemplate, key: string): TemplateRowDraft {
  * Nurses and administrators can filter, create and edit schedules and replace weekly templates;
  * doctors view only their own schedule and read-only templates.
  */
-export function ScheduleManagementPanel({ canManage }: { readonly canManage: boolean }) {
+export function ScheduleManagementPanel({
+  canManage,
+  onOpenBatchBlock,
+}: {
+  readonly canManage: boolean;
+  readonly onOpenBatchBlock?: () => void;
+}) {
   const { t } = useTranslation();
   const [filterDoctor, setFilterDoctor] = useState<string | null>(null);
   const [filterSpecialty, setFilterSpecialty] = useState<string | null>(null);
@@ -131,6 +149,26 @@ export function ScheduleManagementPanel({ canManage }: { readonly canManage: boo
 
   return (
     <Stack gap="md">
+      {!canManage && (
+        <Alert
+          variant="light"
+          icon={<IconInfoCircle size={18} />}
+          title="Khung ca khám cố định hàng tuần & quy trình xin nghỉ phép"
+        >
+          <Group justify="space-between" align="center" wrap="wrap" gap="sm">
+            <Text size="sm" style={{ flex: 1, minWidth: 260 }}>
+              Mẫu ca cố định hàng tuần và phân phòng khám do Điều dưỡng điều phối hoặc Quản trị viên thiết lập. Bác sĩ
+              có thể <strong>chặn nhanh 1–2 slot lẻ trên lịch tuần (trước giờ khám ≥ 4 giờ)</strong> hoặc{' '}
+              <strong>gửi Đơn xin nghỉ phép theo ca / nhiều ngày (báo trước ≥ 1 ngày)</strong> để quản lý phê duyệt.
+            </Text>
+            {onOpenBatchBlock && (
+              <Button size="xs" leftSection={<IconCalendarOff size={15} />} onClick={onOpenBatchBlock}>
+                Gửi đơn xin nghỉ phép
+              </Button>
+            )}
+          </Group>
+        </Alert>
+      )}
       {canManage && (
         <Group justify="space-between" align="flex-end" wrap="wrap" gap="sm">
           <Group gap="sm" align="flex-end" wrap="wrap">

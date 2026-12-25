@@ -1,0 +1,172 @@
+# CIT-18: OCI VM cleanup and teardown workflow with explicit confirmation guards.
+# Controls the OCI VM over HTTPS via OCI Instance Agent Run Command (never requires port 22).
+name: oci-cleanup
+
+on:
+  workflow_dispatch:
+    inputs:
+      scope:
+        description: "Cleanup scope to execute"
+        type: choice
+        options: [docker-prune, apps-only, cluster-keep-data, cluster-purge-all]
+        required: true
+        default: docker-prune
+      confirm:
+        description: "Type CLEANUP-SHP-OCI (apps-only/cluster-keep-data) or DESTROY-SHP-OCI (cluster-purge-all)"
+        type: string
+        required: false
+        default: ""
+      dry_run:
+        description: "Preview cleanup actions without mutating the VM or cluster"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oci-vm-ops
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: oci
+    steps:
+      - name: Only the repository owner may run this workflow
+        env:
+          ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          [ "$ACTOR" = "$OWNER" ] || { echo "::error::$ACTOR may not run this workflow; only $OWNER can."; exit 1; }
+
+      - name: Validate confirmation token before calling OCI
+        env:
+          SCOPE: ${{ inputs.scope }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -euo pipefail
+          case "${SCOPE}" in
+            docker-prune)
+              echo "Scope docker-prune requires no confirmation token."
+              ;;
+            apps-only|cluster-keep-data)
+              if [[ "${CONFIRM}" != "CLEANUP-SHP-OCI" ]]; then
+                echo "::error::Scope '${SCOPE}' requires confirm='CLEANUP-SHP-OCI'."
+                exit 1
+              fi
+              ;;
+            cluster-purge-all)
+              if [[ "${CONFIRM}" != "DESTROY-SHP-OCI" ]]; then
+                echo "::error::Scope 'cluster-purge-all' requires confirm='DESTROY-SHP-OCI'."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::Unknown cleanup scope '${SCOPE}'."
+              exit 1
+              ;;
+          esac
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install OCI CLI
+        run: |
+          python3 -m venv /tmp/oci-venv
+          /tmp/oci-venv/bin/pip install --quiet --no-cache-dir oci-cli==3.54.0
+          echo "/tmp/oci-venv/bin" >> "$GITHUB_PATH"
+
+      - name: Configure OCI CLI
+        env:
+          OCI_TENANCY_OCID: ${{ vars.OCI_TENANCY_OCID }}
+          OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+          OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          OCI_REGION: ${{ vars.OCI_REGION }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "${HOME}/.oci"
+          printf '%s\n' "${OCI_PRIVATE_KEY}" > "${HOME}/.oci/oci_api_key.pem"
+          chmod 600 "${HOME}/.oci/oci_api_key.pem"
+          cat > "${HOME}/.oci/config" <<EOF
+          [DEFAULT]
+          user=${OCI_USER_OCID}
+          fingerprint=${OCI_FINGERPRINT}
+          tenancy=${OCI_TENANCY_OCID}
+          region=${OCI_REGION}
+          key_file=${HOME}/.oci/oci_api_key.pem
+          EOF
+          chmod 600 "${HOME}/.oci/config"
+
+      - name: Dispatch cleanup action to OCI VM
+        env:
+          OCI_TENANCY_OCID: ${{ vars.OCI_TENANCY_OCID }}
+          OCI_COMPARTMENT_OCID: ${{ vars.OCI_COMPARTMENT_OCID }}
+          OCI_INSTANCE_OCID: ${{ vars.OCI_INSTANCE_OCID }}
+          OWNER: ${{ github.repository_owner }}
+          SHP_REF: ${{ github.ref_name }}
+          SCOPE: ${{ inputs.scope }}
+          CONFIRM: ${{ inputs.confirm }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          validate_ref() {
+            [[ "$1" =~ ^[A-Za-z0-9._/-]{1,120}$ && "$1" != -* && "$1" != *..* ]]
+          }
+          validate_ref "${SHP_REF}" || { echo "::error::Invalid SHP ref"; exit 1; }
+          args=()
+          if [[ "${DRY_RUN}" == true ]]; then
+            args+=(--dry-run)
+          fi
+          args+=(cleanup --scope "$SCOPE")
+          case "$SCOPE" in
+            docker-prune) ;;
+            apps-only|cluster-keep-data)
+              [[ "$CONFIRM" == CLEANUP-SHP-OCI ]] || exit 1
+              args+=(--confirm "$CONFIRM") ;;
+            cluster-purge-all)
+              [[ "$CONFIRM" == DESTROY-SHP-OCI ]] || exit 1
+              args+=(--confirm "$CONFIRM") ;;
+            *) exit 1 ;;
+          esac
+          {
+            printf '%s\n' 'set -euo pipefail'
+            printf 'export %q\n' "SHP_REF=$SHP_REF" "SHP_REPO_URL=https://github.com/$OWNER/smart-hospital-platform.git"
+            printf 'export %q\n' 'SHP_SRC_DIR=/opt/shp/src/smart-hospital-platform'
+            if [[ "$DRY_RUN" != true ]]; then
+              # shellcheck disable=SC2016
+              printf '%s\n' 'mkdir -p /opt/shp/src' 'if [[ ! -d "$SHP_SRC_DIR/.git" ]]; then git init "$SHP_SRC_DIR"; git -C "$SHP_SRC_DIR" remote add origin "$SHP_REPO_URL"; fi' 'git -C "$SHP_SRC_DIR" fetch origin "$SHP_REF" --depth 1' 'git -C "$SHP_SRC_DIR" checkout -B "$SHP_REF" FETCH_HEAD'
+            else
+              # shellcheck disable=SC2016
+              printf '%s\n' 'echo "[dry-run] fetch and checkout $SHP_REF in $SHP_SRC_DIR"' 'if [[ ! -x "$SHP_SRC_DIR/tools/ops/oci-vm-lifecycle.sh" ]]; then echo "[dry-run] lifecycle script would be installed and invoked"; exit 0; fi'
+            fi
+            printf '%q ' /opt/shp/src/smart-hospital-platform/tools/ops/oci-vm-lifecycle.sh "${args[@]}"
+            printf '\n'
+          } > /tmp/remote-cleanup.sh
+
+          {
+            echo "## OCI Cleanup: \`${SCOPE}\` (dry_run=\`${DRY_RUN}\`)"
+            echo ""
+            echo '```text'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          set +e
+          tools/ops/oci-run-cmd.sh \
+            --script-file /tmp/remote-cleanup.sh \
+            --display-name "shp-cleanup-${SCOPE}-${GITHUB_RUN_ID}" \
+            --timeout 900 \
+            2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+          rc="${PIPESTATUS[0]}"
+          set -e
+
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          exit "${rc}"
+
+      - name: Clean up OCI credentials
+        if: always()
+        run: rm -rf ~/.oci

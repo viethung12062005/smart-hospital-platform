@@ -11,6 +11,7 @@ import org.keycloak.events.EventType;
 import org.keycloak.models.UserModel;
 import org.keycloak.sessions.AuthenticationSessionModel;
 import org.shp.identity.keycloak.otp.Channel;
+import org.shp.identity.keycloak.otp.OtpChannelUnsupportedException;
 import org.shp.identity.keycloak.otp.OtpProvider;
 import org.shp.identity.keycloak.otp.OtpPurpose;
 import org.shp.identity.keycloak.otp.OtpRateLimitedException;
@@ -69,13 +70,20 @@ public class ChangeContactAction implements RequiredActionProvider {
     }
     AuthenticationSessionModel session = context.getAuthenticationSession();
     try {
+      OtpProvider otpProvider = provider(context);
+      if (!otpProvider.supports(id.channel())) {
+        context.challenge(page(context, "shpPhoneOtpUnsupported"));
+        return;
+      }
       String locale = context.getSession().getContext().resolveLocale(null).toLanguageTag();
       var challenge =
-          provider(context)
-              .send(new OtpRequest(OtpPurpose.CHANGE_PHONE, id.channel(), id.value(), locale));
+          otpProvider.send(
+              new OtpRequest(OtpPurpose.CHANGE_PHONE, id.channel(), id.value(), locale));
       session.setAuthNote(NOTE_CHALLENGE, challenge.challengeId());
       session.setAuthNote(NOTE_DESTINATION, id.value());
       context.challenge(page(context, null));
+    } catch (OtpChannelUnsupportedException ignored) {
+      context.challenge(page(context, "shpPhoneOtpUnsupported"));
     } catch (OtpRateLimitedException ignored) {
       context.challenge(page(context, "shpCodeRateLimited"));
     } catch (OtpUnavailableException ignored) {

@@ -80,7 +80,9 @@ class ReminderConsumerIntegrationTest {
     ReminderService reminderService = new ReminderService(DB, tx, CLOCK);
     MongoInbox inbox = new MongoInbox(DB, tx, CLOCK);
 
-    CONSUMER = new ReminderConsumerConfig().appointmentEvents(inbox, reminderService);
+    CONSUMER =
+        new ReminderConsumerConfig()
+            .appointmentEvents(io.opentelemetry.api.OpenTelemetry.noop(), inbox, reminderService);
   }
 
   @BeforeEach

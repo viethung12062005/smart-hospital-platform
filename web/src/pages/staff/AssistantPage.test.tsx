@@ -23,10 +23,13 @@ describe('assistant (doctor, nurse)', () => {
     expect(await screen.findByText(/chuyển tuyến khi huyết áp ≥ 180\/110/)).toBeInTheDocument();
     await user.click((await screen.findAllByRole('button', { name: /Mở nguồn \[1\]/ }))[0]!);
     const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).getByText(/4\.2 Chỉ định chuyển tuyến/)).toBeInTheDocument();
-    expect(within(dialog).getByText('12')).toBeInTheDocument();
+    expect(within(dialog).getAllByText(/4\.2 Chỉ định chuyển tuyến/).length).toBeGreaterThan(0);
+    expect(within(dialog).getAllByText(/Trang 12/).length).toBeGreaterThan(0);
     expect(within(dialog).getByLabelText('Trích đoạn')).toHaveTextContent('≥ 180/110 mmHg');
     expect(within(dialog).getByText(/kb-001/)).toBeInTheDocument();
+    // Full document loads and highlights the cited section alongside surrounding sections
+    expect(await within(dialog).findByText(/Hẹn tái khám sau 2–4 tuần/)).toBeInTheDocument();
+    expect(dialog.querySelector('[data-cited="true"]')).not.toBeNull();
   });
 
   it('discards what was streamed when the stream sends reset', async () => {

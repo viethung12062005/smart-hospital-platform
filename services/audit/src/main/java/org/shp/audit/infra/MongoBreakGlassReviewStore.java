@@ -40,6 +40,15 @@ public class MongoBreakGlassReviewStore {
                 .on("occurredAt", Sort.Direction.DESC)
                 .on("_id", Sort.Direction.ASC)
                 .named("ix_break_glass_review_status_time"));
+
+    mongo
+        .indexOps(COLLECTION)
+        .createIndex(
+            new Index()
+                .on("patientId", Sort.Direction.ASC)
+                .on("practitionerRef", Sort.Direction.ASC)
+                .on("occurredAt", Sort.Direction.DESC)
+                .named("ix_break_glass_review_patient_practitioner_time"));
   }
 
   /** Joins the inbox transaction; repeated events cannot reset a review. */
@@ -61,6 +70,20 @@ public class MongoBreakGlassReviewStore {
   public Optional<BreakGlassReview> find(String id) {
     return Optional.ofNullable(mongo.findById(id, Document.class, COLLECTION))
         .map(MongoBreakGlassReviewStore::toReview);
+  }
+
+  /** Reviews of break-glass sessions started for the patient in the range (both ends included). */
+  public List<BreakGlassReview> findForPatient(String patientId, Instant from, Instant to) {
+    Query query =
+        Query.query(
+            Criteria.where("patientId")
+                .is(patientId)
+                .and("occurredAt")
+                .gte(Date.from(from))
+                .lte(Date.from(to)));
+    return mongo.find(query, Document.class, COLLECTION).stream()
+        .map(MongoBreakGlassReviewStore::toReview)
+        .toList();
   }
 
   public List<BreakGlassReview> pending(int limit) {

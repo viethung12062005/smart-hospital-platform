@@ -7,6 +7,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -26,6 +27,8 @@ import org.shp.web.auth.IdentityResolver;
 import org.shp.web.errors.ShpException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -54,14 +57,35 @@ public class AdultRelativeLinks {
   static final int MONTHS_VALID = 12;
   static final Set<String> SCOPES = Set.of("booking", "records");
   static final Pattern CODE = Pattern.compile("\\d{6}");
+  static final Pattern SIMPLE_EMAIL = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
 
   /** C25 result. */
   public record Linked(
-      String profileId, String patientId, String scope, String status, Instant expiresAt) {}
+      String profileId,
+      String patientId,
+      String displayName,
+      String scope,
+      String status,
+      Instant expiresAt) {
+    public Linked(
+        String profileId, String patientId, String scope, String status, Instant expiresAt) {
+      this(profileId, patientId, null, scope, status, expiresAt);
+    }
+  }
 
-  /** C24 body. */
+  /** C24 body (supports phone, email, or both; delivers OTP via email when available). */
   public record LinkRequest(
-      String family, List<String> given, String birthDate, String phone, String scope) {}
+      String family,
+      List<String> given,
+      String birthDate,
+      String phone,
+      String email,
+      String scope) {
+    public LinkRequest(
+        String family, List<String> given, String birthDate, String phone, String scope) {
+      this(family, given, birthDate, phone, null, scope);
+    }
+  }
 
   /** C29 body. */
   public record CounterGrantRequest(
@@ -78,6 +102,7 @@ public class AdultRelativeLinks {
   private final Clock clock;
   private final IdentityResolver identityResolver;
   private final ProfileLinkNotifier profileLinkNotifier;
+  private final boolean phoneOtpEnabled;
 
   public AdultRelativeLinks(
       MongoTemplate mongo,
@@ -87,6 +112,19 @@ public class AdultRelativeLinks {
       Clock clock,
       IdentityResolver identityResolver,
       ProfileLinkNotifier profileLinkNotifier) {
+    this(mongo, attempts, otp, audit, clock, identityResolver, profileLinkNotifier, "email");
+  }
+
+  @Autowired
+  public AdultRelativeLinks(
+      MongoTemplate mongo,
+      LinkAttempts attempts,
+      OtpClient otp,
+      AuditSink audit,
+      Clock clock,
+      IdentityResolver identityResolver,
+      ProfileLinkNotifier profileLinkNotifier,
+      @Value("${shp.notification.enabled-channels:email}") String enabledChannels) {
     this.mongo = mongo;
     this.attempts = attempts;
     this.otp = otp;
@@ -94,6 +132,7 @@ public class AdultRelativeLinks {
     this.clock = clock;
     this.identityResolver = identityResolver;
     this.profileLinkNotifier = profileLinkNotifier;
+    this.phoneOtpEnabled = RecordClaims.isPhoneOtpEnabled(enabledChannels);
   }
 
   /** C24: returns the {@code requestId}, whether or not a code was sent. */
@@ -118,10 +157,28 @@ public class AdultRelativeLinks {
     } catch (RuntimeException e) {
       throw new ShpException("validation-failed", "birthDate must be a date (yyyy-MM-dd).");
     }
-    String phone =
-        PatientNormalizer.normalizePhone(r.phone())
-            .orElseThrow(
-                () -> new ShpException("validation-failed", "phone is not a valid mobile number."));
+    String rawPhone = r.phone() == null ? "" : r.phone().strip();
+    String rawEmail = r.email() == null ? "" : r.email().strip().toLowerCase(Locale.ROOT);
+    if (!phoneOtpEnabled && rawEmail.isEmpty()) {
+      throw new ShpException(
+          "validation-failed",
+          "Email is required to receive a verification code; phone verification codes are not"
+              + " enabled.");
+    }
+    if (rawPhone.isEmpty() && rawEmail.isEmpty()) {
+      throw new ShpException("validation-failed", "phone or email is required.");
+    }
+    String phone = null;
+    if (!rawPhone.isEmpty()) {
+      phone =
+          PatientNormalizer.normalizePhone(rawPhone)
+              .orElseThrow(() ->
+                  new ShpException("validation-failed", "phone is not a valid mobile number."));
+    }
+    if (!rawEmail.isEmpty()
+        && (rawEmail.length() > 254 || !SIMPLE_EMAIL.matcher(rawEmail).matches())) {
+      throw new ShpException("validation-failed", "email is not a valid address.");
+    }
 
     if (attempts.byAccount(subject, KIND, WINDOW) >= RecordClaims.MAX_CLAIMS) {
       audit.emit(
@@ -134,39 +191,71 @@ public class AdultRelativeLinks {
     LocalDate today = LocalDate.now(clock.withZone(DependentProfiles.ZONE));
     boolean adult = !LocalDate.parse(birthDate).isAfter(today.minusYears(ADULT_AGE));
     List<String> tokens = PatientNormalizer.nameTokens(family + " " + String.join(" ", given));
+    Criteria matchCriteria =
+        Criteria.where("search.nameTokens")
+            .all(tokens)
+            .size(tokens.size())
+            .and("search.birthDate")
+            .is(birthDate)
+            .and("search.active")
+            .is(true);
+    if (phone != null) {
+      matchCriteria = matchCriteria.and("search.phone").is(phone);
+    }
+    if (!rawEmail.isEmpty()) {
+      matchCriteria =
+          matchCriteria
+              .and("resource.telecom")
+              .elemMatch(
+                  Criteria.where("system")
+                      .is("email")
+                      .and("value")
+                      .regex("^" + Pattern.quote(rawEmail) + "$", "i"));
+    }
     List<Document> candidates =
         !adult
             ? List.of()
-            : mongo.find(
-                Query.query(
-                        Criteria.where("search.nameTokens")
-                            .all(tokens)
-                            .size(tokens.size())
-                            .and("search.birthDate")
-                            .is(birthDate)
-                            .and("search.phone")
-                            .is(phone)
-                            .and("search.active")
-                            .is(true))
-                    .limit(2),
-                Document.class,
-                "patients");
-    String phoneHash = attempts.phoneHash(phone);
+            : mongo.find(Query.query(matchCriteria).limit(2), Document.class, "patients");
+    String destForRateHash = !rawEmail.isEmpty() ? rawEmail : phone;
+    String phoneHash = attempts.phoneHash(destForRateHash);
     String requestId = Uuids.v7(clock).toString();
     String patientId = null;
     String challengeId = null;
     if (candidates.size() == 1 && attempts.codesSentTo(phoneHash, WINDOW) < 3) {
-      String candidate = candidates.getFirst().getString("_id");
+      Document matchedDoc = candidates.getFirst();
+      String candidate = matchedDoc.getString("_id");
       if (!candidate.equals(ownPatientId) && !alreadyLinked(subject, candidate, now)) {
-        try {
-          challengeId = otp.send(PURPOSE, phone, "vi");
-          patientId = candidate;
-        } catch (RuntimeException e) {
-          LOG.warn("No code sent for a profile link: {}", e.getClass().getSimpleName());
+        String storedEmail = extractStoredEmail(matchedDoc);
+        String otpTarget =
+            !rawEmail.isEmpty()
+                ? rawEmail
+                : (storedEmail != null ? storedEmail : (phoneOtpEnabled ? phone : null));
+        if (otpTarget != null) {
+          try {
+            challengeId = otp.send(PURPOSE, otpTarget, "vi");
+            patientId = candidate;
+          } catch (OtpClient.ChannelUnsupported e) {
+            throw new ShpException(
+                "validation-failed",
+                "Phone verification codes are not enabled; please use an email address.");
+          } catch (RuntimeException e) {
+            LOG.warn("No code sent for a profile link: {}", e.getClass().getSimpleName());
+          }
         }
       }
     }
     if (patientId != null) {
+      // Remove any previously revoked or expired row for (accountSub, patientId) before inserting
+      mongo.remove(
+          Query.query(
+              Criteria.where("accountSub")
+                  .is(subject)
+                  .and("patientId")
+                  .is(patientId)
+                  .orOperator(
+                      Criteria.where("status").ne("active"),
+                      Criteria.where("expiresAt").lte(Date.from(now)))),
+          MongoProfileLinks.COLLECTION);
       // pending until the code is right; the short expiry keeps abandoned requests out of C22
       mongo.insert(
           new Document("_id", requestId)
@@ -259,6 +348,7 @@ public class AdultRelativeLinks {
       deny(subject, requestId, "profile-link: no pending link");
       throw new RecordClaims.RuleException(RecordClaims.OTP_INVALID, "No code is waiting.");
     }
+    identityResolver.evict(subject);
     audit.emit(
         record(
             subject,
@@ -268,14 +358,18 @@ public class AdultRelativeLinks {
             "profile-link: code verified"));
     String patientId = link.getString("patientId");
     String scope = link.getString("scope");
+    String displayName =
+        extractDisplayName(
+            patientId == null ? null : mongo.findById(patientId, Document.class, "patients"));
     activeOwnerSubject(patientId)
         .ifPresent(ownerSub -> profileLinkNotifier.notifyLinked(ownerSub, patientId, scope, "otp"));
-    return new Linked(requestId, patientId, scope, "active", expires);
+    return new Linked(requestId, patientId, displayName, scope, "active", expires);
   }
 
   /**
-   * C26: revoke an active profile link. Allowed for the managing account, the record owner, or a
-   * nurse; any other caller or missing/inactive link answers 404. Never deletes the Patient record.
+   * C26: revoke an active or pending profile link. Allowed for the managing account, the record
+   * owner, or a nurse; any other caller or missing/revoked link answers 404. Never deletes the
+   * Patient record.
    */
   public void revoke(Principal caller, String linkId) {
     boolean isNurse = caller.roles().contains("nurse");
@@ -284,7 +378,7 @@ public class AdultRelativeLinks {
         linkId == null || linkId.isBlank()
             ? null
             : mongo.findOne(
-                Query.query(Criteria.where("_id").is(linkId).and("status").is("active")),
+                Query.query(Criteria.where("_id").is(linkId).and("status").in("active", "pending")),
                 Document.class,
                 MongoProfileLinks.COLLECTION);
     if (link == null) {
@@ -298,6 +392,7 @@ public class AdultRelativeLinks {
               "profile-link: not found or not active"));
       throw new ShpException("not-found");
     }
+    String previousStatus = link.getString("status");
     String accountSub = link.getString("accountSub");
     String patientId = link.getString("patientId");
     boolean isManager = caller.subject() != null && caller.subject().equals(accountSub);
@@ -316,7 +411,7 @@ public class AdultRelativeLinks {
     Instant now = clock.instant();
     Document updated =
         mongo.findAndModify(
-            Query.query(Criteria.where("_id").is(linkId).and("status").is("active")),
+            Query.query(Criteria.where("_id").is(linkId).and("status").in("active", "pending")),
             new Update().set("status", "revoked").set("revokedAt", Date.from(now)),
             FindAndModifyOptions.options().returnNew(true),
             Document.class,
@@ -341,17 +436,20 @@ public class AdultRelativeLinks {
             AuditActions.SUCCESS,
             linkId,
             "profile-link: revoked"));
-    if (isNurse && !isManager && !isOwner) {
-      if (accountSub != null) {
-        profileLinkNotifier.notifyRevoked(accountSub, patientId, "nurse");
+    if ("active".equals(previousStatus)) {
+      if (isNurse && !isManager && !isOwner) {
+        if (accountSub != null) {
+          profileLinkNotifier.notifyRevoked(accountSub, patientId, "nurse");
+        }
+        activeOwnerSubject(patientId)
+            .ifPresent(ownerSub -> profileLinkNotifier.notifyRevoked(ownerSub, patientId, "nurse"));
+      } else if (isManager) {
+        activeOwnerSubject(patientId)
+            .ifPresent(
+                ownerSub -> profileLinkNotifier.notifyRevoked(ownerSub, patientId, "patient"));
+      } else if (isOwner && accountSub != null) {
+        profileLinkNotifier.notifyRevoked(accountSub, patientId, "patient");
       }
-      activeOwnerSubject(patientId)
-          .ifPresent(ownerSub -> profileLinkNotifier.notifyRevoked(ownerSub, patientId, "nurse"));
-    } else if (isManager) {
-      activeOwnerSubject(patientId)
-          .ifPresent(ownerSub -> profileLinkNotifier.notifyRevoked(ownerSub, patientId, "patient"));
-    } else if (isOwner && accountSub != null) {
-      profileLinkNotifier.notifyRevoked(accountSub, patientId, "patient");
     }
   }
 
@@ -567,6 +665,64 @@ public class AdultRelativeLinks {
                             Criteria.where("expiresAt").is(null),
                             Criteria.where("expiresAt").gt(Date.from(now))))),
         MongoProfileLinks.COLLECTION);
+  }
+
+  static String extractDisplayName(Document patientDoc) {
+    if (patientDoc == null) {
+      return null;
+    }
+    Document resource = patientDoc.get("resource", Document.class);
+    if (resource == null) {
+      return null;
+    }
+    List<?> names = resource.get("name", List.class);
+    if (names == null || names.isEmpty() || !(names.getFirst() instanceof Document nameDoc)) {
+      return null;
+    }
+    String text = nameDoc.getString("text");
+    if (text != null && !text.isBlank()) {
+      return text.strip();
+    }
+    String family = nameDoc.getString("family");
+    List<?> givenList = nameDoc.get("given", List.class);
+    StringBuilder sb = new StringBuilder();
+    if (family != null && !family.isBlank()) {
+      sb.append(family.strip());
+    }
+    if (givenList != null) {
+      for (Object g : givenList) {
+        if (g instanceof String s && !s.isBlank()) {
+          if (!sb.isEmpty()) {
+            sb.append(' ');
+          }
+          sb.append(s.strip());
+        }
+      }
+    }
+    return sb.isEmpty() ? null : sb.toString();
+  }
+
+  static String extractStoredEmail(Document patientDoc) {
+    if (patientDoc == null) {
+      return null;
+    }
+    Document resource = patientDoc.get("resource", Document.class);
+    if (resource == null) {
+      return null;
+    }
+    List<?> telecoms = resource.get("telecom", List.class);
+    if (telecoms == null) {
+      return null;
+    }
+    for (Object item : telecoms) {
+      if (item instanceof Document t && "email".equalsIgnoreCase(t.getString("system"))) {
+        String val = t.getString("value");
+        if (val != null && !val.isBlank()) {
+          return val.strip().toLowerCase(Locale.ROOT);
+        }
+      }
+    }
+    return null;
   }
 
   private void deny(String subject, String requestId, String reason) {

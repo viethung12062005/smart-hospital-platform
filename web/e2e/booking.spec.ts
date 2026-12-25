@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { goClient, loginAs, pickFirstSlot } from './helpers';
+import { NOW, goClient, loginAs, pickFirstSlot } from './helpers';
 
 // Test titles carry the test case ID (TC-...) from docs/06-testing/catalog so traceability tooling recognizes them.
 
@@ -42,9 +42,8 @@ test.describe('Book and cancel an appointment (patient)', () => {
   });
 
   test('TC-AC-03.5 with less than 2 hours left a patient cannot cancel the appointment', async ({ page }) => {
-    await loginAs(page, 'patient');
-    // Appointment a-001 is at 09:00 on the 2nd workday from today (06/11). Move the clock back to 08:00 that day: 1 hour left.
-    await page.clock.setFixedTime(new Date('2026-11-06T08:00:00+07:00'));
+    // Appointment a-001 is at 09:00 on the 2nd workday from today (06/11). Sign in at 08:00 that day: 1 hour left.
+    await loginAs(page, 'patient', NOW, new Date('2026-11-06T08:00:00+07:00'));
     await goClient(page, '/appointments');
     await page.getByText('Hủy lịch', { exact: true }).first().click();
     await page.getByRole('dialog').getByRole('button', { name: 'Hủy lịch' }).click();
@@ -113,10 +112,29 @@ test.describe('UI security', () => {
     expect(dialogs).toBe(0);
   });
 
-  // Not implemented in the UI yet: keep the test as fixme so it is not forgotten (see the WEB-xx backlog).
-  test.fixme('TC-NFR-SEC14 staff are signed out automatically after 15 minutes of inactivity', async ({ page }) => {
+  test('TC-NFR-SEC14 staff are signed out automatically after 15 minutes of inactivity', async ({ page }) => {
     await loginAs(page, 'doctor');
     await page.clock.fastForward('16:00');
+    await expect(page).toHaveURL(/\/login/);
+  });
+
+  test('TC-NFR-SEC14 activity resets the staff idle timer', async ({ page }) => {
+    await loginAs(page, 'doctor');
+    await page.clock.fastForward('14:00');
+    await page.getByRole('heading', { level: 1 }).click(); // neutral area: the page title, away from header and links
+    await page.clock.fastForward('14:00');
+    await expect(page).not.toHaveURL(/\/login/);
+    await expect(page.locator('header')).toBeVisible();
+    await page.clock.fastForward('02:00');
+    await expect(page).toHaveURL(/\/login/);
+  });
+
+  test('TC-NFR-SEC14 patients stay signed in past 15 minutes and are signed out after 30', async ({ page }) => {
+    await loginAs(page, 'patient');
+    await page.clock.fastForward('16:00');
+    await expect(page).not.toHaveURL(/\/login/);
+    await expect(page.locator('header')).toBeVisible();
+    await page.clock.fastForward('15:00');
     await expect(page).toHaveURL(/\/login/);
   });
 });

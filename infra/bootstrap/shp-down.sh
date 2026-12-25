@@ -20,7 +20,8 @@ done
 
 # namespace/statefulset pairs scaled to zero so each flushes. Override with SHP_STATEFUL.
 STATEFUL="${SHP_STATEFUL:-data/postgresql-scheduling data/postgresql-keycloak data/mongodb data/rabbitmq data/opensearch}"
-BACKUP_CRONJOB="${SHP_BACKUP_CRONJOB:-backup/shp-backup}"
+# CronJobs of the shp-gitops chart platform/charts/shp-backups (namespace/name). A job disabled there is skipped.
+BACKUP_CRONJOBS="${SHP_BACKUP_CRONJOBS:-data/backup-postgres-scheduling data/backup-postgres-keycloak data/backup-mongodb data/backup-rabbitmq data/backup-keycloak-realm}"
 ARGO_NS="${SHP_ARGO_NS:-argocd}"
 ARGO_CONTROLLER="${SHP_ARGO_CONTROLLER:-argocd-application-controller}"
 
@@ -32,16 +33,23 @@ kc() { kubectl --context "${SHP_CTX}" "$@"; }
 # 1. backup age
 log "last local backup age: $(find "${SHP_ROOT}/backup" -type f -printf '%T@\n' 2>/dev/null | sort -n | tail -n 1 | awk -v now="$(date +%s)" 'NF {printf "%d min", (now-$1)/60; found=1} END {if (!found) printf "none"}')"
 
-# 2. backup job
+# 2. backup jobs, one at a time (each CronJob allows 540 s)
 if [[ "${BACKUP}" == "1" ]]; then
-  ns="${BACKUP_CRONJOB%%/*}"
-  cj="${BACKUP_CRONJOB##*/}"
-  if kc -n "${ns}" get cronjob "${cj}" >/dev/null 2>&1; then
+  found=0
+  for item in ${BACKUP_CRONJOBS}; do
+    ns="${item%%/*}"
+    cj="${item##*/}"
+    if ! kc -n "${ns}" get cronjob "${cj}" >/dev/null 2>&1; then
+      log "backup cronjob ${item} not found; skipping"
+      continue
+    fi
+    found=$((found + 1))
     job="${cj}-down-$(date +%s)"
     run kc -n "${ns}" create job "${job}" --from="cronjob/${cj}"
-    run kc -n "${ns}" wait --for=condition=complete "job/${job}" --timeout=1800s
-  else
-    log "backup cronjob ${BACKUP_CRONJOB} not found; continuing (GOP-18 not deployed?)"
+    run kc -n "${ns}" wait --for=condition=complete "job/${job}" --timeout=600s
+  done
+  if [[ "${found}" -eq 0 ]]; then
+    log "WARNING: no backup cronjob found; stopping without a new backup (is shp-backups configured?)"
   fi
 else
   log "backup skipped by --no-backup"

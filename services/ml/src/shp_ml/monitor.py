@@ -30,7 +30,16 @@ from shp_ml.drift import (
     feature_drift,
     live_performance,
 )
-from shp_ml.metrics import DRIFT_ALERT, DRIFT_PSI, LIVE_AUC, SCORE_PSI
+from shp_ml.metrics import (
+    DRIFT_ALERT,
+    DRIFT_LAST_COMPUTED,
+    DRIFT_PSI,
+    DRIFT_SAMPLE_COUNT,
+    LIVE_AUC,
+    LIVE_AUC_LAST_COMPUTED,
+    LIVE_AUC_SAMPLE_COUNT,
+    SCORE_PSI,
+)
 from shp_ml.serving import ModelHolder
 
 LOG = logging.getLogger("shp.ml.monitor")
@@ -90,7 +99,10 @@ def _live_labels(db: Database[Doc], version: str, now: datetime) -> pd.DataFrame
         {"appointmentId": {"$in": list(facts)}, "modelVersion": version, "shadow": {"$ne": True}},
         {"appointmentId": 1, "score": 1},
     )
-    return pd.DataFrame([{"label": int(facts[p["appointmentId"]] == "noshow"), "score": p["score"]} for p in preds])
+    return pd.DataFrame(
+        [{"label": int(facts[p["appointmentId"]] == "noshow"), "score": p["score"]} for p in preds],
+        columns=["label", "score"],
+    )
 
 
 def create_request(
@@ -126,6 +138,7 @@ def run_daily(db: Database[Doc], holder: ModelHolder, now: datetime | None = Non
     drift: DriftReport | None = None
     ref = meta.get("reference")
     recent = _recent_predictions(db, model.version, now)
+    DRIFT_SAMPLE_COUNT.set(len(recent))
     if ref and len(recent) >= MIN_RECENT:
         reference = pd.DataFrame(ref["features"])
         for f in KEY_FEATURES:
@@ -136,12 +149,23 @@ def run_daily(db: Database[Doc], holder: ModelHolder, now: datetime | None = Non
             DRIFT_PSI.labels(feature=f).set(v)
         if drift.score_psi is not None:
             SCORE_PSI.set(drift.score_psi)
+            DRIFT_LAST_COMPUTED.set(now.timestamp())
+        else:
+            SCORE_PSI.set(float("nan"))
         DRIFT_ALERT.labels(kind="drift").set(int(drift.alert))
+    else:
+        DRIFT_PSI.clear()
+        SCORE_PSI.set(float("nan"))
+        DRIFT_ALERT.labels(kind="drift").set(0)
 
     live = _live_labels(db, model.version, now)
     perf = live_performance(live["label"], live["score"], float(meta.get("metrics", {}).get("auc", 0.0)))
+    LIVE_AUC_SAMPLE_COUNT.set(perf.labeled)
     if perf.auc is not None:
         LIVE_AUC.set(perf.auc)
+        LIVE_AUC_LAST_COMPUTED.set(now.timestamp())
+    else:
+        LIVE_AUC.set(float("nan"))
     DRIFT_ALERT.labels(kind="auc-drop").set(int(perf.alert))
 
     decision = decide_retrain(now, drift, perf, load_state(db, now))

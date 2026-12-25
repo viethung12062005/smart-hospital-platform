@@ -64,7 +64,7 @@ Two API styles:
 |---|---|---|
 | 400 | Syntax error, wrong FHIR profile, unsupported parameter | `validation-failed`, `unsupported-parameter` |
 | 401 | Missing/invalid token | `unauthenticated` |
-| 403 | No permission | `forbidden`, `no-care-relationship`, `break-glass-required` |
+| 403 | No permission | `forbidden`, `no-care-relationship`, `break-glass-required`, `consent-required`, `reauth-required` |
 | 404 | Does not exist or the caller is not allowed to know it exists | `not-found` |
 | 409 | State conflict | `slot-unavailable`, `slot-has-appointment`, `invalid-state-transition`, `already-registered`, `record-already-linked` |
 | 412 | Wrong `If-Match` | `version-conflict` |
@@ -96,9 +96,9 @@ Example:
 
 | Group | Limit |
 |---|---|
-| Default | 120 requests/minute, burst 30 |
+| Default | 600 requests/minute, burst 120 |
 | `$book`, `$reschedule` | 10/minute |
-| `POST /fhir/Patient/_search` | 60/minute (anti data scraping) |
+| `POST /fhir/Patient/_search` | 120/minute, burst 30 (anti data scraping) |
 | AI (`/api/v1/ai/*`) | 20/minute, at most 3 concurrent streams |
 | Registration (`/api/v1/registration`) | 5/hour per IP |
 

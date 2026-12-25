@@ -8,11 +8,13 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Date;
+import java.util.List;
 import org.bson.Document;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.shp.notification.app.NotificationResult;
+import org.shp.notification.config.NotificationChannelSettings;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
@@ -50,7 +52,9 @@ class MongoDpoAlertQueueTest {
   void reset() {
     mongo.dropCollection(COLLECTION);
 
-    queue = new MongoDpoAlertQueue(mongo, CLOCK);
+    queue =
+        new MongoDpoAlertQueue(
+            mongo, CLOCK, new NotificationChannelSettings(List.of("email", "push")));
     queue.ensureCollections();
   }
 

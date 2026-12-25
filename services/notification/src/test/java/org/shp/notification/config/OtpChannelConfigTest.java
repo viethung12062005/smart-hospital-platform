@@ -9,8 +9,11 @@ import org.shp.notification.app.OtpChannel;
 import org.shp.notification.app.OtpDeliveryMetrics;
 import org.shp.notification.infra.FakeOtpChannel;
 import org.shp.notification.infra.SmsOtpChannel;
+import org.shp.notification.infra.SmtpEmailOtpChannel;
 import org.shp.notification.infra.ZaloOtpChannel;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mail.javamail.JavaMailSenderImpl;
 
 class OtpChannelConfigTest {
 
@@ -33,19 +36,28 @@ class OtpChannelConfigTest {
 
   @Test
   void defaultsToFakeZaloSmsAndEmailAdapters() {
-    runner.run(context -> {
-      assertThat(context).hasNotFailed();
+    runner
+        .withPropertyValues("spring.profiles.active=test")
+        .run(context -> {
+          assertThat(context).hasNotFailed();
 
-      var channels = context.getBeansOfType(OtpChannel.class).values();
+          var channels = context.getBeansOfType(OtpChannel.class).values();
 
-      assertThat(channels)
-          .extracting(OtpChannel::name)
-          .containsExactlyInAnyOrder("zalo", "sms", "email");
+          assertThat(channels)
+              .extracting(OtpChannel::name)
+              .containsExactlyInAnyOrder("zalo", "sms", "email");
 
-      assertThat(channels)
-          .allMatch(FakeOtpChannel.class::isInstance)
-          .allMatch(OtpChannel::simulated);
-    });
+          assertThat(channels)
+              .allMatch(FakeOtpChannel.class::isInstance)
+              .allMatch(OtpChannel::simulated);
+        });
+  }
+
+  @Test
+  void omitsFakeOtpAdaptersOutsideLocalAndTestProfiles() {
+    runner
+        .withPropertyValues("spring.profiles.active=prod")
+        .run(context -> assertThat(context.getBeansOfType(OtpChannel.class)).isEmpty());
   }
 
   @Test
@@ -118,6 +130,23 @@ class OtpChannelConfigTest {
     runner
         .withPropertyValues("shp.otp.email.mode=real")
         .run(context -> assertThat(context).hasFailed());
+  }
+
+  @Test
+  void realEmailModeCreatesSmtpEmailOtpChannelWhenMailSenderAndFromAreConfigured() {
+    runner
+        .withPropertyValues(
+            "shp.otp.email.mode=real", "shp.otp.email.from=no-reply@shp.example.org")
+        .withBean(JavaMailSender.class, JavaMailSenderImpl::new)
+        .run(context -> {
+          assertThat(context).hasNotFailed();
+          var channels = context.getBeansOfType(OtpChannel.class).values();
+          assertThat(channels)
+              .filteredOn(c -> c.handles("email"))
+              .singleElement()
+              .isInstanceOf(SmtpEmailOtpChannel.class)
+              .matches(c -> !c.simulated());
+        });
   }
 
   @Test

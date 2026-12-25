@@ -33,6 +33,7 @@ env:
   OIDC_TOKEN_ENDPOINT: http://keycloak.shp-deps.svc.cluster.local:8080/realms/shp/protocol/openid-connect/token   # client id defaults to svc-<service>
   SHP_REQUIRE_MFA_FOR_STAFF: "false"   # test users in the local Keycloak do not have MFA
   SHP_CLINICAL_URL: http://clinical
+  SPRING_PROFILES_ACTIVE: local
   SPRING_RABBITMQ_HOST: rabbitmq.shp-deps.svc.cluster.local
   SPRING_RABBITMQ_PORT: "5672"
   SPRING_RABBITMQ_USERNAME: shp

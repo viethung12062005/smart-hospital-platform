@@ -20,6 +20,7 @@ import java.util.function.Supplier;
 import org.bson.Document;
 import org.shp.web.errors.ShpException;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -45,6 +46,11 @@ public class TimelineService {
   private static final String CONDITIONS_COLLECTION = "conditions";
   private static final String ALLERGIES_COLLECTION = "allergy_intolerances";
 
+  /** The fields the {@code to...Item} methods read, over the four collections. */
+  private static final String[] ENTRY_FIELDS = {
+    "search", "resource.code", "resource.reasonCode", "resource.valueQuantity", "resource.component"
+  };
+
   /** Upper bound of the rows read from the document service (or non-Mongo fallback) per request. */
   private static final int SOURCE_CAP = 1_000;
 
@@ -69,15 +75,20 @@ public class TimelineService {
   private final Conditions conditions;
   private final Allergies allergies;
   private final TimelineDocuments documents;
+  private final Duration documentTimeout;
 
   @Autowired
-  public TimelineService(MongoTemplate mongo, TimelineDocuments documents) {
+  public TimelineService(
+      MongoTemplate mongo,
+      TimelineDocuments documents,
+      @Value("${shp.document.timeline-timeout:300ms}") Duration documentTimeout) {
     this.mongo = mongo;
     this.encounters = null;
     this.observations = null;
     this.conditions = null;
     this.allergies = null;
     this.documents = documents;
+    this.documentTimeout = documentTimeout != null ? documentTimeout : DOCUMENT_TIMEOUT;
   }
 
   public TimelineService(
@@ -92,6 +103,7 @@ public class TimelineService {
     this.conditions = conditions;
     this.allergies = allergies;
     this.documents = documents;
+    this.documentTimeout = DOCUMENT_TIMEOUT;
   }
 
   /** Parses the {@code types} parameter; null or blank means every type (400 on an unknown one). */
@@ -140,7 +152,7 @@ public class TimelineService {
                                 null,
                                 "DocumentReference/" + d.id()))
                         .toList())
-            .orTimeout(DOCUMENT_TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            .orTimeout(documentTimeout.toMillis(), TimeUnit.MILLISECONDS);
 
     List<Item> all = new ArrayList<>();
     for (var f : List.of(enc, obs, con, alg)) {
@@ -397,6 +409,8 @@ public class TimelineService {
         Query.query(new Criteria().andOperator(clauses.toArray(Criteria[]::new)))
             .with(Sort.by(Sort.Direction.DESC, timeField).and(Sort.by(Sort.Direction.ASC, "_id")))
             .limit(fetchLimit);
+    // only what an entry shows: a visit note can be many times larger than the rest of the document
+    q.fields().include(ENTRY_FIELDS);
     return mongo.find(q, Document.class, collection);
   }
 

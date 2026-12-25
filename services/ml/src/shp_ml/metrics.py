@@ -30,7 +30,35 @@ SHADOW_SCORE_PSI = Gauge(
 MODEL_INFO = Gauge("shp_ml_model_info", "Currently loaded model", ["model_version", "role"])
 EVENTS = Counter("shp_ml_events_total", "Events received by type and outcome", ["type", "outcome"])
 SCORING_SKIPPED = Counter("shp_ml_scoring_skipped_total", "Appointments not scored (no model yet)", ["reason"])
+CONSENT_CHECKS = Counter("shp_ml_consent_check_total", "AI-processing consent check outcomes", ["outcome"])
+CONSENT_CHECK_ERRORS = Counter(
+    "shp_ml_consent_check_errors_total",
+    "Errors calling clinical C34 consent check",
+    ["reason"],
+)
 DRIFT_PSI = Gauge("shp_ml_feature_psi", "Feature PSI over the last 7 days vs the training set", ["feature"])
-SCORE_PSI = Gauge("shp_ml_score_psi", "Prediction score PSI vs registration time")
-LIVE_AUC = Gauge("shp_ml_live_auc", "Live AUC over a rolling 14-day window")
+SCORE_PSI = Gauge("shp_ml_score_psi", "Prediction score PSI vs registration time (NaN when not enough data)")
+DRIFT_SAMPLE_COUNT = Gauge(
+    "shp_ml_drift_sample_count", "Number of recent predictions in the 7-day PSI window (NaN before first run)"
+)
+DRIFT_LAST_COMPUTED = Gauge(
+    "shp_ml_drift_last_computed_timestamp_seconds",
+    "Unix timestamp of the last valid PSI calculation (NaN when not enough data)",
+)
+LIVE_AUC = Gauge("shp_ml_live_auc", "Live AUC over a rolling 14-day window (NaN when not enough data)")
+LIVE_AUC_SAMPLE_COUNT = Gauge(
+    "shp_ml_live_auc_sample_count", "Number of labeled predictions in the 14-day AUC window (NaN before first run)"
+)
+LIVE_AUC_LAST_COMPUTED = Gauge(
+    "shp_ml_live_auc_last_computed_timestamp_seconds",
+    "Unix timestamp of the last valid live AUC calculation (NaN when not enough data)",
+)
 DRIFT_ALERT = Gauge("shp_ml_drift_alert", "1 when there is a drift alert or an AUC drop", ["kind"])
+
+# Initialize uncomputed monitoring gauges to NaN so dashboards show "not enough data" instead of 0.
+SCORE_PSI.set(float("nan"))
+DRIFT_SAMPLE_COUNT.set(float("nan"))
+DRIFT_LAST_COMPUTED.set(float("nan"))
+LIVE_AUC.set(float("nan"))
+LIVE_AUC_SAMPLE_COUNT.set(float("nan"))
+LIVE_AUC_LAST_COMPUTED.set(float("nan"))

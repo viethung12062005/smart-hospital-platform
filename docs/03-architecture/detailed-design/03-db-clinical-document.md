@@ -46,6 +46,8 @@ its own DB user, with permissions only on its own database.
 | `link_attempts` | `accountSub`, `kind` (`claim` · `link`), `phoneHash`, `at`, `challengeId` and `patientId` (empty when no code was sent), `failures` (wrong codes), `usedAt` | `{accountSub:1, at:1}` · `{phoneHash:1, at:1}` · TTL 24 hours on `at` | none |
 | `care_relationships` | `_id` = `<practitionerId>\|<patientId>`; `practitionerId`, `patientId`, `sources[]` (`{type, id, status, at}`), `validUntil` | `{patientId:1}` · `{practitionerId:1, validUntil:-1}` | none |
 | `break_glass_sessions` | `practitionerId`, `patientId`, `reason`, `startedAt`, `expiresAt` | `{practitionerId:1, patientId:1, expiresAt:-1}` · **TTL** on `expiresAt` | none |
+| `consents` | `_id` (UUIDv7), `patientId`, `purpose` (`ai-processing`), `version` (int ≥ 1, monotonic per `(patientId, purpose)`), `status` (`granted` · `withdrawn`), `termsVersion`, `actorSubject`, `actorRole`, `actorFhirUser`, `onBehalfOf` (nullable), `relationship` (`guardian` \| null), `recordedAt`. Append-only; never overwritten or deleted (10-year retention per Law 91/2025/QH15). Absence of a record means **not granted**. | `{patientId:1, purpose:1, version:-1}` **unique** · `{patientId:1, recordedAt:-1}` | `{patientId: "hashed"}` |
+| `data_requests` | `_id` (UUIDv7), `patientId`, `versionId` (int ≥ 1), `status` (`pending` · `approved` · `generating` · `ready` · `rejected` · `expired` · `failed`), `requestedBy`, `requestedAt`, `decidedBy`, `decidedAt`, `rejectionReason`, `packageBlobPath`, `packageExpiresAt`, `otpChallengeId`. Metadata retained 10 years; encrypted package blob expires after 24 hours. | `{patientId:1}` **unique, partial** (`status: "pending"`, enforces AC-EX.1) · `{status:1, requestedAt:1}` · `{patientId:1, requestedAt:-1}` | `{patientId: "hashed"}` |
 | `mrn_counters` | `_id` = year, `seq` | (by `_id`) | none |
 | `outbox` | `_id` = event id; `eventType`, `subject`, `payload`, `occurredAt`, `publishedAt` | `{occurredAt:1}` partial `publishedAt: null` | none |
 | `inbox` | `_id` = `<consumer>\|<messageId>`, `processedAt` | **TTL** 14 days on `processedAt` | none |
@@ -141,10 +143,26 @@ Every service also emits E11 `audit.recorded` through its own `outbox` ([13](13-
 |---|---|---|
 | `document_references` | `_id`, `versionId`, `lastUpdated`, `patientId`, `resource` (FHIR DocumentReference), `processing.state` (`pending-upload` · `scanning` · `available` · `quarantined`), `processing.scanResult`, `processing.scannedAt`, `blob` (`container`, `path`, `uploadPath` after release, `contentType`, `size`, `sha256`), `releasedToPatient` (bool), `search` (`encounterId`, `type`, `date`, `authorId`) | `{patientId:1, search.date:-1}` · `{search.encounterId:1}` · `{processing.state:1, lastUpdated:1}` |
 | `upload_sessions` | `_id` (upload id), `documentId`, `patientId`, `createdBy`, `blobPath`, `maxSize`, `allowedTypes[]`, `state` (`open` · `completed` · `expired`), `expiresAt` | **TTL** on `expiresAt` (15 minutes) |
+| `upload_quota_guards` | `_id` (authenticated subject, the token `sub`), `version` (int/long, ≥ 1), `updatedAt` | **TTL** 24 hours on `updatedAt` |
 | `resource_history` | as in the `clinical` database | as above |
 | `outbox`, `inbox`, `idempotency_keys` | as in §2.7 | as in §2.7 |
 
 Shard key for `document_references`: `{patientId: "hashed"}`.
+
+`upload_quota_guards` (D1, [10](10-api-document.md)):
+
+- **Purpose.** One guard document per authenticated subject. D1 increments `version` (upsert) in the same transaction as the
+  quota check and the creation of the Document and upload session, so concurrent D1 calls for one subject on different
+  instances serialize on this document. `version` is a lock counter, not an upload count: the rolling 60-minute quota is
+  counted from `document_references` (`createdBy`, `createdAt`). Idempotent replays (same key and body) do not touch the guard.
+- **Keys.** `_id` is the subject; the only secondary index is `ttl_upload_quota_guards_24h`. The `$jsonSchema` validator
+  requires `_id` (non-empty string), `version` (int or long, minimum 1) and `updatedAt` (date).
+- **Retention.** `updatedAt` is set on every new upload and a TTL index removes the guard 24 hours after the subject's last
+  one. Removing a guard is always safe, because the quota is counted from `document_references`: the next D1 call recreates
+  it with `version: 1`.
+- **Privacy.** The guard stores only the subject identifier (a pseudonymous IdP `sub`, never a name, national ID or
+  `patientId`) and a counter: no clinical data, no request body. It is readable only by `document_app`, like the rest of the
+  `document` database.
 
 ## 4. Capacity, backup, permissions
 

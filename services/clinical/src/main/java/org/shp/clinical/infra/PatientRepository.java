@@ -11,6 +11,7 @@ import org.bson.Document;
 import org.hl7.fhir.r4.model.ContactPoint.ContactPointSystem;
 import org.hl7.fhir.r4.model.Identifier;
 import org.hl7.fhir.r4.model.Patient;
+import org.shp.clinical.app.NationalIdRules;
 import org.shp.clinical.app.ProfileValidator;
 import org.shp.clinical.domain.PatientNormalizer;
 import org.shp.data.mongo.MongoMessaging;
@@ -77,16 +78,36 @@ public class PatientRepository {
    */
   public Entry create(
       Patient draft, String changedBy, CloudEvent event, Consumer<Entry> sameTransaction) {
+    return create(draft, changedBy, event, null, sameTransaction);
+  }
+
+  /**
+   * Like {@link #create(Patient, String, CloudEvent, Consumer)} with encrypted CCCD search fields
+   * ({@link #NATIONAL_ID_FIELDS}); any raw {@code urn:shp:cccd} identifier on {@code draft} is
+   * stripped so plaintext national IDs never reach the stored FHIR resource (CLN-30).
+   */
+  public Entry create(
+      Patient draft,
+      String changedBy,
+      CloudEvent event,
+      Document nationalId,
+      Consumer<Entry> sameTransaction) {
     Patient patient = draft.copy();
     String id = Uuids.v7(clock).toString();
     String mrn = mrns.next(); // outside the transaction, see MrnGenerator
     patient.setId(id);
     List<Identifier> others =
-        patient.getIdentifier().stream().filter(i -> !MRN_SYSTEM.equals(i.getSystem())).toList();
+        patient.getIdentifier().stream()
+            .filter(i ->
+                !MRN_SYSTEM.equals(i.getSystem()) && !NationalIdRules.SYSTEM.equals(i.getSystem()))
+            .toList();
     patient.setIdentifier(new ArrayList<>(others));
     patient.addIdentifier().setSystem(MRN_SYSTEM).setValue(mrn);
     patient.setActive(true);
     ResourceInput input = input(patient, 1);
+    if (nationalId != null) {
+      input.search().putAll(nationalId);
+    }
     return MongoMessaging.inTransaction(
         tx,
         () -> {
@@ -145,6 +166,44 @@ public class PatientRepository {
     }
     input.search().putAll(keep);
     return store.update(input, expectedVersion, changedBy, event);
+  }
+
+  /**
+   * C8 {@code $merge} persistence (CLN-09, CLN-30): atomically deactivates {@code source} without
+   * keeping {@link #NATIONAL_ID_FIELDS} on the inactive record (preventing unique-index deadlocks
+   * on {@code search.nationalIdHash}) and transfers {@code source}'s encrypted CCCD to {@code
+   * target} when {@code target} has none.
+   */
+  public Entry merge(
+      Entry source, Patient updatedSource, Entry target, String changedBy, CloudEvent event) {
+    Document sourceNationalId = extractNationalId(source.search());
+    Document targetNationalId = extractNationalId(target.search());
+    ResourceInput sourceInput = input(updatedSource, source.versionId() + 1);
+    return MongoMessaging.inTransaction(
+        tx,
+        () -> {
+          Entry updated = store.update(sourceInput, source.versionId(), changedBy, event);
+          if (!sourceNationalId.isEmpty() && targetNationalId.isEmpty()) {
+            Patient targetFhir = toFhir(target);
+            ResourceInput targetInput = input(targetFhir, target.versionId() + 1);
+            targetInput.search().putAll(sourceNationalId);
+            store.update(targetInput, target.versionId(), changedBy, null);
+          }
+          return updated;
+        });
+  }
+
+  private static Document extractNationalId(Document search) {
+    Document found = new Document();
+    if (search == null) {
+      return found;
+    }
+    for (String f : NATIONAL_ID_FIELDS) {
+      if (search.containsKey(f)) {
+        found.append(f, search.get(f));
+      }
+    }
+    return found;
   }
 
   /** True when another patient already holds this CCCD hash (03 §2.2; unique partial index). */

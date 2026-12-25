@@ -26,11 +26,13 @@ import org.junit.jupiter.api.Test;
 import org.shp.document.domain.BlobStore;
 import org.shp.document.domain.CareLookup;
 import org.shp.document.domain.DocumentFileValidator;
+import org.shp.document.domain.EncounterLookup;
 import org.shp.document.domain.SignedUrl;
 import org.shp.security.ShpAuthProperties;
 import org.shp.security.ShpJwt;
 import org.shp.web.auth.IdentityLink;
 import org.shp.web.auth.IdentityLinkClient;
+import org.shp.web.errors.ShpException;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -79,12 +81,41 @@ class DocumentUploadApiTest {
 
   static final Map<String, FakeBlob> BLOBS = new ConcurrentHashMap<>();
 
+  static final String ENCOUNTER = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e21";
+
+  static final String OTHER_PATIENT = "0192f8a4-6c1e-7b2a-9f00-1a2b3c4d5e22";
+
+  static final Map<String, String> ENCOUNTER_PATIENTS = new ConcurrentHashMap<>();
+
+  static final java.util.concurrent.atomic.AtomicInteger ENCOUNTER_CALLS =
+      new java.util.concurrent.atomic.AtomicInteger();
+
+  static volatile String encounterError;
+  static volatile String encounterCallerToken;
+
   @TestConfiguration
   static class Fakes {
     @Bean
     @Primary
     IdentityLinkClient testLinks() {
       return subject -> Optional.ofNullable(LINKS.get(subject));
+    }
+
+    @Bean
+    @Primary
+    EncounterLookup testEncounterLookup() {
+      return (encounter, patient, callerToken) -> {
+        ENCOUNTER_CALLS.incrementAndGet();
+        encounterCallerToken = callerToken;
+
+        if (encounterError != null) {
+          throw new ShpException(encounterError);
+        }
+
+        if (!patient.toString().equals(ENCOUNTER_PATIENTS.get(encounter.toString()))) {
+          throw new ShpException("validation-failed");
+        }
+      };
     }
 
     @Bean
@@ -118,7 +149,7 @@ class DocumentUploadApiTest {
           return BLOBS.remove(c + "/" + p) != null;
         }
 
-        public SignedUrl uploadUrl(String c, String p) {
+        public SignedUrl uploadUrl(String c, String p, String contentType) {
           return new SignedUrl(
               "https://blob.test/" + c + "/" + p + "?sig=test", Instant.now().plusSeconds(600));
         }
@@ -146,9 +177,14 @@ class DocumentUploadApiTest {
 
   @Autowired Environment env;
   @Autowired MongoTemplate mongo;
+  @Autowired com.mongodb.client.MongoClient client;
 
   @BeforeEach
   void reset() {
+    ENCOUNTER_PATIENTS.clear();
+    ENCOUNTER_CALLS.set(0);
+    encounterError = null;
+    encounterCallerToken = null;
     BLOBS.clear();
     LINKS.clear();
     CARE.clear();
@@ -158,6 +194,8 @@ class DocumentUploadApiTest {
     mongo.dropCollection("document_references");
     mongo.dropCollection("upload_sessions");
     mongo.dropCollection("idempotency_keys");
+    // Keep the TTL index: only the documents go.
+    mongo.getCollection("upload_quota_guards").deleteMany(new org.bson.Document());
   }
 
   static String token(String role, String subject) {
@@ -216,6 +254,9 @@ class DocumentUploadApiTest {
     assertThat(r.statusCode()).isEqualTo(201);
     var j = json(r);
     assertThat(j.get("upload").get("method").asString()).isEqualTo("PUT");
+    var headers = j.get("upload").get("headers");
+    assertThat(headers.get("Content-Type").asString()).isEqualTo("application/pdf");
+    assertThat(headers.has("x-ms-blob-type")).isFalse();
     var doc =
         mongo.findById(
             j.get("documentId").asString(), org.bson.Document.class, "document_references");
@@ -240,6 +281,183 @@ class DocumentUploadApiTest {
     assertThat(json(again).get("uploadId").asString())
         .isEqualTo(json(first).get("uploadId").asString());
     assertThat(mongo.getCollection("document_references").countDocuments()).isEqualTo(1);
+  }
+
+  @Test
+  void replayAfterUploadSessionExpiryDoesNotIssueAnotherWriteLink() throws Exception {
+    String caller = token("nurse", "nurse-1");
+    String requestBody = body("application/pdf", "10");
+    String key = "expired-replay-key";
+
+    var first = post(caller, key, requestBody);
+    assertThat(first.statusCode()).isEqualTo(201);
+
+    String uploadId = json(first).get("uploadId").asString();
+
+    mongo.updateFirst(
+        org.springframework.data.mongodb.core.query.Query.query(
+            org.springframework.data.mongodb.core.query.Criteria.where("_id").is(uploadId)),
+        new org.springframework.data.mongodb.core.query.Update()
+            .set("expiresAt", Date.from(Instant.now().minusSeconds(60))),
+        "upload_sessions");
+
+    var replay = post(caller, key, requestBody);
+
+    assertThat(replay.statusCode()).isEqualTo(409);
+    assertThat(mongo.getCollection("document_references").countDocuments()).isEqualTo(1);
+  }
+
+  @Test
+  void replayAfterSessionWasDeletedDoesNotCreateAnotherSession() throws Exception {
+    String caller = token("nurse", "nurse-1");
+    String requestBody = body("application/pdf", "10");
+    String key = "deleted-session-replay-key";
+
+    var first = post(caller, key, requestBody);
+    assertThat(first.statusCode()).isEqualTo(201);
+
+    String uploadId = json(first).get("uploadId").asString();
+
+    mongo.remove(
+        org.springframework.data.mongodb.core.query.Query.query(
+            org.springframework.data.mongodb.core.query.Criteria.where("_id").is(uploadId)),
+        "upload_sessions");
+
+    var replay = post(caller, key, requestBody);
+
+    assertThat(replay.statusCode()).isEqualTo(409);
+    assertThat(mongo.getCollection("upload_sessions").countDocuments()).isZero();
+    assertThat(mongo.getCollection("document_references").countDocuments()).isEqualTo(1);
+  }
+
+  @Test
+  void concurrentUploadsMustNotExceedThirtyPerUserPerHour() throws Exception {
+    String caller = token("nurse", "nurse-1");
+    String requestBody = body("application/pdf", "10");
+
+    for (int i = 0; i < 29; i++) {
+      var response = post(caller, "quota-seed-" + i, requestBody);
+      assertThat(response.statusCode()).isEqualTo(201);
+    }
+
+    var ready = new java.util.concurrent.CountDownLatch(2);
+    var start = new java.util.concurrent.CountDownLatch(1);
+
+    try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+
+      java.util.concurrent.Callable<Integer> first =
+          () -> {
+            ready.countDown();
+            if (!start.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+              throw new IllegalStateException("Start barrier timeout");
+            }
+            return post(caller, "quota-concurrent-a", requestBody).statusCode();
+          };
+
+      java.util.concurrent.Callable<Integer> second =
+          () -> {
+            ready.countDown();
+            if (!start.await(10, java.util.concurrent.TimeUnit.SECONDS)) {
+              throw new IllegalStateException("Start barrier timeout");
+            }
+            return post(caller, "quota-concurrent-b", requestBody).statusCode();
+          };
+
+      var a = executor.submit(first);
+      var b = executor.submit(second);
+
+      assertThat(ready.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+      start.countDown();
+
+      int statusA = a.get(30, java.util.concurrent.TimeUnit.SECONDS);
+      int statusB = b.get(30, java.util.concurrent.TimeUnit.SECONDS);
+
+      assertThat(List.of(statusA, statusB)).containsExactlyInAnyOrder(201, 429);
+    }
+
+    assertThat(mongo.getCollection("document_references").countDocuments()).isEqualTo(30);
+  }
+
+  /** Fails without the guard: the upload would not wait for the other transaction. */
+  @Test
+  void anUploadIsRefusedWhileAnotherTransactionHoldsTheQuotaGuard() throws Exception {
+    String caller = token("nurse", "nurse-1");
+    String requestBody = body("application/pdf", "10");
+    var guards = mongo.getCollection("upload_quota_guards");
+
+    try (var other = client.startSession()) {
+      other.startTransaction();
+      guards.insertOne(
+          other,
+          new org.bson.Document("_id", "nurse-1")
+              .append("version", 1L)
+              .append("updatedAt", new Date()));
+
+      var refused = post(caller, "quota-guard-held", requestBody);
+      assertThat(refused.statusCode()).isEqualTo(429);
+      assertThat(refused.headers().firstValue("Retry-After")).contains("1");
+      assertThat(mongo.getCollection("document_references").countDocuments()).isZero();
+      assertThat(mongo.getCollection("idempotency_keys").countDocuments()).isZero();
+      other.abortTransaction();
+    }
+
+    assertThat(post(caller, "quota-guard-held", requestBody).statusCode()).isEqualTo(201);
+    var guard = guards.find().first();
+    assertThat(guard.getString("_id")).isEqualTo("nurse-1");
+    assertThat(guard.getLong("version")).isEqualTo(1L);
+    assertThat(guard.getDate("updatedAt")).isNotNull();
+  }
+
+  @Test
+  void theQuotaGuardExpiresADayAfterTheLastUpload() {
+    assertThat(mongo.getCollection("upload_quota_guards").listIndexes())
+        .anySatisfy(index -> {
+          assertThat(index.get("key", org.bson.Document.class)).containsOnlyKeys("updatedAt");
+          assertThat(((Number) index.get("expireAfterSeconds")).longValue()).isEqualTo(86400L);
+        });
+  }
+
+  @Test
+  void replayAfterTheSessionWasCompletedIsAConflict() throws Exception {
+    String caller = token("nurse", "nurse-1");
+    String requestBody = body("application/pdf", "10");
+    assertThat(post(caller, "completed-session", requestBody).statusCode()).isEqualTo(201);
+    mongo.updateMulti(
+        new org.springframework.data.mongodb.core.query.Query(),
+        new org.springframework.data.mongodb.core.query.Update().set("state", "completed"),
+        "upload_sessions");
+
+    var replay = post(caller, "completed-session", requestBody);
+
+    assertThat(replay.statusCode()).isEqualTo(409);
+    assertThat(json(replay).get("code").asString()).isEqualTo("invalid-state-transition");
+  }
+
+  @Test
+  void replayDoesNotConsumeAdditionalUploadQuota() throws Exception {
+    String caller = token("nurse", "nurse-1");
+    String requestBody = body("application/pdf", "10");
+
+    String originalDocumentId = null;
+
+    for (int i = 0; i < 30; i++) {
+      var response = post(caller, "quota-replay-" + i, requestBody);
+      assertThat(response.statusCode()).isEqualTo(201);
+
+      if (i == 0) {
+        originalDocumentId = json(response).get("documentId").asString();
+      }
+    }
+
+    var replay = post(caller, "quota-replay-0", requestBody);
+
+    assertThat(replay.statusCode()).isEqualTo(200);
+    assertThat(json(replay).get("documentId").asString()).isEqualTo(originalDocumentId);
+
+    var overLimit = post(caller, "quota-replay-31", requestBody);
+
+    assertThat(overLimit.statusCode()).isEqualTo(429);
+    assertThat(mongo.getCollection("document_references").countDocuments()).isEqualTo(30);
   }
 
   @Test
@@ -310,6 +528,129 @@ class DocumentUploadApiTest {
         .isEqualTo(403);
     assertThat(post(null, "key-0000010", body("application/pdf", "10")).statusCode())
         .isEqualTo(401);
+  }
+
+  private static String bodyWithEncounter() {
+    String body = body("application/pdf", "10");
+    return body.substring(0, body.lastIndexOf('}')) + ",\"encounterId\":\"" + ENCOUNTER + "\"}";
+  }
+
+  private void assertNoUploadCreated() {
+    assertThat(mongo.getCollection("document_references").countDocuments()).isZero();
+
+    assertThat(mongo.getCollection("upload_sessions").countDocuments()).isZero();
+
+    assertThat(mongo.getCollection("idempotency_keys").countDocuments()).isZero();
+  }
+
+  @Test
+  void anUploadWithoutEncounterDoesNotCallClinical() throws Exception {
+    var response =
+        post(token("nurse", "nurse-1"), "encounter-none-key", body("application/pdf", "10"));
+
+    assertThat(response.statusCode()).isEqualTo(201);
+    assertThat(ENCOUNTER_CALLS.get()).isZero();
+  }
+
+  @Test
+  void anEncounterOfTheSamePatientIsAccepted() throws Exception {
+    ENCOUNTER_PATIENTS.put(ENCOUNTER, PATIENT);
+
+    String caller = token("nurse", "nurse-1");
+
+    var response = post(caller, "encounter-valid-key", bodyWithEncounter());
+
+    assertThat(response.statusCode()).isEqualTo(201);
+    assertThat(ENCOUNTER_CALLS.get()).isEqualTo(1);
+    assertThat(encounterCallerToken).isEqualTo(caller);
+
+    var doc = storedDocument(json(response).get("documentId").asString());
+
+    assertThat(doc.get("search", org.bson.Document.class).getString("encounterId"))
+        .isEqualTo(ENCOUNTER);
+  }
+
+  @Test
+  void anEncounterOfAnotherPatientIsRejectedBeforeCreation() throws Exception {
+
+    ENCOUNTER_PATIENTS.put(ENCOUNTER, OTHER_PATIENT);
+
+    var response = post(token("nurse", "nurse-1"), "encounter-mismatch-key", bodyWithEncounter());
+
+    assertThat(response.statusCode()).isEqualTo(400);
+    assertThat(json(response).get("code").asString()).isEqualTo("validation-failed");
+
+    assertNoUploadCreated();
+  }
+
+  @Test
+  void anUnknownEncounterIsRejectedBeforeCreation() throws Exception {
+    var response = post(token("nurse", "nurse-1"), "encounter-unknown-key", bodyWithEncounter());
+
+    assertThat(response.statusCode()).isEqualTo(400);
+
+    assertNoUploadCreated();
+  }
+
+  @Test
+  void anEncounterReadRefusalCreatesNothing() throws Exception {
+    CARE.add(DOCTOR + "|" + PATIENT);
+    encounterError = "forbidden";
+
+    var response = post(token("doctor", "doc"), "encounter-forbidden-key", bodyWithEncounter());
+
+    assertThat(response.statusCode()).isEqualTo(403);
+
+    assertNoUploadCreated();
+  }
+
+  @Test
+  void encounterLookupFailureFailsClosed() throws Exception {
+    encounterError = "dependency-unavailable";
+
+    var response =
+        post(token("nurse", "nurse-1"), "encounter-unavailable-key", bodyWithEncounter());
+
+    assertThat(response.statusCode()).isEqualTo(503);
+    assertThat(json(response).get("code").asString()).isEqualTo("dependency-unavailable");
+
+    assertNoUploadCreated();
+  }
+
+  @Test
+  void aDoctorWithoutCareCannotReachEncounterLookup() throws Exception {
+
+    var response = post(token("doctor", "doc"), "encounter-no-care-key", bodyWithEncounter());
+
+    assertThat(response.statusCode()).isEqualTo(403);
+    assertThat(ENCOUNTER_CALLS.get()).isZero();
+
+    assertNoUploadCreated();
+  }
+
+  @Test
+  void replayWithAValidEncounterReturnsTheSameDocument() throws Exception {
+
+    ENCOUNTER_PATIENTS.put(ENCOUNTER, PATIENT);
+
+    String caller = token("nurse", "nurse-1");
+
+    var first = post(caller, "encounter-replay-key", bodyWithEncounter());
+
+    var again = post(caller, "encounter-replay-key", bodyWithEncounter());
+
+    assertThat(first.statusCode()).isEqualTo(201);
+    assertThat(again.statusCode()).isEqualTo(200);
+
+    assertThat(json(again).get("documentId").asString())
+        .isEqualTo(json(first).get("documentId").asString());
+
+    assertThat(json(again).get("uploadId").asString())
+        .isEqualTo(json(first).get("uploadId").asString());
+
+    assertThat(mongo.getCollection("document_references").countDocuments()).isEqualTo(1);
+
+    assertThat(mongo.getCollection("upload_sessions").countDocuments()).isEqualTo(1);
   }
 
   private static final byte[] COMPLETE_PDF =

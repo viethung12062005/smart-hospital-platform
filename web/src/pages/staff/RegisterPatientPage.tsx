@@ -38,6 +38,7 @@ export function RegisterPatientPage() {
   const [createdId, setCreatedId] = useState<string | undefined>();
   const [reason, setReason] = useState('');
   const [reasonError, setReasonError] = useState<string | undefined>();
+  const [duplicateLatched, setDuplicateLatched] = useState(false);
   const idemKey = useRef<string | undefined>(undefined);
 
   const create = useMutation({
@@ -51,9 +52,14 @@ export function RegisterPatientPage() {
       setCreatedId(p.id);
       setDraft(EMPTY);
       setReason('');
+      setReasonError(undefined);
+      setDuplicateLatched(false);
       idemKey.current = undefined;
     },
     onError: (error) => {
+      if (isDuplicate(error)) {
+        setDuplicateLatched(true);
+      }
       // A 4xx was a definite answer; after a network error or a 5xx a retry must be the same request.
       if (isClientError(error)) idemKey.current = undefined;
     },
@@ -77,7 +83,8 @@ export function RegisterPatientPage() {
     <div className="shp-page">
       <PageHeader title={t('profile.deskTitle')} sub={t('profile.deskSub')} />
       <Card title={t('profile.registerTitle')}>
-        {isDuplicate(create.error) ? (
+        {!isDuplicate(create.error) && <ProblemAlert error={create.error} />}
+        {(duplicateLatched || isDuplicate(create.error)) && (
           <Alert color="orange" icon={<IconInfoCircle size={18} />} title={t('profile.deskDuplicateTitle')} mb="md">
             {t('profile.deskDuplicateBody')}
             <Textarea
@@ -90,7 +97,10 @@ export function RegisterPatientPage() {
               description={t('profile.overrideReasonHint')}
               value={reason}
               error={reasonError ? t(reasonError) : undefined}
-              onChange={(e) => setReason(e.currentTarget.value)}
+              onChange={(e) => {
+                setReason(e.currentTarget.value);
+                if (reasonError) setReasonError(undefined);
+              }}
             />
             <Group mt="sm">
               <Button color="orange" onClick={createAnyway} loading={create.isPending}>
@@ -98,11 +108,19 @@ export function RegisterPatientPage() {
               </Button>
             </Group>
           </Alert>
-        ) : (
-          <ProblemAlert error={create.error} />
         )}
         <form onSubmit={submit} noValidate>
-          <RegistrationFields draft={draft} errors={errors} onChange={(p) => setDraft((d) => ({ ...d, ...p }))} />
+          <RegistrationFields
+            draft={draft}
+            errors={errors}
+            onChange={(p) => {
+              if (p.phone !== undefined || p.birthDate !== undefined) {
+                setDuplicateLatched(false);
+                setReasonError(undefined);
+              }
+              setDraft((d) => ({ ...d, ...p }));
+            }}
+          />
           <Group mt="md">
             <Button type="submit" loading={create.isPending}>
               {t('profile.register')}

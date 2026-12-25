@@ -8,6 +8,7 @@ import java.util.Optional;
 import org.keycloak.authentication.AuthenticationFlowContext;
 import org.keycloak.authentication.Authenticator;
 import org.keycloak.models.utils.FormMessage;
+import org.shp.identity.keycloak.otp.OtpProvider;
 
 /**
  * Sign-up step 1 (IAM-08): the person enters a phone number or an email address and accepts the
@@ -32,6 +33,11 @@ public class IdentifierStep extends StepAuthenticator {
     List<FormMessage> errors = new ArrayList<>();
     if (id.isEmpty()) {
       errors.add(new FormMessage(FIELD_IDENTIFIER, "shpIdentifierInvalid"));
+    } else {
+      OtpProvider otpProvider = context.getSession().getProvider(OtpProvider.class);
+      if (otpProvider != null && !otpProvider.supports(id.get().channel())) {
+        errors.add(new FormMessage(FIELD_IDENTIFIER, "shpPhoneOtpUnsupported"));
+      }
     }
     if (!"on".equals(form.getFirst(FIELD_TERMS))) {
       errors.add(new FormMessage(FIELD_TERMS, "shpTermsRequired"));

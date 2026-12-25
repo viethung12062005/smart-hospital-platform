@@ -8,8 +8,10 @@
 """
 
 import hashlib
+import re
+import unicodedata
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -35,20 +37,81 @@ KB_SUSPICIOUS = Counter(
 KB_INDEXED = Counter("shp_ai_kb_index_total", "Knowledge document indexing outcome", ["outcome"])
 Doc = dict[str, Any]
 
+_STOPWORDS = frozenset(
+    {
+        "la",
+        "cua",
+        "va",
+        "co",
+        "cho",
+        "voi",
+        "nhu",
+        "the",
+        "nao",
+        "khi",
+        "duoc",
+        "khong",
+        "trong",
+        "tai",
+        "theo",
+        "benh",
+        "nhan",
+        "phac",
+        "do",
+        "huong",
+        "dan",
+        "quy",
+        "trinh",
+        "chan",
+        "doan",
+        "dieu",
+        "tri",
+        "xu",
+        "cham",
+        "soc",
+        "bao",
+        "nhieu",
+        "can",
+        "phai",
+        "lam",
+        "gia",
+        "for",
+        "and",
+        "with",
+        "how",
+        "what",
+    }
+)
+_WORD_RE = re.compile(r"[a-z0-9]+")
 
-def sniff(data: bytes, declared: str) -> str:
-    """Determine the file type from its content (magic bytes)."""
+
+def _meaningful_tokens(text: str) -> set[str]:
+    plain = "".join(c for c in unicodedata.normalize("NFD", text.lower()) if unicodedata.category(c) != "Mn")
+    plain = plain.replace("đ", "d")
+    return {w for w in _WORD_RE.findall(plain) if len(w) >= 2 and w not in _STOPWORDS}
+
+
+def sniff(data: bytes, declared: str, filename: str = "") -> str:
+    """Determine the file type from its content (magic bytes), with UTF-8 Markdown fallback for .md/.markdown."""
     if data.startswith(b"%PDF-"):
         return parsers.PDF
     if data.startswith(b"PK\x03\x04") and b"word/" in data[:4096] + data[-65536:]:
         return parsers.DOCX
-    if declared in (parsers.MARKDOWN, "text/plain") or declared.endswith("markdown"):
+    norm_declared = (declared or "").split(";", 1)[0].strip().lower()
+    norm_filename = (filename or "").strip().lower()
+    is_md_declared = norm_declared in (parsers.MARKDOWN, "text/plain") or norm_declared.endswith("markdown")
+    is_md_filename = norm_filename.endswith((".md", ".markdown")) and norm_declared in (
+        "",
+        "application/octet-stream",
+        "binary/octet-stream",
+    )
+    if is_md_declared or is_md_filename:
+        if b"\x00" in data:
+            raise ShpError("invalid-file-type")
         try:
             data.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise ShpError("invalid-file-type") from exc
-        if b"\x00" in data:
-            raise ShpError("invalid-file-type")
         return parsers.MARKDOWN
     raise ShpError("invalid-file-type")
 
@@ -83,14 +146,21 @@ class KnowledgeBase:
         self.clock = clock
 
     # ---------------- ghi ----------------
-    def upload(self, meta: NewDocument, data: bytes, declared_type: str, actor: str) -> Doc:
+    def upload(
+        self,
+        meta: NewDocument,
+        data: bytes,
+        declared_type: str,
+        actor: str,
+        filename: str = "",
+    ) -> Doc:
         if len(data) > parsers.MAX_BYTES:
             raise ShpError("file-too-large")
         if not data:
             raise ShpError("validation-failed", "Tệp rỗng.")
         if not meta.allowed_roles or not set(meta.allowed_roles) <= ROLES:
             raise ShpError("validation-failed", "allowedRoles chỉ gồm doctor, nurse.")
-        ctype = sniff(data, declared_type)
+        ctype = sniff(data, declared_type, filename=filename)
         doc_id = str(uuid.uuid4())
         now = self.clock()
         doc: Doc = {
@@ -110,10 +180,19 @@ class KnowledgeBase:
         self.db.kb_documents.insert_one(doc)
         return doc
 
-    def replace(self, doc_id: str, data: bytes, declared_type: str, actor: str) -> Doc:
+    def replace(
+        self,
+        doc_id: str,
+        data: bytes,
+        declared_type: str,
+        actor: str,
+        filename: str = "",
+    ) -> Doc:
         if len(data) > parsers.MAX_BYTES:
             raise ShpError("file-too-large")
-        ctype = sniff(data, declared_type)
+        if not data:
+            raise ShpError("validation-failed", "Tệp rỗng.")
+        ctype = sniff(data, declared_type, filename=filename)
         cur = self.get(doc_id)
         if cur["status"] == "retired":
             raise ShpError("invalid-state-transition")
@@ -141,9 +220,27 @@ class KnowledgeBase:
         if not is_admin and (cur["department"] == HOSPITAL_WIDE or cur["department"] not in actor_departments):
             # a doctor may approve only their own department's documents; hospital-wide is admin-approved
             raise ShpError("forbidden")
+        is_draft = cur["status"] == "draft"
+        is_retry = cur["status"] == "approved" and bool(cur.get("indexError"))
+        if not (is_draft or is_retry):
+            raise ShpError("invalid-state-transition")
+        now = self.clock()
+        next_version = int(cur["version"]) + 1 if is_retry else int(cur["version"])
+        match: Doc = {"_id": doc_id, "status": cur["status"], "version": cur["version"]}
+        if is_retry:
+            match["indexError"] = cur["indexError"]
         updated = self.db.kb_documents.find_one_and_update(
-            {"_id": doc_id, "status": "draft", "version": cur["version"]},
-            {"$set": {"status": "approved", "approvedBy": actor, "approvedAt": self.clock()}},
+            match,
+            {
+                "$set": {
+                    "status": "approved",
+                    "version": next_version,
+                    "approvedBy": actor,
+                    "approvedAt": now,
+                    "updatedAt": now,
+                },
+                "$unset": {"indexError": ""},
+            },
             return_document=ReturnDocument.AFTER,
         )
         if updated is None:
@@ -215,6 +312,47 @@ class KnowledgeBase:
         if status:
             q["status"] = status
         return list(self.db.kb_documents.find(q).sort("updatedAt", -1).limit(200))
+
+    def read_content(
+        self,
+        doc_id: str,
+        actor_departments: tuple[str, ...] | None,
+        actor_roles: Iterable[str],
+        is_admin: bool,
+    ) -> tuple[Doc, list[parsers.Block]]:
+        doc = self.get(doc_id)
+        if not is_admin:
+            if doc["department"] != HOSPITAL_WIDE and doc["department"] not in (actor_departments or ()):
+                raise ShpError("forbidden")
+            if not (set(actor_roles) & set(doc.get("allowedRoles") or ())):
+                raise ShpError("forbidden")
+            if doc.get("status") == "retired":
+                return doc, []
+        data = self.blobs.get(self.container, doc["blobPath"])
+        if hashlib.sha256(data).hexdigest() != doc["sha256"]:
+            raise parsers.ParseError("file in the store does not match the hash")
+        return doc, parsers.parse(data, doc["contentType"])
+
+    def find_retired_matches(self, question: str, departments: tuple[str, ...], role: str) -> list[Doc]:
+        """Return retired documents in the caller's scope whose title matches meaningful keywords in `question`."""
+        q_tokens = _meaningful_tokens(question)
+        if not q_tokens:
+            return []
+        candidates = self.db.kb_documents.find(
+            {
+                "status": "retired",
+                "department": {"$in": [*departments, HOSPITAL_WIDE]},
+                "allowedRoles": role,
+            }
+        ).sort("retiredAt", -1)
+        matched: list[tuple[int, Doc]] = []
+        for doc in candidates:
+            t_tokens = _meaningful_tokens(str(doc.get("title") or ""))
+            overlap = q_tokens & t_tokens
+            if len(overlap) >= 2 or any(len(tok) >= 6 for tok in overlap):
+                matched.append((len(overlap), doc))
+        matched.sort(key=lambda pair: pair[0], reverse=True)
+        return [doc for _, doc in matched[:3]]
 
     # ---------------- internal ----------------
     def _store(self, doc_id: str, version: int, data: bytes, ctype: str) -> Doc:

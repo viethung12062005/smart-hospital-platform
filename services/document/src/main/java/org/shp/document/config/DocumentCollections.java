@@ -18,7 +18,8 @@ class DocumentCollections {
   @Bean
   ApplicationRunner uploadCollections(MongoTemplate mongo) {
     return args -> {
-      for (String c : new String[] {"document_references", "upload_sessions"}) {
+      for (String c :
+          new String[] {"document_references", "upload_sessions", "upload_quota_guards"}) {
         if (!mongo.collectionExists(c)) {
           mongo.createCollection(c);
         }
@@ -30,6 +31,13 @@ class DocumentCollections {
                   .on("expiresAt", Sort.Direction.ASC)
                   .named("ttl_upload_sessions")
                   .expire(Duration.ZERO));
+      mongo
+          .indexOps("upload_quota_guards")
+          .createIndex(
+              new Index()
+                  .on("updatedAt", Sort.Direction.ASC)
+                  .named("ttl_upload_quota_guards_24h")
+                  .expire(Duration.ofHours(24)));
       mongo
           .indexOps("document_references")
           .createIndex(

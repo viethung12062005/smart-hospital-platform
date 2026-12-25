@@ -17,7 +17,8 @@
     },
     "notification": {
       "calls": [
-        "clinical"
+        "clinical",
+        "scheduling"
       ]
     },
     "document": {
@@ -37,7 +38,8 @@
     },
     "ml": {
       "calls": [
-        "scheduling"
+        "scheduling",
+        "clinical"
       ]
     },
     "audit": {

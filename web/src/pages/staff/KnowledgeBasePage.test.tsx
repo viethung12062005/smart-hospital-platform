@@ -114,31 +114,12 @@ describe('knowledge base (administrator)', () => {
   });
 });
 
-describe('knowledge base (doctor)', () => {
-  it('can approve a document of their own department but cannot upload, replace or remove', async () => {
-    const user = userEvent.setup();
+describe('knowledge base governance access (admin-only)', () => {
+  it('is not available to attending doctors (protocols are consulted via /assistant)', async () => {
     renderApp('/knowledge', 'doctor');
-    await row('Phác đồ suy tim 2026');
-    expect(screen.queryByRole('button', { name: 'Tải tài liệu lên' })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Thay tệp/ })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Gỡ tài liệu/ })).toBeNull();
-    // Documents of other departments are not listed.
-    expect(screen.queryByText('Hướng dẫn tiêm chủng cho trẻ')).toBeNull();
-
-    await user.click(screen.getByRole('button', { name: 'Duyệt tài liệu Phác đồ suy tim 2026' }));
-    expect(await screen.findByText('Đã duyệt "Phác đồ suy tim 2026", đang lập chỉ mục')).toBeInTheDocument();
+    expect(await screen.findByText('Bạn không có quyền xem trang này.')).toBeInTheDocument();
   });
 
-  it('shows the service refusal when approving a hospital-wide document', async () => {
-    const user = userEvent.setup();
-    renderApp('/knowledge', 'doctor');
-    await user.click(await screen.findByRole('button', { name: 'Duyệt tài liệu Quy trình vệ sinh tay' }));
-
-    expect(await screen.findByText('Bạn không có quyền thực hiện thao tác này.')).toBeInTheDocument();
-  });
-});
-
-describe('knowledge base access', () => {
   it('is not available to a nurse', async () => {
     renderApp('/knowledge', 'nurse');
     expect(await screen.findByText('Bạn không có quyền xem trang này.')).toBeInTheDocument();

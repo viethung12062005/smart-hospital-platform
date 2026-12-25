@@ -6,6 +6,11 @@
 # `refs`: "path/to/file::name" (name is a string present in the file). The traceability tool checks that the file and the name exist.
 # E2E tests carry the TC-... code in the title so they are detected automatically; no need to list them here.
 automation:
+  TC-NFR-P8:
+    status: partial
+    refs:
+      - services/notification/src/test/java/org/shp/notification/infra/ReminderLatencyNfrP8IntegrationTest.java::moreThanOneThousandRemindersMeetNfrP8WithFakeProvider
+    gap: "1,001 synthetic reminders pass through the work loop, the MongoDB queue and the sender with a fake provider. The scheduled dispatch chain (contact lookup, preferences, templates), delivery by a live provider, production-like load on OCI and live alert firing are not verified."
   # ---- Documents: uploaded file signature validation (DOC-04) ----
   TC-AC-05.1:
     status: automated
@@ -146,6 +151,12 @@ automation:
       - identity/keycloak/src/test/java/org/shp/identity/keycloak/LoginThemeIT.java::unknownAccountWrongPasswordAndLockedAccountGetTheSameAnswer
       - identity/keycloak/src/test/java/org/shp/identity/keycloak/LoginThemeIT.java::forgotPasswordAnswersTheSameAndMailsOnlyAnExistingAccount
     gap: "Sign-in side on a real Keycloak 26.8 (IAM-03): lock after 5 failures, and the same answer for an unknown account, a wrong password, a locked account and forgot password. The API rate limit (429) and the bulk-search rule are not tested here (gateway, clinical)."
+  TC-NFR-P3:
+    status: partial
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/infra/ClinicalResourceIndexesTest.java::aTimelineQueryExaminesOnlyThePatientsDocuments
+      - services/clinical/src/test/java/org/shp/clinical/api/TimelineLoadTest.java::timelineP95OnYearOneData
+    gap: "CI checks that the timeline queries use their indexes. The p95 was measured by hand on year-1 data on one laptop (70-83 ms, docs/06-testing/timeline-p95.md); the k6 run on UAT (tests/performance/k6/timeline.js) has not been done."
   TC-NFR-U1:
     status: partial
     refs:
@@ -190,7 +201,12 @@ automation:
       - services/scheduling/src/test/java/org/shp/scheduling/api/SchedulingAuthzMatrixTest.java::rolesWithoutARuleAreRefusedOnEveryEndpointWithAnAudit
       - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::doctorIsForbiddenAndTheDenialIsAudited
       - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::nurseAndPatientAreForbidden
-    gap: "Scheduling and clinical call every real endpoint per role; the audit search (A1) refuses and audits doctor, nurse and patient; the other services and audit operations are not covered yet. Need tests generated from OpenAPI + the matrix calling every endpoint per role (once services have endpoints)."
+      - web/src/layout/menus.test.ts::does not expose audit management to clinical or patient roles
+      - web/src/pages/staff/AuditPage.test.tsx::rejects direct access for the %s role
+      - web/src/pages/staff/AuditPage.test.tsx::does not expose patient filters or audit reasons to an admin
+      - web/src/pages/staff/AuditPage.test.tsx::lets an admin list pending sessions without reasons or review actions
+      - web/src/pages/staff/auditValidation.test.ts::keeps the restricted view for mixed admin and DPO roles
+    gap: "Scheduling and clinical call every real endpoint per role; the audit search (A1) refuses and audits doctor, nurse and patient; the other services and audit operations are not covered yet. Need tests generated from OpenAPI + the matrix calling every endpoint per role (once services have endpoints). WEB-26 additionally verifies restricted navigation, route access and reason redaction in the frontend using mocked responses."
 
   # ---- Audit, events, idempotency, inbox ----
   TC-AC-03.2:
@@ -477,10 +493,10 @@ automation:
       - services/clinical/src/test/java/org/shp/clinical/api/ObservationAuthzTest.java::aDoctorWithoutCareIsDeniedWithNoCareRelationship
     gap: "The matrix denies a doctor without care (no-care-relationship) with the facts POST /fhir/Observation builds; the deny audit is written by the shared AuthzInterceptor, not asserted over HTTP here. Owner: D2."
   TC-AC-UD.1:
-    status: partial
+    status: automated
     refs:
       - services/document/src/test/java/org/shp/document/api/UploadRequestTest.java::tooLargeOrNonPositiveSizeIs413
-    gap: "The D1 request check answers a file over 20 MiB with file-too-large (413) before any link is signed; the HTTP test DocumentUploadApiTest (Testcontainers) is written but was not run, Docker was not available. Owner: D3."
+      - services/document/src/test/java/org/shp/document/api/DocumentUploadApiTest.java::anotherFileTypeIs415AndATooLargeFileIs413
   # ---- Clinical: national ID number (CCCD) ----
   TC-AC-ID.1:
     status: automated
@@ -544,16 +560,25 @@ automation:
     status: automated
     refs:
       - services/audit/src/test/java/org/shp/audit/AuditExportApiTest.java::exportIsAuditedWithEnteredPurpose
+      - web/src/api/audit.test.ts::submits an A2 CSV export with the entered purpose
+      - web/src/pages/staff/AuditPage.test.tsx::requires a purpose before creating a CSV export
+      - web/src/pages/staff/AuditPage.test.tsx::creates an admin CSV export without a patient filter and reads its status
   TC-AC-09.1:
     status: partial
     refs:
       - services/audit/src/test/java/org/shp/audit/AuditQueryApiTest.java::dpoCanQueryByPatientAndActor
       - services/audit/src/test/java/org/shp/audit/infra/AuditCopyFieldsTest.java::dpoSeesEveryFieldOfTheRecord
       - services/audit/src/test/java/org/shp/audit/infra/LokiRealQueryTest.java::aShippedRecordIsQueriedBackWithEveryColumn
-    gap: "Only the API search and the fields of the query copy are checked (real Loki for the local copy). That each operation of the listed use cases writes exactly one record is not cross-checked; Azure Log Analytics and the 3 second response time are not exercised."
+      - web/src/pages/staff/AuditPage.test.tsx::allows a DPO to search audit records by patient and see the reason
+      - web/src/pages/staff/AuditPage.test.tsx::does not expose patient filters or audit reasons to an admin
+      - web/src/pages/staff/AuditPage.test.tsx::loads the next page using the cursor and the same filters
+      - web/src/api/audit.test.ts::sends A1 filters, pagination cursor and authentication
+    gap: "Only the API search and the fields of the query copy are checked (real Loki for the local copy). That each operation of the listed use cases writes exactly one record is not cross-checked; Azure Log Analytics and the 3 second response time are not exercised. WEB-26 additionally checks the frontend search, cursor pagination and role-specific presentation against mocked API responses."
   TC-AC-09.2:
-    status: planned
-    blocked_by: "No WORM audit store and query API yet (AUD-02, AUD-06)."
+    status: partial
+    refs:
+      - web/src/pages/staff/AuditPage.test.tsx::keeps audit records read-only for administrators
+    gap: "WEB-26 verifies that the administrator's audit records are read-only in the UI against mocked API responses. Rejection of modification and deletion through the real API and locked storage remains to be verified."
     owner: D2
   TC-SEC-26:
     status: partial
@@ -563,7 +588,8 @@ automation:
       - services/audit/src/test/java/org/shp/audit/app/AuditIntegrityCheckTest.java::removedNewestBatchesAreReportedFromTheAnchorAndStayReported
       - services/audit/src/test/java/org/shp/audit/api/AuditIntegrityApiTest.java::dpoAndAdminReadWhereTheChainBroke
       - services/audit/src/test/java/org/shp/audit/AuditVerifyToolTest.java::exitsZeroForAnIntactChainAndOneWithTheLocationOfABreak
-    gap: "Detection of altered and missing batches is checked on Azurite. Rejection of delete/overwrite by the immutability policy is not (IAC-12, AUD-08)."
+      - web/src/pages/staff/AuditPage.test.tsx::keeps audit records read-only for administrators
+    gap: "Detection of altered and missing batches is checked on Azurite. Rejection of delete/overwrite by the immutability policy is not (IAC-12, AUD-08). WEB-26 additionally checks that audit records expose no editing controls in the administrator UI."
     owner: D2
   TC-SEC-11:
     status: partial
@@ -576,17 +602,42 @@ automation:
       - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::smsFallbackDoesNotLogTheCode
       - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::providerExceptionDoesNotLeakOtpIntoLogs
       - services/notification/src/test/java/org/shp/notification/app/OtpSecurityLoggingIntegrationTest.java::failedOtpDeliveryDoesNotLogTheCode
+      - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/ServiceDefaultsTest.java::logsOneMaskedJsonRecord
+      - libs/python/tests/test_logging.py::test_access_and_exception_are_masked_json
+      - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/logging/PiiMaskingConverterTest.java::masksBearerTokenInAnyCase
+      - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/logging/PiiMaskingConverterTest.java::masksBareJwtWithoutBearerPrefix
+      - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/logging/PiiMaskingConverterTest.java::credentialPatternsStayLinearOnLongInput
+      - libs/python/tests/test_logging.py::test_mask_pii_removes_bearer_tokens_and_bare_jwts
+      - libs/python/tests/test_logging.py::test_mask_pii_credential_patterns_stay_linear_on_long_input
     gap: "Only outbox/audit non-disclosure and the application logs of the OTP send/verify flow (code, phone, client IP) are checked; need to scan logs, traces and events of the other real flows (tools/qa/pii_scan script once a service is running)."
+  TC-NFR-SEC10:
+    status: partial
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/PatientApiTest.java::aRecordEditedTwiceHasThreeVersionsInTheHistory
+      - services/clinical/src/test/java/org/shp/clinical/api/PatientApiTest.java::historyIsForNursesOnly
+      - services/clinical/src/test/java/org/shp/clinical/api/PatientApiTest.java::legacyHistoryTelecomIsRedactedWhateverItsSystem
+    gap: "History contact redaction and authorization are verified; comprehensive minimization review of other list and search endpoints remains outstanding."
   TC-NFR-O4:
     status: partial
     refs:
       - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/ServiceDefaultsTest.java::healthDoesNotLeakDetails
-    gap: "Logs not yet scanned for PII."
+      - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/ServiceDefaultsTest.java::logsOneMaskedJsonRecord
+      - libs/python/tests/test_logging.py::test_access_and_exception_are_masked_json
+    gap: "JSON format, trace correlation and PII masking of messages and exceptions verified locally; deployed flow log scan remains outstanding."
   TC-NFR-O1:
     status: partial
     refs:
       - libs/java/shp-service-defaults/src/test/java/org/shp/servicedefaults/ServiceDefaultsTest.java::otlpExportIsOffUnlessClusterEnablesIt
-    gap: "Cross-service traces not yet checked."
+      - libs/java/shp-messaging/src/test/java/org/shp/messaging/ConsumerContentTypeTest.java::consumerContinuesEnvelopeTrace
+      - libs/java/shp-messaging/src/test/java/org/shp/messaging/ConsumerContentTypeTest.java::invalidTraceParentDoesNotRejectMessage
+      - libs/python/tests/test_errors_audit_events.py::test_event_trace_continues_through_relay
+      - libs/python/tests/test_errors_audit_events.py::test_consumer_accepts_bad_or_missing_traceparent
+      - libs/java/shp-messaging/src/test/java/org/shp/messaging/MessagingRabbitTest.java::envelopeTraceSurvivesRabbitMqOutsideProducerScope
+      - libs/python/tests/test_rabbitmq_qualification.py::test_trace_context_survives_rabbitmq
+      - services/ai/tests/test_extraction_trace.py::test_ingest_continues_the_producer_trace
+      - services/ai/tests/test_extraction_trace.py::test_ingest_requires_an_explicit_tracer
+      - libs/python/tests/test_errors_audit_events.py::test_consume_requires_an_explicit_tracer
+    gap: "Java and Python consumer propagation tested locally; verify a complete gateway-to-broker-to-consumer trace in Tempo."
   TC-NFR-I1:
     status: partial
     refs:
@@ -731,25 +782,41 @@ automation:
     refs:
       - services/ai/tests/test_summary.py::test_summary_keeps_only_sourced_items_and_uses_obo
       - services/ai/tests/test_summary.py::test_permissions
+      - web/src/pages/clinical/PatientAiSummary.test.tsx::does not request AI4 for a patient without care permission
+      - web/src/pages/clinical/PatientAiSummary.test.tsx::displays permission errors without showing a summary
+
   TC-AC-12.2:
     status: automated
     refs:
       - services/ai/tests/test_summary.py::test_summary_keeps_only_sourced_items_and_uses_obo
+      - web/src/pages/clinical/PatientAiSummary.test.tsx::renders clickable encounter sources
+      - web/src/pages/clinical/PatientAiSummary.test.tsx::opens the original clinical source record
+      - web/src/pages/clinical/PatientAiSummary.test.tsx::drops statements without valid source references
+
   TC-AC-12.3:
     status: automated
     refs:
       - services/ai/tests/test_summary.py::test_summary_keeps_only_sourced_items_and_uses_obo
+      - web/src/pages/clinical/PatientAiSummary.test.tsx::shows the AI-generated label and requires doctor review
+      - web/src/pages/clinical/PatientAiSummary.test.tsx::shows structured timeline when all LLMs fail
+
   TC-AC-14.1:
     status: automated
     refs:
       - services/ai/tests/test_booking.py::test_propose_booking_creates_pending_action_without_booking
       - services/ai/tests/test_booking.py::test_confirm_books_with_patients_own_token_and_is_idempotent
+      - services/ai/tests/test_booking.py::test_book_then_cancel_just_booked_creates_card_with_text_only_model
+      - services/ai/tests/test_booking.py::test_no_cancel_card_when_the_message_names_something_else
+      - services/ai/tests/test_booking.py::test_cancel_card_names_date_time_and_doctor
+      - services/ai/tests/test_booking.py::test_old_appointment_is_not_offered_as_the_just_booked_one
+      - services/ai/tests/test_booking.py::test_an_older_appointment_is_never_the_just_booked_one
   TC-AC-14.2:
     status: automated
     refs:
       - services/ai/tests/test_booking.py::test_confirm_rejects_non_owner_and_expired
       - services/ai/tests/test_booking.py::test_bot_has_no_clinical_tool_and_rejects_unknown_tool
       - services/ai/tests/test_booking.py::test_only_patients_can_use_booking_chat
+      - services/ai/tests/test_booking.py::test_model_cannot_propose_an_appointment_that_is_not_the_callers
   TC-AC-14.3:
     status: automated
     refs:
@@ -889,6 +956,39 @@ automation:
     refs:
       - dev/scripts/deploy.sh
     gap: "Proven on kind (a Kubernetes); AKS and a non-kind Kubernetes are still to be verified."
+
+  # ---- Privacy: AI-processing consent (manage-consent, AC-CS.1, AC-SM.1) ----
+  TC-AC-CS.1:
+    status: automated
+    refs:
+      - services/clinical/src/test/java/org/shp/clinical/api/ConsentApiTest.java::defaultNotGranted_thenVersionedGrantAndWithdraw_neverOverwritten
+      - services/clinical/src/test/java/org/shp/clinical/api/ConsentApiTest.java::concurrentChanges_exactlyOneWins_otherGets412
+      - services/clinical/src/test/java/org/shp/clinical/api/ConsentApiTest.java::authorization_guardianAllowedWithOnBehalfOf_proxyAndStaffDenied_otherPatient404_allAudited
+      - services/ai/tests/test_consent.py::test_summary_consent_lifecycle_cache_idempotency_and_fail_closed
+      - services/ai/tests/test_consent.py::test_extraction_withdrawal_between_queueing_and_processing_retry_and_fail_closed
+      - services/ml/tests/test_consent.py::test_no_show_scoring_requires_consent_and_fails_closed
+      - services/ml/tests/test_consent.py::test_training_export_contains_only_patients_with_active_consent
+      - web/src/pages/patient/PrivacyPage.test.tsx
+  TC-AC-SM.1:
+    status: automated
+    refs:
+      - services/ai/tests/test_consent.py::test_summary_consent_lifecycle_cache_idempotency_and_fail_closed
+      - web/src/pages/clinical/PatientAiSummary.test.tsx
+  TC-AC-AL.1:
+    status: automated
+    refs:
+      - services/audit/src/test/java/org/shp/audit/PatientAccessLogApiTest.java::doctorAccessAppearsForPatientThroughRealMessagePathAndIsIdempotent
+      - services/audit/src/test/java/org/shp/audit/PatientAccessLogApiTest.java::emergencyAccessShowsPendingThenReviewedAfterDpoAcknowledges
+      - services/audit/src/test/java/org/shp/audit/PatientAccessLogApiTest.java::rejectsPatientIdOverrideAndNonPatientRoles
+      - services/audit/src/test/java/org/shp/audit/PatientAccessLogApiTest.java::supportsKeysetPagingAndFiltersOlderThan365Days
+      - services/audit/src/test/java/org/shp/audit/PatientAccessLogApiTest.java::internalEndpointAllowsSvcClinicalAndRejectsOthers
+      - services/audit/src/test/java/org/shp/audit/app/PatientAccessLogBackfillTest.java::readsSpoolAndEveryWormBlobOnceAndNeverRepeatsACompletedRun
+      - services/audit/src/test/java/org/shp/audit/app/PatientAccessLogBackfillTest.java::resumesAtTheFirstUnfinishedDayAfterAFailure
+      - services/audit/src/test/java/org/shp/audit/app/PatientAccessLogBackfillTest.java::onlyOneReplicaWorksUntilTheLeaseExpires
+      - services/audit/src/test/java/org/shp/audit/app/AuditIntakeProjectionTest.java::projectsAfterTheCommitAndSwallowsAProjectionFailure
+      - services/audit/src/test/java/org/shp/audit/app/AuditIntakeProjectionTest.java::aRedeliveredEventIsProjectedAgainAndItsPendingMarkerRemoved
+      - services/audit/src/test/java/org/shp/audit/app/PatientAccessLogRepairTest.java::aFailedProjectionIsRepairedEvenAfterItsRecordLeftTheSpool
+      - web/src/pages/patient/MyAccessLogPage.test.tsx
 
 
 review_policy: >-

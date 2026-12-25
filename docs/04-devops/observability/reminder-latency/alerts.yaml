@@ -16,9 +16,9 @@ spec:
         - alert: ShpReminderOnTimeRatioLow
           expr: |
             (
-            (sum(increase(shp_notification_send_latency_seconds_bucket{service="notification", namespace="shp-apps", kind=~"t-.*", le=~"300(\\.0)?"}[1h])) or vector(0))
+            (sum(increase(shp_notification_reminder_sla_total{service="notification", namespace="shp-apps", kind=~"t-.*", outcome="met"}[1h])) or vector(0))
             /
-            ((sum(increase(shp_notification_send_latency_seconds_count{service="notification", namespace="shp-apps", kind=~"t-.*"}[1h])) or vector(0)) + (sum(increase(shp_notification_send_failed_total{service="notification", namespace="shp-apps", kind=~"t-.*"}[1h])) or vector(0)))
+            (sum(increase(shp_notification_reminder_sla_total{service="notification", namespace="shp-apps", kind=~"t-.*", outcome=~"met|missed"}[1h])) or vector(0))
             ) < 0.99
           for: 10m
           labels:

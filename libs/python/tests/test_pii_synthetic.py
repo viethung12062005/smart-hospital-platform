@@ -102,3 +102,105 @@ def test_mask_pii_removes_the_values_it_claims() -> None:
     assert "an.nguyen@example.test" not in masked
     assert "000123456789" not in masked
     assert "+84900012345" not in masked
+
+
+@pytest.mark.parametrize(
+    "number",
+    [
+        "079 085 001 234",
+        "0790.8500.1234",
+        "0790-8500-1234",
+        "079.085.001.234",
+        "1234 5678 9012",
+        "120 130 140 150",
+        "2100 1500 1800",
+    ],
+)
+def test_national_id_written_in_groups_is_masked(number: str) -> None:
+    # CCCD (12 digits) as people write them; same cases as the Java PiiMaskingConverterTest. Any first digit is
+    # matched in 4-4-4 and 3-3-3-3 (see the comment on NATIONAL_ID in shp_platform/pii.py).
+    assert mask_pii(f"national id {number} end") == "national id [REDACTED] end"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "120 130 140",
+        "123.456.789 đ",
+        "100.000.000 VND",
+        "100 000 000",
+        "150.000.000 đ",
+        # the 3-3-3 CMND form is not matched in either language (same rule as the Java converter)
+        "012 345 678",
+    ],
+)
+def test_three_group_clinical_numbers_stay_readable(text: str) -> None:
+    # a 3-3-3 reading or amount in clinical text must reach the LLM readable
+    sentence = f"kết quả {text} ghi nhận"
+    assert mask_pii(sentence) == sentence
+    assert redact(sentence).text == sentence
+
+
+def test_numbers_that_are_not_identifiers_stay_readable() -> None:
+    # timestamps, durations, epoch values, trace and span ids, vitals and grouped numbers that are not an ID;
+    # same negatives as the Java PiiMaskingConverterTest
+    for text in [
+        "started at 10:30:15.123, took 1234 ms",
+        "duration 123.456 ms, 12.5 s",
+        "epoch 1763630415123 and 1763630415",
+        "trace 4bf92f3577b34da6a3ce929d0e0e4736 span 00f067aa0ba902b7",
+        "card 1234 5678 9012 3456 is not an ID",
+        "huyết áp 120/80 mmHg, nhiệt độ 37.2 độ",
+        "tổng 1.234.567 đ, mã 12 34 56",
+    ]:
+        assert mask_pii(text) == text, text
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "o'brien@example.org",
+        "user%tag@example.org",
+        "nguyễn@example.vn",
+        "nguyễn.văn@ví-dụ.vn",
+    ],
+)
+def test_whole_email_local_part_is_masked(address: str) -> None:
+    assert mask_pii(f"mail {address} now") == "mail [REDACTED] now"
+    assert "@" not in redact(f"mail {address} now").text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("mail x@y.com- now", "mail [REDACTED]- now"),
+        ("mail a@b.cd- ok", "mail [REDACTED]- ok"),
+        ("mail x@y.com. now", "mail [REDACTED]. now"),
+        ("mail x@my-host.com now", "mail [REDACTED] now"),
+        ("mail x@y.com, now", "mail [REDACTED], now"),
+    ],
+)
+def test_email_domain_ends_at_a_word_character(text: str, expected: str) -> None:
+    # a dash or dot after the domain is punctuation, not part of the address
+    assert mask_pii(text) == expected
+
+
+def test_email_pattern_stays_linear_on_long_domain() -> None:
+    import time
+
+    text = "x@" + "a.b." * 100_000
+    started = time.perf_counter()
+    assert mask_pii(text).startswith("[REDACTED]")
+    assert time.perf_counter() - started < 2.0
+
+
+def test_email_pattern_stays_linear_without_at_sign() -> None:
+    # Growth, measured: with the lookbehind this input takes about 20 ms at 50_000 repeats (linear). Without it
+    # every start position rescans the whole run, x4 per doubling: 5.2 s at 30_000 repeats, about 14 s at
+    # 50_000. So the 2 s limit is about 100x above the linear time and about 7x below the quadratic one.
+    import time
+
+    text = "a." * 50_000
+    started = time.perf_counter()
+    assert mask_pii(text) == text
+    assert time.perf_counter() - started < 2.0
