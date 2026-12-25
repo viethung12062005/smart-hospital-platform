@@ -18,6 +18,7 @@ import org.shp.events.audit.AuditRecord;
 import org.shp.events.audit.AuditRecordBuilder;
 import org.shp.events.audit.AuditSink;
 import org.shp.fhir.FhirJson;
+import org.shp.scheduling.config.OverloadResponder;
 import org.shp.web.errors.ErrorCatalog;
 import org.shp.web.errors.ErrorWriter;
 import org.shp.web.precondition.ETags;
@@ -50,18 +51,21 @@ public final class InternalAppointmentFilter extends OncePerRequestFilter {
   private final Clock clock;
   private final String requiredRole;
   private final Set<String> allowedClients;
+  private final OverloadResponder overload;
 
   public InternalAppointmentFilter(
       JdbcClient jdbc,
       AuditSink audit,
       Clock clock,
       String requiredRole,
-      Set<String> allowedClients) {
+      Set<String> allowedClients,
+      OverloadResponder overload) {
     this.jdbc = Objects.requireNonNull(jdbc, "jdbc must not be null");
     this.audit = Objects.requireNonNull(audit, "audit must not be null");
     this.clock = Objects.requireNonNull(clock, "clock must not be null");
     this.requiredRole = Objects.requireNonNull(requiredRole, "requiredRole must not be null");
     this.allowedClients = Set.copyOf(Objects.requireNonNull(allowedClients, "allowedClients"));
+    this.overload = Objects.requireNonNull(overload, "overload must not be null");
   }
 
   @Override
@@ -91,81 +95,88 @@ public final class InternalAppointmentFilter extends OncePerRequestFilter {
             && roles.contains(requiredRole)
             && client != null
             && allowedClients.contains(client);
-    if (!authorized) {
-      UUID patientId = appointmentId == null ? null : findPatientId(appointmentId).orElse(null);
-      emitAudit(
-          req,
-          subject,
-          client,
-          AuditActions.DENIED,
-          auditResourceName(rawId),
-          patientId,
-          null,
-          "role-not-allowed");
-      ErrorWriter.write(req, res, ErrorCatalog.get("forbidden"), null, null);
-      return;
-    }
+    try {
+      if (!authorized) {
+        UUID patientId = appointmentId == null ? null : findPatientId(appointmentId).orElse(null);
+        emitAudit(
+            req,
+            subject,
+            client,
+            AuditActions.DENIED,
+            auditResourceName(rawId),
+            patientId,
+            null,
+            "role-not-allowed");
+        ErrorWriter.write(req, res, ErrorCatalog.get("forbidden"), null, null);
+        return;
+      }
 
-    if (!"GET".equals(req.getMethod())) {
-      emitAudit(
-          req,
-          subject,
-          client,
-          AuditActions.SUCCESS,
-          auditResourceName(rawId),
-          null,
-          "HOPERAT",
-          null);
-      ErrorWriter.write(req, res, ErrorCatalog.get("validation-failed"), null, null);
-      return;
-    }
+      if (!"GET".equals(req.getMethod())) {
+        emitAudit(
+            req,
+            subject,
+            client,
+            AuditActions.SUCCESS,
+            auditResourceName(rawId),
+            null,
+            "HOPERAT",
+            null);
+        ErrorWriter.write(req, res, ErrorCatalog.get("validation-failed"), null, null);
+        return;
+      }
 
-    if (appointmentId == null) {
-      emitAudit(
-          req,
-          subject,
-          client,
-          AuditActions.SUCCESS,
-          auditResourceName(rawId),
-          null,
-          "HOPERAT",
-          null);
-      ErrorWriter.write(req, res, ErrorCatalog.get("not-found"), null, null);
-      return;
-    }
+      if (appointmentId == null) {
+        emitAudit(
+            req,
+            subject,
+            client,
+            AuditActions.SUCCESS,
+            auditResourceName(rawId),
+            null,
+            "HOPERAT",
+            null);
+        ErrorWriter.write(req, res, ErrorCatalog.get("not-found"), null, null);
+        return;
+      }
 
-    Optional<AppointmentPayload> found = findById(appointmentId);
-    if (found.isEmpty()) {
+      Optional<AppointmentPayload> found = findById(appointmentId);
+      if (found.isEmpty()) {
+        emitAudit(
+            req,
+            subject,
+            client,
+            AuditActions.SUCCESS,
+            "Appointment/" + appointmentId,
+            null,
+            "HOPERAT",
+            null);
+        ErrorWriter.write(req, res, ErrorCatalog.get("not-found"), null, null);
+        return;
+      }
+
+      AppointmentPayload row = found.get();
       emitAudit(
           req,
           subject,
           client,
           AuditActions.SUCCESS,
           "Appointment/" + appointmentId,
-          null,
+          row.patientId(),
           "HOPERAT",
           null);
-      ErrorWriter.write(req, res, ErrorCatalog.get("not-found"), null, null);
-      return;
+
+      res.setStatus(HttpServletResponse.SC_OK);
+      res.setContentType(FhirJson.MEDIA_TYPE);
+      res.setCharacterEncoding("UTF-8");
+      res.setHeader(HttpHeaders.ETAG, ETags.format(row.versionId()));
+      res.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+      res.getWriter().write(row.content());
+    } catch (RuntimeException ex) {
+      if (overload.tryRefuse(req, res, ex)) {
+        return;
+      }
+      throw ex;
     }
-
-    AppointmentPayload row = found.get();
-    emitAudit(
-        req,
-        subject,
-        client,
-        AuditActions.SUCCESS,
-        "Appointment/" + appointmentId,
-        row.patientId(),
-        "HOPERAT",
-        null);
-
-    res.setStatus(HttpServletResponse.SC_OK);
-    res.setContentType(FhirJson.MEDIA_TYPE);
-    res.setCharacterEncoding("UTF-8");
-    res.setHeader(HttpHeaders.ETAG, ETags.format(row.versionId()));
-    res.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
-    res.getWriter().write(row.content());
   }
 
   private Optional<UUID> findPatientId(UUID appointmentId) {

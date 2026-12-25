@@ -15,6 +15,8 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -28,6 +30,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.shp.scheduling.config.OverloadConfig;
+import org.shp.scheduling.config.OverloadResponder;
 import org.shp.scheduling.domain.SlotRecord;
 import org.shp.scheduling.domain.SlotSearchCriteria;
 import org.shp.scheduling.infra.SlotSearchCache;
@@ -42,12 +45,16 @@ import org.springframework.context.annotation.Import;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.jdbc.CannotGetJdbcConnectionException;
+import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockServletContext;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.CannotCreateTransactionException;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -59,11 +66,12 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 /**
- * SCH-27 (NFR-S2): overload answers against a real PostgreSQL instance and a genuinely exhausted
- * Hikari pool. Pool exhaustion and backend query timeouts must return 503 {@code
- * dependency-unavailable} with {@code Retry-After}, rate-limited warning logs, and metrics, while
- * constraint errors, bugs, and authz errors stay unchanged and Redis timeouts fall back to
- * PostgreSQL (or return 503 if PostgreSQL is also exhausted, never 500).
+ * SCH-32 (US-068 / NFR-S2): overload answers against a real PostgreSQL instance and a genuinely
+ * exhausted Hikari pool. Pool exhaustion and backend query timeouts must return 503 {@code
+ * dependency-unavailable} with {@code Retry-After} and {@code Content-Length}, rate-limited warning
+ * logs, and metrics, while constraint errors, bugs, authz errors, and domain/bug exceptions
+ * wrapping a timeout stay unchanged and Redis timeouts fall back to PostgreSQL (or return 503 if
+ * PostgreSQL is also exhausted, never 500).
  */
 @Testcontainers
 class OverloadRefusalTest {
@@ -132,7 +140,9 @@ class OverloadRefusalTest {
       MockHttpServletResponse res = call("/fhir/query");
 
       assertThat(res.getStatus()).isEqualTo(503);
+      assertThat(res.isCommitted()).isTrue();
       assertThat(res.getHeader("Retry-After")).isEqualTo("5");
+      assertThat(res.getContentLength()).isEqualTo(res.getContentAsByteArray().length);
       assertThat(res.getContentType()).startsWith("application/fhir+json");
       assertThat(res.getContentAsString())
           .contains("OperationOutcome", "dependency-unavailable")
@@ -254,7 +264,9 @@ class OverloadRefusalTest {
       MockHttpServletResponse res = call("/fhir/slots-cached");
 
       assertThat(res.getStatus()).isEqualTo(503);
+      assertThat(res.isCommitted()).isTrue();
       assertThat(res.getHeader("Retry-After")).isEqualTo("5");
+      assertThat(res.getContentLength()).isEqualTo(res.getContentAsByteArray().length);
       assertThat(res.getContentType()).startsWith("application/fhir+json");
       assertThat(res.getContentAsString()).contains("OperationOutcome", "dependency-unavailable");
       assertThat(refused("db_unavailable")).isEqualTo(before + 1);
@@ -262,9 +274,59 @@ class OverloadRefusalTest {
   }
 
   @Test
+  @DisplayName(
+      "TC-NFR-S2: only Spring/JDBC/transaction wrappers unwrap to 503; ShpException and"
+          + " IllegalStateException wrapping overload keep their own handlers")
+  void nestedExceptionUnwrappingIsRestrictedToSpringJdbcAndTransactionWrappers() throws Exception {
+    double beforeDb = refused("db_unavailable");
+    double beforeTimeout = refused("query_timeout");
+
+    MockHttpServletResponse txCreate = call("/api/nested/cannot-create-tx");
+    assertThat(txCreate.getStatus()).isEqualTo(503);
+    assertThat(txCreate.getHeader("Retry-After")).isEqualTo("5");
+    assertThat(txCreate.getContentAsString()).contains("dependency-unavailable");
+
+    MockHttpServletResponse txSystem = call("/api/nested/tx-sql-transient");
+    assertThat(txSystem.getStatus()).isEqualTo(503);
+    assertThat(txSystem.getHeader("Retry-After")).isEqualTo("5");
+    assertThat(txSystem.getContentAsString()).contains("dependency-unavailable");
+
+    MockHttpServletResponse dataAccessTimeout = call("/api/nested/data-access-timeout");
+    assertThat(dataAccessTimeout.getStatus()).isEqualTo(503);
+    assertThat(dataAccessTimeout.getHeader("Retry-After")).isEqualTo("5");
+    assertThat(dataAccessTimeout.getContentAsString()).contains("dependency-unavailable");
+
+    assertThat(refused("db_unavailable")).isEqualTo(beforeDb + 2);
+    assertThat(refused("query_timeout")).isEqualTo(beforeTimeout + 1);
+
+    MockHttpServletResponse shpWrappingTimeout = call("/api/nested/shp-wrapping-timeout");
+    assertThat(shpWrappingTimeout.getStatus()).isEqualTo(403);
+    assertThat(shpWrappingTimeout.getHeader("Retry-After")).isNull();
+    assertThat(shpWrappingTimeout.getContentAsString()).contains("forbidden");
+
+    MockHttpServletResponse shpWrappingConn = call("/api/nested/shp-wrapping-conn");
+    assertThat(shpWrappingConn.getStatus()).isEqualTo(403);
+    assertThat(shpWrappingConn.getHeader("Retry-After")).isNull();
+    assertThat(shpWrappingConn.getContentAsString()).contains("forbidden");
+
+    MockHttpServletResponse iseWrappingTimeout = call("/api/nested/ise-wrapping-timeout");
+    assertThat(iseWrappingTimeout.getStatus()).isEqualTo(500);
+    assertThat(iseWrappingTimeout.getHeader("Retry-After")).isNull();
+    assertThat(iseWrappingTimeout.getContentAsString()).contains("internal-error");
+
+    MockHttpServletResponse iseWrappingConn = call("/api/nested/ise-wrapping-conn");
+    assertThat(iseWrappingConn.getStatus()).isEqualTo(500);
+    assertThat(iseWrappingConn.getHeader("Retry-After")).isNull();
+    assertThat(iseWrappingConn.getContentAsString()).contains("internal-error");
+
+    assertThat(refused("db_unavailable")).isEqualTo(beforeDb + 2);
+    assertThat(refused("query_timeout")).isEqualTo(beforeTimeout + 1);
+  }
+
+  @Test
   @DisplayName("TC-NFR-S2: warning log is rate-limited under overload burst")
   void warningLogIsRateLimited() throws Exception {
-    Logger logger = (Logger) LoggerFactory.getLogger(OverloadConfig.class);
+    Logger logger = (Logger) LoggerFactory.getLogger(OverloadResponder.class);
     ListAppender<ILoggingEvent> appender = new ListAppender<>();
     appender.start();
     logger.addAppender(appender);
@@ -427,6 +489,50 @@ class OverloadRefusalTest {
     @GetMapping("/api/timeout")
     void timeout() {
       throw new QueryTimeoutException("Redis command timed out");
+    }
+
+    @GetMapping("/api/nested/cannot-create-tx")
+    void cannotCreateTx() {
+      throw new CannotCreateTransactionException(
+          "Could not open JDBC Connection", new SQLTransientConnectionException("pool exhausted"));
+    }
+
+    @GetMapping("/api/nested/tx-sql-transient")
+    void txSqlTransient() {
+      throw new TransactionSystemException(
+          "Transaction failed",
+          new SQLException("wrapper", new SQLTransientConnectionException("pool exhausted")));
+    }
+
+    @GetMapping("/api/nested/data-access-timeout")
+    void dataAccessTimeout() {
+      SQLException sql = new SQLException("cancelled");
+      sql.initCause(new QueryTimeoutException("query timed out"));
+      throw new UncategorizedSQLException("query", "SELECT 1", sql);
+    }
+
+    @GetMapping("/api/nested/shp-wrapping-timeout")
+    void shpWrappingTimeout() {
+      ShpException ex = new ShpException("forbidden");
+      ex.initCause(new QueryTimeoutException("downstream timeout"));
+      throw ex;
+    }
+
+    @GetMapping("/api/nested/shp-wrapping-conn")
+    void shpWrappingConn() {
+      ShpException ex = new ShpException("forbidden");
+      ex.initCause(new CannotGetJdbcConnectionException("pool exhausted"));
+      throw ex;
+    }
+
+    @GetMapping("/api/nested/ise-wrapping-timeout")
+    void iseWrappingTimeout() {
+      throw new IllegalStateException("bug", new QueryTimeoutException("query timed out"));
+    }
+
+    @GetMapping("/api/nested/ise-wrapping-conn")
+    void iseWrappingConn() {
+      throw new IllegalStateException("bug", new SQLTransientConnectionException("pool exhausted"));
     }
   }
 }

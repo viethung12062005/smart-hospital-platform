@@ -22,6 +22,7 @@ class InternalAppointmentConfig {
       JdbcClient jdbc,
       AuditSink audit,
       Clock clock,
+      OverloadResponder overload,
       @Value("${shp.scheduling.internal-appointments.required-role:internal.scheduling}")
           String requiredRole,
       @Value(
@@ -29,7 +30,8 @@ class InternalAppointmentConfig {
           Set<String> allowedClients) {
     var registration =
         new FilterRegistrationBean<>(
-            new InternalAppointmentFilter(jdbc, audit, clock, requiredRole, allowedClients));
+            new InternalAppointmentFilter(
+                jdbc, audit, clock, requiredRole, allowedClients, overload));
     registration.addUrlPatterns("/internal/v1/appointments/*");
     // Run after the Spring Security filter chain (order -100) so the verified JWT is available.
     registration.setOrder(Ordered.LOWEST_PRECEDENCE - 100);

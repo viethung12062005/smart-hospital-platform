@@ -2,133 +2,106 @@ package org.shp.scheduling.config;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
-import java.io.IOException;
-import java.sql.SQLTransientConnectionException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicLong;
-import org.shp.web.errors.ErrorCatalog;
-import org.shp.web.errors.ErrorWriter;
+import org.shp.events.audit.AuditRecord;
+import org.shp.events.audit.AuditSink;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.config.BeanPostProcessor;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.dao.QueryTimeoutException;
-import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.web.servlet.HandlerExceptionResolver;
 import org.springframework.web.servlet.ModelAndView;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 /**
- * Answers a request that got no database connection (pool exhausted or database unreachable) or hit
- * a backend query timeout with 503 {@code dependency-unavailable} and {@code Retry-After} instead
- * of 500 (07 section 5).
+ * Registers overload refusal for Spring MVC handlers and exposes the shared {@link
+ * OverloadResponder} for pre-MVC servlet filters, plus visibility (metric + error log) when an
+ * {@link AuditSink} write fails.
  *
- * <p>A resolver placed before the {@code @ExceptionHandler} ones, because the shared advice already
- * has the highest order and catches every {@code Exception}. Warning logs are rate-limited so an
- * overload burst does not flood Loki.
+ * <p>The {@link HandlerExceptionResolver} is placed ahead of the {@code @ExceptionHandler} ones,
+ * because the shared advice already has the highest order and catches every {@code Exception}.
  */
 @Configuration(proxyBeanMethods = false)
 public class OverloadConfig implements WebMvcConfigurer {
   private static final Logger LOG = LoggerFactory.getLogger(OverloadConfig.class);
-  private static final String REASON_DB_UNAVAILABLE = "db_unavailable";
-  private static final String REASON_QUERY_TIMEOUT = "query_timeout";
-  static final Duration DEFAULT_WARN_INTERVAL = Duration.ofSeconds(10);
 
-  private final Counter dbUnavailable;
-  private final Counter queryTimeout;
-  private final Clock clock;
-  private final long warnIntervalMillis;
-  private final AtomicLong lastWarnAtMillis = new AtomicLong(Long.MIN_VALUE);
-  private final AtomicLong suppressedWarnings = new AtomicLong();
+  private final OverloadResponder responder;
 
   @Autowired
   public OverloadConfig(MeterRegistry meters, ObjectProvider<Clock> clock) {
-    this(meters, clock.getIfAvailable(Clock::systemUTC), DEFAULT_WARN_INTERVAL);
+    this(meters, clock.getIfAvailable(Clock::systemUTC), OverloadResponder.DEFAULT_WARN_INTERVAL);
   }
 
   public OverloadConfig(MeterRegistry meters, Clock clock, Duration warnInterval) {
-    Objects.requireNonNull(meters, "meters must not be null");
-    this.clock = Objects.requireNonNull(clock, "clock must not be null");
-    Objects.requireNonNull(warnInterval, "warnInterval must not be null");
-    this.warnIntervalMillis = Math.max(0L, warnInterval.toMillis());
-    this.dbUnavailable =
-        Counter.builder("shp_requests_refused_total")
-            .description("Requests refused with 503 because of overload or a missing dependency")
-            .tag("reason", REASON_DB_UNAVAILABLE)
-            .register(meters);
-    this.queryTimeout =
-        Counter.builder("shp_requests_refused_total")
-            .description("Requests refused with 503 because of overload or a missing dependency")
-            .tag("reason", REASON_QUERY_TIMEOUT)
-            .register(meters);
+    this.responder = new OverloadResponder(meters, clock, warnInterval);
+  }
+
+  @Bean
+  public OverloadResponder overloadResponder() {
+    return responder;
   }
 
   @Override
   public void extendHandlerExceptionResolvers(List<HandlerExceptionResolver> resolvers) {
-    resolvers.add(0, this::refuse);
+    resolvers.add(
+        0,
+        (req, res, handler, ex) -> responder.tryRefuse(req, res, ex) ? new ModelAndView() : null);
   }
 
-  private ModelAndView refuse(
-      HttpServletRequest req, HttpServletResponse res, Object handler, Exception ex) {
-    if (res.isCommitted()) {
-      return null;
-    }
-    String reason = refusalReason(ex);
-    if (reason == null) {
-      return null;
-    }
-    counterFor(reason).increment();
-    warnRateLimited(reason);
-    try {
-      ErrorWriter.write(req, res, ErrorCatalog.get("dependency-unavailable"), null, null);
-    } catch (IOException e) {
-      LOG.debug("Client gone before the 503 was written ({})", e.getClass().getSimpleName());
-    }
-    return new ModelAndView();
-  }
-
-  private Counter counterFor(String reason) {
-    return REASON_QUERY_TIMEOUT.equals(reason) ? queryTimeout : dbUnavailable;
-  }
-
-  private void warnRateLimited(String reason) {
-    long now = clock.millis();
-    long prev = lastWarnAtMillis.get();
-    if (prev == Long.MIN_VALUE || now - prev >= warnIntervalMillis) {
-      if (lastWarnAtMillis.compareAndSet(prev, now)) {
-        long suppressed = suppressedWarnings.getAndSet(0);
-        if (suppressed > 0) {
-          LOG.warn(
-              "Service overloaded ({}); request refused with 503 ({} similar warnings suppressed)",
-              reason,
-              suppressed);
-        } else {
-          LOG.warn("Service overloaded ({}); request refused with 503", reason);
+  /**
+   * Wraps the {@link AuditSink} bean so failed audit writes (for example in {@code
+   * AuthzInterceptor.afterCompletion} while the pool remains exhausted) are counted and logged
+   * without changing the sink's exception behavior or moving audit off PostgreSQL.
+   */
+  @Bean
+  static BeanPostProcessor auditFailureObservingPostProcessor(
+      ObjectProvider<MeterRegistry> meters) {
+    return new BeanPostProcessor() {
+      @Override
+      public Object postProcessAfterInitialization(Object bean, String beanName) {
+        if (bean instanceof AuditSink sink && !(bean instanceof ObservingAuditSink)) {
+          MeterRegistry registry = meters.getIfAvailable();
+          if (registry != null) {
+            return new ObservingAuditSink(sink, registry);
+          }
         }
-        return;
+        return bean;
       }
-    }
-    suppressedWarnings.incrementAndGet();
+    };
   }
 
-  private static String refusalReason(Throwable failure) {
-    Throwable cause = failure;
-    for (int depth = 0; cause != null && depth < 10; depth++) {
-      if (cause instanceof SQLTransientConnectionException
-          || cause instanceof CannotGetJdbcConnectionException) {
-        return REASON_DB_UNAVAILABLE;
-      }
-      if (cause instanceof QueryTimeoutException) {
-        return REASON_QUERY_TIMEOUT;
-      }
-      cause = cause.getCause();
+  private static final class ObservingAuditSink implements AuditSink {
+    private final AuditSink delegate;
+    private final Counter failures;
+
+    ObservingAuditSink(AuditSink delegate, MeterRegistry meters) {
+      this.delegate = Objects.requireNonNull(delegate, "delegate must not be null");
+      this.failures =
+          Counter.builder("shp_audit_write_failures_total")
+              .description("Audit sink emit attempts that failed")
+              .register(meters);
     }
-    return null;
+
+    @Override
+    public void emit(AuditRecord record) {
+      try {
+        delegate.emit(record);
+      } catch (RuntimeException ex) {
+        failures.increment();
+        LOG.error(
+            "Audit write failed for action={} resource={} outcome={} ({})",
+            record.action(),
+            record.resource(),
+            record.outcome(),
+            ex.getClass().getSimpleName());
+        throw ex;
+      }
+    }
   }
 }
