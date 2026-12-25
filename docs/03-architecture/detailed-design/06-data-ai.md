@@ -52,7 +52,7 @@ Index: `{status:1, department:1}`.
 | Parameter | Value | Reason |
 |---|---|---|
 | Chunk | 600 tokens, overlap 80, split by section heading first and then by length | Preserves the section context of the protocol |
-| Embedding | `bge-m3` (1024 dimensions) run locally via Ollama ([ADR-0013](../adr/0013-llm-deepseek-gemini-local-embedding.md)) | Free, good multilingual support for Vietnamese; changing the model = create a `v2` index and re-index (never mix vectors from different models) |
+| Embedding | `bge-m3` (1024 dimensions) run locally via Ollama ([ADR-0013](../adr/0013-llm-deepseek-gemini-local-embedding.md)) | Free, good multilingual support for Vietnamese; changing the model = create a `v2` index and re-index (never mix vectors from different models). `EMBEDDING_NUM_THREAD` (default 2, `0` sends no option) caps the CPU threads of every `bge-m3` call, which must all send the same value or Ollama reloads the model, `EMBEDDING_TIMEOUT_SECONDS` (default 90) bounds one ingest batch of 2 chunks, and `EMBEDDING_QUERY_TIMEOUT_SECONDS` (default 20) bounds the embedding of a question, after which retrieval is BM25 only; the values come from a local x86 pre-test and are to be confirmed on the OCI node |
 | Retrieval | Hybrid: BM25 + vector (top 50) → RRF → (optional) local cross-encoder rerank → top 5 | Matches the project's Retrieve → Rerank pipeline |
 | Security trimming | `$filter = allowedRoles/any(r: r eq '<role>') and (department eq '<specialty>' or department eq 'hospital-wide')` | Filter inside the query (UC-11), not afterwards |
 | Fallback | Embedding fails → BM25 + reranker only; rerank fails → hybrid without rerank | Controlled degradation (ADR-0006) |
@@ -113,7 +113,7 @@ tasks:
     timeoutSeconds: 10
     chain: [ { provider: deepseek, model: deepseek-chat, tools: true, redactPii: true }, { provider: gemini, model: gemini-flash, tools: true, redactPii: true } ]
     finalFallback: booking-form
-embedding: { provider: ollama, model: bge-m3, dimensions: 1024 }
+embedding: { provider: ollama, model: bge-m3, dimensions: 1024 }   # threads and timeouts: EMBEDDING_* settings, see section 1.2
 circuitBreaker: { failureThreshold: 5, windowSeconds: 60, openSeconds: 30 }
 budget: { dailyTokenLimit: 2000000, alertAtPercent: 80 }
 ```

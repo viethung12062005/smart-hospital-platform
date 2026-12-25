@@ -23,30 +23,61 @@ class Embedder(Protocol):
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
 
+    def embed_query(self, text: str) -> list[float]: ...
+
+
+BATCH_SIZE = 2  # a waiting question sits behind at most one request of this size
+
 
 class OllamaEmbedder:
     def __init__(
-        self, base_url: str, model: str = "bge-m3", dimensions: int = 1024, http: httpx.Client | None = None
+        self,
+        base_url: str,
+        model: str = "bge-m3",
+        dimensions: int = 1024,
+        http: httpx.Client | None = None,
+        *,
+        num_thread: int = 0,
+        timeout: float = 90.0,
+        query_timeout: float = 20.0,
     ) -> None:
+        """`num_thread` > 0 caps llama.cpp's inference threads for queries and ingest; 0 sends no option, so Ollama
+        picks. Ollama reloads the model when the value changes, so every bge-m3 caller must send the same one. In an
+        x86 pre-test fewer threads cost less on a busy node and idle ingest was slower; to be confirmed on the OCI
+        node. `timeout` bounds one ingest batch, `query_timeout` the embedding of a question."""
+        if num_thread < 0:
+            raise ValueError("num_thread must be 0 or more")
+        if timeout <= 0 or query_timeout <= 0:
+            raise ValueError("timeouts must be greater than 0")
         self.model = model
+        self._options = {"options": {"num_thread": num_thread}} if num_thread > 0 else {}
         self.dimensions = dimensions
         self._url = base_url.rstrip("/") + "/api/embed"
-        self._http = http or httpx.Client(timeout=90.0)
+        self._http = http or httpx.Client()
+        self._timeout = timeout
+        self._query_timeout = query_timeout
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         out: list[list[float]] = []
-        for i in range(0, len(texts), 4):
-            try:
-                res = self._http.post(self._url, json={"model": self.model, "input": list(texts[i : i + 4])})
-            except httpx.HTTPError as exc:
-                raise EmbeddingError(type(exc).__name__) from exc
-            if res.status_code != 200:
-                raise EmbeddingError(f"ollama {res.status_code}")
-            vectors = res.json().get("embeddings")
-            if not isinstance(vectors, list) or any(len(v) != self.dimensions for v in vectors):
-                raise EmbeddingError("wrong embedding dimensions")
-            out.extend([float(x) for x in v] for v in vectors)
+        for i in range(0, len(texts), BATCH_SIZE):
+            out.extend(self._request(list(texts[i : i + BATCH_SIZE]), self._timeout))
         return out
+
+    def embed_query(self, text: str) -> list[float]:
+        return self._request([text], self._query_timeout)[0]
+
+    def _request(self, batch: list[str], timeout: float) -> list[list[float]]:
+        try:
+            body = {"model": self.model, "input": batch, **self._options}
+            res = self._http.post(self._url, json=body, timeout=timeout)
+        except httpx.HTTPError as exc:
+            raise EmbeddingError(type(exc).__name__) from exc
+        if res.status_code != 200:
+            raise EmbeddingError(f"ollama {res.status_code}")
+        vectors = res.json().get("embeddings")
+        if not isinstance(vectors, list) or any(len(v) != self.dimensions for v in vectors):
+            raise EmbeddingError("wrong embedding dimensions")
+        return [[float(x) for x in v] for v in vectors]
 
 
 _WORD = re.compile(r"\w+", re.UNICODE)
@@ -67,3 +98,6 @@ class HashingEmbedder:
             norm = math.sqrt(sum(x * x for x in v)) or 1.0
             out.append([x / norm for x in v])
         return out
+
+    def embed_query(self, text: str) -> list[float]:
+        return self.embed([text])[0]
