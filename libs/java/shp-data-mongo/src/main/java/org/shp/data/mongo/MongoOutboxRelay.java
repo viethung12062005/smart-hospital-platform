@@ -52,6 +52,19 @@ public final class MongoOutboxRelay implements SmartLifecycle {
   }
 
   /**
+   * The oldest pending record. The sort key is exactly the key of the partial index {@code
+   * ix_outbox_unpublished}: a second key makes every claim read and sort the whole backlog.
+   */
+  static Query nextPending(Date now) {
+    return Query.query(
+            Criteria.where("publishedAt")
+                .is(null)
+                .orOperator(
+                    Criteria.where("lockedUntil").is(null), Criteria.where("lockedUntil").lt(now)))
+        .with(Sort.by("occurredAt"));
+  }
+
+  /**
    * One round; returns the number of events published. Throws {@link OutboxPublishException} (after
    * recording) if the bus fails midway.
    */
@@ -59,14 +72,7 @@ public final class MongoOutboxRelay implements SmartLifecycle {
     int sent = 0;
     while (sent < batchSize) {
       Date now = Date.from(clock.instant());
-      Query next =
-          Query.query(
-                  Criteria.where("publishedAt")
-                      .is(null)
-                      .orOperator(
-                          Criteria.where("lockedUntil").is(null),
-                          Criteria.where("lockedUntil").lt(now)))
-              .with(Sort.by("occurredAt", "_id"));
+      Query next = nextPending(now);
       Document claimed =
           mongo.findAndModify(
               next,
