@@ -214,3 +214,28 @@ def test_in_flight_limit_rejects_excess_queries_until_stalled_calls_end() -> Non
         release.set()
         for worker in workers:
             worker.join(timeout=5.0)
+
+
+def test_failed_thread_start_releases_slot_and_raises_embedding_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"embeddings": [[0.5, 0.25]]})
+
+    def fail_start(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    embedder = OllamaEmbedder("http://ollama", dimensions=2, http=http, query_timeout=1.0)
+
+    monkeypatch.setattr(threading.Thread, "start", fail_start)
+    for _ in range(MAX_IN_FLIGHT_QUERIES + 1):
+        with pytest.raises(EmbeddingError, match="could not start"):
+            embedder.embed_query("q")
+    assert calls == 0
+
+    monkeypatch.undo()
+    assert embedder.embed_query("after") == [0.5, 0.25]
+    assert calls == 1

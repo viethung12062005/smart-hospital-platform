@@ -13,7 +13,7 @@ from typing import Protocol
 
 import httpx
 
-from shp_platform.deadline import call_within
+from shp_platform.deadline import NotStartedError, call_within
 
 
 class EmbeddingError(RuntimeError):
@@ -82,6 +82,9 @@ class OllamaEmbedder:
 
         try:
             return call_within(run, self._query_timeout)
+        except NotStartedError as exc:
+            self._query_slots.release()
+            raise EmbeddingError("could not start embedding thread") from exc
         except TimeoutError as exc:
             raise EmbeddingError("deadline exceeded") from exc
 

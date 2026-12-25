@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from shp_platform.deadline import call_within
+from shp_platform.deadline import NotStartedError, call_within
 
 
 def test_call_within_returns_result() -> None:
@@ -37,3 +37,20 @@ def test_call_within_raises_timeout_at_deadline() -> None:
         assert 0.15 <= elapsed < 5.0
     finally:
         release.set()
+
+
+def test_call_within_raises_not_started_when_thread_start_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    ran = False
+
+    def fail_start(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    def work() -> int:
+        nonlocal ran
+        ran = True
+        return 1
+
+    monkeypatch.setattr(threading.Thread, "start", fail_start)
+    with pytest.raises(NotStartedError):
+        call_within(work, 1.0)
+    assert not ran

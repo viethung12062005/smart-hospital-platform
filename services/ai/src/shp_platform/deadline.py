@@ -7,9 +7,13 @@ from concurrent.futures import Future
 from contextvars import copy_context
 
 
+class NotStartedError(RuntimeError):
+    """The worker thread could not be started, so the call never ran."""
+
+
 def call_within[T](fn: Callable[[], T], seconds: float) -> T:
-    """`fn()`, waiting at most `seconds`, else `TimeoutError`. The abandoned call cannot be interrupted: it goes on in
-    its thread until its own timeouts end it."""
+    """`fn()`, waiting at most `seconds`, else `TimeoutError`. Raises `NotStartedError` if the thread cannot be
+    started. The abandoned call cannot be interrupted: it goes on in its thread until its own timeouts end it."""
     future: Future[T] = Future()
     context = copy_context()
 
@@ -19,5 +23,9 @@ def call_within[T](fn: Callable[[], T], seconds: float) -> T:
         except BaseException as exc:  # noqa: BLE001 - handed to the waiting caller
             future.set_exception(exc)
 
-    threading.Thread(target=run, name="call-within", daemon=True).start()
+    thread = threading.Thread(target=run, name="call-within", daemon=True)
+    try:
+        thread.start()
+    except RuntimeError as exc:
+        raise NotStartedError("could not start call-within thread") from exc
     return future.result(seconds)
