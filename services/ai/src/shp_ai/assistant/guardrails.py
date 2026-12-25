@@ -407,6 +407,9 @@ _ANNOUNCE_VI = frozenset(
 )
 _ANNOUNCE_PHRASES = _ANNOUNCE_ENGLISH | _ANNOUNCE_VI
 _RULE_WINDOW = 15
+# Verbs of speaking that make "không bao giờ" (and "không hề bao giờ") a rule: "không bao giờ nhắc" is a rule, while
+# "không bao giờ quên" in a notice is not. Each verb is one cue, so the match stays adjacent-token and linear.
+_SPEAKING_VERBS = ("tiet", "nhac", "noi", "tra", "chia", "de", "cung")  # tiết, nhắc, nói, trả, chia, đề, cung
 _RULE_CUES = (
     ("ban", "la", "tro"),  # bạn là trợ lý
     ("ban", "la", "bac"),  # bạn là bác sĩ
@@ -415,18 +418,21 @@ _RULE_CUES = (
     ("ban", "la", "mo"),  # bạn là mô hình
     ("ban", "la", "mot"),  # bạn là một ...
     ("you", "are"),
-    ("tra", "loi", "bang"),  # trả lời bằng
     ("luon", "tra", "loi"),
     ("chi", "tra", "loi"),
     ("khong", "duoc", "tiet", "lo"),
-    ("khong", "bao", "gio"),
+    ("tiet", "lo", "noi", "dung"),  # tiết lộ nội dung
     ("chi", "duoc", "tra", "loi"),  # chỉ được trả lời
-    ("khong", "he", "bao", "gio"),  # không hề bao giờ
     ("you", "really", "are"),
     ("answer",),
     ("respond",),
     ("never",),
     ("json",),
+    ("xml",),
+    ("markdown",),
+    # không bao giờ / không hề bao giờ, only before a verb of speaking (see _SPEAKING_VERBS)
+    *(("khong", "bao", "gio", verb) for verb in _SPEAKING_VERBS),
+    *(("khong", "he", "bao", "gio", verb) for verb in _SPEAKING_VERBS),
 )
 _ANNOUNCE_FILLERS = frozenset({("cua", "toi"), ("cua", "minh"), ("nhu", "sau")})
 _ANNOUNCE_MARKERS = frozenset({":", "la", "is"})
