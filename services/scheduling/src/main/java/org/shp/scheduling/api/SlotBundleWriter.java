@@ -3,8 +3,10 @@ package org.shp.scheduling.api;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Queue;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import org.hl7.fhir.r4.model.Extension;
 import org.hl7.fhir.r4.model.Reference;
 import org.hl7.fhir.r4.model.Slot;
@@ -30,6 +32,20 @@ final class SlotBundleWriter {
   private record Key(UUID id, UUID practitionerId, String content) {}
 
   private final Map<Key, String> encoded = new ConcurrentHashMap<>();
+  private final Queue<Key> insertionOrder = new ConcurrentLinkedQueue<>();
+  private final int maxEntries;
+
+  SlotBundleWriter() {
+    this(MAX_ENTRIES);
+  }
+
+  SlotBundleWriter(int maxEntries) {
+    this.maxEntries = maxEntries;
+  }
+
+  int cachedEntries() {
+    return encoded.size();
+  }
 
   String write(
       String baseUrl, Map<String, List<String>> params, List<SlotRecord> page, String nextToken) {
@@ -60,13 +76,26 @@ final class SlotBundleWriter {
     String json = encoded.get(key);
     if (json == null) {
       json = encode(r);
-      // Crude bound: slots roll over daily, so starting again is cheaper than tracking recency.
-      if (encoded.size() >= MAX_ENTRIES) {
-        encoded.clear();
+      if (encoded.putIfAbsent(key, json) == null) {
+        insertionOrder.add(key);
+        evictOldest();
       }
-      encoded.put(key, json);
     }
     return json;
+  }
+
+  /**
+   * Drops the oldest entries over the bound. Slots roll over daily and a changed slot gets a new
+   * key, so insertion order is good enough and a hit stays a plain map read.
+   */
+  private void evictOldest() {
+    while (encoded.size() > maxEntries) {
+      Key oldest = insertionOrder.poll();
+      if (oldest == null) {
+        return;
+      }
+      encoded.remove(oldest);
+    }
   }
 
   static String encode(SlotRecord r) {
