@@ -264,7 +264,7 @@ class AuditBatchDeliveryTest {
     mongo
         .getCollection("audit_spool")
         .find()
-        .sort(new Document("receivedAt", 1).append("_id", 1))
+        .sort(new Document("seq", 1).append("receivedAt", 1).append("_id", 1))
         .forEach(d -> ids.add(d.getString("_id")));
     return ids;
   }
