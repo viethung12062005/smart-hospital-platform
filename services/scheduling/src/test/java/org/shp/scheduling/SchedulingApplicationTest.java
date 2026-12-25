@@ -15,6 +15,8 @@ import org.shp.data.postgres.PostgresOutbox;
 import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
 import org.shp.web.authz.UnprotectedEndpoints;
+import org.springframework.amqp.core.AmqpAdmin;
+import org.springframework.amqp.core.Binding;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
@@ -65,6 +67,8 @@ class SchedulingApplicationTest {
     }
   }
 
+  @Autowired AmqpAdmin amqp;
+
   @Test
   void platformEndpointsWork() throws Exception {
     assertThat(get("/health/live").statusCode()).isEqualTo(200);
@@ -79,6 +83,15 @@ class SchedulingApplicationTest {
 
   @Test
   void outboxEventsArePublishedToTheBus() {
+    // A returned (unroutable) event stays in the outbox, so bind a queue as a consumer would.
+    var queue = amqp.declareQueue();
+    amqp.declareBinding(
+        new Binding(
+            queue.getName(),
+            Binding.DestinationType.QUEUE,
+            "shp-events",
+            "shp.scheduling.appointment-booked.v1",
+            null));
     CloudEvent evt =
         CloudEvents.create(
             "scheduling",
