@@ -55,14 +55,16 @@ public class CareRelationshipService {
     String practitionerId = text(data, "practitionerId");
     String patientId = text(data, "patientId");
     String appointmentId = text(data, "appointmentId");
+    Instant start = Instant.parse(text(data, "start"));
     long version = version(data);
-    var current = store.find(practitionerId, patientId);
-    if (current.isEmpty()) {
-      return; // booked event not seen (or nothing to remove): no care to take away
-    }
+    var current =
+        store
+            .find(practitionerId, patientId)
+            .orElse(CareRelationship.empty(practitionerId, patientId));
     var next =
-        current.get().withStatus(CareRelationship.APPOINTMENT, appointmentId, "cancelled", version);
-    saveIfChanged(current.get(), next);
+        current.with(
+            new Source(CareRelationship.APPOINTMENT, appointmentId, "cancelled", start, version));
+    saveIfChanged(current, next);
   }
 
   /** E3: one event = cancel the old appointment + book the new one (13 §3). */
@@ -75,7 +77,11 @@ public class CareRelationshipService {
             .orElse(CareRelationship.empty(practitionerId, patientId));
     var next =
         current
-            .ended(CareRelationship.APPOINTMENT, text(data, "oldAppointmentId"), "cancelled")
+            .ended(
+                CareRelationship.APPOINTMENT,
+                text(data, "oldAppointmentId"),
+                "cancelled",
+                Instant.parse(text(data, "oldStart")))
             .with(
                 new Source(
                     CareRelationship.APPOINTMENT,

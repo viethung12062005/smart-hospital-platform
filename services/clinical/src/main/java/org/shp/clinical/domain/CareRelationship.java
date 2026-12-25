@@ -91,15 +91,17 @@ public record CareRelationship(String practitionerId, String patientId, List<Sou
 
   /**
    * Ends a source whatever its version: E3 replaces the old appointment but carries the version of
-   * the NEW one, which says nothing about the old one's version. Unknown source: unchanged.
+   * the NEW one, which says nothing about the old one's version. When the source is not known yet,
+   * records a tombstone at {@link Long#MAX_VALUE} so a late booking of the replaced appointment
+   * cannot activate it.
    */
-  public CareRelationship ended(String type, String id, String status) {
+  public CareRelationship ended(String type, String id, String status, Instant at) {
     if (!ENDED.contains(status)) {
       throw new IllegalArgumentException("not an ending status: " + status);
     }
     return source(type, id)
         .map(s -> replace(new Source(s.type(), s.id(), status, s.at(), s.version())))
-        .orElse(this);
+        .orElseGet(() -> with(new Source(type, id, status, at, Long.MAX_VALUE)));
   }
 
   private CareRelationship replace(Source source) {

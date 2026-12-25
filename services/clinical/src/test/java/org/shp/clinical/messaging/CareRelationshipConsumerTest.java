@@ -163,9 +163,52 @@ class CareRelationshipConsumerTest {
   }
 
   @Test
-  void cancellingAnUnknownRelationshipDoesNothing() throws IOException {
+  void cancelledBeforeBookedWithNoExistingDocumentLeavesNoCare() throws IOException {
     deliver(cancelled(APPT_1, 2));
-    assertThat(store.rows).isEmpty();
+    assertThat(store.validUntil()).isEmpty();
+    assertThat(store.find(PRAC, PAT).orElseThrow().source("appointment", APPT_1))
+        .get()
+        .satisfies(s -> {
+          assertThat(s.status()).isEqualTo("cancelled");
+          assertThat(s.version()).isEqualTo(2);
+        });
+
+    deliver(booked(APPT_1, START_1, 1));
+    assertThat(store.validUntil()).isEmpty();
+    assertThat(store.find(PRAC, PAT).orElseThrow().source("appointment", APPT_1))
+        .get()
+        .extracting(CareRelationship.Source::status)
+        .isEqualTo("cancelled");
+
+    deliver(booked(APPT_1, START_1, 2)); // equal version also ignored
+    assertThat(store.validUntil()).isEmpty();
+
+    deliver(booked(APPT_1, START_1, 3)); // higher version activates care
+    assertThat(store.validUntil()).contains(START_1.plus(CareRelationship.VALIDITY));
+  }
+
+  @Test
+  void cancelledBeforeBookedWhenAnotherAppointmentExistsKeepsOnlyTheOther() throws IOException {
+    deliver(booked(APPT_1, START_1, 1));
+    deliver(cancelled(APPT_2, 2));
+    deliver(booked(APPT_2, START_2, 1));
+
+    var row = store.find(PRAC, PAT).orElseThrow();
+    assertThat(row.source("appointment", APPT_1).orElseThrow().status()).isEqualTo("booked");
+    assertThat(row.source("appointment", APPT_2).orElseThrow().status()).isEqualTo("cancelled");
+    assertThat(row.validUntil()).contains(START_1.plus(CareRelationship.VALIDITY));
+  }
+
+  @Test
+  void redeliveryOfCancelledChangesNothing() throws IOException {
+    deliver(booked(APPT_1, START_1, 1));
+    CloudEvent cancel = cancelled(APPT_1, 2);
+    deliver(cancel);
+    int savesAfterCancel = store.saves;
+    deliver(cancel); // same CloudEvents id
+    deliver(cancelled(APPT_1, 2)); // new CloudEvents id, same version
+    assertThat(store.validUntil()).isEmpty();
+    assertThat(store.saves).isEqualTo(savesAfterCancel);
   }
 
   // ---------- E3: reschedule = cancel old + book new, in one event ----------
@@ -178,6 +221,19 @@ class CareRelationshipConsumerTest {
     assertThat(row.source("appointment", APPT_1).orElseThrow().status()).isEqualTo("cancelled");
     assertThat(row.source("appointment", APPT_2).orElseThrow().status()).isEqualTo("booked");
     // newStart of the contract example
+    assertThat(row.validUntil())
+        .contains(Instant.parse("2026-12-04T01:15:00Z").plus(CareRelationship.VALIDITY));
+  }
+
+  @Test
+  void rescheduleBeforeOriginalBookingActivatesOnlyTheNewAppointment() throws IOException {
+    deliver(contractEvent("appointment-rescheduled"));
+    deliver(booked(APPT_1, START_2, 1));
+
+    var row = store.find(PRAC, PAT).orElseThrow();
+    assertThat(row.source("appointment", APPT_1).orElseThrow().status()).isEqualTo("cancelled");
+    assertThat(row.source("appointment", APPT_2).orElseThrow().status()).isEqualTo("booked");
+    // newStart of the contract example, NOT START_2 of the late original booking
     assertThat(row.validUntil())
         .contains(Instant.parse("2026-12-04T01:15:00Z").plus(CareRelationship.VALIDITY));
   }
