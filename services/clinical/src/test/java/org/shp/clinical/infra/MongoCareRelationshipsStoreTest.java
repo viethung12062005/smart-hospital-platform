@@ -144,6 +144,23 @@ class MongoCareRelationshipsStoreTest {
   }
 
   @Test
+  void bookedThenCancelledRemovesCare() {
+    deliver(booked("p1", "a1", START_1));
+    assertThat(reads.careRelationship("p1", "q1", NOW)).isPresent();
+    deliver(event(CareRelationshipService.CANCELLED, appointment("p1", "a1", START_1, 2)));
+
+    assertThat(reads.careRelationship("p1", "q1", NOW)).isEmpty();
+    var stored = store.find("p1", "q1").orElseThrow();
+    assertThat(stored.validUntil()).isEmpty();
+    assertThat(stored.sources())
+        .singleElement()
+        .satisfies(s -> {
+          assertThat(s.status()).isEqualTo("cancelled");
+          assertThat(s.version()).isEqualTo(2L);
+        });
+  }
+
+  @Test
   void cancelledBeforeBookedGivesNoCare() {
     ObjectNode cancelled = appointment("p1", "a1", START_1, 2);
     deliver(event(CareRelationshipService.CANCELLED, cancelled));
