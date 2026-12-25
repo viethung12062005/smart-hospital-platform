@@ -7,9 +7,9 @@ from concurrent.futures import Future
 from contextvars import copy_context
 
 
-def call_within[T](fn: Callable[[], T], seconds: float, on_abandoned: Callable[[], None] | None = None) -> T:
+def call_within[T](fn: Callable[[], T], seconds: float) -> T:
     """`fn()`, waiting at most `seconds`, else `TimeoutError`. The abandoned call cannot be interrupted: it goes on in
-    its thread until its own timeouts end it, then `on_abandoned` runs (release what `fn` was using)."""
+    its thread until its own timeouts end it."""
     future: Future[T] = Future()
     context = copy_context()
 
@@ -20,9 +20,4 @@ def call_within[T](fn: Callable[[], T], seconds: float, on_abandoned: Callable[[
             future.set_exception(exc)
 
     threading.Thread(target=run, name="call-within", daemon=True).start()
-    try:
-        return future.result(seconds)
-    except TimeoutError:
-        if on_abandoned is not None:
-            future.add_done_callback(lambda _: on_abandoned())
-        raise
+    return future.result(seconds)

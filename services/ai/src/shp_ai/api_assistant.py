@@ -237,7 +237,6 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             clock,
             d.extras.get("on_first_token", usage.on_first_token),
             names,
-            d.settings.answer_time_budget_seconds,
         )
         decision = _Decision()
         try:
@@ -317,15 +316,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             return sse_response(d, p, request, body, cid, scope, role, names)
         decision = _Decision()
         try:
-            res = ask(
-                d.router,
-                d.index,
-                d.embedder,
-                body.question,
-                scope,
-                names,
-                d.settings.answer_time_budget_seconds,
-            )
+            res = ask(d.router, d.index, d.embedder, body.question, scope, names)
             apply_retired_notice(d, body, scope, res)
             payload = settle_or_fail(d, p, request, body, cid, res, role, names, decision)
         except Exception:

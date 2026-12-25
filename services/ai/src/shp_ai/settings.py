@@ -31,9 +31,6 @@ class Settings(BaseSettings):
     embedding_timeout_seconds: float = Field(default=90.0, gt=0)  # one ingest batch of up to 2 texts
     # One question. Above the 9 s local cold load of the model, below the gateway's 45 s, then BM25 only.
     embedding_query_timeout_seconds: float = Field(default=20.0, gt=0)
-    # One assistant answer (retrieval and every model attempt; streaming: up to the first token). The gateway gives up
-    # at 45 s; the rest is left for the reply to reach it.
-    answer_time_budget_seconds: float = Field(default=40.0, gt=0)
     # Blob storage buckets
     kb_container: str = "kb"
     ocr_container: str = "ai-ocr"

@@ -3,6 +3,7 @@
 import json
 import socket
 import sys
+import threading
 import time
 from typing import Any
 
@@ -12,7 +13,7 @@ from pydantic import ValidationError
 
 from shp_ai.assistant.retrieval import retrieve
 from shp_ai.eval import rag
-from shp_ai.kb.embedding import HashingEmbedder, OllamaEmbedder
+from shp_ai.kb.embedding import EmbeddingError, HashingEmbedder, OllamaEmbedder
 from shp_ai.kb.index import MemoryIndex, Scope
 from shp_ai.settings import Settings
 
@@ -122,3 +123,29 @@ def test_stalled_embedder_falls_back_to_bm25_within_the_query_timeout() -> None:
         found = retrieve(index, embedder, question.question, Scope("doctor", ("cardiology",)))
     assert time.monotonic() - started < 5.0
     assert found.mode == "keyword-only"
+
+
+def test_slow_connect_plus_stalled_read_stops_at_the_query_deadline() -> None:
+    limit = 0.5
+    connect_delay = 0.4
+    read_delay = 0.4
+    assert connect_delay < limit and read_delay < limit and connect_delay + read_delay > limit
+    release = threading.Event()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.extensions["timeout"]["connect"] == limit
+        assert request.extensions["timeout"]["read"] == limit
+        release.wait(connect_delay)
+        release.wait(read_delay)
+        return httpx.Response(200, json={"embeddings": [[0.5, 0.25]]})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    embedder = OllamaEmbedder("http://ollama", dimensions=2, http=http, query_timeout=limit)
+    started = time.monotonic()
+    try:
+        with pytest.raises(EmbeddingError, match="deadline"):
+            embedder.embed_query("a")
+        elapsed = time.monotonic() - started
+        assert 0.45 <= elapsed < 0.75
+    finally:
+        release.set()
