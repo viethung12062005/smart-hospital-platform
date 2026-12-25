@@ -65,22 +65,26 @@ public class LinkAttempts implements InitializingBean {
     if (!mongo.collectionExists(COLLECTION)) {
       mongo.createCollection(COLLECTION);
     }
+    // The names of contracts/db/mongo-clinical.js: MongoDB refuses a second name (error 85).
     var ops = mongo.indexOps(COLLECTION);
-    ops.createIndex(
+    NamedIndexes.create(
+        ops,
         new Index()
             .on("accountSub", Sort.Direction.ASC)
             .on("at", Sort.Direction.ASC)
-            .named("ix_link_attempts_account_at"));
-    ops.createIndex(
+            .named("accountSub_1_at_1"));
+    NamedIndexes.create(
+        ops,
         new Index()
             .on("phoneHash", Sort.Direction.ASC)
             .on("at", Sort.Direction.ASC)
-            .named("ix_link_attempts_phone_at"));
-    ops.createIndex(
+            .named("phoneHash_1_at_1"));
+    NamedIndexes.create(
+        ops,
         new Index()
             .on("at", Sort.Direction.ASC)
             .expire(1, TimeUnit.DAYS)
-            .named("ttl_link_attempts_at"));
+            .named("ttl_link_attempts_24h"));
   }
 
   /** HMAC-SHA-256 of the E.164 number, hex. */
