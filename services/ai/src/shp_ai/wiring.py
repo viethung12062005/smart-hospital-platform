@@ -99,7 +99,14 @@ def from_settings(s: Settings) -> Deps:  # pragma: no cover - real infrastructur
         LOG.warning("no search index configured: using in-memory (dev only)")
         index = MemoryIndex()
     embedder: Embedder = (
-        OllamaEmbedder(s.ollama_url, s.embedding_model, s.embedding_dimensions)
+        OllamaEmbedder(
+            s.ollama_url,
+            s.embedding_model,
+            s.embedding_dimensions,
+            num_thread=s.embedding_num_thread,
+            timeout=s.embedding_timeout_seconds,
+            query_timeout=s.embedding_query_timeout_seconds,
+        )
         if s.ollama_url
         else HashingEmbedder(s.embedding_dimensions)
     )

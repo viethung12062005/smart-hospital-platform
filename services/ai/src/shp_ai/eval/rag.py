@@ -203,8 +203,15 @@ def main() -> None:
     embedder: Embedder = HashingEmbedder()
     if a.ollama:
         from shp_ai.kb.embedding import OllamaEmbedder
+        from shp_ai.settings import Settings
 
-        embedder = OllamaEmbedder(a.ollama)
+        s = Settings()  # same thread count as the service, or Ollama reloads the model between the two
+        embedder = OllamaEmbedder(
+            a.ollama,
+            num_thread=s.embedding_num_thread,
+            timeout=s.embedding_timeout_seconds,
+            query_timeout=s.embedding_query_timeout_seconds,
+        )
     index = MemoryIndex()
     build_index(index, embedder)
     qs = questions()

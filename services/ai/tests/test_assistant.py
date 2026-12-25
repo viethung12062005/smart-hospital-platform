@@ -366,6 +366,9 @@ def test_embedding_failure_degrades_to_keyword_only() -> None:
         def embed(self, texts: Sequence[str]) -> list[list[float]]:
             raise EmbeddingError("provider down")
 
+        def embed_query(self, text: str) -> list[float]:
+            raise EmbeddingError("provider down")
+
     index = MemoryIndex()
     rag.build_index(index, HashingEmbedder())
     scope = Scope("doctor", rag.ALL_DEPARTMENTS)
