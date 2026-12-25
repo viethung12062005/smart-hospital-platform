@@ -42,6 +42,14 @@ public final class PostgresOutbox {
             "Event does not match schema: " + String.join("; ", errors));
       }
     }
+    insert(evt);
+  }
+
+  /**
+   * The bare INSERT. Outside a transaction it commits by itself on an autocommit connection, so
+   * only for an event that has no data change to be atomic with (the audit record).
+   */
+  void insert(CloudEvent evt) {
     jdbc.sql(
             "INSERT INTO outbox (id, event_type, subject, payload, occurred_at) VALUES (?, ?, ?, ?::jsonb, ?)")
         .params(
