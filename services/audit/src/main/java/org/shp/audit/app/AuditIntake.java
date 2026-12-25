@@ -3,6 +3,7 @@ package org.shp.audit.app;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.shp.audit.infra.AuditSpool;
 import org.shp.events.CloudEvent;
 import org.shp.messaging.Inbox;
@@ -20,6 +21,10 @@ public class AuditIntake {
 
   public static final String TYPE = "shp.audit.recorded.v1";
   public static final String CONSUMER = "audit";
+
+  private static final Pattern UUID_PATTERN =
+      Pattern.compile(
+          "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
 
   private static final Logger log = LoggerFactory.getLogger(AuditIntake.class);
 
@@ -58,18 +63,27 @@ public class AuditIntake {
         // The audit record is safe and the pending marker is kept: the repair job retries.
         log.warn(
             "Patient access log projection failed for event {}, will retry: {}",
-            event.id(),
+            safeId(event.id()),
             e.getClass().getSimpleName());
       }
     }
     return first;
   }
 
+  /** Returns {@code id} only when it has UUID syntax so unvalidated text never reaches logs. */
+  public static String safeId(String id) {
+    return id != null && UUID_PATTERN.matcher(id).matches() ? id : "<invalid>";
+  }
+
+  private static String safeType(String type) {
+    return TYPE.equals(type) ? type : "<invalid>";
+  }
+
   /** Rejects an event whose record does not carry its own eventId. */
   public void verify(CloudEvent event) {
     if (event.data() == null || !event.id().equals(event.data().path("eventId").asString(""))) {
-
-      throw new PoisonEventException(event.id(), event.type(), List.of("data /eventId"));
+      throw new PoisonEventException(
+          safeId(event.id()), safeType(event.type()), List.of("data /eventId"));
     }
   }
 

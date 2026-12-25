@@ -11,8 +11,17 @@ import com.mongodb.MongoSocketException;
 import com.mongodb.MongoTimeoutException;
 import com.rabbitmq.client.Channel;
 import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.api.trace.propagation.W3CTraceContextPropagator;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
+import io.opentelemetry.context.propagation.TextMapGetter;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -21,12 +30,12 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.Consumer;
 import org.bson.Document;
 import org.shp.audit.app.AuditIntake;
 import org.shp.data.mongo.MongoMessaging;
 import org.shp.events.CloudEvent;
-import org.shp.messaging.EventConsumers;
+import org.shp.events.CloudEvents;
+import org.shp.events.EventSchemas;
 import org.shp.messaging.PoisonEventException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,9 +48,12 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.messaging.Message;
+import org.springframework.messaging.MessageHeaders;
 import org.springframework.messaging.support.MessageBuilder;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Audit intake for a batch of deliveries: one transaction writes the inbox markers, spool records
@@ -62,6 +74,31 @@ class AuditBatchConsumer {
   private static final Set<Integer> SERVER_OUTAGE_CODES =
       Set.of(6, 7, 89, 91, 189, 262, 10107, 11600, 11602, 13435, 13436);
 
+  private static final List<String> ENVELOPE_ATTRIBUTES =
+      List.of(
+          "specversion",
+          "id",
+          "source",
+          "type",
+          "subject",
+          "time",
+          "datacontenttype",
+          "dataschema",
+          "traceparent");
+
+  private static final TextMapGetter<Map<String, String>> TRACE_GETTER =
+      new TextMapGetter<>() {
+        @Override
+        public Iterable<String> keys(Map<String, String> carrier) {
+          return carrier.keySet();
+        }
+
+        @Override
+        public String get(Map<String, String> carrier, String key) {
+          return carrier == null ? null : carrier.get(key);
+        }
+      };
+
   private static final Logger log = LoggerFactory.getLogger(AuditBatchConsumer.class);
 
   private final MongoTemplate mongo;
@@ -71,7 +108,7 @@ class AuditBatchConsumer {
   private final int maxAttempts;
   private final Duration backoff;
   private final Duration maxBatchDuration;
-  private final OpenTelemetry telemetry;
+  private final Tracer tracer;
 
   AuditBatchConsumer(
       OpenTelemetry telemetry,
@@ -93,7 +130,7 @@ class AuditBatchConsumer {
       int maxAttempts,
       Duration backoff,
       Duration maxBatchDuration) {
-    this.telemetry = telemetry;
+    this.tracer = telemetry.getTracer("org.shp.messaging");
     this.mongo = mongo;
     this.tx = tx;
     this.clock = clock;
@@ -113,66 +150,141 @@ class AuditBatchConsumer {
     Channel channel = batch.getHeaders().get(AmqpHeaders.CHANNEL, Channel.class);
     List<?> headers = batch.getHeaders().get("amqp_batchedHeaders", List.class);
     List<Delivery> parsed = new ArrayList<>();
-    for (int i = 0; i < payloads.size(); i++) {
-      @SuppressWarnings("unchecked")
-      Map<String, Object> own = (Map<String, Object>) headers.get(i);
-      long tag = ((Number) own.get(AmqpHeaders.DELIVERY_TAG)).longValue();
-      try {
-        CloudEvent event =
-            parse(MessageBuilder.withPayload((byte[]) payloads.get(i)).copyHeaders(own).build());
-        if (event == null) {
-          ack(channel, tag);
-        } else {
-          parsed.add(new Delivery(tag, event));
-        }
-      } catch (RuntimeException e) {
-        deadLetter(channel, tag, e);
-      }
-    }
-    if (parsed.isEmpty()) {
-      return;
-    }
-    long attemptStartNanos = System.nanoTime();
     try {
-      store(parsed.stream().map(Delivery::event).toList());
-    } catch (RuntimeException e) {
-      if (isConnectionWideFailure(e)) {
+      for (int i = 0; i < payloads.size(); i++) {
+        @SuppressWarnings("unchecked")
+        Map<String, Object> own = (Map<String, Object>) headers.get(i);
+        long tag = ((Number) own.get(AmqpHeaders.DELIVERY_TAG)).longValue();
+        try {
+          CloudEvent event =
+              parseAndValidate(
+                  MessageBuilder.withPayload((byte[]) payloads.get(i)).copyHeaders(own).build());
+          if (event == null) {
+            ack(channel, tag);
+            continue;
+          }
+          Span span = startConsumeSpan(event);
+          try {
+            intake.verify(event);
+          } catch (RuntimeException e) {
+            span.setStatus(StatusCode.ERROR);
+            span.end();
+            throw e;
+          }
+          parsed.add(new Delivery(tag, event, span));
+        } catch (RuntimeException e) {
+          deadLetter(channel, tag, e);
+        }
+      }
+      if (parsed.isEmpty()) {
+        return;
+      }
+      long attemptStartNanos = System.nanoTime();
+      try {
+        store(parsed.stream().map(Delivery::event).toList());
+      } catch (RuntimeException e) {
+        if (isConnectionWideFailure(e)) {
+          log.warn(
+              "Audit batch of {} events stopped on MongoDB outage ({}), requeuing unprocessed"
+                  + " deliveries",
+              parsed.size(),
+              e.getClass().getSimpleName());
+          finishAllError(parsed);
+          if (pauseBeforeRequeue(attemptStartNanos, deadlineNanos)) {
+            requeueAll(channel, parsed);
+          }
+          return;
+        }
+        if (System.nanoTime() >= deadlineNanos) {
+          log.warn(
+              "Audit batch of {} events exceeded time limit before fallback, requeuing",
+              parsed.size());
+          finishAllError(parsed);
+          requeueAll(channel, parsed);
+          return;
+        }
         log.warn(
-            "Audit batch of {} events stopped on MongoDB outage ({}), requeuing unprocessed"
-                + " deliveries",
+            "Audit batch of {} events failed, writing them one by one: {}",
             parsed.size(),
             e.getClass().getSimpleName());
-        if (pauseBeforeRequeue(attemptStartNanos, deadlineNanos)) {
-          requeueAll(channel, parsed);
-        }
+        storeEach(channel, parsed, deadlineNanos);
         return;
       }
-      if (System.nanoTime() >= deadlineNanos) {
-        log.warn(
-            "Audit batch of {} events exceeded time limit before fallback, requeuing",
-            parsed.size());
-        requeueAll(channel, parsed);
-        return;
+      // Outside the try: a failing ack means redelivery, never a dead letter.
+      for (Delivery delivery : parsed) {
+        ack(channel, delivery.tag());
+        delivery.finishOk();
       }
-      log.warn(
-          "Audit batch of {} events failed, writing them one by one: {}",
-          parsed.size(),
-          e.getClass().getSimpleName());
-      storeEach(channel, parsed, deadlineNanos);
-      return;
+    } finally {
+      // Guarantees every started span ends (marked ERROR if it did not complete cleanly).
+      finishAllError(parsed);
     }
-    // Outside the try: a failing ack means redelivery, never a dead letter.
-    parsed.forEach(d -> ack(channel, d.tag()));
   }
 
   void receiveOne(Message<byte[]> message) {
-    CloudEvent event = parse(message);
-    if (event != null) {
+    CloudEvent event = parseAndValidate(message);
+    if (event == null) {
+      return;
+    }
+    Span span = startConsumeSpan(event);
+    Scope scope = span.makeCurrent();
+    try {
+      intake.verify(event);
       store(List.of(event));
+    } catch (RuntimeException | Error e) {
+      span.setStatus(StatusCode.ERROR);
+      throw e;
+    } finally {
+      scope.close();
+      span.end();
     }
   }
 
-  private record Delivery(long tag, CloudEvent event) {}
+  private static final class Delivery {
+    private final long tag;
+    private final CloudEvent event;
+    private final Span span;
+    private boolean finished;
+
+    Delivery(long tag, CloudEvent event, Span span) {
+      this.tag = tag;
+      this.event = event;
+      this.span = span;
+    }
+
+    long tag() {
+      return tag;
+    }
+
+    CloudEvent event() {
+      return event;
+    }
+
+    Span span() {
+      return span;
+    }
+
+    void finishOk() {
+      if (!finished) {
+        finished = true;
+        span.end();
+      }
+    }
+
+    void finishError() {
+      if (!finished) {
+        finished = true;
+        span.setStatus(StatusCode.ERROR);
+        span.end();
+      }
+    }
+  }
+
+  private static void finishAllError(List<Delivery> deliveries) {
+    for (Delivery delivery : deliveries) {
+      delivery.finishError();
+    }
+  }
 
   private void storeEach(Channel channel, List<Delivery> deliveries, long deadlineNanos) {
     for (int i = 0; i < deliveries.size(); i++) {
@@ -181,7 +293,9 @@ class AuditBatchConsumer {
             "Audit batch time limit reached after {} of {} events, requeuing remaining",
             i,
             deliveries.size());
-        requeueAll(channel, deliveries.subList(i, deliveries.size()));
+        List<Delivery> remaining = deliveries.subList(i, deliveries.size());
+        finishAllError(remaining);
+        requeueAll(channel, remaining);
         return;
       }
       Delivery delivery = deliveries.get(i);
@@ -189,7 +303,12 @@ class AuditBatchConsumer {
       for (int attempt = 1; ; attempt++) {
         long attemptStartNanos = System.nanoTime();
         try {
-          store(List.of(delivery.event()));
+          Scope scope = delivery.span().makeCurrent();
+          try {
+            store(List.of(delivery.event()));
+          } finally {
+            scope.close();
+          }
         } catch (RuntimeException e) {
           if (isConnectionWideFailure(e)) {
             log.warn(
@@ -197,12 +316,15 @@ class AuditBatchConsumer {
                 e.getClass().getSimpleName(),
                 i + 1,
                 deliveries.size());
+            List<Delivery> remaining = deliveries.subList(i, deliveries.size());
+            finishAllError(remaining);
             if (pauseBeforeRequeue(attemptStartNanos, deadlineNanos)) {
-              requeueAll(channel, deliveries.subList(i, deliveries.size()));
+              requeueAll(channel, remaining);
             }
             return;
           }
           if (attempt >= maxAttempts || e instanceof PoisonEventException) {
+            delivery.finishError();
             deadLetter(channel, delivery.tag(), e);
             break;
           }
@@ -213,7 +335,9 @@ class AuditBatchConsumer {
                     + " remaining",
                 i + 1,
                 deliveries.size());
-            requeueAll(channel, deliveries.subList(i, deliveries.size()));
+            List<Delivery> remaining = deliveries.subList(i, deliveries.size());
+            finishAllError(remaining);
+            requeueAll(channel, remaining);
             return;
           }
           if (!pause(wait)) {
@@ -224,6 +348,7 @@ class AuditBatchConsumer {
           continue;
         }
         ack(channel, delivery.tag());
+        delivery.finishOk();
         break;
       }
     }
@@ -290,24 +415,103 @@ class AuditBatchConsumer {
   }
 
   /**
-   * The shared envelope and schema checks, with one consume span per event, without handling.
-   * Returns null for an event type that is not for this consumer.
+   * Parses and validates the CloudEvent envelope and schema. Returns {@code null} for an event type
+   * not handled by this consumer. Never places an unvalidated event id into the thrown exception.
    */
-  private CloudEvent parse(Message<byte[]> message) {
-    CloudEvent[] accepted = new CloudEvent[1];
-    Consumer<Message<byte[]>> checks =
-        EventConsumers.idempotent(
-            telemetry,
-            AuditIntake.CONSUMER,
-            Set.of(AuditIntake.TYPE),
-            (consumer, event, handler) -> {
-              intake.verify(event);
-              accepted[0] = event;
-              return true;
-            },
-            event -> {});
-    checks.accept(message);
-    return accepted[0];
+  private CloudEvent parseAndValidate(Message<byte[]> message) {
+    CloudEvent event = parseEnvelope(message);
+    if (event.id() == null || event.type() == null) {
+      throw new PoisonEventException("<invalid>", "<invalid>", List.of("envelope"));
+    }
+    if (!AuditIntake.TYPE.equals(event.type())) {
+      return null;
+    }
+    List<String> errors = EventSchemas.validate(event);
+    if (!errors.isEmpty()) {
+      throw new PoisonEventException(
+          AuditIntake.safeId(event.id()), AuditIntake.TYPE, locations(errors));
+    }
+    return event;
+  }
+
+  private Span startConsumeSpan(CloudEvent event) {
+    Context parent =
+        W3CTraceContextPropagator.getInstance()
+            .extract(
+                Context.root(),
+                event.traceParent() == null ? Map.of() : Map.of("traceparent", event.traceParent()),
+                TRACE_GETTER);
+    return tracer
+        .spanBuilder("event.consume")
+        .setParent(parent)
+        .setSpanKind(SpanKind.CONSUMER)
+        .startSpan();
+  }
+
+  private static CloudEvent parseEnvelope(Message<byte[]> message) {
+    try {
+      String body = new String(message.getPayload(), StandardCharsets.UTF_8);
+      JsonNode node = CloudEvents.JSON.readTree(body);
+      if (node != null
+          && node.isObject()
+          && node.hasNonNull("specversion")
+          && node.hasNonNull("id")
+          && node.hasNonNull("type")) {
+        return parseObjectNode((ObjectNode) node);
+      }
+      ObjectNode rebuilt = rebuildEnvelope(message.getHeaders(), node);
+      if (rebuilt != null) {
+        return parseObjectNode(rebuilt);
+      }
+      return CloudEvents.parse(body);
+    } catch (RuntimeException e) {
+      throw new PoisonEventException(e);
+    }
+  }
+
+  private static CloudEvent parseObjectNode(ObjectNode envelope) {
+    JsonNode trace = envelope.get("traceparent");
+    if (trace != null
+        && (!trace.isString()
+            || !trace.asString().matches("00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}"))) {
+      envelope.remove("traceparent");
+    }
+    return CloudEvents.parse(CloudEvents.JSON.writeValueAsString(envelope));
+  }
+
+  private static ObjectNode rebuildEnvelope(MessageHeaders headers, JsonNode data) {
+    ObjectNode envelope = CloudEvents.JSON.createObjectNode();
+    for (String attribute : ENVELOPE_ATTRIBUTES) {
+      Object value = firstHeader(headers, attribute);
+      if (value != null) {
+        envelope.put(attribute, value.toString());
+      }
+    }
+    if (!envelope.hasNonNull("id") || !envelope.hasNonNull("type")) {
+      return null;
+    }
+    if (data != null) {
+      envelope.set("data", data);
+    }
+    return envelope;
+  }
+
+  private static Object firstHeader(MessageHeaders headers, String attribute) {
+    for (String prefix : List.of("ce_", "ce-")) {
+      Object value = headers.get(prefix + attribute);
+      if (value != null) {
+        return value;
+      }
+    }
+    return null;
+  }
+
+  /** "data /patientId: ..." → "data /patientId": drop the message part that may contain values. */
+  private static List<String> locations(List<String> errors) {
+    return errors.stream()
+        .map(e -> e.contains(":") ? e.substring(0, e.indexOf(':')) : e)
+        .distinct()
+        .toList();
   }
 
   private void store(List<CloudEvent> events) {
@@ -367,8 +571,9 @@ class AuditBatchConsumer {
   }
 
   private static void deadLetter(Channel channel, long tag, RuntimeException cause) {
-    // A poison message names only id, type and pointers; a MongoDB message can contain the
-    // document.
+    // A poison message built by parseAndValidate or AuditIntake.verify carries only a validated
+    // UUID (or "<invalid>"), known event type and field pointers; a MongoDB message can contain
+    // the document.
     log.error(
         "Audit event dead-lettered: {}",
         cause instanceof PoisonEventException
