@@ -1,6 +1,8 @@
 package org.shp.messaging;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -8,6 +10,7 @@ import org.jspecify.annotations.Nullable;
 import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
 import org.shp.events.EventPublisher;
+import org.shp.events.StoredEvent;
 import org.springframework.amqp.rabbit.connection.ConnectionFactory;
 import org.springframework.amqp.rabbit.connection.CorrelationData;
 import org.springframework.amqp.support.AmqpHeaders;
@@ -35,7 +38,7 @@ public final class StreamEventPublisher implements EventPublisher {
    */
   static final String CONTENT_TYPE = "application/json";
 
-  private static final long CONFIRM_TIMEOUT_SECONDS = 10L;
+  private static final long CONFIRM_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(10);
 
   private final StreamBridge bridge;
   private final @Nullable ConnectionFactory connectionFactory;
@@ -51,13 +54,57 @@ public final class StreamEventPublisher implements EventPublisher {
 
   @Override
   public void publish(CloudEvent event) {
-    CorrelationData correlation =
-        publisherConfirmsEnabled() ? new CorrelationData(event.id()) : null;
-    if (!bridge.send(BINDING, toMessage(event, correlation))) {
-      throw new IllegalStateException("Bus did not accept event " + event.id());
-    }
+    CorrelationData correlation = correlation(event.id());
+    send(event.id(), toMessage(event, correlation));
     if (correlation != null) {
-      awaitConfirm(event, correlation);
+      awaitConfirm(event.id(), correlation, System.nanoTime() + CONFIRM_TIMEOUT_NANOS);
+    }
+  }
+
+  /** Sends every event first, then waits for each confirm under one shared deadline. */
+  @Override
+  public List<@Nullable RuntimeException> publishBatch(List<StoredEvent> events) {
+    var correlations = new ArrayList<@Nullable CorrelationData>(events.size());
+    RuntimeException sendFailure = null;
+    for (StoredEvent event : events) {
+      try {
+        CorrelationData correlation = correlation(event.id());
+        byte[] body = event.json().getBytes(StandardCharsets.UTF_8);
+        send(event.id(), toMessage(body, event.type(), correlation));
+        correlations.add(correlation);
+      } catch (RuntimeException e) {
+        sendFailure = e;
+        break;
+      }
+    }
+    long deadline = System.nanoTime() + CONFIRM_TIMEOUT_NANOS;
+    var results = new ArrayList<@Nullable RuntimeException>(events.size());
+    for (int i = 0; i < correlations.size(); i++) {
+      CorrelationData correlation = correlations.get(i);
+      RuntimeException failure = null;
+      if (correlation != null) {
+        try {
+          awaitConfirm(events.get(i).id(), correlation, deadline);
+          requireRouted(events.get(i).id(), correlation);
+        } catch (RuntimeException e) {
+          failure = e;
+        }
+      }
+      results.add(failure);
+    }
+    if (sendFailure != null) {
+      results.add(sendFailure);
+    }
+    return results;
+  }
+
+  private @Nullable CorrelationData correlation(String eventId) {
+    return publisherConfirmsEnabled() ? new CorrelationData(eventId) : null;
+  }
+
+  private void send(String eventId, Message<byte[]> message) {
+    if (!bridge.send(BINDING, message)) {
+      throw new IllegalStateException("Bus did not accept event " + eventId);
     }
   }
 
@@ -65,20 +112,36 @@ public final class StreamEventPublisher implements EventPublisher {
     return connectionFactory != null && connectionFactory.isPublisherConfirms();
   }
 
-  private static void awaitConfirm(CloudEvent event, CorrelationData correlation) {
+  /**
+   * A mandatory message that no queue takes is returned AND acked. Only the batch path (the
+   * PostgreSQL relay) keeps it waiting: {@code publish} is also used for types that no service
+   * consumes yet, which must not block their outbox.
+   */
+  private static void requireRouted(String eventId, CorrelationData correlation) {
+    var returned = correlation.getReturned();
+    if (returned != null) {
+      throw new IllegalStateException(
+          "Broker returned event " + eventId + ": " + returned.getReplyText());
+    }
+  }
+
+  private static void awaitConfirm(String eventId, CorrelationData correlation, long deadline) {
     CorrelationData.Confirm confirm;
     try {
-      confirm = correlation.getFuture().get(CONFIRM_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+      confirm =
+          correlation
+              .getFuture()
+              .get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
-      throw new IllegalStateException("Interrupted awaiting broker confirm for " + event.id(), e);
+      throw new IllegalStateException("Interrupted awaiting broker confirm for " + eventId, e);
     } catch (ExecutionException | TimeoutException e) {
-      throw new IllegalStateException("Broker did not confirm event " + event.id(), e);
+      throw new IllegalStateException("Broker did not confirm event " + eventId, e);
     }
     if (confirm == null || !confirm.ack()) {
       String reason = confirm != null ? confirm.reason() : "no confirm";
       throw new IllegalStateException(
-          "Broker nacked event " + event.id() + (reason != null ? ": " + reason : ""));
+          "Broker nacked event " + eventId + (reason != null ? ": " + reason : ""));
     }
   }
 
@@ -87,10 +150,16 @@ public final class StreamEventPublisher implements EventPublisher {
   }
 
   static Message<byte[]> toMessage(CloudEvent event, @Nullable CorrelationData correlation) {
+    return toMessage(
+        CloudEvents.toJson(event).getBytes(StandardCharsets.UTF_8), event.type(), correlation);
+  }
+
+  private static Message<byte[]> toMessage(
+      byte[] body, String type, @Nullable CorrelationData correlation) {
     MessageBuilder<byte[]> builder =
-        MessageBuilder.withPayload(CloudEvents.toJson(event).getBytes(StandardCharsets.UTF_8))
+        MessageBuilder.withPayload(body)
             .setHeader(MessageHeaders.CONTENT_TYPE, CONTENT_TYPE)
-            .setHeader(TYPE_HEADER, event.type());
+            .setHeader(TYPE_HEADER, type);
     if (correlation != null) {
       builder.setHeader(AmqpHeaders.PUBLISH_CONFIRM_CORRELATION, correlation);
     }

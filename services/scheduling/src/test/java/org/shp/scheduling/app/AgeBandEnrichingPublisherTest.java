@@ -19,6 +19,8 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
+import org.shp.events.EventPublisher;
+import org.shp.events.StoredEvent;
 import org.shp.scheduling.domain.AgeBandClient;
 
 /** SCH-23 (US-015): the relay adds {@code ageBand} to appointment-booked, without blocking it. */
@@ -130,5 +132,37 @@ class AgeBandEnrichingPublisherTest {
 
     assertThat(published).containsExactly(cancelled);
     assertThat(lookups).hasValue(0);
+  }
+
+  @Test
+  void aBatchRewritesOnlyTheBookedEvent() {
+    var forwarded = new ArrayList<StoredEvent>();
+    EventPublisher delegate =
+        new EventPublisher() {
+          @Override
+          public void publish(CloudEvent e) {
+            throw new AssertionError("batch expected");
+          }
+
+          @Override
+          public List<RuntimeException> publishBatch(List<StoredEvent> events) {
+            forwarded.addAll(events);
+            return java.util.Collections.nCopies(events.size(), null);
+          }
+        };
+    AgeBandClient client = id -> Optional.of("40-49");
+    var batching = new AgeBandEnrichingPublisher(delegate, client, Clock.systemUTC());
+    var other = stored(event("shp.scheduling.appointment-cancelled.v1"));
+    var booked = stored(event(AgeBandEnrichingPublisher.BOOKED));
+
+    assertThat(batching.publishBatch(List.of(other, booked))).containsExactly(null, null);
+
+    assertThat(forwarded.get(0)).isSameAs(other);
+    assertThat(forwarded.get(1).toCloudEvent().data().path("ageBand").asString())
+        .isEqualTo("40-49");
+  }
+
+  private static StoredEvent stored(CloudEvent e) {
+    return new StoredEvent(e.id(), e.type(), e.subject(), CloudEvents.toJson(e));
   }
 }

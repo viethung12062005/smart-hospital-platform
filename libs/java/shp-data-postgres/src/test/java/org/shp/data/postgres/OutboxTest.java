@@ -8,8 +8,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -19,6 +21,7 @@ import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
 import org.shp.events.EventPublisher;
 import org.shp.events.EventSchemas;
+import org.shp.events.StoredEvent;
 import org.shp.events.Uuids;
 
 class OutboxTest extends PostgresTestBase {
@@ -118,6 +121,82 @@ class OutboxTest extends PostgresTestBase {
     var got = pub.published.peek();
     assertThat(got).isEqualTo(original);
     assertThat(EventSchemas.validate(got)).isEmpty();
+  }
+
+  /** Confirms everything except the listed versions, like a bus that nacks single messages. */
+  static final class Nacking implements EventPublisher {
+    final List<List<Integer>> batches = new ArrayList<>();
+    final Set<Integer> nack = new HashSet<>();
+
+    @Override
+    public void publish(CloudEvent event) {
+      throw new AssertionError("the relay publishes in batches");
+    }
+
+    @Override
+    public List<RuntimeException> publishBatch(List<StoredEvent> events) {
+      var versions = new ArrayList<Integer>();
+      var results = new ArrayList<RuntimeException>();
+      for (StoredEvent e : events) {
+        int version = e.toCloudEvent().data().get("version").asInt();
+        versions.add(version);
+        results.add(nack.contains(version) ? new IllegalStateException("nack") : null);
+      }
+      batches.add(versions);
+      return results;
+    }
+  }
+
+  static CloudEvent sameSubject(CloudEvent e, String subject) {
+    return new CloudEvent(
+        e.specVersion(),
+        e.id(),
+        e.source(),
+        e.type(),
+        subject,
+        e.time(),
+        e.dataContentType(),
+        e.dataSchema(),
+        e.traceParent(),
+        e.data());
+  }
+
+  @Test
+  void onlyConfirmedRowsAreMarkedAndALaterEventOfTheSameSubjectWaits() {
+    var pub = new Nacking();
+    pub.nack.add(2);
+    add(evt(1), sameSubject(evt(2), "Appointment/x"), evt(3), sameSubject(evt(4), "Appointment/x"));
+    assertThatThrownBy(() -> relay(pub, 100).relayOnce())
+        .isInstanceOfSatisfying(
+            OutboxRelay.OutboxPublishException.class,
+            e -> assertThat(e).hasRootCauseMessage("nack"));
+    assertThat(pub.batches).containsExactly(List.of(1, 2, 3));
+    assertThat(count("SELECT count(*) FROM outbox WHERE published_at IS NOT NULL")).isEqualTo(2);
+    assertThat(count("SELECT count(*) FROM outbox WHERE published_at IS NULL AND attempts = 1"))
+        .isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM outbox WHERE published_at IS NULL AND attempts = 0"))
+        .isEqualTo(1);
+    pub.nack.clear();
+    pub.batches.clear();
+    assertThat(relay(pub, 100).relayOnce()).isEqualTo(2);
+    assertThat(pub.batches).containsExactly(List.of(2), List.of(4));
+  }
+
+  @Test
+  void crashBetweenPublishAndMarkLeavesEveryRowWaiting() {
+    var pub = new Recording();
+    EventPublisher crashing =
+        e -> {
+          if (!pub.published.isEmpty()) {
+            throw new AssertionError("process dies");
+          }
+          pub.publish(e);
+        };
+    add(evt(1), evt(2));
+    assertThatThrownBy(() -> relay(crashing, 100).relayOnce()).isInstanceOf(AssertionError.class);
+    assertThat(count("SELECT count(*) FROM outbox WHERE published_at IS NULL")).isEqualTo(2);
+    assertThat(relay(pub, 100).relayOnce()).isEqualTo(2);
+    assertThat(pub.versions()).containsExactly(1, 1, 2);
   }
 
   @Test

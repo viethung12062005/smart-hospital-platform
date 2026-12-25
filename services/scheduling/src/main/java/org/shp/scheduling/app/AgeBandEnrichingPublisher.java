@@ -3,12 +3,17 @@ package org.shp.scheduling.app;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 import org.shp.events.CloudEvent;
+import org.shp.events.CloudEvents;
 import org.shp.events.EventPublisher;
+import org.shp.events.StoredEvent;
 import org.shp.scheduling.domain.AgeBandClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -49,26 +54,58 @@ public final class AgeBandEnrichingPublisher implements EventPublisher {
 
   @Override
   public void publish(CloudEvent event) {
-    if (!BOOKED.equals(event.type()) || !(event.data() instanceof ObjectNode data)) {
-      delegate.publish(event);
-      return;
+    delegate.publish(needsBand(event) ? enrich(event) : event);
+  }
+
+  /** Only a booked event is parsed and written again; every other one keeps its stored JSON. */
+  @Override
+  public List<@Nullable RuntimeException> publishBatch(List<StoredEvent> events) {
+    var ready = new ArrayList<StoredEvent>(events.size());
+    RuntimeException failure = null;
+    for (StoredEvent stored : events) {
+      try {
+        ready.add(BOOKED.equals(stored.type()) ? enrich(stored) : stored);
+      } catch (RuntimeException e) {
+        failure = e;
+        break;
+      }
     }
-    ObjectNode enriched = data.deepCopy();
-    if (!enriched.hasNonNull("ageBand")) {
-      enriched.put("ageBand", band(data.path("patientId")));
+    var results = new ArrayList<@Nullable RuntimeException>(delegate.publishBatch(ready));
+    if (failure != null && results.size() == ready.size()) {
+      results.add(failure);
     }
-    delegate.publish(
-        new CloudEvent(
-            event.specVersion(),
-            event.id(),
-            event.source(),
-            event.type(),
-            event.subject(),
-            event.time(),
-            event.dataContentType(),
-            event.dataSchema(),
-            event.traceParent(),
-            (JsonNode) enriched));
+    return results;
+  }
+
+  private StoredEvent enrich(StoredEvent stored) {
+    CloudEvent event = stored.toCloudEvent();
+    if (!needsBand(event)) {
+      return stored;
+    }
+    return new StoredEvent(
+        stored.id(), stored.type(), stored.subject(), CloudEvents.toJson(enrich(event)));
+  }
+
+  private static boolean needsBand(CloudEvent event) {
+    return BOOKED.equals(event.type()) && event.data() instanceof ObjectNode;
+  }
+
+  private CloudEvent enrich(CloudEvent event) {
+    ObjectNode data = ((ObjectNode) event.data()).deepCopy();
+    if (!data.hasNonNull("ageBand")) {
+      data.put("ageBand", band(data.path("patientId")));
+    }
+    return new CloudEvent(
+        event.specVersion(),
+        event.id(),
+        event.source(),
+        event.type(),
+        event.subject(),
+        event.time(),
+        event.dataContentType(),
+        event.dataSchema(),
+        event.traceParent(),
+        (JsonNode) data);
   }
 
   private String band(JsonNode patientId) {
