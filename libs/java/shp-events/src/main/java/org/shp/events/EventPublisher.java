@@ -19,7 +19,8 @@ public interface EventPublisher {
    * publisher should override this too, or it loses that.
    *
    * @return one entry per attempted event, in order: {@code null} when the bus confirmed it,
-   *     otherwise why it did not. Events beyond the end of the list were not attempted.
+   *     otherwise why it did not. Events beyond the end of the list were not attempted. A failed
+   *     event does not stop an implementation from trying the others.
    */
   default List<@Nullable RuntimeException> publishBatch(List<StoredEvent> events) {
     var results = new ArrayList<@Nullable RuntimeException>(events.size());

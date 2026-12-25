@@ -110,6 +110,44 @@ class SchedulingApplicationTest {
   }
 
   @Test
+  void aBatchMarksOnlyTheEventsTheBrokerCouldRoute() {
+    String audit = "shp.audit.recorded.v1";
+    String booking = "shp.scheduling.appointment-no-show.v1";
+    var queue = amqp.declareQueue();
+    amqp.declareBinding(
+        new Binding(queue.getName(), Binding.DestinationType.QUEUE, "shp-events", booking, null));
+    CloudEvent routed =
+        CloudEvents.create("scheduling", booking, "Appointment/" + UUID.randomUUID(), Map.of());
+    CloudEvent unroutable =
+        CloudEvents.create("audit", audit, "Audit/" + UUID.randomUUID(), Map.of());
+    tx.executeWithoutResult(s -> {
+      outbox.add(unroutable);
+      outbox.add(routed);
+    });
+
+    await().atMost(Duration.ofSeconds(20)).until(() -> published(routed));
+    await()
+        .atMost(Duration.ofSeconds(20))
+        .until(() ->
+            jdbc.sql("SELECT attempts > 0 FROM outbox WHERE id = ?")
+                .param(UUID.fromString(unroutable.id()))
+                .query(Boolean.class)
+                .single());
+    assertThat(published(unroutable)).isFalse();
+
+    amqp.declareBinding(
+        new Binding(queue.getName(), Binding.DestinationType.QUEUE, "shp-events", audit, null));
+    await().atMost(Duration.ofSeconds(40)).until(() -> published(unroutable));
+  }
+
+  private boolean published(CloudEvent event) {
+    return jdbc.sql("SELECT published_at IS NOT NULL FROM outbox WHERE id = ?")
+        .param(UUID.fromString(event.id()))
+        .query(Boolean.class)
+        .single();
+  }
+
+  @Test
   void apiRequiresAToken() throws Exception {
     var r = get("/api/v1/anything");
     assertThat(r.statusCode()).isEqualTo(401);

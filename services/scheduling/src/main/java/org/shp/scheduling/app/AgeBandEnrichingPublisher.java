@@ -30,6 +30,7 @@ public final class AgeBandEnrichingPublisher implements EventPublisher {
   static final String BOOKED = "shp.scheduling.appointment-booked.v1";
   static final String UNKNOWN = "unknown";
   static final Duration TTL = Duration.ofHours(24);
+  static final Duration LOOKUP_BUDGET = Duration.ofSeconds(10);
   private static final int MAX_ENTRIES = 10_000;
   private static final Logger log = LoggerFactory.getLogger(AgeBandEnrichingPublisher.class);
 
@@ -57,22 +58,37 @@ public final class AgeBandEnrichingPublisher implements EventPublisher {
     delegate.publish(needsBand(event) ? enrich(event) : event);
   }
 
-  /** Only a booked event is parsed and written again; every other one keeps its stored JSON. */
+  /**
+   * Only a booked event is parsed and written again; every other one keeps its stored JSON. All
+   * look-ups of one batch share {@link #LOOKUP_BUDGET}, because the relay holds its row locks while
+   * they run. Rows not reached in time are left out and stay for the next round.
+   */
   @Override
   public List<@Nullable RuntimeException> publishBatch(List<StoredEvent> events) {
+    Instant deadline = clock.instant().plus(LOOKUP_BUDGET);
     var ready = new ArrayList<StoredEvent>(events.size());
-    RuntimeException failure = null;
+    var failures = new ArrayList<@Nullable RuntimeException>(events.size());
     for (StoredEvent stored : events) {
-      try {
-        ready.add(BOOKED.equals(stored.type()) ? enrich(stored) : stored);
-      } catch (RuntimeException e) {
-        failure = e;
+      if (clock.instant().isAfter(deadline)) {
         break;
       }
+      try {
+        ready.add(BOOKED.equals(stored.type()) ? enrich(stored) : stored);
+        failures.add(null);
+      } catch (RuntimeException e) {
+        failures.add(e);
+      }
     }
-    var results = new ArrayList<@Nullable RuntimeException>(delegate.publishBatch(ready));
-    if (failure != null && results.size() == ready.size()) {
-      results.add(failure);
+    var sent = delegate.publishBatch(ready).iterator();
+    var results = new ArrayList<@Nullable RuntimeException>(failures.size());
+    for (RuntimeException failure : failures) {
+      if (failure != null) {
+        results.add(failure);
+      } else if (sent.hasNext()) {
+        results.add(sent.next());
+      } else {
+        break;
+      }
     }
     return results;
   }

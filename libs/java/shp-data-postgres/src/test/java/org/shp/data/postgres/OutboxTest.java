@@ -1,5 +1,6 @@
 package org.shp.data.postgres;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -13,8 +14,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.shp.events.CloudEvent;
@@ -178,8 +181,97 @@ class OutboxTest extends PostgresTestBase {
         .isEqualTo(1);
     pub.nack.clear();
     pub.batches.clear();
-    assertThat(relay(pub, 100).relayOnce()).isEqualTo(2);
+    var next = relay(pub, 100);
+    assertThat(next.relayOnce()).isEqualTo(1);
+    assertThat(next.relayOnce()).isEqualTo(1);
     assertThat(pub.batches).containsExactly(List.of(2), List.of(4));
+  }
+
+  @Test
+  void versionTwoNeverOvertakesALockedVersionOne() throws Exception {
+    add(sameSubject(evt(1), "Appointment/x"), sameSubject(evt(2), "Appointment/x"), evt(3));
+    var locked = new CountDownLatch(1);
+    var release = new CountDownLatch(1);
+    var other = new Nacking();
+    try (var pool = Executors.newSingleThreadExecutor()) {
+      var a =
+          pool.submit(() ->
+              TX.executeWithoutResult(s -> {
+                JDBC.sql("SELECT id FROM outbox ORDER BY occurred_at LIMIT 1 FOR UPDATE")
+                    .query(String.class)
+                    .single();
+                locked.countDown();
+                try {
+                  release.await(20, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                  throw new IllegalStateException(e);
+                }
+              }));
+      assertThat(locked.await(20, TimeUnit.SECONDS)).isTrue();
+      assertThat(relay(other, 100).relayOnce()).isEqualTo(1);
+      assertThat(other.batches).containsExactly(List.of(3));
+      release.countDown();
+      a.get();
+    }
+  }
+
+  @Test
+  void oneUnroutableRowDoesNotHoldBackTheOthers() {
+    var pub = new Nacking();
+    pub.nack.add(1);
+    add(IntStream.rangeClosed(1, 151).mapToObj(OutboxTest::evt).toArray(CloudEvent[]::new));
+    var relay = relay(pub, 100);
+    assertThatThrownBy(relay::relayOnce).isInstanceOf(OutboxRelay.OutboxPublishException.class);
+    assertThat(relay.relayOnce()).isEqualTo(51); // the failed row is waiting
+    assertThat(count("SELECT count(*) FROM outbox WHERE published_at IS NULL")).isEqualTo(1);
+  }
+
+  @Test
+  void attemptsStopAtTheColumnMaximumAndConfirmedRowsStayMarked() {
+    var pub = new Nacking();
+    pub.nack.add(1);
+    add(evt(1), evt(2));
+    JDBC.sql("UPDATE outbox SET attempts = 32767").update();
+    assertThatThrownBy(() -> relay(pub, 100).relayOnce())
+        .isInstanceOf(OutboxRelay.OutboxPublishException.class);
+    assertThat(count("SELECT count(*) FROM outbox WHERE published_at IS NOT NULL")).isEqualTo(1);
+    assertThat(count("SELECT max(attempts) FROM outbox WHERE published_at IS NULL"))
+        .isEqualTo(32767);
+  }
+
+  @Test
+  void storedJsonIsRewrittenOnlyForForeignFieldsOrTheSizeLimit() {
+    var sent = new ArrayList<String>();
+    EventPublisher pub =
+        new EventPublisher() {
+          @Override
+          public void publish(CloudEvent event) {
+            throw new AssertionError("the relay publishes in batches");
+          }
+
+          @Override
+          public List<RuntimeException> publishBatch(List<StoredEvent> events) {
+            events.forEach(e -> sent.add(e.json()));
+            return new ArrayList<>(java.util.Collections.nCopies(events.size(), null));
+          }
+        };
+    // about 56 KiB compact, over 64 KiB once jsonb adds a space after every comma
+    var numbers = IntStream.range(0, 28_000).map(i -> 1).boxed().toList();
+    var big =
+        CloudEvents.create(
+            "scheduling", "shp.scheduling.appointment-cancelled.v1", "A/big", Map.of("n", numbers));
+    add(big);
+    add(evt(2));
+    JDBC.sql("UPDATE outbox SET payload = payload || '{\"extra\": \"x\"}' WHERE subject <> 'A/big'")
+        .update();
+    add(evt(3));
+
+    relay(pub, 100).relayOnce();
+
+    assertThat(sent).hasSize(3).noneMatch(json -> json.contains("extra"));
+    assertThat(sent).allMatch(json -> json.getBytes(UTF_8).length <= CloudEvents.MAX_BYTES);
+    assertThat(sent).contains(CloudEvents.toJson(big));
+    assertThat(sent).anyMatch(json -> json.contains("\": ")); // untouched: the jsonb text form
   }
 
   @Test

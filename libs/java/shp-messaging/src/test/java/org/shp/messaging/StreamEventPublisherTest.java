@@ -4,13 +4,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
@@ -43,7 +48,7 @@ class StreamEventPublisherTest {
     var bridge = mock(StreamBridge.class);
     var factory = mock(ConnectionFactory.class);
     when(factory.isPublisherConfirms()).thenReturn(true);
-    var sent = new ArrayList<Message<byte[]>>();
+    var sent = new CopyOnWriteArrayList<Message<byte[]>>();
     when(bridge.send(eq(StreamEventPublisher.BINDING), any(Object.class)))
         .thenAnswer(call -> {
           Message<byte[]> message = call.getArgument(1);
@@ -72,6 +77,64 @@ class StreamEventPublisherTest {
     assertThat(sent.get(0).getPayload())
         .isEqualTo(events.get(0).json().getBytes(StandardCharsets.UTF_8));
     assertThat(confirmer.isAlive()).isFalse();
+  }
+
+  @Test
+  void aFailedSendDoesNotStopTheOthersButADeadBusIsNotTriedForEveryEvent() {
+    var bridge = mock(StreamBridge.class);
+    var factory = mock(ConnectionFactory.class);
+    when(factory.isPublisherConfirms()).thenReturn(true);
+    var calls = new AtomicInteger();
+    when(bridge.send(eq(StreamEventPublisher.BINDING), any(Object.class)))
+        .thenAnswer(call -> {
+          if (calls.incrementAndGet() != 1) {
+            throw new IllegalStateException("channel closed");
+          }
+          confirm(call.getArgument(1), true);
+          return true;
+        });
+    var events =
+        IntStream.range(0, 10)
+            .mapToObj(i -> new StoredEvent("e" + i, "shp.a.b.v1", "A/" + i, "{}"))
+            .toList();
+
+    var results = new StreamEventPublisher(bridge, factory).publishBatch(events);
+
+    assertThat(results).hasSize(4);
+    assertThat(results.get(0)).isNull();
+    assertThat(results.subList(1, 4)).allMatch(e -> e.getMessage().contains("channel closed"));
+
+    calls.set(0);
+    doAnswer(
+            call -> {
+              if (calls.incrementAndGet() == 2) {
+                return false;
+              }
+              confirm(call.getArgument(1), true);
+              return true;
+            })
+        .when(bridge)
+        .send(eq(StreamEventPublisher.BINDING), any(Object.class));
+    var second = new StreamEventPublisher(bridge, factory).publishBatch(events);
+    assertThat(second).hasSize(10);
+    assertThat(second.get(1)).hasMessageContaining("did not accept");
+    assertThat(second.stream().filter(e -> e == null)).hasSize(9);
+  }
+
+  @Test
+  void withoutPublisherConfirmsNothingIsSentOrReportedAsSent() {
+    var bridge = mock(StreamBridge.class);
+    var event = new StoredEvent("e", "shp.a.b.v1", "A/1", "{}");
+
+    for (var publisher :
+        List.of(
+            new StreamEventPublisher(bridge),
+            new StreamEventPublisher(bridge, mock(ConnectionFactory.class)))) {
+      var results = publisher.publishBatch(List.of(event));
+      assertThat(results).hasSize(1);
+      assertThat(results.get(0)).hasMessageContaining("publisher-confirm-type");
+    }
+    verifyNoInteractions(bridge);
   }
 
   private static void confirm(Message<byte[]> message, boolean ack) {

@@ -162,6 +162,53 @@ class AgeBandEnrichingPublisherTest {
         .isEqualTo("40-49");
   }
 
+  @Test
+  void slowLookupsStopAtTheBatchBudgetAndTheRestIsNotAttempted() {
+    var now = new java.util.concurrent.atomic.AtomicReference<>(Instant.EPOCH);
+    Clock ticking =
+        new Clock() {
+          @Override
+          public java.time.ZoneId getZone() {
+            return ZoneOffset.UTC;
+          }
+
+          @Override
+          public Clock withZone(java.time.ZoneId zone) {
+            return this;
+          }
+
+          @Override
+          public Instant instant() {
+            return now.get();
+          }
+        };
+    AgeBandClient slow =
+        id -> {
+          now.set(now.get().plusSeconds(6));
+          return Optional.of("40-49");
+        };
+    EventPublisher delegate =
+        new EventPublisher() {
+          @Override
+          public void publish(CloudEvent e) {
+            throw new AssertionError("batch expected");
+          }
+
+          @Override
+          public List<RuntimeException> publishBatch(List<StoredEvent> events) {
+            return java.util.Collections.nCopies(events.size(), null);
+          }
+        };
+    var events =
+        java.util.stream.IntStream.range(0, 5)
+            .mapToObj(i -> stored(event(AgeBandEnrichingPublisher.BOOKED)))
+            .toList();
+
+    // two look-ups of 6 s pass the 10 s budget: the other three rows wait for the next round
+    assertThat(new AgeBandEnrichingPublisher(delegate, slow, ticking).publishBatch(events))
+        .hasSize(2);
+  }
+
   private static StoredEvent stored(CloudEvent e) {
     return new StoredEvent(e.id(), e.type(), e.subject(), CloudEvents.toJson(e));
   }

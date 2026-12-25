@@ -40,6 +40,9 @@ public final class StreamEventPublisher implements EventPublisher {
 
   private static final long CONFIRM_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(10);
 
+  private static final long SEND_BUDGET_NANOS = TimeUnit.SECONDS.toNanos(10);
+  private static final int MAX_SEND_FAILURES = 3;
+
   private final StreamBridge bridge;
   private final @Nullable ConnectionFactory connectionFactory;
 
@@ -61,39 +64,55 @@ public final class StreamEventPublisher implements EventPublisher {
     }
   }
 
-  /** Sends every event first, then waits for each confirm under one shared deadline. */
+  /**
+   * Sends every event first, then waits for each confirm under one shared deadline. Without
+   * correlated publisher confirms nothing is sent: a row must not be marked as published just
+   * because the channel took it. A send that fails does not stop the others; after {@value
+   * #MAX_SEND_FAILURES} failures in a row the bus is taken as down and the rest is not attempted.
+   */
   @Override
   public List<@Nullable RuntimeException> publishBatch(List<StoredEvent> events) {
-    var correlations = new ArrayList<@Nullable CorrelationData>(events.size());
-    RuntimeException sendFailure = null;
+    if (events.isEmpty()) {
+      return List.of();
+    }
+    if (!publisherConfirmsEnabled()) {
+      return List.of(
+          new IllegalStateException(
+              "Outbox batch needs RabbitMQ with spring.rabbitmq.publisher-confirm-type=correlated"));
+    }
+    long sendDeadline = System.nanoTime() + SEND_BUDGET_NANOS;
+    var correlations = new ArrayList<CorrelationData>(events.size());
+    var sendFailures = new ArrayList<@Nullable RuntimeException>(events.size());
+    int failedInRow = 0;
     for (StoredEvent event : events) {
+      if (failedInRow == MAX_SEND_FAILURES || System.nanoTime() > sendDeadline) {
+        break;
+      }
+      var correlation = new CorrelationData(event.id());
+      correlations.add(correlation);
       try {
-        CorrelationData correlation = correlation(event.id());
         byte[] body = event.json().getBytes(StandardCharsets.UTF_8);
         send(event.id(), toMessage(body, event.type(), correlation));
-        correlations.add(correlation);
+        sendFailures.add(null);
+        failedInRow = 0;
       } catch (RuntimeException e) {
-        sendFailure = e;
-        break;
+        sendFailures.add(e);
+        failedInRow++;
       }
     }
     long deadline = System.nanoTime() + CONFIRM_TIMEOUT_NANOS;
-    var results = new ArrayList<@Nullable RuntimeException>(events.size());
+    var results = new ArrayList<@Nullable RuntimeException>(correlations.size());
     for (int i = 0; i < correlations.size(); i++) {
-      CorrelationData correlation = correlations.get(i);
-      RuntimeException failure = null;
-      if (correlation != null) {
+      RuntimeException failure = sendFailures.get(i);
+      if (failure == null) {
         try {
-          awaitConfirm(events.get(i).id(), correlation, deadline);
-          requireRouted(events.get(i).id(), correlation);
+          awaitConfirm(events.get(i).id(), correlations.get(i), deadline);
+          requireRouted(events.get(i).id(), correlations.get(i));
         } catch (RuntimeException e) {
           failure = e;
         }
       }
       results.add(failure);
-    }
-    if (sendFailure != null) {
-      results.add(sendFailure);
     }
     return results;
   }
