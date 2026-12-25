@@ -5,9 +5,11 @@ import com.mongodb.client.ClientSession;
 import java.time.Clock;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.bson.Document;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.BulkOperations;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.data.mongodb.core.index.Index;
 import org.springframework.data.mongodb.core.query.Criteria;
@@ -62,6 +64,32 @@ public class AuditSpool {
             .setOnInsert("receivedAt", Date.from(clock.instant()))
             .setOnInsert("line", line),
         SPOOL);
+  }
+
+  private long lastReceived;
+
+  /**
+   * {@link #add} for a whole batch in one round trip; {@code lines} maps eventId to record, in
+   * arrival order. Each record gets its own millisecond so that order survives the sort.
+   */
+  public void addAll(String instance, Map<String, String> lines) {
+    if (lines.isEmpty()) {
+      return;
+    }
+    var bulk = mongo.bulkOps(BulkOperations.BulkMode.ORDERED, SPOOL);
+    lines.forEach((eventId, line) ->
+        bulk.upsert(
+            Query.query(Criteria.where("_id").is(eventId)),
+            new Update()
+                .setOnInsert("instance", instance)
+                .setOnInsert("receivedAt", nextReceivedAt())
+                .setOnInsert("line", line)));
+    bulk.execute();
+  }
+
+  private synchronized Date nextReceivedAt() {
+    lastReceived = Math.max(clock.millis(), lastReceived + 1);
+    return new Date(lastReceived);
   }
 
   public long count(String instance) {

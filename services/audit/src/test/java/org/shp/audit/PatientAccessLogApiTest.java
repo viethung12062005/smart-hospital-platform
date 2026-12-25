@@ -99,7 +99,7 @@ class PatientAccessLogApiTest {
   @Autowired Clock clock;
 
   @Autowired
-  @Qualifier("auditEvents")
+  @Qualifier("auditEvent")
   Consumer<Message<byte[]>> consumer;
 
   @TestConfiguration

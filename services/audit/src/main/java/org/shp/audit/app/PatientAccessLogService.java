@@ -108,6 +108,25 @@ public class PatientAccessLogService {
     return added;
   }
 
+  /** {@link #enqueue} for a whole batch, inside the same transaction. */
+  public void enqueueAll(List<CloudEvent> events) {
+    store.addPendingAll(entries(events), clock.instant().plus(REPAIR_DELAY));
+  }
+
+  /** {@link #onRecorded(CloudEvent)} for a whole committed batch. */
+  public void onRecordedAll(List<CloudEvent> events) {
+    List<PatientAccessLogEntry> entries = entries(events);
+    if (entries.isEmpty()) {
+      return;
+    }
+    store.addAll(entries);
+    store.removePendingAll(entries.stream().map(PatientAccessLogEntry::eventId).toList());
+  }
+
+  private List<PatientAccessLogEntry> entries(List<CloudEvent> events) {
+    return events.stream().flatMap(e -> toEntry(e.id(), e.data()).stream()).toList();
+  }
+
   /**
    * Projects entries whose direct projection failed; safe from several replicas because an entry is
    * idempotent. Stops at the first failure and postpones that entry, so an outage costs one attempt

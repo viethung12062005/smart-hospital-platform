@@ -35,6 +35,16 @@ container; the lock is created by IAC-12 in the cloud.
 batch to `WormAuditLog` when `shp.audit-batch.max-records` (5000) records wait or the oldest is `max-age` (60 s) old. Without blob
 settings the service starts, warns once and keeps the records in the spool. Design: `05-storage-audit-blob.md` §1.2.
 
+The binding consumes in batches (`AuditBatchConsumer`, up to 100 deliveries or until 50 ms pass without a new one): one
+transaction writes the inbox markers, spool records and pending projections of the batch with bulk writes, and a message is
+acknowledged only after that commit, so a crash redelivers it and the inbox drops it. A message that fails the envelope or
+schema checks is dead-lettered alone. If the batch transaction fails, its events are written one by one with
+`SHP_MESSAGING_IN_PROCESS_ATTEMPTS` attempts and only the failing ones are dead-lettered (`basic.nack`, so the dead letter
+carries `x-death` but no exception headers). `auditEvent` runs one message through the same code and is not bound (tests).
+
+Throughput benchmark (needs Docker, not part of the build), from the repository root:
+`mvn -B -pl services/audit -am test -Dtest=AuditThroughputBench -Daudit.bench=true -Dsurefire.failIfNoSpecifiedTests=false`
+
 ## Patient access log (A7 / A8)
 The intake transaction also puts each entry to project in `patient_access_log_pending`; after the commit the entry is written to
 `patient_access_log` and removed from the pending collection. `PatientAccessLogRepairJob` retries what is left every 5 s on its own

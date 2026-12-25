@@ -1,6 +1,8 @@
 package org.shp.audit.app;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import org.shp.audit.infra.AuditSpool;
 import org.shp.events.CloudEvent;
 import org.shp.messaging.Inbox;
@@ -63,12 +65,45 @@ public class AuditIntake {
     return first;
   }
 
-  public void onRecorded(CloudEvent event) {
+  /** Rejects an event whose record does not carry its own eventId. */
+  public void verify(CloudEvent event) {
     if (event.data() == null || !event.id().equals(event.data().path("eventId").asString(""))) {
 
       throw new PoisonEventException(event.id(), event.type(), List.of("data /eventId"));
     }
+  }
 
+  /**
+   * {@link #onRecorded} for verified, not yet processed events, with one write per collection. Must
+   * run inside the transaction that records their inbox markers.
+   */
+  public void recordAll(List<CloudEvent> events) {
+    Map<String, String> lines = new LinkedHashMap<>();
+    events.forEach(e -> lines.put(e.id(), e.data().toString()));
+    spool.addAll(instance, lines);
+    events.forEach(reviews::onRecorded);
+    if (accessLog != null) {
+      accessLog.enqueueAll(events);
+    }
+  }
+
+  /** The projection step of {@link #handleOnce} for a committed batch. */
+  public void projectAll(List<CloudEvent> events) {
+    if (accessLog != null) {
+      try {
+        accessLog.onRecordedAll(events);
+      } catch (RuntimeException e) {
+        // The audit records are safe and the pending markers are kept: the repair job retries.
+        log.warn(
+            "Patient access log projection failed for {} events, will retry: {}",
+            events.size(),
+            e.getClass().getSimpleName());
+      }
+    }
+  }
+
+  public void onRecorded(CloudEvent event) {
+    verify(event);
     spool.add(event.id(), instance, event.data().toString());
 
     reviews.onRecorded(event);
