@@ -99,8 +99,9 @@ class DisconnectAuditTest {
       socket.getOutputStream().write(head.getBytes(StandardCharsets.US_ASCII));
       assertThat(ClosedConnection.ARRIVED.tryAcquire(10, TimeUnit.SECONDS)).isTrue();
       socket.setSoLinger(true, 0); // close with a reset, so the server's write fails
+    } finally {
+      ClosedConnection.DROPPED.release();
     }
-    ClosedConnection.DROPPED.release();
 
     assertThat(onlyOutcome()).isEqualTo("success");
     // Proof that the write really failed: without it the outcome says nothing.

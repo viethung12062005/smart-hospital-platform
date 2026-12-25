@@ -82,6 +82,7 @@ class ErrorWriterAfterStreamTest {
     var req = new MockHttpServletRequest("GET", "/api/v1/half-written");
     var res = new MockHttpServletResponse();
     res.setHeader("X-Earlier-Filter", "kept");
+    res.setContentLength(5);
     res.getOutputStream()
         .write("{\"prefix\":\"PARTIAL-LEAK-MARKER".getBytes(StandardCharsets.UTF_8));
 
@@ -95,6 +96,7 @@ class ErrorWriterAfterStreamTest {
     JsonNode json = CloudEvents.JSON.readTree(body);
     assertThat(json.get("code").asString()).isEqualTo("internal-error");
     assertThat(json.get("status").asInt()).isEqualTo(500);
+    assertThat(res.getContentLength()).isEqualTo(res.getContentAsByteArray().length);
   }
 
   @TestConfiguration
