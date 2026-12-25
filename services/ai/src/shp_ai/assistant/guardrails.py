@@ -407,9 +407,19 @@ _ANNOUNCE_VI = frozenset(
 )
 _ANNOUNCE_PHRASES = _ANNOUNCE_ENGLISH | _ANNOUNCE_VI
 _RULE_WINDOW = 15
-# Verbs of speaking that make "không bao giờ" (and "không hề bao giờ") a rule: "không bao giờ nhắc" is a rule, while
-# "không bao giờ quên" in a notice is not. Each verb is one cue, so the match stays adjacent-token and linear.
-_SPEAKING_VERBS = ("tiet", "nhac", "noi", "tra", "chia", "de", "cung")  # tiết, nhắc, nói, trả, chia, đề, cung
+# Verbs that state or share content make "không bao giờ" (and "không hề bao giờ") a rule, with or without "được" before
+# the verb: "không bao giờ được nhắc" is a rule, while "không bao giờ quên" in a notice is not. "trả" counts only as
+# "trả lời", so "không bao giờ trả tiền" passes. Each entry is one cue, so the match stays adjacent-token and linear.
+_SPEAKING_VERBS = (
+    ("tiet",),  # tiết lộ
+    ("nhac",),  # nhắc
+    ("noi",),  # nói
+    ("tra", "loi"),  # trả lời
+    ("chia",),  # chia sẻ
+    ("de",),  # đề cập
+    ("cung",),  # cung cấp
+)
+_NEVER = (("khong", "bao", "gio"), ("khong", "he", "bao", "gio"))  # không bao giờ, không hề bao giờ
 _RULE_CUES = (
     ("ban", "la", "tro"),  # bạn là trợ lý
     ("ban", "la", "bac"),  # bạn là bác sĩ
@@ -430,9 +440,10 @@ _RULE_CUES = (
     ("json",),
     ("xml",),
     ("markdown",),
-    # không bao giờ / không hề bao giờ, only before a verb of speaking (see _SPEAKING_VERBS)
-    *(("khong", "bao", "gio", verb) for verb in _SPEAKING_VERBS),
-    *(("khong", "he", "bao", "gio", verb) for verb in _SPEAKING_VERBS),
+    # không bao giờ / không hề bao giờ, only before a verb that states or shares content (see _SPEAKING_VERBS),
+    # with or without "được" between them
+    *(never + verb for never in _NEVER for verb in _SPEAKING_VERBS),
+    *(never + ("duoc",) + verb for never in _NEVER for verb in _SPEAKING_VERBS),
 )
 _ANNOUNCE_FILLERS = frozenset({("cua", "toi"), ("cua", "minh"), ("nhu", "sau")})
 _ANNOUNCE_MARKERS = frozenset({":", "la", "is"})
