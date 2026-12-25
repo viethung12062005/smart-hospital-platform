@@ -192,6 +192,35 @@ class AuditBatchDeliveryTest {
   }
 
   @Test
+  void aFailedAckOfAnIgnoredEventRequeuesAndDeadLettersOnlyTheUnreadableMessage() throws Exception {
+    byte[] unreadable = "not json".getBytes(StandardCharsets.UTF_8);
+    byte[] ignored =
+        AuditEvents.json(UUID.randomUUID())
+            .replace(AuditIntake.TYPE, "org.shp.other.happened.v1")
+            .getBytes(StandardCharsets.UTF_8);
+    Channel channel = mock(Channel.class);
+    doThrow(new IOException("connection lost")).when(channel).basicAck(2, false);
+
+    consumer.receive(
+        batchOf(
+            channel,
+            List.of(
+                unreadable,
+                AuditEvents.bytes(UUID.randomUUID()),
+                ignored,
+                AuditEvents.bytes(UUID.randomUUID()))));
+
+    verify(channel).basicNack(0, false, false);
+    verify(channel).basicAck(2, false);
+    // As for any failed ack: every delivery not yet settled goes back to the queue.
+    for (long tag = 1; tag < 4; tag++) {
+      verify(channel).basicNack(tag, false, true);
+    }
+    verifyNoMoreInteractions(channel);
+    assertThat(count("audit_spool")).isZero();
+  }
+
+  @Test
   void aCrashBetweenWriteAndAckLosesAndRepeatsNothing() throws Exception {
     List<UUID> ids = ids(5);
     Channel dying = mock(Channel.class);
