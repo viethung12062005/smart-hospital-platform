@@ -275,3 +275,47 @@ def test_not_started_error_from_http_handler_releases_slot_once() -> None:
     finally:
         for _ in range(free):
             embedder._query_slots.release()
+
+
+@pytest.fixture(scope="module")
+def _kb_index() -> tuple[MemoryIndex, str]:
+    index = MemoryIndex()
+    rag.build_index(index, HashingEmbedder(dimensions=2))
+    return index, rag.questions()[0].question
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (b"not json", "malformed ollama response"),
+        (b"[]", "malformed ollama response"),
+        (b"null", "malformed ollama response"),
+        (b"{}", "malformed ollama response"),
+        (b'{"embeddings": []}', "malformed ollama response"),
+        (b'{"embeddings": [[0.5, 0.25], [0.5, 0.25]]}', "malformed ollama response"),
+        (b'{"embeddings": ["ab"]}', "malformed ollama response"),
+        (b'{"embeddings": [["0.5", 0.25]]}', "malformed ollama response"),
+        (b'{"embeddings": [[true, 0.25]]}', "malformed ollama response"),
+        (b'{"embeddings": [[NaN, 0.25]]}', "malformed ollama response"),
+        (b'{"embeddings": [[Infinity, 0.25]]}', "malformed ollama response"),
+        (b'{"embeddings": [[0.5]]}', "wrong embedding dimensions"),
+    ],
+)
+def test_malformed_ollama_response_falls_back_to_bm25(
+    _kb_index: tuple[MemoryIndex, str],
+    body: bytes,
+    expected: str,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body, headers={"content-type": "application/json"})
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    embedder = OllamaEmbedder("http://ollama", dimensions=2, http=http, query_timeout=1.0)
+
+    with pytest.raises(EmbeddingError) as exc_info:
+        embedder.embed_query("q")
+    assert str(exc_info.value) == expected
+
+    index, question = _kb_index
+    found = retrieve(index, embedder, question, Scope("doctor", ("cardiology",)))
+    assert found.mode == "keyword-only"

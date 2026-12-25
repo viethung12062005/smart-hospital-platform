@@ -101,10 +101,34 @@ class OllamaEmbedder:
             raise EmbeddingError(type(exc).__name__) from exc
         if res.status_code != 200:
             raise EmbeddingError(f"ollama {res.status_code}")
-        vectors = res.json().get("embeddings")
-        if not isinstance(vectors, list) or any(len(v) != self.dimensions for v in vectors):
-            raise EmbeddingError("wrong embedding dimensions")
-        return [[float(x) for x in v] for v in vectors]
+        try:
+            payload = res.json()
+        except ValueError as exc:
+            raise EmbeddingError("malformed ollama response") from exc
+        if not isinstance(payload, dict):
+            raise EmbeddingError("malformed ollama response")
+        vectors = payload.get("embeddings")
+        if not isinstance(vectors, list) or len(vectors) != len(batch):
+            raise EmbeddingError("malformed ollama response")
+        out: list[list[float]] = []
+        for v in vectors:
+            if not isinstance(v, list):
+                raise EmbeddingError("malformed ollama response")
+            if len(v) != self.dimensions:
+                raise EmbeddingError("wrong embedding dimensions")
+            row: list[float] = []
+            for x in v:
+                if isinstance(x, bool) or not isinstance(x, (int, float)):
+                    raise EmbeddingError("malformed ollama response")
+                try:
+                    val = float(x)
+                except OverflowError as exc:
+                    raise EmbeddingError("malformed ollama response") from exc
+                if not math.isfinite(val):
+                    raise EmbeddingError("malformed ollama response")
+                row.append(val)
+            out.append(row)
+        return out
 
 
 _WORD = re.compile(r"\w+", re.UNICODE)
