@@ -217,22 +217,24 @@ class AuditBatchConsumer {
           CloudEvent event =
               parseAndValidate(
                   MessageBuilder.withPayload((byte[]) payloads.get(i)).copyHeaders(own).build());
-          if (event == null) {
-            acks.ack(tag);
+          if (event != null) {
+            Span span = startConsumeSpan(event);
+            try {
+              intake.verify(event);
+            } catch (RuntimeException e) {
+              span.setStatus(StatusCode.ERROR);
+              span.end();
+              throw e;
+            }
+            parsed.add(new Delivery(tag, event, span));
             continue;
           }
-          Span span = startConsumeSpan(event);
-          try {
-            intake.verify(event);
-          } catch (RuntimeException e) {
-            span.setStatus(StatusCode.ERROR);
-            span.end();
-            throw e;
-          }
-          parsed.add(new Delivery(tag, event, span));
         } catch (RuntimeException e) {
           deadLetter(acks, tag, e);
+          continue;
         }
+        // An ignored event. Outside the try: a failing ack means redelivery, never a dead letter.
+        acks.ack(tag);
       }
       if (parsed.isEmpty()) {
         return;
