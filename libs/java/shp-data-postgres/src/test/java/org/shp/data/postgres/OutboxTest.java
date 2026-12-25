@@ -84,6 +84,10 @@ class OutboxTest extends PostgresTestBase {
     return new OutboxRelay(JDBC, TX, p, Clock.systemUTC(), batch, Duration.ofSeconds(1));
   }
 
+  OutboxRelay relayAt(EventPublisher p, Instant now) {
+    return new OutboxRelay(JDBC, TX, p, new MutableClock(now), 100, Duration.ofSeconds(1));
+  }
+
   void add(CloudEvent... events) {
     TX.executeWithoutResult(s -> List.of(events).forEach(outbox::add));
   }
@@ -182,7 +186,7 @@ class OutboxTest extends PostgresTestBase {
         .isEqualTo(1);
     pub.nack.clear();
     pub.batches.clear();
-    var next = relay(pub, 100);
+    var next = relayAt(pub, Instant.now().plusSeconds(2));
     assertThat(next.relayOnce()).isEqualTo(1);
     assertThat(next.relayOnce()).isEqualTo(1);
     assertThat(pub.batches).containsExactly(List.of(2), List.of(4));
@@ -331,8 +335,9 @@ class OutboxTest extends PostgresTestBase {
                 .single())
         .isZero();
     pub.failOnVersion = null; // bus is back
-    assertThat(relay(pub, 100).relayOnce()).isEqualTo(2);
-    assertThat(pub.versions()).containsExactly(1, 2, 3);
+    assertThat(relayAt(pub, Instant.now().plusSeconds(2)).relayOnce()).isEqualTo(2);
+    // another subject's row that was already waiting its turn goes before the retry
+    assertThat(pub.versions()).containsExactly(1, 3, 2);
   }
 
   @Test
@@ -439,39 +444,116 @@ class OutboxTest extends PostgresTestBase {
   }
 
   @Test
-  void blockedSubjectsCapStopsImmediateContinuationAndEvictsExpiredEntries() {
+  void aWaitingHeadKeepsItsSubjectInOrderWithoutHidingOtherRows() {
     var pub = new Nacking();
-    for (int i = 1; i <= 5; i++) {
-      pub.nack.add(i);
+    pub.nack.add(1);
+    var clock = new MutableClock(T0.plusSeconds(10_000));
+    var relay = new OutboxRelay(JDBC, TX, pub, clock, 2, Duration.ofSeconds(1));
+    add(evt(1));
+    // more later events of the failed subject than the candidate window holds
+    add(
+        IntStream.rangeClosed(2, 1101)
+            .mapToObj(i -> sameSubject(evt(i), evt(1).subject()))
+            .toArray(CloudEvent[]::new));
+    assertThatThrownBy(relay::relayOnce).isInstanceOf(OutboxRelay.OutboxPublishException.class);
+    add(evt(1102));
+    assertThat(relay.relayOnce()).isEqualTo(1);
+    assertThat(pub.batches).containsExactly(List.of(1), List.of(1102));
+    assertThat(relay.relayOnce()).isZero();
+    // the route is back: the head goes first, although all later events are older than its retry
+    pub.nack.clear();
+    pub.batches.clear();
+    clock.now = clock.now.plusSeconds(1);
+    for (int i = 0; i < 3; i++) {
+      assertThat(relay.relayOnce()).isEqualTo(1);
     }
-    add(IntStream.rangeClosed(1, 5).mapToObj(OutboxTest::evt).toArray(CloudEvent[]::new));
-    var clock = new MutableClock(T0);
-    var r = new OutboxRelay(JDBC, TX, pub, clock, 2, Duration.ofSeconds(1), 3);
+    assertThat(pub.batches).containsExactly(List.of(1), List.of(2), List.of(3));
+  }
 
-    // Round 1: rows 1, 2 deferred (waiting=2 < 3) -> continueImmediately=true
-    assertThatThrownBy(r::relayOnce)
-        .isInstanceOfSatisfying(
-            OutboxRelay.OutboxPublishException.class,
-            e -> assertThat(e.continueImmediately()).isTrue());
-    // Round 2: row 3 deferred (waiting=3), row 4 hits cap -> continueImmediately=false
-    assertThatThrownBy(r::relayOnce)
-        .isInstanceOfSatisfying(
-            OutboxRelay.OutboxPublishException.class,
-            e -> assertThat(e.continueImmediately()).isFalse());
+  @Test
+  void anOlderEventCommittedAfterALaterOneFailedIsNotStuck() {
+    var pub = new Nacking();
+    pub.nack.add(2);
+    var clock = new MutableClock(T0.plusSeconds(10_000));
+    var relay = new OutboxRelay(JDBC, TX, pub, clock, 10, Duration.ofSeconds(1));
+    add(sameSubject(evt(2), "Appointment/x"));
+    assertThatThrownBy(relay::relayOnce).isInstanceOf(OutboxRelay.OutboxPublishException.class);
+    add(sameSubject(evt(1), "Appointment/x"));
+    pub.nack.clear();
+    pub.batches.clear();
+    assertThat(relay.relayOnce()).isEqualTo(1);
+    clock.now = clock.now.plusSeconds(1);
+    assertThat(relay.relayOnce()).isEqualTo(1);
+    assertThat(pub.batches).containsExactly(List.of(1), List.of(2));
+  }
 
-    // Once rows 1..3 expire, evicting expired entries makes room for newly failing subjects
-    clock.now = clock.now.plusSeconds(2);
-    pub.nack.remove(1);
-    pub.nack.remove(2);
-    pub.nack.remove(3);
-    assertThat(r.relayOnce()).isEqualTo(2); // rows 1, 2 published
-    assertThatThrownBy(r::relayOnce)
-        .isInstanceOfSatisfying(
-            OutboxRelay.OutboxPublishException.class,
-            e -> {
-              assertThat(e.publishedBeforeFailure()).isEqualTo(1); // row 3 published, row 4 nacked
-              assertThat(e.continueImmediately()).isTrue();
-            });
+  @Test
+  void aRestartedRelayKeepsTheRetryTime() {
+    var pub = new Nacking();
+    pub.nack.add(1);
+    Instant now = T0.plusSeconds(10_000);
+    add(evt(1));
+    assertThatThrownBy(() -> relayAt(pub, now).relayOnce())
+        .isInstanceOf(OutboxRelay.OutboxPublishException.class);
+    assertThat(count("SELECT extract(epoch FROM next_attempt_at)::bigint FROM outbox"))
+        .isEqualTo(now.getEpochSecond() + 1);
+    pub.nack.clear();
+    assertThat(relayAt(pub, now.plusMillis(999)).relayOnce()).isZero();
+    assertThat(relayAt(pub, now.plusSeconds(1)).relayOnce()).isEqualTo(1);
+  }
+
+  @Test
+  void twoRelaysShareTheRetryTimesAndTryARefusedRowOnce() throws Exception {
+    var pub = new Nacking();
+    IntStream.rangeClosed(1, 100).forEach(pub.nack::add);
+    add(IntStream.rangeClosed(1, 200).mapToObj(OutboxTest::evt).toArray(CloudEvent[]::new));
+    var clock = new MutableClock(T0.plusSeconds(10_000));
+    try (var pool = Executors.newFixedThreadPool(2)) {
+      List<Future<?>> futures = new ArrayList<>();
+      for (int i = 0; i < 2; i++) {
+        var relay = new OutboxRelay(JDBC, TX, pub, clock, 10, Duration.ofSeconds(1));
+        futures.add(
+            pool.submit(() -> {
+              for (int round = 0; round < 40; round++) {
+                try {
+                  relay.relayOnce();
+                } catch (OutboxRelay.OutboxPublishException e) {
+                  // the refused rows
+                }
+              }
+            }));
+      }
+      for (var f : futures) {
+        f.get();
+      }
+    }
+    assertThat(pub.batches.stream().flatMap(List::stream).toList())
+        .hasSize(200)
+        .doesNotHaveDuplicates();
+    assertThat(count("SELECT count(*) FROM outbox WHERE published_at IS NOT NULL")).isEqualTo(100);
+    assertThat(count("SELECT count(*) FROM outbox WHERE published_at IS NULL AND attempts = 1"))
+        .isEqualTo(100);
+  }
+
+  @Test
+  void manyMoreRefusedRowsThanTheWindowDoNotStarveTheRowBehindThem() {
+    var pub = new Nacking();
+    IntStream.rangeClosed(1, 3000).forEach(pub.nack::add);
+    add(IntStream.rangeClosed(1, 3001).mapToObj(OutboxTest::evt).toArray(CloudEvent[]::new));
+    // a slow relay: the first backoffs have expired long before it reaches the last row
+    var clock = new MutableClock(T0.plusSeconds(10_000));
+    var relay = new OutboxRelay(JDBC, TX, pub, clock, 10, Duration.ofSeconds(1));
+    int sent = 0;
+    for (int round = 0; round < 320 && sent == 0; round++) {
+      try {
+        sent = relay.relayOnce();
+      } catch (OutboxRelay.OutboxPublishException e) {
+        sent = e.publishedBeforeFailure();
+      }
+      clock.now = clock.now.plusSeconds(1);
+    }
+    assertThat(sent).isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM outbox WHERE published_at IS NOT NULL")).isEqualTo(1);
   }
 
   @Test

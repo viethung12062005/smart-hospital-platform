@@ -138,6 +138,19 @@ class SchedulingApplicationTest {
   }
 
   @Test
+  void theOutboxRetryIndexesAreOnTheServiceTable() {
+    // The service works in scheduling.outbox, not in the platform copy in public.
+    assertThat(
+            jdbc.sql(
+                    "SELECT indexname FROM pg_indexes"
+                        + " WHERE schemaname = 'scheduling' AND tablename = 'outbox'")
+                .query(String.class)
+                .list())
+        .contains(
+            "ix_outbox_unpublished_subject", "ix_outbox_retry_due", "ix_outbox_retry_subject");
+  }
+
+  @Test
   void outboxEventsArePublishedToTheBus() {
     // A returned (unroutable) event stays in the outbox, so bind a queue as a consumer would.
     var queue = amqp.declareQueue();
