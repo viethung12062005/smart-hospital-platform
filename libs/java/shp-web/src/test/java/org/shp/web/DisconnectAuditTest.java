@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.shp.events.audit.InMemoryAuditSink;
@@ -53,15 +54,35 @@ class DisconnectAuditTest {
   @Autowired TestApp.FakeLinks links;
   @Autowired InMemoryAuditSink audit;
 
+  private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
+  private final Logger handler = (Logger) LoggerFactory.getLogger(ShpExceptionHandler.class);
+  private Level previousLevel;
+
   @BeforeEach
   void reset() {
     audit.clear();
+    ClosedConnection.ARRIVED.drainPermits();
+    ClosedConnection.DROPPED.drainPermits();
     links.links.put("pat", new IdentityLink("Patient", PATIENT, false));
+    logs.list.clear();
+    logs.start();
+    previousLevel = handler.getLevel();
+    handler.addAppender(logs);
+    handler.setLevel(Level.DEBUG);
+  }
+
+  @AfterEach
+  void restoreLogger() {
+    handler.detachAppender(logs);
+    handler.setLevel(previousLevel);
+    logs.stop();
   }
 
   @Test
   void disconnectBeforeTheCommitIsAuditedAsSuccess() throws Exception {
     assertThat(outcomeWhenClientIsGone("before-commit")).isEqualTo("success");
+    // Proof that the write really failed: without it the outcome says nothing.
+    assertThat(logs.list).extracting(ILoggingEvent::getLevel).containsExactly(Level.DEBUG);
   }
 
   /** No simulated stream: the client resets the connection while the request is being served. */
@@ -73,11 +94,6 @@ class DisconnectAuditTest {
             + "\r\n"
             + ClosedConnection.HEADER
             + ": socket\r\n\r\n";
-    var logs = new ListAppender<ILoggingEvent>();
-    var handler = (Logger) LoggerFactory.getLogger(ShpExceptionHandler.class);
-    logs.start();
-    handler.addAppender(logs);
-    handler.setLevel(Level.DEBUG);
     int port = Integer.parseInt(env.getProperty("local.server.port"));
     try (var socket = new Socket("localhost", port)) {
       socket.getOutputStream().write(head.getBytes(StandardCharsets.US_ASCII));
@@ -86,11 +102,7 @@ class DisconnectAuditTest {
     }
     ClosedConnection.DROPPED.release();
 
-    String outcome = onlyOutcome();
-    handler.detachAppender(logs);
-    handler.setLevel(null);
-
-    assertThat(outcome).isEqualTo("success");
+    assertThat(onlyOutcome()).isEqualTo("success");
     // Proof that the write really failed: without it the outcome says nothing.
     assertThat(logs.list).extracting(ILoggingEvent::getLevel).containsExactly(Level.DEBUG);
   }

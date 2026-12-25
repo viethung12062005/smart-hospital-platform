@@ -191,6 +191,23 @@ public class TestApp {
       throw new IllegalStateException("secret patient Nguyen Van A 0901234567");
     }
 
+    @com.fasterxml.jackson.annotation.JsonPropertyOrder({"prefix", "broken"})
+    static final class HalfWritten {
+      public String getPrefix() {
+        return "PARTIAL-LEAK-MARKER-" + "a".repeat(9000);
+      }
+
+      public String getBroken() {
+        throw new IllegalStateException("serialization boom");
+      }
+    }
+
+    @GetMapping("/api/v1/half-written")
+    @RequireShpAuthz(resource = "Slot", action = "read")
+    HalfWritten halfWritten() {
+      return new HalfWritten();
+    }
+
     @GetMapping("/api/v1/patients/{id}")
     @RequireShpAuthz(resource = "Patient", action = "read", context = "patientFacts")
     Map<String, String> patient(@PathVariable String id) {

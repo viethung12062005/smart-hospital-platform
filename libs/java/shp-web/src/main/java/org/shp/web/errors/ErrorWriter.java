@@ -4,6 +4,7 @@ import io.opentelemetry.api.trace.Span;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -27,6 +28,8 @@ public final class ErrorWriter {
       String detail,
       Duration retryAfter)
       throws IOException {
+    // Discards a partly written body; throws IllegalStateException if already committed.
+    res.resetBuffer();
     String traceId = traceId();
     String message =
         detail != null ? detail : wantsEnglish(req) ? info.messageEn() : info.messageVi();
@@ -69,7 +72,8 @@ public final class ErrorWriter {
       problem.put("traceId", traceId);
       body = problem;
     }
-    res.getWriter().write(CloudEvents.JSON.writeValueAsString(body));
+    res.getOutputStream()
+        .write(CloudEvents.JSON.writeValueAsString(body).getBytes(StandardCharsets.UTF_8));
   }
 
   static String traceId() {
