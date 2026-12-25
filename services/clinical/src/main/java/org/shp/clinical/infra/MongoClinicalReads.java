@@ -282,12 +282,12 @@ public class MongoClinicalReads implements ClinicalReads {
         Boolean.TRUE.equals(search.getBoolean("active")));
   }
 
-  /** {@code via} is the type of the most recent source that is not cancelled. */
   private static boolean endedStatus(Document source) {
     String status = source.getString("status");
     return status != null && CareRelationship.ENDED.contains(status);
   }
 
+  /** {@code via} is the type of the most recent source that is not ended. */
   static CareRow toCare(Document d) {
     String via =
         d.getList("sources", Document.class, List.of()).stream()
