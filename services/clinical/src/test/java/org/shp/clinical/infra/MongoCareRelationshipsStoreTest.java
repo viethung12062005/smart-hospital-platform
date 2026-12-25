@@ -1,6 +1,7 @@
 package org.shp.clinical.infra;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
@@ -12,12 +13,21 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.shp.clinical.app.CareRelationshipService;
 import org.shp.clinical.domain.CareRelationship;
+import org.shp.data.mongo.MongoInbox;
+import org.shp.data.mongo.MongoMessaging;
+import org.shp.events.CloudEvent;
 import org.shp.events.CloudEvents;
 import org.shp.events.Uuids;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.mongodb.MongoTransactionManager;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.SimpleMongoClientDatabaseFactory;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mongodb.MongoDBContainer;
@@ -41,6 +51,9 @@ class MongoCareRelationshipsStoreTest {
           .withReplicaSet();
 
   static MongoClient client;
+  static MongoTemplate mongo;
+  static CareRelationshipService service;
+  static MongoInbox inbox;
   static MongoCareRelationships store;
   static MongoClinicalReads reads;
 
@@ -55,13 +68,29 @@ class MongoCareRelationshipsStoreTest {
         "/tmp/mongo-clinical.js");
     var run =
         DB.execInContainer(
-            "mongosh", "--quiet", "mongodb://localhost:27017/care_test", "/tmp/mongo-clinical.js");
+            "mongosh", "--quiet", "mongodb://localhost:27017/clinical", "/tmp/mongo-clinical.js");
     assertThat(run.getExitCode()).as(run.getStdout() + run.getStderr()).isZero();
 
     client = MongoClients.create(DB.getReplicaSetUrl());
-    var mongo = new MongoTemplate(client, "care_test");
+    var factory = new SimpleMongoClientDatabaseFactory(client, "clinical");
+    mongo = new MongoTemplate(factory);
     store = new MongoCareRelationships(mongo);
     reads = new MongoClinicalReads(mongo);
+    service = new CareRelationshipService(store);
+    inbox =
+        new MongoInbox(
+            mongo,
+            new TransactionTemplate(new MongoTransactionManager(factory)),
+            Clock.fixed(NOW, ZoneOffset.UTC));
+    if (!mongo.collectionExists(MongoMessaging.INBOX)) {
+      mongo.createCollection(MongoMessaging.INBOX); // as the service does at startup
+    }
+  }
+
+  @BeforeEach
+  void clean() {
+    mongo.remove(new Query(), MongoCareRelationships.COLLECTION);
+    mongo.remove(new Query(), MongoMessaging.INBOX);
   }
 
   @AfterAll
@@ -82,35 +111,88 @@ class MongoCareRelationshipsStoreTest {
     assertThat(reads.careRelationship("p9", "q9", NOW)).isEmpty();
   }
 
+  /** Without this the other tests could pass against a database that has no validator. */
+  @Test
+  void theContractValidatorRejectsADocumentOutsideTheSchema() {
+    var bad =
+        CareRelationship.empty("p8", "q8")
+            .with(new CareRelationship.Source("unknown-type", "a8", "booked", START_1, 1));
+
+    assertThatThrownBy(() -> store.save(bad))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .hasMessageContaining("Document failed validation");
+    assertThat(store.find("p8", "q8")).isEmpty();
+  }
+
   @Test
   void rescheduleToAnotherPractitionerMovesCare() {
-    var service = new CareRelationshipService(store);
-    ObjectNode booked = CloudEvents.JSON.createObjectNode();
-    booked.put("appointmentId", "a1");
-    booked.put("practitionerId", "p1");
-    booked.put("patientId", "q1");
-    booked.put("start", START_1.toString());
-    booked.put("version", 1);
-    handle(service, CareRelationshipService.BOOKED, booked);
+    deliver(booked("p1", "a1", START_1));
     assertThat(reads.careRelationship("p1", "q1", NOW)).isPresent();
-
-    ObjectNode moved = CloudEvents.JSON.createObjectNode();
-    moved.put("oldAppointmentId", "a1");
-    moved.put("newAppointmentId", "a2");
-    moved.put("practitionerId", "p2");
-    moved.put("patientId", "q1");
-    moved.put("oldStart", START_1.toString());
-    moved.put("newStart", START_2.toString());
-    moved.put("version", 1);
-    handle(service, CareRelationshipService.RESCHEDULED, moved);
+    deliver(rescheduled("a1", "a2", "p2"));
 
     assertThat(reads.careRelationship("p1", "q1", NOW)).isEmpty();
     assertThat(reads.careRelationship("p2", "q1", NOW)).isPresent();
   }
 
-  private static void handle(CareRelationshipService service, String type, ObjectNode data) {
+  @Test
+  void rescheduleBeforeTheBookingGivesNoCareToTheOldPractitioner() {
+    deliver(rescheduled("a1", "a2", "p2"));
+    deliver(booked("p1", "a1", START_1));
+
+    assertThat(reads.careRelationship("p1", "q1", NOW)).isEmpty();
+    assertThat(reads.careRelationship("p2", "q1", NOW)).isPresent();
+  }
+
+  @Test
+  void cancelledBeforeBookedGivesNoCare() {
+    ObjectNode cancelled = appointment("p1", "a1", START_1, 2);
+    deliver(event(CareRelationshipService.CANCELLED, cancelled));
+    deliver(booked("p1", "a1", START_1));
+
+    assertThat(reads.careRelationship("p1", "q1", NOW)).isEmpty();
+    assertThat(store.find("p1", "q1").orElseThrow().sources())
+        .singleElement()
+        .extracting(CareRelationship.Source::status)
+        .isEqualTo("cancelled");
+  }
+
+  /** As production: the handler runs inside the transaction of the inbox. */
+  private static void deliver(CloudEvent event) {
+    assertThat(
+            inbox.handleOnce(CareRelationshipService.CONSUMER, event, () -> service.handle(event)))
+        .isTrue();
+  }
+
+  private static ObjectNode appointment(
+      String practitionerId, String appointmentId, Instant start, long version) {
+    ObjectNode data = CloudEvents.JSON.createObjectNode();
+    data.put("appointmentId", appointmentId);
+    data.put("practitionerId", practitionerId);
+    data.put("patientId", "q1");
+    data.put("start", start.toString());
+    data.put("version", version);
+    return data;
+  }
+
+  private static CloudEvent booked(String practitionerId, String appointmentId, Instant start) {
+    return event(
+        CareRelationshipService.BOOKED, appointment(practitionerId, appointmentId, start, 1));
+  }
+
+  private static CloudEvent rescheduled(String oldId, String newId, String practitionerId) {
+    ObjectNode data = CloudEvents.JSON.createObjectNode();
+    data.put("oldAppointmentId", oldId);
+    data.put("newAppointmentId", newId);
+    data.put("practitionerId", practitionerId);
+    data.put("patientId", "q1");
+    data.put("oldStart", START_1.toString());
+    data.put("newStart", START_2.toString());
+    data.put("version", 1);
+    return event(CareRelationshipService.RESCHEDULED, data);
+  }
+
+  private static CloudEvent event(String type, ObjectNode data) {
     Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
-    service.handle(
-        CloudEvents.create("scheduling", type, "Appointment/test", data, clock, Uuids.v7(clock)));
+    return CloudEvents.create("scheduling", type, "Appointment/test", data, clock, Uuids.v7(clock));
   }
 }

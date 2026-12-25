@@ -83,6 +83,9 @@ public class CareRelationshipService {
     String patientId = text(data, "patientId");
     String oldAppointmentId = text(data, "oldAppointmentId");
     Instant oldStart = Instant.parse(text(data, "oldStart"));
+    String newAppointmentId = text(data, "newAppointmentId");
+    Instant newStart = Instant.parse(text(data, "newStart"));
+    long version = version(data);
     List<CareRelationship> holders =
         store.findBySource(patientId, CareRelationship.APPOINTMENT, oldAppointmentId);
     if (holders.isEmpty()) {
@@ -97,12 +100,7 @@ public class CareRelationshipService {
           current,
           current.ended(CareRelationship.APPOINTMENT, oldAppointmentId, "cancelled", oldStart));
     }
-    addAppointment(
-        practitionerId,
-        patientId,
-        text(data, "newAppointmentId"),
-        Instant.parse(text(data, "newStart")),
-        version(data));
+    addAppointment(practitionerId, patientId, newAppointmentId, newStart, version);
   }
 
   /**
