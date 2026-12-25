@@ -4,14 +4,18 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
 import io.opentelemetry.api.OpenTelemetry;
+import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanContext;
 import io.opentelemetry.api.trace.SpanKind;
+import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.TraceFlags;
 import io.opentelemetry.api.trace.TraceState;
 import io.opentelemetry.sdk.common.CompletableResultCode;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SpanExporter;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -22,6 +26,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.shp.events.CloudEvent;
@@ -37,7 +42,9 @@ import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.cloud.stream.function.StreamBridge;
 import org.springframework.context.annotation.Bean;
+import org.springframework.messaging.support.MessageBuilder;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.rabbitmq.RabbitMQContainer;
@@ -62,6 +69,7 @@ import tools.jackson.databind.JsonNode;
 @Testcontainers
 class MessagingTraceSpansTest {
   static final String BOOKED = "shp.scheduling.appointment-booked.v1";
+  static final String DLQ = "shp-events.trace-svc.dlq";
 
   static final List<SpanData> SPANS = new CopyOnWriteArrayList<>();
 
@@ -73,8 +81,10 @@ class MessagingTraceSpansTest {
               .asCompatibleSubstituteFor("rabbitmq"));
 
   @Autowired EventPublisher publisher;
+  @Autowired StreamBridge bridge;
   @Autowired RabbitTemplate rabbit;
   @Autowired AmqpAdmin admin;
+  @Autowired SdkTracerProvider tracerProvider;
   @Autowired Map<String, SpanContext> handled;
 
   @Test
@@ -112,8 +122,8 @@ class MessagingTraceSpansTest {
     await().atMost(Duration.ofSeconds(20)).until(() -> handled.containsKey(event.id()));
     // the envelope still links the consumer to the request that created the event
     assertThat(handled.get(event.id()).getTraceId()).isEqualTo(parent.getTraceId());
-    // let the batch exporter drain
-    await().pollDelay(Duration.ofSeconds(1)).until(() -> !SPANS.isEmpty());
+    // flush and wait for the broker-side consumer span to be exported
+    awaitConsumerReceiveSpan();
     assertThat(SPANS)
         .extracting(SpanData::getName)
         .noneMatch(n -> n.startsWith("streamBridge") || n.endsWith(" process"));
@@ -127,6 +137,49 @@ class MessagingTraceSpansTest {
         .filteredOn(s -> s.getKind() == SpanKind.CONSUMER && s.getName().endsWith(" receive"))
         .singleElement()
         .satisfies(s -> assertThat(s.getParentSpanId()).isEqualTo(producer.getSpanId()));
+  }
+
+  @Test
+  void poisonEventMarksErrorInProducerTraceAndReachesDlq() {
+    String rawPayload = "{bad-json-DO_NOT_LEAK}";
+    SPANS.clear();
+
+    bridge.send(
+        StreamEventPublisher.BINDING,
+        MessageBuilder.withPayload(rawPayload.getBytes(StandardCharsets.UTF_8))
+            .setHeader(StreamEventPublisher.TYPE_HEADER, BOOKED)
+            .build());
+
+    Message dead =
+        await().atMost(Duration.ofSeconds(20)).until(() -> rabbit.receive(DLQ), m -> m != null);
+    assertThat(new String(dead.getBody(), StandardCharsets.UTF_8)).isEqualTo(rawPayload);
+
+    awaitConsumerReceiveSpan();
+    SpanData producer =
+        SPANS.stream().filter(s -> s.getKind() == SpanKind.PRODUCER).findFirst().orElseThrow();
+    assertThat(SPANS)
+        .filteredOn(s -> s.getKind() == SpanKind.CONSUMER && s.getName().endsWith(" receive"))
+        .singleElement()
+        .satisfies(s -> {
+          assertThat(s.getTraceId()).isEqualTo(producer.getTraceId());
+          assertThat(s.getParentSpanId()).isEqualTo(producer.getSpanId());
+          assertThat(s.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+          assertThat(s.getStatus().getDescription()).isEmpty();
+          assertThat(s.getAttributes().get(AttributeKey.stringKey("error.type")))
+              .isEqualTo(PoisonEventException.class.getName());
+          assertThat(s.getEvents()).isEmpty();
+          assertThat(s.getAttributes().asMap().values().toString()).doesNotContain("DO_NOT_LEAK");
+        });
+  }
+
+  private void awaitConsumerReceiveSpan() {
+    await()
+        .atMost(Duration.ofSeconds(20))
+        .until(() -> {
+          tracerProvider.forceFlush().join(5, TimeUnit.SECONDS);
+          return SPANS.stream()
+              .anyMatch(s -> s.getKind() == SpanKind.CONSUMER && s.getName().endsWith(" receive"));
+        });
   }
 
   @SpringBootConfiguration
