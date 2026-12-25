@@ -12,6 +12,8 @@ from typing import Protocol
 
 import httpx
 
+from shp_platform.deadline import call_within
+
 
 class EmbeddingError(RuntimeError):
     pass
@@ -44,7 +46,8 @@ class OllamaEmbedder:
         """`num_thread` > 0 caps llama.cpp's inference threads for queries and ingest; 0 sends no option, so Ollama
         picks. Ollama reloads the model when the value changes, so every bge-m3 caller must send the same one. In an
         x86 pre-test fewer threads cost less on a busy node and idle ingest was slower; to be confirmed on the OCI
-        node. `timeout` bounds one ingest batch, `query_timeout` the embedding of a question."""
+        node. `timeout` is the HTTP timeout of one ingest batch (per connect and per read); `query_timeout` is the
+        wall-clock limit for the embedding of a question, connect included."""
         if num_thread < 0:
             raise ValueError("num_thread must be 0 or more")
         if timeout <= 0 or query_timeout <= 0:
@@ -64,7 +67,10 @@ class OllamaEmbedder:
         return out
 
     def embed_query(self, text: str) -> list[float]:
-        return self._request([text], self._query_timeout)[0]
+        try:
+            return call_within(lambda: self._request([text], self._query_timeout), self._query_timeout)[0]
+        except TimeoutError as exc:
+            raise EmbeddingError("deadline exceeded") from exc
 
     def _request(self, batch: list[str], timeout: float) -> list[list[float]]:
         try:

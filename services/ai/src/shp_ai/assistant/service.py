@@ -6,10 +6,16 @@ verbatim quote, no directives) → on failure retry once with the next model →
 All models fail: retrieval-only mode (return the list of relevant items). Budget exhausted: budget_exceeded.
 `names` returns the names of the people involved, masked by the router. When it fails, no model is called:
 retrieval-only. It is not called when no model will be (rejected input, no passage, budget exhausted).
+
+`time_budget` (seconds, from the start of the call) covers retrieval, name lookup and every model attempt, so that the
+reply leaves before the gateway gives up. Attempts get only what remains; with too little left no model is called:
+retrieval-only. When streaming it covers the time to the first token; after that only the task's own provider timeout
+applies, also to a later model that takes over.
 """
 
 import html
 import logging
+import math
 import re
 import time
 from collections.abc import Callable, Generator, Sequence
@@ -119,7 +125,14 @@ def ask(
     question: str,
     scope: Scope,
     names: Callable[[], Sequence[str]] | None = None,
+    time_budget: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> AskResult:
+    deadline = math.inf if time_budget is None else clock() + time_budget
+
+    def time_left() -> float:
+        return deadline - clock()
+
     inp = check_input(question)
     if not inp.ok:
         return AskResult(False, NO_ANSWER, [], mode="guardrail", guardrail=f"blocked:{inp.reason}")
@@ -133,7 +146,14 @@ def ask(
     rejected: str | None = None
     known = None if _over_budget(router, result) else _known_pii(names)
     for _ in range(2 if known is not None else 0):  # first attempt + one retry with the next model on a bad output
-        r = router.complete(TASK, messages, known, start_level=level, json_reply=True)
+        r = router.complete(
+            TASK,
+            messages,
+            known,
+            start_level=level,
+            json_reply=True,
+            time_left=None if time_budget is None else time_left,
+        )
         result.attempts.append(r)
         result.router = r
         if r.budget_exceeded:
@@ -198,6 +218,7 @@ def ask_stream(
     clock: Callable[[], float] = time.monotonic,
     on_first_token: Callable[[str, str, float], None] | None = None,
     names: Callable[[], Sequence[str]] | None = None,
+    time_budget: float | None = None,
 ) -> Generator[AskEvent]:
     """`ask`, delivering the answer while the model writes it (AI-09).
 
@@ -210,6 +231,7 @@ def ask_stream(
     build included) to the first token shown, measured with `clock` (NFR-P5: first token <= 3 s).
     """
     started = clock()
+    deadline = math.inf if time_budget is None else started + time_budget
     result = result if result is not None else AskResult(False, NO_ANSWER, [])
     inp = check_input(question)
     if not inp.ok:
@@ -229,9 +251,20 @@ def ask_stream(
     rejected: str | None = None
     visible = False  # tokens are on the client's screen and not retracted yet
     first_token_seen = False
+
+    def time_left() -> float:  # the budget ends at the first token
+        return math.inf if first_token_seen else deadline - clock()
+
     known = None if _over_budget(router, result) else _known_pii(names)
     for _ in range(2 if known is not None else 0):  # first attempt + one retry with the next model on a bad output
-        stream = router.stream(TASK, messages, known, start_level=level, json_reply=True)
+        stream = router.stream(
+            TASK,
+            messages,
+            known,
+            start_level=level,
+            json_reply=True,
+            time_left=None if time_budget is None else time_left,
+        )
         r = stream.result
         result.attempts.append(r)
         result.router = r

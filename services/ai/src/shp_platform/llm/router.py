@@ -8,12 +8,16 @@
 - The circuit opens after `failure_threshold` failures within `window_seconds`, and closes for a retry after
   `open_seconds`.
 - Daily token budget exhausted: call no model, and the service returns ai-budget-exceeded.
+- A caller with a time budget passes `time_left` (seconds it can still wait). Each attempt then ends within that
+  time, a step is skipped when less than `MIN_ATTEMPT_SECONDS` remain, and a timeout cut short by the budget does not
+  count against the circuit. Without `time_left` only `timeout_seconds` of the task applies.
 - `stream` gives the same guarantees while the answer is delivered delta by delta: the prompt is redacted before it
   is sent, placeholders are restored in the streamed text (also when one is split across deltas), usage, budget,
   breaker and `fallback_level` are accounted exactly as in `complete`. A step that fails after it already produced
   text yields `StreamReset` before the next step starts, so the caller discards what it has shown.
 """
 
+import math
 import time
 from collections import defaultdict, deque
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
@@ -21,6 +25,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
+from shp_platform.deadline import call_within
 from shp_platform.llm.provider import (
     ChatMessage,
     Completion,
@@ -30,6 +35,8 @@ from shp_platform.llm.provider import (
     estimate_tokens,
 )
 from shp_platform.pii import Redaction, Redactor, StreamRestorer
+
+MIN_ATTEMPT_SECONDS = 2.0  # with less time than this left, a model has no realistic chance to answer
 
 
 @dataclass(frozen=True)
@@ -212,6 +219,7 @@ class Router:
         start_level: int = 0,
         tools: Sequence[dict[str, object]] | None = None,
         json_reply: bool = False,
+        time_left: Callable[[], float] | None = None,
     ) -> RouterResult:
         """`start_level`: skip the first steps (for example retry with the next model when the output fails a check).
         `tools`: OpenAI function-calling tool definitions (booking-agent, PY-07); the model may return `tool_calls`
@@ -229,16 +237,19 @@ class Router:
                 continue
             key = f"{step.provider}/{step.model}"
             provider = self._providers[step.provider]
+            left = None if time_left is None else time_left()
+            if left is not None and left < MIN_ATTEMPT_SECONDS:
+                result.errors.append(f"{step.provider}:no-time")
+                continue
             if not self._breaker.allow(key):
                 result.errors.append(f"{step.provider}:circuit-open")
                 continue
             sent, redactions = self._outgoing(step, provider, messages, known)
+            timeout = cfg.timeout_seconds if left is None else min(cfg.timeout_seconds, left)
             try:
-                c: Completion = provider.complete(
-                    step.model, sent, cfg.max_output_tokens, cfg.timeout_seconds, tools=tools
-                )
+                c: Completion = _complete(provider, step.model, sent, cfg.max_output_tokens, timeout, tools, left)
             except LlmError as exc:
-                if exc.kind != "bad-request":
+                if exc.kind != "bad-request" and not (exc.kind == "timeout" and timeout < cfg.timeout_seconds):
                     self._breaker.failure(key)
                 result.errors.append(f"{step.provider}:{exc.kind}")
                 self._emit(step, exc.kind, 0, 0)
@@ -258,12 +269,15 @@ class Router:
         known_pii: Mapping[str, Iterable[str]] | None = None,
         start_level: int = 0,
         json_reply: bool = False,
+        time_left: Callable[[], float] | None = None,
     ) -> RouterStream:
         """Like `complete` (no tools), delivering the answer as it is generated: `StreamDelta`* with a
         `StreamReset` whenever a step fails after producing text, then exactly one `StreamEnd`.
-        A provider without `stream` is called with `complete` and its answer arrives as one delta."""
+        A provider without `stream` is called with `complete` and its answer arrives as one delta.
+        `time_left` is read before each attempt and each wait for the provider; a caller that only limits the time to
+        the first text returns `math.inf` from then on."""
         result = RouterResult(answered=False, final_fallback=self._tasks[task].final_fallback)
-        events = self._stream(task, messages, known_pii, start_level, result, json_reply)
+        events = self._stream(task, messages, known_pii, start_level, result, json_reply, time_left)
         return RouterStream(events, result, events.close)
 
     def _stream(
@@ -274,6 +288,7 @@ class Router:
         start_level: int,
         result: RouterResult,
         json_reply: bool,
+        time_left: Callable[[], float] | None,
     ) -> Generator[StreamEvent]:
         cfg = self._tasks[task]
         if self.budget_exhausted():
@@ -286,10 +301,15 @@ class Router:
                 continue
             key = f"{step.provider}/{step.model}"
             provider = self._providers[step.provider]
+            left = None if time_left is None else time_left()
+            if left is not None and left < MIN_ATTEMPT_SECONDS:
+                result.errors.append(f"{step.provider}:no-time")
+                continue
             if not self._breaker.allow(key):
                 result.errors.append(f"{step.provider}:circuit-open")
                 continue
             sent, redactions = self._outgoing(step, provider, messages, known)
+            timeout = cfg.timeout_seconds if left is None else min(cfg.timeout_seconds, left)
             restorer = StreamRestorer(redactions, json_reply)
             started = self._clock()
             raw: list[str] = []  # as sent by the provider (still redacted): used only to estimate tokens
@@ -297,11 +317,11 @@ class Router:
             completion: Completion | None = None
             source: Iterator[str | Completion]
             if isinstance(provider, StreamingProvider):
-                source = provider.stream(step.model, sent, cfg.max_output_tokens, cfg.timeout_seconds)
+                source = provider.stream(step.model, sent, cfg.max_output_tokens, timeout)
             else:
-                source = _single_delta(provider, step.model, sent, cfg)
+                source = _single_delta(provider, step.model, sent, cfg.max_output_tokens, timeout)
             try:
-                for item in source:
+                for item in _within(source, time_left, step.provider):
                     if isinstance(item, Completion):
                         completion = item
                         break
@@ -315,7 +335,7 @@ class Router:
                 if completion is None:
                     raise LlmError("invalid-response", step.provider)
             except LlmError as exc:
-                if exc.kind != "bad-request":
+                if exc.kind != "bad-request" and not (exc.kind == "timeout" and timeout < cfg.timeout_seconds):
                     self._breaker.failure(key)
                 result.errors.append(f"{step.provider}:{exc.kind}")
                 self._emit(step, exc.kind, 0, 0)
@@ -398,10 +418,50 @@ class Router:
         return len(self._tasks[task].chain)
 
 
-def _single_delta(
-    provider: Provider, model: str, sent: Sequence[ChatMessage], cfg: TaskConfig
+def _complete(
+    provider: Provider,
+    model: str,
+    sent: Sequence[ChatMessage],
+    max_tokens: int,
+    timeout: float,
+    tools: Sequence[dict[str, object]] | None,
+    left: float | None,
+) -> Completion:
+    """`provider.complete`, ended after `left` seconds of wall-clock time when the caller has a budget."""
+
+    def call() -> Completion:
+        return provider.complete(model, sent, max_tokens, timeout, tools=tools)
+
+    if left is None:
+        return call()
+    try:
+        return call_within(call, left)
+    except TimeoutError as exc:
+        raise LlmError("timeout", provider.name) from exc
+
+
+def _within(
+    source: Iterator[str | Completion], time_left: Callable[[], float] | None, provider: str
 ) -> Iterator[str | Completion]:
-    c = provider.complete(model, sent, cfg.max_output_tokens, cfg.timeout_seconds)
+    """The items of `source`; each wait ends after `time_left()` seconds while that is finite."""
+    while True:
+        left = math.inf if time_left is None else time_left()
+        if math.isinf(left):
+            item = next(source, None)
+        else:
+            try:
+                item = call_within(lambda: next(source, None), max(left, 0.0), lambda: _close(source))
+            except TimeoutError as exc:
+                raise LlmError("timeout", provider) from exc
+        if item is None:
+            return
+        yield item
+
+
+def _single_delta(
+    provider: Provider, model: str, sent: Sequence[ChatMessage], max_tokens: int, timeout: float
+) -> Iterator[str | Completion]:
+    c = provider.complete(model, sent, max_tokens, timeout)
     if c.text:
         yield c.text
     yield c
