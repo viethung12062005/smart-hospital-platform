@@ -73,9 +73,12 @@ class OllamaEmbedder:
     def embed_query(self, text: str) -> list[float]:
         if not self._query_slots.acquire(blocking=False):
             raise EmbeddingError("too many embeddings in flight")
+        started = False
 
         def run() -> list[float]:
+            nonlocal started
             try:
+                started = True
                 return self._request([text], self._query_timeout)[0]
             finally:
                 self._query_slots.release()
@@ -83,8 +86,10 @@ class OllamaEmbedder:
         try:
             return call_within(run, self._query_timeout)
         except NotStartedError as exc:
-            self._query_slots.release()
-            raise EmbeddingError("could not start embedding thread") from exc
+            if not started:
+                self._query_slots.release()
+                raise EmbeddingError("could not start embedding thread") from exc
+            raise EmbeddingError(type(exc).__name__) from exc
         except TimeoutError as exc:
             raise EmbeddingError("deadline exceeded") from exc
 

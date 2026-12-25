@@ -16,6 +16,7 @@ from shp_ai.eval import rag
 from shp_ai.kb.embedding import MAX_IN_FLIGHT_QUERIES, EmbeddingError, HashingEmbedder, OllamaEmbedder
 from shp_ai.kb.index import MemoryIndex, Scope
 from shp_ai.settings import Settings
+from shp_platform.deadline import NotStartedError
 
 
 def _sent(**kwargs: Any) -> list[dict[str, Any]]:
@@ -239,3 +240,38 @@ def test_failed_thread_start_releases_slot_and_raises_embedding_error(monkeypatc
     monkeypatch.undo()
     assert embedder.embed_query("after") == [0.5, 0.25]
     assert calls == 1
+
+
+def test_not_started_error_from_http_handler_releases_slot_once() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise NotStartedError("handler failure")
+
+    http = httpx.Client(transport=httpx.MockTransport(handler))
+    embedder = OllamaEmbedder("http://ollama", dimensions=2, http=http, query_timeout=1.0)
+
+    with pytest.raises(EmbeddingError, match="NotStartedError"):
+        embedder.embed_query("q")
+
+    assert embedder._query_slots.acquire(blocking=False)
+    try:
+        with pytest.raises(EmbeddingError, match="NotStartedError"):
+            embedder.embed_query("q")
+        extra = 0
+        try:
+            while embedder._query_slots.acquire(blocking=False):
+                extra += 1
+            assert extra == MAX_IN_FLIGHT_QUERIES - 1
+        finally:
+            for _ in range(extra):
+                embedder._query_slots.release()
+    finally:
+        embedder._query_slots.release()
+
+    free = 0
+    try:
+        while embedder._query_slots.acquire(blocking=False):
+            free += 1
+        assert free == MAX_IN_FLIGHT_QUERIES
+    finally:
+        for _ in range(free):
+            embedder._query_slots.release()
