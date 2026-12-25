@@ -8,12 +8,14 @@ import org.slf4j.LoggerFactory;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.http.converter.HttpMessageNotWritableException;
 import org.springframework.web.HttpMediaTypeNotSupportedException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MissingRequestHeaderException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -55,10 +57,35 @@ public class ShpExceptionHandler {
     ErrorWriter.write(req, res, ErrorCatalog.get("validation-failed"), null, null);
   }
 
+  /**
+   * The client closed its connection: not a server fault. The unused response parameter tells
+   * Spring that the request is handled, so nothing is written to the closed response.
+   */
+  @ExceptionHandler(AsyncRequestNotUsableException.class)
+  void disconnected(HttpServletResponse res) {
+    LOG.debug("Client disconnected; the response was not fully sent");
+  }
+
   @ExceptionHandler(Exception.class)
   void unexpected(Exception ex, HttpServletRequest req, HttpServletResponse res)
       throws IOException {
+    if (ex instanceof HttpMessageNotWritableException && causedByDisconnect(ex)) {
+      disconnected(res);
+      return;
+    }
     LOG.error("Unhandled exception", ex);
     ErrorWriter.write(req, res, ErrorCatalog.get("internal-error"), null, null);
+  }
+
+  /** A failed body write arrives wrapped in the converter's exception. */
+  private static boolean causedByDisconnect(Exception ex) {
+    Throwable cause = ex.getCause();
+    // Bounded, because a cause chain can be cyclic.
+    for (int depth = 0; cause != null && depth < 10; depth++, cause = cause.getCause()) {
+      if (cause instanceof AsyncRequestNotUsableException) {
+        return true;
+      }
+    }
+    return false;
   }
 }
