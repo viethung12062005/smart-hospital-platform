@@ -21,6 +21,9 @@ spring:
           auditEvents-in-0:
             consumer:
               binding-routing-key: shp.audit.recorded.v1
+              # Only AuditBatchConsumer dead-letters. The default republishes a whole batch to the DLQ
+              # when the listener throws, for example when the channel drops before the ack.
+              republish-to-dlq: false
               # One transaction per batch, acknowledged message by message after the commit. A batch
               # closes at batch-size messages or after receive-timeout (ms) without a new one.
               enable-batching: true

@@ -183,9 +183,11 @@ class AuditBatchDeliveryTest {
     Channel dying = mock(Channel.class);
     doThrow(new IOException("connection lost")).when(dying).basicAck(anyLong(), anyBoolean());
 
-    assertThatThrownBy(() -> consumer.receive(batch(dying, ids))).isNotNull();
+    consumer.receive(batch(dying, ids));
     assertThat(count("audit_spool")).isEqualTo(5);
-    verify(dying, never()).basicNack(anyLong(), anyBoolean(), anyBoolean());
+    // Requeued as a whole, never dead-lettered.
+    verify(dying).basicNack(4, true, true);
+    verify(dying).basicNack(anyLong(), anyBoolean(), anyBoolean());
 
     Channel channel = mock(Channel.class);
     consumer.receive(batch(channel, ids)); // the broker delivers them again

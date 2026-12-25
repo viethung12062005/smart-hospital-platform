@@ -159,17 +159,51 @@ class AuditBatchConsumer {
    * A batch delivery in manual acknowledge mode: every message is acked, requeued or dead-lettered.
    */
   void receive(Message<Object> batch) {
-    long deadlineNanos = System.nanoTime() + maxBatchDuration.toNanos();
     // Declared as Object: the function catalog empties a List<byte[]> while converting it.
     List<?> payloads = (List<?>) batch.getPayload();
     Channel channel = batch.getHeaders().get(AmqpHeaders.CHANNEL, Channel.class);
     List<?> headers = batch.getHeaders().get("amqp_batchedHeaders", List.class);
+    boolean done = false;
+    try {
+      settle(payloads, headers, channel);
+      done = true;
+    } catch (RuntimeException e) {
+      // Not rethrown: the listener container would reject some exception types without requeue.
+      log.error("Audit batch not settled, requeuing: {}", e.getClass().getSimpleName());
+    } finally {
+      if (!done) {
+        requeueUnsettled(channel, headers);
+      }
+    }
+  }
+
+  /**
+   * In manual acknowledge mode nobody else settles the deliveries of a failed batch: on a channel
+   * that is still open they would stay unacknowledged until the broker's ack timeout.
+   */
+  private void requeueUnsettled(Channel channel, List<?> headers) {
+    pause(backoff);
+    try {
+      // Every earlier delivery on this channel is settled, so "up to the last one" is this batch.
+      channel.basicNack(deliveryTag(headers.getLast()), true, true);
+    } catch (IOException | RuntimeException e) {
+      // The channel is gone: the broker redelivers by itself.
+      log.warn("Audit batch requeue not sent: {}", e.getClass().getSimpleName());
+    }
+  }
+
+  private static long deliveryTag(Object headers) {
+    return ((Number) ((Map<?, ?>) headers).get(AmqpHeaders.DELIVERY_TAG)).longValue();
+  }
+
+  private void settle(List<?> payloads, List<?> headers, Channel channel) {
+    long deadlineNanos = System.nanoTime() + maxBatchDuration.toNanos();
     List<Delivery> parsed = new ArrayList<>();
     try {
       for (int i = 0; i < payloads.size(); i++) {
         @SuppressWarnings("unchecked")
         Map<String, Object> own = (Map<String, Object>) headers.get(i);
-        long tag = ((Number) own.get(AmqpHeaders.DELIVERY_TAG)).longValue();
+        long tag = deliveryTag(own);
         try {
           CloudEvent event =
               parseAndValidate(
