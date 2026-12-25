@@ -219,11 +219,29 @@ class OutboxTest extends PostgresTestBase {
   void oneUnroutableRowDoesNotHoldBackTheOthers() {
     var pub = new Nacking();
     pub.nack.add(1);
+    var clock = new MutableClock(T0);
     add(IntStream.rangeClosed(1, 151).mapToObj(OutboxTest::evt).toArray(CloudEvent[]::new));
-    var relay = relay(pub, 100);
+    add(sameSubject(evt(152), evt(1).subject()));
+    var relay = new OutboxRelay(JDBC, TX, pub, clock, 100, Duration.ofSeconds(1));
     assertThatThrownBy(relay::relayOnce).isInstanceOf(OutboxRelay.OutboxPublishException.class);
-    assertThat(relay.relayOnce()).isEqualTo(51); // the failed row is waiting
-    assertThat(count("SELECT count(*) FROM outbox WHERE published_at IS NULL")).isEqualTo(1);
+    assertThat(relay.relayOnce()).isEqualTo(51); // the failed row and its successor wait
+    assertThat(count("SELECT count(*) FROM outbox WHERE published_at IS NULL")).isEqualTo(2);
+    // backoff grows exponentially and caps at 30 s while never running early
+    clock.now = clock.now.plusSeconds(1);
+    assertThatThrownBy(relay::relayOnce).isInstanceOf(OutboxRelay.OutboxPublishException.class);
+    clock.now = clock.now.plusSeconds(1); // still within 2 s backoff
+    assertThat(relay.relayOnce()).isZero();
+    for (int step = 0; step < 6; step++) {
+      clock.now = clock.now.plusSeconds(31);
+      assertThatThrownBy(relay::relayOnce).isInstanceOf(OutboxRelay.OutboxPublishException.class);
+    }
+    clock.now = clock.now.plusSeconds(29); // capped at 30 s
+    assertThat(relay.relayOnce()).isZero();
+    pub.nack.clear();
+    clock.now = clock.now.plusSeconds(1);
+    assertThat(relay.relayOnce()).isEqualTo(1);
+    assertThat(relay.relayOnce()).isEqualTo(1);
+    assertThat(count("SELECT count(*) FROM outbox WHERE published_at IS NULL")).isZero();
   }
 
   @Test

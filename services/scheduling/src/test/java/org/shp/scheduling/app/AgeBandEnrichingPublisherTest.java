@@ -201,7 +201,13 @@ class AgeBandEnrichingPublisherTest {
         };
     var events =
         java.util.stream.IntStream.range(0, 5)
-            .mapToObj(i -> stored(event(AgeBandEnrichingPublisher.BOOKED)))
+            .mapToObj(n ->
+                stored(
+                    CloudEvents.create(
+                        "scheduling",
+                        AgeBandEnrichingPublisher.BOOKED,
+                        "Appointment/" + n,
+                        Map.of("patientId", java.util.UUID.randomUUID().toString()))))
             .toList();
 
     // two look-ups of 6 s pass the 10 s budget: the other three rows wait for the next round

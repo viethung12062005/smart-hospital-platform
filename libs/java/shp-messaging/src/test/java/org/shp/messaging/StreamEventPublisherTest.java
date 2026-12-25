@@ -137,6 +137,45 @@ class StreamEventPublisherTest {
     verifyNoInteractions(bridge);
   }
 
+  @Test
+  void interruptedWhileAwaitingConfirmKeepsEarlierAckAndRestoresInterruptFlag() throws Exception {
+    var bridge = mock(StreamBridge.class);
+    var factory = mock(ConnectionFactory.class);
+    when(factory.isPublisherConfirms()).thenReturn(true);
+    var sent = new CopyOnWriteArrayList<Message<byte[]>>();
+    when(bridge.send(eq(StreamEventPublisher.BINDING), any(Object.class)))
+        .thenAnswer(call -> {
+          Message<byte[]> message = call.getArgument(1);
+          sent.add(message);
+          if (sent.size() == 1) {
+            confirm(message, true);
+          }
+          return true;
+        });
+    var events =
+        List.of(
+            new StoredEvent("e1", "shp.a.b.v1", "A/1", "{}"),
+            new StoredEvent("e2", "shp.a.b.v1", "A/2", "{}"));
+    var publisher = new StreamEventPublisher(bridge, factory);
+    Thread caller = Thread.currentThread();
+    var interrupter =
+        Thread.ofVirtual()
+            .start(() -> {
+              await().until(() -> sent.size() == 2);
+              caller.interrupt();
+            });
+    try {
+      var results = publisher.publishBatch(events);
+      assertThat(Thread.interrupted()).isTrue();
+      assertThat(results).hasSize(2);
+      assertThat(results.get(0)).isNull();
+      assertThat(results.get(1)).hasMessageContaining("Interrupted");
+    } finally {
+      Thread.interrupted(); // clear in case the test failed before checking
+      interrupter.join();
+    }
+  }
+
   private static void confirm(Message<byte[]> message, boolean ack) {
     var correlation =
         (CorrelationData) message.getHeaders().get(AmqpHeaders.PUBLISH_CONFIRM_CORRELATION);
