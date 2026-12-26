@@ -117,8 +117,8 @@ After an unknown **push** outcome the one remaining send goes to the **email** f
 | `predictions` | `appointmentId`, `modelName`, `modelVersion`, `score` 0..1, `threshold` 0..1, `highRisk`, `features` (features used — traceability AC-15.2), `predictedAt`, `latencyMs` | **time-series collection** (`timeField: predictedAt`, `metaField: modelVersion`, `granularity: minutes`) if Cosmos DB vCore supports it; otherwise: regular collection + `{modelVersion:1, predictedAt:1}` + unique `{appointmentId:1}`. TTL 400 days |
 | `inbox`, `outbox` | as in [03](03-db-clinical-document.md) §2.7 (no `idempotency_keys`) | as in 03 §2.7 |
 
-Training snapshot export: job `ml-export` reads `appointment_facts` with `outcome ≠ pending` (+ features reconstructed from `patient_stats` **at booking
-time**, already stored in `predictions.features` to avoid future leakage) → writes `datasets/no-show/<yyyy-MM-dd>/<sha256>.parquet` using DuckDB `COPY ... TO ... (FORMAT parquet)`.
+Training snapshot export: the retraining job writes the non-pending `appointment_facts` of patients with `aiProcessing: true` within the training window to `datasets/no-show/<yyyy-MM-dd>/<sha256>.parquet`.
+Training rebuilds the features by replaying the history as of each booking (`training_frame`). It does not read `predictions.features`, which holds the features used at scoring time and, after a re-score, can include history learned after the booking.
 
 Known limits of event-order handling: sequential merges cannot produce a merge reversal, because clinical refuses to merge a record that is already merged (`PatientMergeService.java`); that check runs before the transaction, so two concurrent opposite merges are not excluded by it, and the consumer does not order merges by `mergedAt`. A first score computed from placeholder `channel` / `ageBand` values can be high risk and leave its reminder scheduled; it only sends one extra reminder. An appointment whose start time is already in the past is not scored again when a late booking supplies its original `channel` and `ageBand`.
 
