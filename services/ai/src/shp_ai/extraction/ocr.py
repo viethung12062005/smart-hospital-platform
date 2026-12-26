@@ -7,12 +7,12 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 import unicodedata
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Protocol
+from typing import IO, Protocol
 
 import httpx
 
@@ -73,6 +73,9 @@ _CLINICAL_NEIGHBOUR_CHARS = frozenset("/%=<>")
 _STRIP_EDGE_CHARS = ".,;:()[]{}\"'`!?~<>"
 _REQUIRED_TSV_COLS = ("page_num", "left", "top", "width", "height", "conf", "text")
 _LINE_TSV_COLS = ("block_num", "par_num", "line_num")
+# Coarse grid cell size (pixels) and max cells per box before falling back to the unbucketed list.
+_GRID_CELL_PX = 64
+_GRID_MAX_CELLS = 64
 
 _VI_ACCENTED_LETTERS = frozenset(
     "àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ"
@@ -222,6 +225,18 @@ def _line_key(parts: list[str], col: dict[str, int], page_num: int, has_line_col
         return (page_num,)
 
 
+def _box_cells(bbox: tuple[int, int, int, int]) -> list[tuple[int, int]] | None:
+    """Grid cells covered by `bbox`, or `None` if the box spans too many cells."""
+    x, y, w, h = bbox
+    if w <= 0 or h <= 0:
+        return []
+    cx0, cx1 = x // _GRID_CELL_PX, (x + w - 1) // _GRID_CELL_PX
+    cy0, cy1 = y // _GRID_CELL_PX, (y + h - 1) // _GRID_CELL_PX
+    if (cx1 - cx0 + 1) * (cy1 - cy0 + 1) > _GRID_MAX_CELLS:
+        return None
+    return [(cx, cy) for cx in range(cx0, cx1 + 1) for cy in range(cy0, cy1 + 1)]
+
+
 def _restore_accents(tsv: str, vie_tsv: str) -> str:
     """Give words of `tsv` the Vietnamese diacritics that the `vie` model read at the same place.
 
@@ -242,8 +257,10 @@ def _restore_accents(tsv: str, vie_tsv: str) -> str:
     if any(k not in main_col for k in _REQUIRED_TSV_COLS) or any(k not in vie_col for k in _REQUIRED_TSV_COLS):
         return tsv
 
-    # Index all valid `vie` candidates (including unaccented ones) by (page, bare_word).
+    # Index all valid `vie` candidates (including unaccented ones) by (page, bare_word) and spatial grid cell.
     by_key: dict[tuple[int, str], list[_VieWord]] = {}
+    grid: dict[tuple[int, str, int, int], list[_VieWord]] = {}
+    wide: dict[tuple[int, str], list[_VieWord]] = {}
     vie_idx = 0
     for line in vie_lines[1:]:
         parsed = _parse_tsv_row(line.split("\t"), vie_col)
@@ -252,8 +269,18 @@ def _restore_accents(tsv: str, vie_tsv: str) -> str:
         page_num, bbox, conf, text_nfc = parsed
         if not text_nfc:
             continue
+        cells = _box_cells(bbox)
+        if cells == []:
+            continue
+        cand = _VieWord(vie_idx, bbox, conf, text_nfc)
         bare = _bare(text_nfc)
-        by_key.setdefault((page_num, bare), []).append(_VieWord(vie_idx, bbox, conf, text_nfc))
+        key = (page_num, bare)
+        by_key.setdefault(key, []).append(cand)
+        if cells is None:
+            wide.setdefault(key, []).append(cand)
+        else:
+            for cx, cy in cells:
+                grid.setdefault((page_num, bare, cx, cy), []).append(cand)
         vie_idx += 1
 
     if not by_key:
@@ -291,7 +318,26 @@ def _restore_accents(tsv: str, vie_tsv: str) -> str:
             if _has_clinical_char(prev_word) or _has_clinical_char(next_word):
                 continue
 
-        candidates = by_key.get((page_num, word_nfc))
+        key = (page_num, word_nfc)
+        if key not in by_key:
+            continue
+        main_cells = _box_cells(bbox)
+        if main_cells == []:
+            continue
+        if main_cells is None:
+            candidates = by_key[key]
+        else:
+            seen_ids: set[int] = set()
+            candidates = []
+            for cx, cy in main_cells:
+                for cand in grid.get((page_num, word_nfc, cx, cy), ()):
+                    if cand.index not in seen_ids:
+                        seen_ids.add(cand.index)
+                        candidates.append(cand)
+            for cand in wide.get(key, ()):
+                if cand.index not in seen_ids:
+                    seen_ids.add(cand.index)
+                    candidates.append(cand)
         if not candidates:
             continue
         min_conf = main_conf - _ACCENT_CONF_MARGIN
@@ -439,47 +485,74 @@ class TesseractOcrEngine:
             return parse_tesseract_tsv(self._tesseract_tsv(src, self._lang))
         # With `eng` in the language list, words of a mostly unaccented line are read as English, without accents
         # ("Tim mach"), while `vie` alone reads codes and units worse. So a second, `vie` only, pass runs beside the
-        # first one and optionally lends it diacritics.
-        pool = ThreadPoolExecutor(max_workers=1)
+        # first one and optionally lends it diacritics under one shared monotonic deadline.
+        deadline = time.monotonic() + self._timeout
+        vie_cmd = self._tesseract_cmd(src, "vie")
+        vie_out: IO[bytes] | None = None
+        vie_proc: subprocess.Popen[bytes] | None = None
         try:
-            vie = pool.submit(self._tesseract_tsv, src, "vie", optional=True)
-            tsv = self._tesseract_tsv(src, self._lang)
+            vie_out = tempfile.TemporaryFile()
+            vie_proc = subprocess.Popen(  # noqa: S603
+                vie_cmd,
+                stdout=vie_out,
+                stderr=subprocess.DEVNULL,
+                shell=False,
+                # One thread per process: more only slows Tesseract down, badly so under a CPU quota.
+                env={"OMP_THREAD_LIMIT": "1", **os.environ},
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("optional vie accent pass failed: %s", type(exc).__name__)
+            if vie_out is not None:
+                vie_out.close()
+                vie_out = None
+            vie_proc = None
+
+        try:
+            tsv = self._tesseract_tsv(src, self._lang, timeout=max(0.0, deadline - time.monotonic()))
+            if vie_proc is None or vie_out is None:
+                return parse_tesseract_tsv(tsv)
             try:
-                vie_tsv = vie.result(timeout=self._timeout)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(vie_cmd, self._timeout)
+                returncode = vie_proc.wait(timeout=remaining)
+                if returncode != 0:
+                    raise OcrError(f"tesseract vie exit code {returncode}")
+                vie_out.seek(0)
+                vie_tsv = vie_out.read().decode("utf-8", errors="replace")
                 merged = _restore_accents(tsv, vie_tsv)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("optional vie accent pass failed: %s", type(exc).__name__)
                 return parse_tesseract_tsv(tsv)
             return parse_tesseract_tsv(merged)
         finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+            if vie_proc is not None and vie_proc.poll() is None:
+                try:
+                    vie_proc.kill()
+                except OSError:
+                    pass
+                vie_proc.wait()
+            if vie_out is not None:
+                vie_out.close()
 
-    def _tesseract_tsv(self, src: Path, lang: str, *, optional: bool = False) -> str:
-        cmd = [self._binary, str(src), "stdout", "-l", lang, "--psm", str(self._psm), "tsv"]
+    def _tesseract_cmd(self, src: Path, lang: str) -> list[str]:
+        return [self._binary, str(src), "stdout", "-l", lang, "--psm", str(self._psm), "tsv"]
+
+    def _tesseract_tsv(self, src: Path, lang: str, *, timeout: float | None = None) -> str:
+        cmd = self._tesseract_cmd(src, lang)
+        effective_timeout = self._timeout if timeout is None else timeout
         env = {"OMP_THREAD_LIMIT": "1", **os.environ}
         try:
-            if optional:
-                proc = subprocess.run(  # noqa: S603
-                    cmd,
-                    capture_output=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=self._timeout,
-                    check=False,
-                    shell=False,
-                    # One thread per process: more only slows Tesseract down, badly so under a CPU quota.
-                    env=env,
-                )
-            else:
-                proc = subprocess.run(  # noqa: S603
-                    cmd,
-                    capture_output=True,
-                    text=True,
-                    timeout=self._timeout,
-                    check=False,
-                    shell=False,
-                    env=env,
-                )
+            proc = subprocess.run(  # noqa: S603
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=effective_timeout,
+                check=False,
+                shell=False,
+                # One thread per process: more only slows Tesseract down, badly so under a CPU quota.
+                env=env,
+            )
         except FileNotFoundError as exc:
             raise OcrError(f"tesseract binary not found: {self._binary}") from exc
         except subprocess.TimeoutExpired as exc:

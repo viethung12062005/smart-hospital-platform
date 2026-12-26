@@ -31,6 +31,42 @@ def _tsv(*words: tuple[str, int, int]) -> str:
     return HEADER + "".join(_row(w, x, c, word_num=i) for i, (w, x, c) in enumerate(words, 1))
 
 
+class _FakePopen:
+    def __init__(
+        self,
+        cmd: list[str],
+        *,
+        stdout: Any = None,
+        returncode: int = 0,
+        output: bytes = b"",
+        timeout_exc: Exception | None = None,
+        **_: Any,
+    ) -> None:
+        self.cmd = cmd
+        self._stdout = stdout
+        self._returncode = returncode
+        self._output = output
+        self._timeout_exc = timeout_exc
+        self.killed = False
+        self._done = False
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self._timeout_exc is not None and not self.killed:
+            raise self._timeout_exc
+        if self._stdout is not None and not self.killed and self._output:
+            self._stdout.write(self._output)
+            self._stdout.flush()
+        self._done = True
+        return self._returncode
+
+    def poll(self) -> int | None:
+        return self._returncode if self._done or self.killed else None
+
+    def kill(self) -> None:
+        self.killed = True
+        self._done = True
+
+
 def _fake_tesseract(monkeypatch: pytest.MonkeyPatch, by_lang: dict[str, str]) -> list[list[str]]:
     calls: list[list[str]] = []
 
@@ -38,7 +74,13 @@ def _fake_tesseract(monkeypatch: pytest.MonkeyPatch, by_lang: dict[str, str]) ->
         calls.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, by_lang[cmd[cmd.index("-l") + 1]], "")
 
+    def popen(cmd: list[str], **kwargs: Any) -> _FakePopen:
+        calls.append(cmd)
+        lang = cmd[cmd.index("-l") + 1]
+        return _FakePopen(cmd, stdout=kwargs.get("stdout"), output=by_lang[lang].encode("utf-8"))
+
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", popen)
     return calls
 
 
@@ -208,47 +250,108 @@ def test_tie_at_exact_005_iou_boundary_keeps_main_word(monkeypatch: pytest.Monke
 def test_vie_pass_failure_keeps_main_result(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, vie_mode: str
 ) -> None:
-    def run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        lang = cmd[cmd.index("-l") + 1]
-        if lang == "vie+eng":
-            return subprocess.CompletedProcess(cmd, 0, _tsv(("ma", 0, 90)), "")
+    def run(cmd: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 0, _tsv(("ma", 0, 90)), "")
+
+    def popen(cmd: list[str], **kwargs: Any) -> _FakePopen:
+        stdout = kwargs.get("stdout")
         if vie_mode == "error":
-            return subprocess.CompletedProcess(cmd, 1, "", "boom")
+            return _FakePopen(cmd, stdout=stdout, returncode=1)
         if vie_mode == "timeout":
-            raise subprocess.TimeoutExpired(cmd, 30.0)
+            return _FakePopen(cmd, stdout=stdout, timeout_exc=subprocess.TimeoutExpired(cmd, 30.0))
         if vie_mode == "bad_conf":
-            return subprocess.CompletedProcess(cmd, 0, HEADER + _row("má", 0, "x"), "")
+            return _FakePopen(cmd, stdout=stdout, output=(HEADER + _row("má", 0, "x")).encode("utf-8"))
         if vie_mode == "nan_conf":
-            return subprocess.CompletedProcess(cmd, 0, HEADER + _row("má", 0, "nan"), "")
+            return _FakePopen(cmd, stdout=stdout, output=(HEADER + _row("má", 0, "nan")).encode("utf-8"))
         if vie_mode == "over_100_conf":
-            return subprocess.CompletedProcess(cmd, 0, HEADER + _row("má", 0, "101"), "")
+            return _FakePopen(cmd, stdout=stdout, output=(HEADER + _row("má", 0, "101")).encode("utf-8"))
         if vie_mode == "reordered_short":
-            return subprocess.CompletedProcess(cmd, 0, "text\tpage_num\tleft\ttop\twidth\theight\tconf\nmá\n", "")
+            return _FakePopen(cmd, stdout=stdout, output=b"text\tpage_num\tleft\ttop\twidth\theight\tconf\nm\xc3\xa1\n")
         if vie_mode == "bad_utf8":
-            assert kwargs.get("errors") == "replace"
-            raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+            return _FakePopen(cmd, stdout=stdout, output=HEADER.encode("utf-8") + b"\xff\xfe\n")
         if vie_mode == "empty":
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-        return subprocess.CompletedProcess(cmd, 0, HEADER, "")
+            return _FakePopen(cmd, stdout=stdout, output=b"")
+        return _FakePopen(cmd, stdout=stdout, output=HEADER.encode("utf-8"))
 
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", popen)
     with caplog.at_level("WARNING", logger="shp_ai.extraction.ocr"):
         assert TesseractOcrEngine().extract(b"png", "image/png").text == "ma"
-    if vie_mode == "bad_utf8":
-        assert "UnicodeDecodeError" in caplog.text
-        assert "ma" not in caplog.text.replace("UnicodeDecodeError", "")
+    if vie_mode in {"error", "timeout"}:
+        assert "optional vie accent pass failed" in caplog.text
+        assert "boom" not in caplog.text
 
 
 def test_main_pass_failure_still_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     def run(cmd: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
-        lang = cmd[cmd.index("-l") + 1]
-        if lang == "vie+eng":
-            return subprocess.CompletedProcess(cmd, 1, "", "main failed")
-        return subprocess.CompletedProcess(cmd, 0, _tsv(("má", 0, 90)), "")
+        return subprocess.CompletedProcess(cmd, 1, "", "main failed")
+
+    def popen(cmd: list[str], **kwargs: Any) -> _FakePopen:
+        return _FakePopen(cmd, stdout=kwargs.get("stdout"), output=_tsv(("má", 0, 90)).encode("utf-8"))
 
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", popen)
     with pytest.raises(OcrError, match="main failed"):
         TesseractOcrEngine().extract(b"png", "image/png")
+
+
+def test_slow_vie_subprocess_is_killed_on_main_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_popen = subprocess.Popen
+    spawned: list[subprocess.Popen[bytes]] = []
+
+    def run(cmd: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 1, "", "main failed")
+
+    def popen(cmd: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+        proc = real_popen(["sleep", "30"], stdout=kwargs.get("stdout"), stderr=kwargs.get("stderr"))
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    with pytest.raises(OcrError, match="main failed"):
+        TesseractOcrEngine(timeout_seconds=1.0).extract(b"png", "image/png")
+    assert len(spawned) == 1
+    assert spawned[0].poll() is not None
+
+
+def test_slow_vie_subprocess_stops_at_shared_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    real_popen = subprocess.Popen
+    spawned: list[subprocess.Popen[bytes]] = []
+
+    def run(cmd: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        time.sleep(0.08)
+        return subprocess.CompletedProcess(cmd, 0, _tsv(("ma", 0, 90)), "")
+
+    def popen(cmd: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+        proc = real_popen(["sleep", "30"], stdout=kwargs.get("stdout"), stderr=kwargs.get("stderr"))
+        spawned.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    start = time.monotonic()
+    result = TesseractOcrEngine(timeout_seconds=0.15).extract(b"png", "image/png")
+    elapsed = time.monotonic() - start
+    assert result.text == "ma"
+    assert elapsed < 0.25
+    assert len(spawned) == 1
+    assert spawned[0].poll() is not None
+
+
+def test_merge_scales_near_linearly_with_repeated_words() -> None:
+    def run_for(n: int) -> float:
+        main = HEADER + "".join(_row("ma", i * 50, 90, word_num=i) for i in range(n))
+        vie = HEADER + "".join(_row("má", i * 50, 90, word_num=i) for i in range(n))
+        start = time.monotonic()
+        out = _restore_accents(main, vie)
+        elapsed = time.monotonic() - start
+        assert out.count("\tmá") == n
+        return elapsed
+
+    t_n = run_for(400)
+    t_4n = run_for(1600)
+    assert t_4n / max(t_n, 1e-6) < 8.0
 
 
 def test_merge_scales_linearly_with_unmatched_words() -> None:
@@ -283,6 +386,11 @@ def test_tesseract_runs_single_threaded_unless_the_operator_says_otherwise(
         limits.append(kwargs["env"]["OMP_THREAD_LIMIT"])
         return subprocess.CompletedProcess(cmd, 0, _tsv(("mach", 0, 90)), "")
 
+    def popen(cmd: list[str], **kwargs: Any) -> _FakePopen:
+        limits.append(kwargs["env"]["OMP_THREAD_LIMIT"])
+        return _FakePopen(cmd, stdout=kwargs.get("stdout"), output=_tsv(("mach", 0, 90)).encode("utf-8"))
+
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", popen)
     TesseractOcrEngine().extract(b"png", "image/png")
     assert limits == [expected, expected]
