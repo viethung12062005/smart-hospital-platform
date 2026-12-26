@@ -1,15 +1,18 @@
 """Review findings on name masking and the planted-instruction filter (AIP-14). All names are synthetic."""
 
+import random
 import time
 import unicodedata
+from bisect import bisect_left
+from collections.abc import Sequence
 from typing import Literal
 
 import pytest
 
 from shp_ai.assistant.guardrails import check_input, is_standing_order, looks_like_instruction
 from shp_ai.assistant.service import _known_pii
-from shp_ai.extraction.fullnames import extract_full_names
-from shp_platform.pii import Redactor
+from shp_ai.extraction.fullnames import _known_spans, extract_full_names
+from shp_platform.pii import Redactor, _name
 
 
 def _redacted(text: str) -> str:
@@ -430,10 +433,53 @@ def test_accent_mismatch_with_name_like_symptom_stays_masked() -> None:
     assert extract_full_names("HÀ NAM CHẤN THƯƠNG") == ("HÀ NAM",)
 
 
+def _known_spans_reference(text: str, known: Sequence[str]) -> list[tuple[int, int]]:
+    """The first, quadratic overlap handling: the specification of `_known_spans`."""
+    spans: list[tuple[int, int]] = []
+    for value in sorted({v.strip() for v in known if v and len(v.strip()) >= 2}, key=len, reverse=True):
+        parsed = _name(value)
+        if parsed is None:
+            continue
+        for match in parsed.pattern.finditer(text):
+            if not parsed.matches(match.group(0)):
+                continue
+            start, end = match.start(), match.end()
+            idx = bisect_left(spans, (start, end))
+            if (idx > 0 and spans[idx - 1][1] > start) or (idx < len(spans) and spans[idx][0] < end):
+                continue
+            spans.insert(idx, (start, end))
+    return spans
+
+
+def test_known_spans_equals_the_reference_on_random_text() -> None:
+    names = ["Nguyễn Văn An", "Văn An", "An Bình", "Nguyễn Văn", "Lê Bình", "Bình An", "Trần Thị Mai", "Thị Mai", "Mai"]
+    pieces = [*names, "Nguyễn", "Văn", "An", "Bình", "nguyen van an", "NGUYỄN VĂN AN", "khám"]
+    rng = random.Random(14)  # noqa: S311 - seeded test data
+    ends = [" ", " ", ". ", ", ", "", "\n"]
+    overlapped = 0
+    for _ in range(500):
+        text = "".join(rng.choice(pieces) + rng.choice(ends) for _ in range(rng.randint(0, 30)))
+        known = rng.choices(names, k=rng.randint(0, 7))  # with repeats
+        expected = _known_spans_reference(text, known)
+        assert _known_spans(text, known) == expected, (text, known)
+        overlapped += sum(len(_known_spans_reference(text, [n])) for n in set(known)) > len(expected)
+    assert overlapped > 100  # the inputs do exercise the overlap rule
+
+
+def _best_time(n: int) -> float:
+    """Best of three runs. The shorter name is matched second and each of its spans sorts before all of the longer
+    name's, the worst case for keeping the spans in order while matching."""
+    text = "Vũ. " * n + "Mai. " * n
+    runs = []
+    for _ in range(3):
+        start = time.perf_counter()
+        spans = _known_spans(text, ["Mai", "Vũ"])
+        runs.append(time.perf_counter() - start)
+        assert len(spans) == 2 * n
+    return min(runs)
+
+
 def test_known_spans_stays_fast_with_many_matches() -> None:
-    text = "Nguyễn Văn An. " * 8000
-    start = time.perf_counter()
-    pii = _known_pii(lambda: ["Nguyễn Văn An"], [text])
-    elapsed = time.perf_counter() - start
-    assert pii is not None
-    assert elapsed < 0.3
+    # A growth ratio does not depend on the machine's speed: 4 times the input takes about 4 times as long when
+    # linear and towards 16 times when quadratic.
+    assert _best_time(128_000) < 8 * _best_time(32_000)

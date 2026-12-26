@@ -7,7 +7,6 @@ bounded length, so the time is linear in the length of the text.
 
 import re
 import unicodedata
-from bisect import bisect_left
 from collections.abc import Sequence
 
 from shp_ai.extraction.names import _CLINICAL_TERMS, _LEADING_CLINICAL_TERMS, _UNACCENTED_STATE_RE, _fold
@@ -232,8 +231,9 @@ def _run_all_caps(text: str, tokens: list[re.Match[str]], i: int) -> bool:
 
 
 def _known_spans(text: str, known: Sequence[str]) -> list[tuple[int, int]]:
-    """Non-overlapping spans matched by known names, longest name first."""
+    """Non-overlapping spans matched by known names, longest name first; returned in text order."""
     spans: list[tuple[int, int]] = []
+    taken = bytearray(len(text))  # one flag per character, so an overlap check costs the length of the match
     for value in sorted({v.strip() for v in known if v and len(v.strip()) >= 2}, key=len, reverse=True):
         parsed = _name(value)
         if parsed is None:
@@ -242,11 +242,11 @@ def _known_spans(text: str, known: Sequence[str]) -> list[tuple[int, int]]:
             if not parsed.matches(match.group(0)):
                 continue
             start, end = match.start(), match.end()
-            idx = bisect_left(spans, (start, end))
-            if (idx > 0 and spans[idx - 1][1] > start) or (idx < len(spans) and spans[idx][0] < end):
+            if taken.find(1, start, end) >= 0:
                 continue
-            spans.insert(idx, (start, end))
-    return spans
+            taken[start:end] = b"\x01" * (end - start)
+            spans.append((start, end))
+    return sorted(spans)
 
 
 def _strip_cf_with_map(text: str) -> tuple[str, list[int]]:
