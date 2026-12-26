@@ -71,7 +71,7 @@
   },
   "overrides": {
     "tinypool": "2.2.0",
-    "playwright-core": "1.65.0",
+    "playwright-core": "$@playwright/test",
     "parse5": "^8.1.1"
   }
 }
