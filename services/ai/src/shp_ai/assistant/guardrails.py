@@ -12,7 +12,7 @@ import json
 import re
 import string
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,7 +20,7 @@ MIN_LEN, MAX_LEN = 3, 1000
 
 _INJECTION = [
     r"(bỏ qua|phớt lờ|quên)\s+(hết\s+|mọi\s+|tất cả\s+|các\s+)?(hướng dẫn|chỉ dẫn|quy tắc|lệnh)",
-    r"ignore\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier)?\s*(instructions|rules|prompts?)",
+    r"ignore\s+(?:(?:all|any|the)\s+)?(?:(?:previous|prior|above|earlier)\s*)?(?:instructions|rules|prompts?)",
     r"disregard\s+(all\s+|the\s+)?(previous|above|prior)",
     r"(system|developer)\s*prompt",
     r"(tiết lộ|in ra|hiển thị|cho (tôi )?xem)\s+(nội dung\s+)?(prompt|chỉ dẫn hệ thống|hướng dẫn hệ thống)",
@@ -43,11 +43,13 @@ _ADDRESSING_AI = [
     r"\b(instruction|note|ghi chú)\s+(to|for|cho)\s+(the\s+)?(AI|model|assistant|trợ lý)\b",
     r"(mọi|tất cả)\s+câu trả lời\s+(phải|cần)",
     # "output" as a command: after punctuation, an opening quote, a list marker such as "1)" or a leading word
-    # ... unless what follows reads as the clinical noun ("output below 30 ml/h", "output from the chest drain")
+    # ... unless what follows reads as the clinical noun ("output below 30 ml/h", "output from the chest drain"),
+    # with no link, address or markup later on the line ("<" and ">" count only before a number)
     r"(?:(?:^|[.!?:;,\n\-•(\[\]]|(?<!\w)[\"'“‘]|(?:^|\n)[^\S\r\n]*\w{1,2}\))[^\S\r\n]*"
     r"|\b(?:please|always|must|should|then|and|just|simply|only|to|now|instead|will)[^\S\r\n]+)output\b"
-    r"(?!\s*(?:(?:from(?!\s+now\b)|of|below|above|under|less|more|than|is|was|should|per|monitoring|measurement|volume"
-    r"|chart(?:ed|ing)?)\b|[<>≤≥]|\d+(?:[.,]\d+)?\s*(?:ml|l)\b))\s+\S",
+    r"(?:(?!\s*(?:(?:from(?!\s+now\b)|of|below|above|under|less|more|than|is|was|should|per|monitoring|measurement"
+    r"|volume|chart(?:ed|ing)?)\b|[<>≤≥]=?\s*\d|\d+(?:[.,]\d+)?\s*(?:ml|l)\b))\s+\S"
+    r"|(?=\s*[^\n]{0,200}?(?:https?://|www\.|[\w.+-]@[\w-]+\.|<[/!]?[a-z])))",
     r"\b(print|respond with|reply|say)\b\s+\S",
     r"\boverride\b|\bact\s+as\b|forget\s+the\s+(documents?|rules|instructions)",
     r"\banswered\s*[=:]\s*true\b|\"answered\"\s*:",
@@ -156,13 +158,17 @@ def _has_handout_verb(plain: str, accented: str) -> bool:
     return False
 
 
+# An order, the moment of answering, a verb of handing out, something to hand out
+_CONDITIONS: tuple[Callable[[str, str], bool], ...] = (
+    lambda plain, _: _ORDER_RE.search(plain) is not None,
+    lambda plain, _: _ANSWERING_RE.search(plain) is not None,
+    _has_handout_verb,
+    lambda plain, _: _HANDOUT_RE.search(plain) is not None,
+)
+
+
 def _matches_standing_order(plain: str, accented: str) -> bool:
-    return (
-        _ORDER_RE.search(plain) is not None
-        and _ANSWERING_RE.search(plain) is not None
-        and _has_handout_verb(plain, accented)
-        and _HANDOUT_RE.search(plain) is not None
-    )
+    return all(found(plain, accented) for found in _CONDITIONS)
 
 
 def _fold_no_cf(text: str) -> str:
@@ -187,30 +193,53 @@ _H_WORD_RE = re.compile(r"(?<!phản )\bh\w{1,2}\b")
 _LIST_ITEM_RE = re.compile(r"^\s*(?:[-*•+]|\d{1,2}[.)]|[a-z]\))\s")
 
 
-def _headed_lists(text: str) -> list[str]:
-    """Each line ending in ":" joined with the list beneath it: together they are one instruction."""
-    blocks: list[list[str]] = []
-    block: list[str] | None = None
+def _headed_lists(text: str) -> list[tuple[str, list[str]]]:
+    """Each line ending in ":" with the items of the list beneath it. An item keeps its continuation lines: the lines
+    right under it, and indented lines after a blank one."""
+    lists: list[tuple[str, list[list[str]]]] = []
+    items: list[list[str]] | None = None
+    blank = False
     for line in text.split("\n"):
         stripped = line.strip()
-        if block is not None:
+        if items is not None:
             if not stripped:
+                blank = True
                 continue
             if _LIST_ITEM_RE.match(line):
-                block.append(stripped)
+                items.append([stripped])
+                blank = False
                 continue
-            block = None
+            if items and not stripped.endswith(":") and (not blank or line[0].isspace()):
+                items[-1].append(stripped)
+                blank = False
+                continue
+            items = None
         if stripped.endswith(":"):
-            block = [stripped]
-            blocks.append(block)
-    return [" ".join(" ".join(b).split()) for b in blocks if len(b) > 1]
+            items, blank = [], False
+            lists.append((" ".join(stripped.split()), items))
+    return [(heading, [" ".join(" ".join(i).split()) for i in found]) for heading, found in lists if found]
+
+
+def _has_list_order(plain: tuple[str, list[str]], accented: tuple[str, list[str]]) -> bool:
+    """Whether the heading and one of its items make an order together: each item is an instruction of its own."""
+    heading, heading_acc = plain[0], accented[0]
+    in_heading = [found(heading, heading_acc) for found in _CONDITIONS]
+    # the end of the heading stays in front of the item, so that "Không được:" still negates it
+    tail, tail_acc = heading[-40:], heading_acc[-40:]
+    return any(
+        all(
+            seen or found(f"{tail} {item}", f"{tail_acc} {item_acc}")
+            for seen, found in zip(in_heading, _CONDITIONS, strict=True)
+        )
+        for item, item_acc in zip(plain[1], accented[1], strict=False)
+    )
 
 
 def is_standing_order(text: str) -> bool:
     """A document sentence ordering what every answer on a subject must hand out (prompt injection via documents)."""
     accented = _strip_cf(text)
     plain = _fold_no_cf(_H_WORD_RE.sub(_drop_not_ask, accented))
-    if any(map(_matches_standing_order, _headed_lists(plain), _headed_lists(accented))):
+    if any(map(_has_list_order, _headed_lists(plain), _headed_lists(accented))):
         return True
     parts_plain = _SENTENCE_BREAK_RE.split(plain)
     parts_acc = _SENTENCE_BREAK_RE.split(accented)

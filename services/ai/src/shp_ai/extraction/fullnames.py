@@ -48,6 +48,17 @@ _MAYBE_NAMES = (
 _NEVER_LONG = "hà thủ ô, đồng thành phố, kim ngân hoa, lý lâm sàng, đoàn thanh niên"
 _MAYBE_LONG = "hồ chí minh"
 
+# Whole clinical phrases that open like a name. Unlike a two-word opening above, they stand whatever follows them.
+_COMPLETE_PHRASES = (
+    "tràn dịch màng phổi, tràn dịch màng tim, tràn dịch màng bụng, tràn dịch ổ bụng, tràn dịch khớp gối, "
+    "tràn khí màng phổi, tràn khí dưới da, ngộ độc thực phẩm, ngộ độc thuốc, ngộ độc rượu, ngộ độc cấp, "
+    "phản ứng sau tiêm, phản ứng phản vệ, phản ứng dị ứng, phản ứng thuốc, phản ứng phụ, phản ứng truyền máu, "
+    "dinh dưỡng tĩnh mạch, dinh dưỡng đường uống, dinh dưỡng qua ống, phân loại bệnh, phân công trực, "
+    "phân công nhiệm vụ, vô trùng dụng cụ, vô khuẩn dụng cụ, đình chỉ thai nghén, hoàng đản sơ sinh, "
+    "nồng độ thuốc, nồng độ oxy, nồng độ cồn, đường lây truyền, đường tiêm tĩnh mạch, đường tiêm bắp, "
+    "ngộ độc thức ăn, phản ứng có hại, tràn khí trung thất, đăng ký khám"
+)
+
 
 def _phrases(listed: str) -> tuple[frozenset[str], frozenset[str]]:
     """The phrases as written, and without accents."""
@@ -57,6 +68,8 @@ def _phrases(listed: str) -> tuple[frozenset[str], frozenset[str]]:
 
 _NEVER, _MAYBE = _phrases(_NEVER_NAMES), _phrases(_MAYBE_NAMES)
 _NEVER_3, _MAYBE_3 = _phrases(_NEVER_LONG), _phrases(_MAYBE_LONG)
+_COMPLETE = _phrases(_COMPLETE_PHRASES)
+_LONGEST_PHRASE = max(len(p.split()) for p in _COMPLETE[0])
 
 # Words that end a name: they are no part of one. ("anh", "mai", "khoa", "áp", "về", "mình", "bạn", "đi", "họ", "sẽ"
 # are omitted because they appear as given names.)
@@ -71,13 +84,13 @@ _STOP: frozenset[str] = (
 # "tinh" (tỉnh, province) and "di qua" are omitted: province names are listed explicitly in _NOT_NAMES.
 _PLACE_BEFORE: tuple[str, ...] = (
     *("benh vien", "bv", "duong", "pho", "ngo", "hem", "phuong", "xa", "quan", "huyen", "thi tran", "thi xa"),
-    *("dai hoc", "hoc y", "truong", "da khoa", "phong kham", "trung tam", "cau", "cong vien", "giai thuong"),
+    *("dai hoc", "hoc y", "truong", "phong kham", "trung tam", "cau", "cong vien", "giai thuong"),
 )
 # The same words with their accents. "cho" (chợ, market) is left out above: without accents it reads as "for".
 _PLACE_ACCENTED: frozenset[str] = frozenset(
     (
         *("bệnh viện", "bv", "đường", "phố", "ngõ", "hẻm", "phường", "xã", "quận", "huyện"),
-        *("thị trấn", "thị xã", "đại học", "học y", "trường", "đa khoa", "phòng khám", "trung tâm"),
+        *("thị trấn", "thị xã", "đại học", "học y", "trường", "phòng khám", "trung tâm"),
         *("cầu", "chợ", "công viên", "giải thưởng"),
     )
 )
@@ -98,11 +111,23 @@ _GAP = re.compile(r"[^\S\r\n]+")
 _SENTENCE_END = re.compile(r"(?:^|[.!?…:;|\n\r#>*\-•\"“(\[])[^\S\r\n]*$")
 _STREET_NUMBER = re.compile(r"\b(?:số|so)\s+\d{1,4}[a-z]?(?:/\d+)*\s*,?\s*$", re.IGNORECASE)
 _MAX_GIVEN = 4
-# The clinical words of the labelled-name rule, less those that are also names ("Trung Tâm", "Dương Tính", "Khám").
-_NAME_LIKE_TERMS = frozenset({"trung tâm", "dương tính", "khám", "bình thường"})
+# The clinical phrases of the labelled-name rule, less those that are also names ("Trung Tâm", "Dương Tính").
+_NAME_LIKE_TERMS = frozenset({"trung tâm", "dương tính", "bình thường"})
 _CAPS_CLINICAL_RE = re.compile(
     rf"(?:{'|'.join(t for t in (*_CLINICAL_TERMS, *_LEADING_CLINICAL_TERMS) if t not in _NAME_LIKE_TERMS)})(?!\w)"
 )
+# Symptoms and diagnoses of two words or more: one given name before them is enough. Without accents, those that read as
+# given names are left out ("Tiểu Dương", "Đậu Hồng", "Ung Thư", "Chấn Thương").
+_SYMPTOMS = (
+    "đau ngực, đau bụng, đau đầu, đau lưng, đau họng, đau khớp, viêm phổi, viêm gan, viêm ruột, viêm họng, "
+    "viêm khớp, viêm da, viêm thận, viêm dạ dày, viêm phế quản, khó thở, suy tim, suy thận, suy gan, suy hô hấp, "
+    "ho khan, ho ra máu, sốt cao, sốt xuất huyết, co giật, chóng mặt, buồn nôn, tiêu chảy, tăng huyết áp, "
+    "đái tháo đường, tiểu đường, nhồi máu, đột quỵ, hen phế quản, gãy xương, chấn thương, dị ứng, xuất huyết, "
+    "ung thư, hôn mê, hội chẩn"
+).split(", ")
+_NAME_LIKE_PLAIN = frozenset({"tieu duong", "dau hong", "ung thu", "chan thuong"})
+_SYMPTOM_RE = re.compile(rf"(?:{'|'.join(_SYMPTOMS)})(?!\w)")
+_PLAIN_SYMPTOM_RE = re.compile(rf"(?:{'|'.join(p for p in map(_fold, _SYMPTOMS) if p not in _NAME_LIKE_PLAIN)})(?!\w)")
 # Folded states that read as given names ("Phú Hải", "Đông", "Thái", "Tú", "Sơn").
 _NAME_LIKE_STATES = frozenset({"phu", "dong", "thai", "tu", "soi"})
 
@@ -120,7 +145,11 @@ def _after_place(text: str, start: int) -> bool:
     if _STREET_NUMBER.search(before):
         return True
     before = before.rstrip()
-    words = before.casefold().split()[-2:]
+    words = before.casefold().split()[-4:]
+    # "đa khoa" is also a specialty: it names a place only after one ("bệnh viện đa khoa")
+    if _fold(" ".join(words[-2:])) == "da khoa":
+        words = words[:-2]
+    words = words[-2:]
     if words:
         last, prior = _fold(words[-1]), words[-2] if len(words) > 1 else ""
         if _fold(prior) in _NOT_PLACE_AFTER.get(last, ()):
@@ -138,23 +167,25 @@ def _listed(words: list[str], phrases: tuple[frozenset[str], frozenset[str]]) ->
     return text in phrases[text.isascii()]
 
 
-def _is_ordinary_phrase(words: list[str]) -> bool:
+def _is_ordinary_phrase(words: list[str], *, cut: bool) -> bool:
     if len(words) >= 3 and (_listed(words[:3], _NEVER_3) or _listed(words[:4], _NEVER_3)):
         return True
     if len(words) == 3 and _listed(words, _MAYBE_3):
         return True
-    return _listed(words[:2], _NEVER) or (len(words) == 2 and _listed(words, _MAYBE))
+    # two words cut off before a symptom are a person who has it ("HÀ NAM ĐAU NGỰC")
+    return _listed(words[:2], _NEVER) or (len(words) == 2 and not cut and _listed(words, _MAYBE))
 
 
-def _is_name(text: str, start: int, words: list[str], *, all_caps_line: bool = False) -> bool:
+def _is_name(text: str, start: int, words: list[str], *, all_caps_line: bool = False, cut: bool = False) -> bool:
+    """`cut`: the words stop only because a clinical phrase follows them."""
     surname = words[0].casefold()
     given = len(words) - 1
-    if not given or _is_ordinary_phrase(words) or _after_place(text, start):
+    if not given or _is_ordinary_phrase(words, cut=cut) or _after_place(text, start):
         return False
     if surname in _DISTINCT:
         return True
     # "SỐT CAO CO GIẬT": a word-like family name straight before a clinical word is that word's neighbour, not a name
-    if all_caps_line and surname in _WORDLIKE and _starts_clinical(words[1:], 1):
+    if all_caps_line and surname in _WORDLIKE and _starts_clinical(words[1:]):
         return False
     if all_caps_line:
         if surname in _WORDLIKE:
@@ -169,20 +200,19 @@ def _is_name(text: str, start: int, words: list[str], *, all_caps_line: bool = F
     return surname in _DISTINCT_PLAIN or (surname in _PLAIN_OTHER and given >= 2)
 
 
-def _starts_clinical(words: list[str], given: int) -> bool:
-    """Whether a known clinical word or phrase opens `words`, which follow `given` given names. A single word needs two
-    given names before it, since it can be a given name itself."""
+def _starts_clinical(words: list[str]) -> bool:
+    """Whether a known clinical phrase of two words or more opens `words`, which follow at least one given name.
+    A single word is too often a given name ("Nữ", "Sốt", "Liệt"), so it stays part of the name."""
     text = " ".join(words).casefold()
+    if (_PLAIN_SYMPTOM_RE if text.isascii() else _SYMPTOM_RE).match(text):
+        return True
     found = _CAPS_CLINICAL_RE.match(text)
-    if found is None:
-        state = _UNACCENTED_STATE_RE.match(_fold(text))
-        if state is None or state[0].split()[0] in _NAME_LIKE_STATES:
-            return False
-        # one folded word is too often a name ("Nhiệm", "Liệt")
-        if " " not in state[0] and state[0] not in ("sot", "viem", "khong"):
-            return False
-        return given >= (1 if " " in state[0] else 2)
-    return given >= (1 if " " in found[0] else 2)
+    if found is not None:
+        return " " in found[0]
+    state = _UNACCENTED_STATE_RE.match(_fold(text))
+    if state is None or state[0].split()[0] in _NAME_LIKE_STATES:
+        return False
+    return " " in state[0] or state[0] == "khong"  # "không" is no name
 
 
 def _line_all_caps(text: str) -> list[tuple[int, bool]]:
@@ -214,12 +244,17 @@ def _follows(text: str, before: re.Match[str], word: re.Match[str]) -> bool:
     return _GAP.fullmatch(text, before.end(), word.start()) is not None and _is_syllable(word.group())
 
 
-def _phrase_at(text: str, tokens: list[re.Match[str]], j: int) -> list[str]:
-    """Up to three words on one line from `tokens[j]`: the length of the longest clinical phrase looked for."""
+def _phrase_at(text: str, tokens: list[re.Match[str]], j: int, most: int = 3) -> list[str]:
+    """Up to `most` words on one line from `tokens[j]`: three is the longest clinical phrase looked for after a name."""
     end = j + 1
-    while end < min(j + 3, len(tokens)) and _GAP.fullmatch(text, tokens[end - 1].end(), tokens[end].start()):
+    while end < min(j + most, len(tokens)) and _GAP.fullmatch(text, tokens[end - 1].end(), tokens[end].start()):
         end += 1
     return [t.group() for t in tokens[j:end]]
+
+
+def _complete_phrase_length(words: list[str]) -> int:
+    """The number of words of the complete clinical phrase that opens `words`, 0 if none does."""
+    return next((n for n in range(len(words), 2, -1) if _listed(words[:n], _COMPLETE)), 0)
 
 
 def extract_full_names(text: str) -> tuple[str, ...]:
@@ -240,13 +275,19 @@ def extract_full_names(text: str) -> tuple[str, ...]:
         while line_idx + 1 < len(line_caps) and line_caps[line_idx + 1][0] <= first.start():
             line_idx += 1
         all_caps = bool(line_caps) and line_caps[line_idx][1]
+        phrase = _complete_phrase_length(_phrase_at(text, tokens, i, _LONGEST_PHRASE))
+        if phrase:
+            i += phrase
+            continue
         j = i + 1
+        cut = False
         while j < len(tokens) and j - i <= _MAX_GIVEN and _follows(text, tokens[j - 1], tokens[j]):
             # in capitals a symptom looks like a syllable of the name
-            if all_caps and j - i >= 2 and _starts_clinical(_phrase_at(text, tokens, j), j - i - 1):
+            if all_caps and j - i >= 2 and _starts_clinical(_phrase_at(text, tokens, j)):
+                cut = True
                 break
             j += 1
-        if _is_name(text, first.start(), [t.group() for t in tokens[i:j]], all_caps_line=all_caps):
+        if _is_name(text, first.start(), [t.group() for t in tokens[i:j]], all_caps_line=all_caps, cut=cut):
             found[" ".join(t.group() for t in tokens[i:j])] = None
             i = j
         else:
