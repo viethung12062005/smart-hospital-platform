@@ -4,7 +4,7 @@ import random
 import time
 import unicodedata
 from bisect import bisect_left
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Literal
 
 import pytest
@@ -466,20 +466,41 @@ def test_known_spans_equals_the_reference_on_random_text() -> None:
     assert overlapped > 100  # the inputs do exercise the overlap rule
 
 
-def _best_time(n: int) -> float:
-    """Best of three runs. The shorter name is matched second and each of its spans sorts before all of the longer
-    name's, the worst case for keeping the spans in order while matching."""
-    text = "Vũ. " * n + "Mai. " * n
+def _best_time(fn: Callable[[], None]) -> float:
+    """Best of three runs."""
     runs = []
     for _ in range(3):
         start = time.perf_counter()
-        spans = _known_spans(text, ["Mai", "Vũ"])
+        fn()
         runs.append(time.perf_counter() - start)
-        assert len(spans) == 2 * n
     return min(runs)
+
+
+def _time_known_spans(n: int) -> float:
+    """The shorter name is matched second and each of its spans sorts before all of the longer
+    name's, the worst case for keeping the spans in order while matching."""
+    text = "Vũ. " * n + "Mai. " * n
+
+    def run() -> None:
+        assert len(_known_spans(text, ["Mai", "Vũ"])) == 2 * n
+
+    return _best_time(run)
+
+
+def _time_known_pii(n: int) -> float:
+    text = "Nguyễn Văn An. " * n
+
+    def run() -> None:
+        assert _known_pii(lambda: ["Nguyễn Văn An"], [text]) is not None
+
+    return _best_time(run)
 
 
 def test_known_spans_stays_fast_with_many_matches() -> None:
     # A growth ratio does not depend on the machine's speed: 4 times the input takes about 4 times as long when
     # linear and towards 16 times when quadratic.
-    assert _best_time(128_000) < 8 * _best_time(32_000)
+    assert _time_known_spans(128_000) < 8 * _time_known_spans(32_000)
+
+
+def test_known_pii_stays_fast_with_many_matches() -> None:
+    assert _time_known_pii(8_000) < 8 * _time_known_pii(2_000)
