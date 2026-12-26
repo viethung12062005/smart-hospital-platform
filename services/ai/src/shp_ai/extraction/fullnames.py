@@ -26,10 +26,10 @@ _PLAIN_OTHER: frozenset[str] = frozenset(
     "le vu vo dang do dinh doan duong truong ly dao mai luong phung vuong chau ho ha cao luu ta to lam".split()
 )
 
-# Phrases that open with the letters of a family name, compared without accents: the first two words.
+# Phrases that open with the letters of a family name, compared without accents: the first two or three words.
 _NOT_NAMES: frozenset[str] = frozenset(
     {
-        *("ho so", "ho chi", "lam sang", "dao tao", "trieu chung", "tieu chay", "tieu duong", "vi khuan", "vi sinh"),
+        *("ho so", "lam sang", "dao tao", "trieu chung", "tieu chay", "tieu duong", "vi khuan", "vi sinh"),
         *("dong y", "kim tiem", "cao huyet", "cao dang", "ly do", "ly lich", "tu choi", "tu van", "tang huyet"),
         *("duong tinh", "duong huyet", "duong dung", "bach cau", "quan sat", "quan ly", "than nhan", "than nhiet"),
         *("doan thanh", "doan the", "luong thuc", "ha noi", "ha long", "ha tinh", "ha giang", "ha nam", "thai lan"),
@@ -40,21 +40,32 @@ _NOT_NAMES: frozenset[str] = frozenset(
         *("cao tuoi", "kim loai", "nong do", "lo trinh", "duong lay", "duong tiem", "duong uong"),
     }
 )
-# Words that end a name: they are no part of one.
-_STOP: frozenset[str] = frozenset(
-    "bệnh viện phòng khoa thứ và của tại là có không được các những cho với khi nếu này ngày giờ sđt".split()
-) - {"khoa"}  # "Khoa" is a common given name
+_NOT_NAMES_3: frozenset[str] = frozenset({"ho chi minh"})
+# Words that end a name: they are no part of one. ("anh" and "mai" are omitted because they are common given names.)
+_STOP: frozenset[str] = (
+    frozenset(
+        "bệnh viện phòng khoa thứ và của tại là có không được các những cho với khi nếu này ngày giờ sđt "
+        "tôi em mình bạn họ nó đi khám áp lực sọ về đã đang sẽ đến".split()
+    )
+    - {"khoa"}  # "Khoa" is a common given name
+)
 # The words before a street, a hospital, a school or an administrative unit named after a person, without accents.
 _PLACE_BEFORE: tuple[str, ...] = (
-    *("benh vien", "bv", "duong", "pho", "ngo", "hem", "phuong", "xa", "quan", "huyen", "thi tran", "thi xa"),
-    *("dai hoc", "hoc y", "truong", "da khoa", "phong kham", "trung tam", "cau", "cong vien", "giai thuong"),
+    *("benh vien", "bv", "duong", "pho", "ngo", "hem", "phuong", "xa", "quan", "huyen", "tinh", "thi tran", "thi xa"),
+    *("dai hoc", "hoc y", "truong", "da khoa", "phong kham", "trung tam", "cau", "cong vien", "giai thuong", "di qua"),
 )
 # The same words with their accents. "cho" (chợ, market) is left out above: without accents it reads as "for".
 _PLACE_ACCENTED: frozenset[str] = frozenset(
     (
-        *("bệnh viện", "bv", "đường", "phố", "ngõ", "hẻm", "phường", "xã", "quận", "huyện", "thị trấn", "thị xã"),
-        *("đại học", "học y", "trường", "đa khoa", "phòng khám", "trung tâm", "cầu", "chợ", "công viên", "giải thưởng"),
+        *("bệnh viện", "bv", "đường", "phố", "ngõ", "hẻm", "phường", "xã", "quận", "huyện", "tỉnh"),
+        *("thị trấn", "thị xã", "đại học", "học y", "trường", "đa khoa", "phòng khám", "trung tâm"),
+        *("cầu", "chợ", "công viên", "giải thưởng", "đi qua"),
     )
+)
+# Context words before a word-like family name that mark a drug, department or place rather than a person.
+_WORDLIKE_BEFORE_PLAIN: frozenset[str] = frozenset(("uong", "thuoc", "khoa", "chuyen khoa", "tai", "den", "o", "qua"))
+_WORDLIKE_BEFORE_ACCENTED: frozenset[str] = frozenset(
+    ("uống", "thuốc", "khoa", "chuyên khoa", "tại", "đến", "ở", "qua")
 )
 
 _WORD = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)?")
@@ -85,18 +96,47 @@ def _after_place(text: str, start: int) -> bool:
     return not tails.isdisjoint(_PLACE_ACCENTED)
 
 
-def _is_name(text: str, start: int, words: list[str]) -> bool:
+def _after_wordlike_context(text: str, start: int) -> bool:
+    before = text[max(0, start - 40) : start].rstrip()
+    words = before.casefold().split()[-2:]
+    if not words:
+        return False
+    tails = {" ".join(words[-n:]) for n in (1, 2)}
+    if before.isascii():
+        return not tails.isdisjoint(_WORDLIKE_BEFORE_PLAIN) or "khoa" in words
+    return not tails.isdisjoint(_WORDLIKE_BEFORE_ACCENTED) or "khoa" in words
+
+
+def _is_name(text: str, start: int, words: list[str], *, all_caps_line: bool = False) -> bool:
     surname = words[0].casefold()
     given = len(words) - 1
     if not given or _fold(f"{words[0]} {words[1]}") in _NOT_NAMES or _after_place(text, start):
         return False
+    if given >= 2 and _fold(f"{words[0]} {words[1]} {words[2]}") in _NOT_NAMES_3:
+        return False
     if surname in _DISTINCT:
         return True
+    if all_caps_line:
+        return all(w.isascii() for w in words) and surname in _DISTINCT_PLAIN
     if surname in _WORDLIKE:
+        if _after_wordlike_context(text, start):
+            return False
         return given >= 2 or _SENTENCE_END.search(text[max(0, start - 8) : start]) is None
     if not all(w.isascii() for w in words):
         return False
     return surname in _DISTINCT_PLAIN or (surname in _PLAIN_OTHER and given >= 2)
+
+
+def _line_all_caps(text: str) -> list[tuple[int, bool]]:
+    """Map each line start offset to whether that line has no lowercase letters."""
+    lines: list[tuple[int, bool]] = []
+    pos = 0
+    for line in text.splitlines(keepends=True):
+        has_upper = any(c.isupper() for c in line)
+        has_lower = any(c.islower() for c in line)
+        lines.append((pos, has_upper and not has_lower))
+        pos += len(line)
+    return lines
 
 
 def extract_full_names(text: str) -> tuple[str, ...]:
@@ -104,6 +144,8 @@ def extract_full_names(text: str) -> tuple[str, ...]:
     text = unicodedata.normalize("NFC", text)
     tokens = list(_WORD.finditer(text))
     surnames = _DISTINCT | _WORDLIKE | _DISTINCT_PLAIN | _PLAIN_OTHER
+    line_caps = _line_all_caps(text)
+    line_idx = 0
     found: dict[str, None] = {}
     i = 0
     while i < len(tokens):
@@ -111,6 +153,8 @@ def extract_full_names(text: str) -> tuple[str, ...]:
         if first.group().casefold() not in surnames or not _capitalised(first.group()):
             i += 1
             continue
+        while line_idx + 1 < len(line_caps) and line_caps[line_idx + 1][0] <= first.start():
+            line_idx += 1
         j = i + 1
         while (
             j < len(tokens)
@@ -119,7 +163,8 @@ def extract_full_names(text: str) -> tuple[str, ...]:
             and _is_syllable(tokens[j].group())
         ):
             j += 1
-        if _is_name(text, first.start(), [t.group() for t in tokens[i:j]]):
+        all_caps = bool(line_caps) and line_caps[line_idx][1]
+        if _is_name(text, first.start(), [t.group() for t in tokens[i:j]], all_caps_line=all_caps):
             found[" ".join(t.group() for t in tokens[i:j])] = None
             i = j
         else:
