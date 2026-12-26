@@ -41,6 +41,51 @@ from shp_platform.pii import Redactor
         ("Bệnh nhân Lý Thị Ngọc nhập viện.", "Lý Thị Ngọc"),
         ("Chờ anh Cao Thành Đạt xác nhận.", "Cao Thành Đạt"),
         ("Tài khoản cua Nguyen Minh Tri da kich hoat.", "Nguyen Minh Tri"),
+        # Regression cases from review (H1-H3, L1, L3) and all 39 reviewer probes
+        ("Nguyễn Văn Lực tái khám hôm nay", "Nguyễn Văn Lực"),
+        ("Bác sĩ Trần Lực trực đêm", "Trần Lực"),
+        ("Lịch hẹn của Nguyễn Thị Em", "Nguyễn Thị Em"),
+        ("Hồ sơ của Lê Văn Đến ở đâu", "Lê Văn Đến"),
+        ("Hôm qua Lý Thị Ngọc nhập viện", "Lý Thị Ngọc"),
+        ("hôm qua Hồ Quang Vinh có đến khám không", "Hồ Quang Vinh"),
+        ("Trưởng khoa Nội Lý Thị Ngọc ký giấy", "Lý Thị Ngọc"),
+        ("Trưởng khoa Dương Minh Châu đã duyệt", "Dương Minh Châu"),
+        ("Bác sĩ khoa nhi Mai Thị Hoa", "Mai Thị Hoa"),
+        ("Chuyển hồ sơ đến Cao Thành Đạt", "Cao Thành Đạt"),
+        ("Gửi thuốc đến Hà Thị Thu", "Hà Thị Thu"),
+        ("Triệu chứng ở Mai Thị Hoa nặng hơn", "Mai Thị Hoa"),
+        ("Hỏi thông tin qua Tô Văn Bình", "Tô Văn Bình"),
+        ("BỆNH NHÂN MAI THỊ HOA", "MAI THỊ HOA"),
+        ("LÝ THỊ NGỌC", "LÝ THỊ NGỌC"),
+        ("HỒ QUANG VINH", "HỒ QUANG VINH"),
+        ("DƯƠNG MINH CHÂU 45 TUỔI", "DƯƠNG MINH CHÂU"),
+        ("NGUYỄN VĂN AN", "NGUYỄN VĂN AN"),
+        ("LE THI HOA", "LE THI HOA"),
+        ("Tái khám: Tạ Quang Bửu, 60 tuổi", "Tạ Quang Bửu"),
+        ("Bệnh nhân Tôn Nữ Thị Ninh", "Tôn Nữ Thị Ninh"),
+        ("Xem kết quả của Lê Hoàng Bảo Trân", "Lê Hoàng Bảo Trân"),
+        ("Nguyễn Thị Minh Khai bị sốt", "Nguyễn Thị Minh Khai"),
+        pytest.param(
+            "Hỏi về Nguyễn T. Hoa",
+            "Nguyễn T. Hoa",
+            marks=pytest.mark.xfail(reason="known limit: abbreviated middle initial", strict=True),
+        ),
+        pytest.param(
+            "nguyễn văn an có lịch chưa",
+            "nguyễn văn an",
+            marks=pytest.mark.xfail(reason="known limit: lowercase accented name without label", strict=True),
+        ),
+        ("Bệnh nhân Đỗ Mười", "Đỗ Mười"),
+        ("Ket qua duong tinh Nguyen Van Mau", "Nguyen Van Mau"),
+        ("benh nhan Le Thi Hoa nhap vien", "Le Thi Hoa"),
+        ("chi Vo Thi Sau can thuoc", "Vo Thi Sau"),
+        ("hom qua Ly Thi Ngoc nhap vien", "Ly Thi Ngoc"),
+        ("Bệnh nhân Đàm Vĩnh Hưng", "Đàm Vĩnh Hưng"),
+        ("Bà Thạch Thị Sô Phia", "Thạch Thị Sô Phia"),
+        ("Con của Kiều Oanh sốt cao", "Kiều Oanh"),
+        ("Trần Văn Khám đến lấy thuốc", "Trần Văn Khám"),
+        ("Bác sĩ Phạm Thị Bích Ngọc", "Phạm Thị Bích Ngọc"),
+        ("Điều dưỡng Quách Tuấn Du", "Quách Tuấn Du"),
     ],
 )
 @pytest.mark.parametrize("form", ["NFC", "NFD"])
@@ -49,6 +94,20 @@ def test_a_full_name_without_a_label_is_masked(text: str, name: str, form: str) 
     pii = _known_pii(None, [written])
     assert pii is not None and name in pii["PERSON"]
     assert unicodedata.normalize(form, name) not in str(Redactor(pii).redact(written))
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("Nguyễn\u200b Văn An tái khám", "Nguyễn Văn An"),
+        ("Ngu\u200byễn Văn An tái khám", "Nguyễn Văn An"),
+        ("VU THI HANH TAI KHAM", "VU THI HANH"),
+    ],
+)
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+def test_extract_full_names_handles_zero_width_and_unaccented_caps(text: str, name: str, form: str) -> None:
+    extracted = extract_full_names(unicodedata.normalize(form, text))
+    assert any(name in item for item in extracted)
 
 
 @pytest.mark.parametrize(

@@ -37,7 +37,7 @@ _NOT_NAMES: frozenset[str] = frozenset(
         *("tu du", "bach mai", "dinh duong", "dinh chi", "hoang dan", "tran dich", "tran khi", "phan ung"),
         *("phan loai", "phan cong", "ngo doc", "vu khi", "chu y", "chu ky", "chau a", "chau au", "giang vien"),
         *("la gi", "to chuc", "to trinh", "ta chay", "mac benh", "phi ton", "luu y", "tong hop", "tong dai"),
-        *("cao tuoi", "kim loai", "nong do", "lo trinh", "duong lay", "duong tiem", "duong uong"),
+        *("cao tuoi", "kim loai", "nong do", "lo trinh", "duong lay", "duong tiem", "duong uong", "ly lam"),
     }
 )
 _NOT_NAMES_3: frozenset[str] = frozenset({"ho chi minh"})
@@ -45,13 +45,14 @@ _NOT_NAMES_3: frozenset[str] = frozenset({"ho chi minh"})
 _STOP: frozenset[str] = (
     frozenset(
         "bệnh viện phòng khoa thứ và của tại là có không được các những cho với khi nếu này ngày giờ sđt "
-        "tôi em mình bạn họ nó đi khám áp lực sọ về đã đang sẽ đến".split()
+        "tôi mình bạn họ nó đi áp sọ về đã đang sẽ".split()
     )
     - {"khoa"}  # "Khoa" is a common given name
 )
 # The words before a street, a hospital, a school or an administrative unit named after a person, without accents.
+# "tinh" (tỉnh, province) is left out: without accents it matches "dương tính" (positive).
 _PLACE_BEFORE: tuple[str, ...] = (
-    *("benh vien", "bv", "duong", "pho", "ngo", "hem", "phuong", "xa", "quan", "huyen", "tinh", "thi tran", "thi xa"),
+    *("benh vien", "bv", "duong", "pho", "ngo", "hem", "phuong", "xa", "quan", "huyen", "thi tran", "thi xa"),
     *("dai hoc", "hoc y", "truong", "da khoa", "phong kham", "trung tam", "cau", "cong vien", "giai thuong", "di qua"),
 )
 # The same words with their accents. "cho" (chợ, market) is left out above: without accents it reads as "for".
@@ -62,11 +63,17 @@ _PLACE_ACCENTED: frozenset[str] = frozenset(
         *("cầu", "chợ", "công viên", "giải thưởng", "đi qua"),
     )
 )
-# Context words before a word-like family name that mark a drug, department or place rather than a person.
-_WORDLIKE_BEFORE_PLAIN: frozenset[str] = frozenset(("uong", "thuoc", "khoa", "chuyen khoa", "tai", "den", "o", "qua"))
-_WORDLIKE_BEFORE_ACCENTED: frozenset[str] = frozenset(
-    ("uống", "thuốc", "khoa", "chuyên khoa", "tại", "đến", "ở", "qua")
-)
+# Context words before a word-like family name that mark a drug or department rather than a person.
+_WORDLIKE_BEFORE_PLAIN: frozenset[str] = frozenset(("uong", "thuoc", "khoa", "chuyen khoa"))
+_WORDLIKE_BEFORE_ACCENTED: frozenset[str] = frozenset(("uống", "thuốc", "khoa", "chuyên khoa"))
+# Locative prepositions before a word-like family name: block only a single following syllable (Hồ Tây, Hà Đông).
+_LOCATIVE_BEFORE_PLAIN: frozenset[str] = frozenset(("tai", "den", "o", "qua"))
+_LOCATIVE_BEFORE_ACCENTED: frozenset[str] = frozenset(("tại", "đến", "ở", "qua"))
+# Titles that introduce a person even when the title ends with "khoa".
+_HEAD_ROLE_PLAIN: frozenset[str] = frozenset(("truong khoa", "pho khoa"))
+_HEAD_ROLE_ACCENTED: frozenset[str] = frozenset(("trưởng khoa", "phó khoa"))
+# All-caps heading lead words that share a word-like family name.
+_HEADING_SURNAMES: frozenset[str] = frozenset(("tăng", "tang"))
 
 _WORD = re.compile(r"[^\W\d_]+(?:['’][^\W\d_]+)?")
 _SYLLABLE = re.compile(r"(?:ngh|ng|nh|ch|gh|gi|kh|ph|th|tr|qu|[bcdghklmnpqrstvx])?[aeiouy]{1,3}(?:ch|ng|nh|[cmnpt])?")
@@ -96,15 +103,23 @@ def _after_place(text: str, start: int) -> bool:
     return not tails.isdisjoint(_PLACE_ACCENTED)
 
 
-def _after_wordlike_context(text: str, start: int) -> bool:
+def _after_wordlike_context(text: str, start: int, given: int) -> bool:
     before = text[max(0, start - 40) : start].rstrip()
     words = before.casefold().split()[-2:]
     if not words:
         return False
     tails = {" ".join(words[-n:]) for n in (1, 2)}
     if before.isascii():
-        return not tails.isdisjoint(_WORDLIKE_BEFORE_PLAIN) or "khoa" in words
-    return not tails.isdisjoint(_WORDLIKE_BEFORE_ACCENTED) or "khoa" in words
+        if not tails.isdisjoint(_HEAD_ROLE_PLAIN):
+            return False
+        if not tails.isdisjoint(_WORDLIKE_BEFORE_PLAIN):
+            return True
+        return given == 1 and not tails.isdisjoint(_LOCATIVE_BEFORE_PLAIN)
+    if not tails.isdisjoint(_HEAD_ROLE_ACCENTED):
+        return False
+    if not tails.isdisjoint(_WORDLIKE_BEFORE_ACCENTED):
+        return True
+    return given == 1 and not tails.isdisjoint(_LOCATIVE_BEFORE_ACCENTED)
 
 
 def _is_name(text: str, start: int, words: list[str], *, all_caps_line: bool = False) -> bool:
@@ -117,9 +132,17 @@ def _is_name(text: str, start: int, words: list[str], *, all_caps_line: bool = F
     if surname in _DISTINCT:
         return True
     if all_caps_line:
-        return all(w.isascii() for w in words) and surname in _DISTINCT_PLAIN
+        if surname in _HEADING_SURNAMES:
+            return False
+        if surname in _WORDLIKE:
+            return (given >= 1 and _fold(words[1]) in {"thi", "van"}) or 2 <= given <= 3
+        if all(w.isascii() for w in words):
+            if surname in _DISTINCT_PLAIN:
+                return True
+            return surname in _PLAIN_OTHER and ((given >= 1 and _fold(words[1]) in {"thi", "van"}) or 2 <= given <= 3)
+        return False
     if surname in _WORDLIKE:
-        if _after_wordlike_context(text, start):
+        if _after_wordlike_context(text, start, given):
             return False
         return given >= 2 or _SENTENCE_END.search(text[max(0, start - 8) : start]) is None
     if not all(w.isascii() for w in words):
@@ -139,9 +162,23 @@ def _line_all_caps(text: str) -> list[tuple[int, bool]]:
     return lines
 
 
+def _strip_cf_with_map(text: str) -> tuple[str, list[int]]:
+    """Remove format (zero-width) characters while tracking original character offsets."""
+    if not any(unicodedata.category(c) == "Cf" for c in text):
+        return text, []
+    chars: list[str] = []
+    offsets: list[int] = []
+    for idx, ch in enumerate(text):
+        if unicodedata.category(ch) != "Cf":
+            chars.append(ch)
+            offsets.append(idx)
+    return "".join(chars), offsets
+
+
 def extract_full_names(text: str) -> tuple[str, ...]:
     """Return the distinct full names written in `text`, in NFC."""
     text = unicodedata.normalize("NFC", text)
+    text, _offsets = _strip_cf_with_map(text)
     tokens = list(_WORD.finditer(text))
     surnames = _DISTINCT | _WORDLIKE | _DISTINCT_PLAIN | _PLAIN_OTHER
     line_caps = _line_all_caps(text)
