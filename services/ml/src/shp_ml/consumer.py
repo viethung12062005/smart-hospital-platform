@@ -182,6 +182,8 @@ class NoShowConsumer:
     def _merged(self, s: ClientSession, evt: dict[str, Any]) -> None:
         d = evt["data"]
         src = d["sourcePatientId"]
+        if src == d["targetPatientId"]:
+            return
         dst = self._current_patient(s, d["targetPatientId"])  # the target's own merge may have arrived first
         if dst == src:  # merged back: the target is current again
             dst = d["targetPatientId"]
@@ -266,7 +268,9 @@ class NoShowConsumer:
     def _copy_to_replacements(self, s: ClientSession, fact: dict[str, Any], next_id: str | None) -> None:
         """A replacement (E3) has the channel and ageBand of the appointment it replaces. When that one is recorded
         after the reschedule, copy them along the chain; score a pending, future appointment again only if they
-        differ from what it had (the earlier score stays)."""
+        differ from what it had (under the same model version the stored prediction is overwritten; an E10 event that
+        was already sent is not withdrawn). Reuse the history features stored by the first scoring so later outcomes
+        or merges do not leak into the re-scored features."""
         copied = {"channel": fact["channel"], "ageBand": fact["ageBand"]}
         seen = {fact["_id"]}
         while next_id is not None and next_id not in seen:
@@ -278,7 +282,13 @@ class NoShowConsumer:
                 self.db.appointment_facts.update_one({"_id": next_id}, {"$set": copied}, session=s)
                 nxt.update(copied)
                 if nxt["outcome"] == "pending" and _aware(nxt["startAt"]) > datetime.now(UTC):
-                    self._score(s, nxt)
+                    prev = self.db.predictions.find_one(
+                        {"appointmentId": next_id, "shadow": False},
+                        {"features": 1},
+                        sort=[("predictedAt", -1)],
+                        session=s,
+                    )
+                    self._score(s, nxt, prev["features"] if prev is not None else None)
             state = self.db.appointment_state.find_one({"_id": next_id}, session=s)
             next_id = state.get("newAppointmentId") if state else None
 
@@ -348,7 +358,7 @@ class NoShowConsumer:
             last_noshow_at=_aware(last) if last else None,
         )
 
-    def _score(self, s: ClientSession, fact: dict[str, Any]) -> None:
+    def _score(self, s: ClientSession, fact: dict[str, Any], prior_features: dict[str, Any] | None = None) -> None:
         pid = str(fact["patientId"])
         consent_state = self.consent_checker.check_ai_processing(pid)
         if consent_state != ConsentState.GRANTED:
@@ -372,14 +382,17 @@ class NoShowConsumer:
             )
             mongo.add_to_outbox(self.db, s, audit.to_event(rec))
             return
-        feats = features_for(
-            fact["bookedAt"],
-            fact["startAt"],
-            fact["specialty"],
-            fact["channel"],
-            fact["ageBand"],
-            self.stats_for(fact["patientId"], s),
-        )
+        if prior_features is not None:
+            feats = {**prior_features, "channel": fact["channel"], "age_band": fact["ageBand"]}
+        else:
+            feats = features_for(
+                fact["bookedAt"],
+                fact["startAt"],
+                fact["specialty"],
+                fact["channel"],
+                fact["ageBand"],
+                self.stats_for(fact["patientId"], s),
+            )
         result = self.holder.score(feats)
         if result is None:
             SCORING_SKIPPED.labels(reason="no-production-model").inc()

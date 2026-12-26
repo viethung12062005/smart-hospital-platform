@@ -97,7 +97,7 @@ scheduling ─E1/E2/E3/E5, clinical E7─► consumer (inbox, 1 transaction) ─
 Job       retrain: lock ─► Parquet snapshot 24 months (hash) ─► pipeline + gates ─► candidate alias (never production)
 ```
 
-E3 stores `newAppointmentId` in the `appointment_state` of the old appointment. When a booking arrives after its reschedule, `consumer.py` copies `channel` and `ageBand` along these links and scores a pending replacement with a future start again only if they differ (the earlier score stays). E7 leaves `merged:<sourcePatientId>` in the same collection, so events delivered after a merge are recorded under the target patient.
+E3 stores `newAppointmentId` in the `appointment_state` of the old appointment. When a booking arrives after its reschedule, `consumer.py` copies `channel` and `ageBand` along these links and scores a pending replacement with a future start again only if they differ (under the same model version the stored prediction is overwritten; an E10 event that was already sent is not withdrawn). E7 leaves `merged:<sourcePatientId>` in the same collection, so events delivered after a merge are recorded under the target patient.
 
 | Command | Task |
 |---|---|
