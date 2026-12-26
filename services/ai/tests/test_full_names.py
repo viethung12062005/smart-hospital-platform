@@ -86,6 +86,20 @@ from shp_platform.pii import Redactor
         ("Trần Văn Khám đến lấy thuốc", "Trần Văn Khám"),
         ("Bác sĩ Phạm Thị Bích Ngọc", "Phạm Thị Bích Ngọc"),
         ("Điều dưỡng Quách Tuấn Du", "Quách Tuấn Du"),
+        # Regressions from maskprobe3 review (H-B, H-C, stop words, "ly lam")
+        ("TÓM TẮT HỒ SƠ MAI ANH", "MAI ANH"),
+        ("Điều dưỡng khoa Hà Thị Thu báo cáo", "Hà Thị Thu"),
+        ("Gửi thuốc Mai Thị Hoa trước", "Mai Thị Hoa"),
+        ("Bác sĩ chuyên khoa Cao Thành Đạt khám", "Cao Thành Đạt"),
+        ("Hôm qua Mai Anh nhập viện", "Mai Anh"),
+        ("Chuyển hồ sơ đến Kiều Oanh trước 5 giờ", "Kiều Oanh"),
+        ("BN tỉnh Nguyễn Văn An tiếp xúc tốt", "Nguyễn Văn An"),
+        ("Bác sĩ đi qua Trần Thị Bình để hỏi", "Trần Thị Bình"),
+        ("Trần Áp tái khám", "Trần Áp"),
+        ("Lê Thị Về tái khám", "Lê Thị Về"),
+        ("Nguyễn Thị Mình tái khám", "Nguyễn Thị Mình"),
+        ("Gặp Trần Văn Bạn", "Trần Văn Bạn"),
+        ("Lý Lâm Anh tái khám", "Lý Lâm Anh"),
     ],
 )
 @pytest.mark.parametrize("form", ["NFC", "NFD"])
@@ -94,6 +108,27 @@ def test_a_full_name_without_a_label_is_masked(text: str, name: str, form: str) 
     pii = _known_pii(None, [written])
     assert pii is not None and name in pii["PERSON"]
     assert unicodedata.normalize(form, name) not in str(Redactor(pii).redact(written))
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("HỒ QUANG VINH TÁI KHÁM", "HỒ QUANG VINH"),
+        ("BỆNH NHÂN CAO THÀNH ĐẠT TÁI KHÁM", "CAO THÀNH ĐẠT"),
+        ("BÁC SĨ HỒ QUANG VINH HỘI CHẨN", "HỒ QUANG VINH"),
+        ("BỆNH NHÂN LÂM GIA BẢO SỐT CAO", "LÂM GIA BẢO"),
+        ("BỆNH NHÂN TĂNG THANH HÀ NHẬP VIỆN", "TĂNG THANH HÀ"),
+    ],
+)
+@pytest.mark.parametrize("form", ["NFC", "NFD"])
+def test_all_caps_line_masks_name_with_trailing_words(text: str, name: str, form: str) -> None:
+    """On an all-caps line trailing uppercase words may be absorbed, but every syllable of the name is masked."""
+    written = unicodedata.normalize(form, text)
+    pii = _known_pii(None, [written])
+    assert pii is not None
+    redacted = unicodedata.normalize("NFC", str(Redactor(pii).redact(written)))
+    for syllable in name.split():
+        assert syllable not in redacted
 
 
 @pytest.mark.parametrize(
@@ -131,7 +166,6 @@ def test_extract_full_names_handles_zero_width_and_unaccented_caps(text: str, na
         "tại Hồ Tây",
         "tại Hà Đông",
         "Đến Lâm Đồng",
-        "đi qua Trần Hưng Đạo",
         "Ngày Mai Tôi Đi Khám",
         "Khoa Ngoại Thần Kinh hoạt động 24/7.",
         "Chuyển về khoa Lâm Sàng Nhi để theo dõi.",
@@ -144,7 +178,6 @@ def test_extract_full_names_handles_zero_width_and_unaccented_caps(text: str, na
         "Uống Đan Sâm kết hợp nước ấm.",
         "Phòng khám ở Hải Phòng.",
         "Bệnh nhân đến Cần Thơ tái khám.",
-        "Đi qua Lê Lợi rồi rẽ trái.",
         "Địa chỉ tại Đà Nẵng.",
         "Nhà thuốc ở quận Hai Bà Trưng.",
         "HƯỚNG DẪN THEO DÕI HUYẾT ÁP",

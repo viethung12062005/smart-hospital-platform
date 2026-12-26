@@ -13,6 +13,7 @@ import html
 import logging
 import re
 import time
+import unicodedata
 from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -69,15 +70,29 @@ def citation(i: int, c: IndexedChunk, quote: str = "") -> dict[str, Any]:
     }
 
 
+def _strip_cf(text: str) -> str:
+    """Remove invisible format characters (category Cf) so name extraction and redaction see the same text."""
+    if not any(unicodedata.category(c) == "Cf" for c in text):
+        return text
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
+
+
+def _texts_for_masking(question: str, chunks: Sequence[IndexedChunk]) -> list[str]:
+    """Texts whose names must be extracted before redaction, including each chunk's title and section."""
+    return [_strip_cf(question), *(_strip_cf(t) for c in chunks for t in (c.title, c.section, c.content))]
+
+
 def build_messages(question: str, chunks: list[IndexedChunk]) -> tuple[list[ChatMessage], list[IndexedChunk], str]:
     version, system = prompts.load(TASK)
+    clean_question = _strip_cf(question)
     used: list[IndexedChunk] = []
     parts: list[str] = []
     budget = CONTEXT_TOKENS
     for c in chunks:
         body = (
-            f'<document index="{len(used) + 1}" title="{html.escape(c.title)}" section="{html.escape(c.section)}">'
-            f"\n{neutralize(c.content)}\n</document>"
+            f'<document index="{len(used) + 1}" title="{html.escape(_strip_cf(c.title))}" '
+            f'section="{html.escape(_strip_cf(c.section))}">'
+            f"\n{neutralize(_strip_cf(c.content))}\n</document>"
         )
         cost = count(body)
         if cost > budget:
@@ -88,7 +103,7 @@ def build_messages(question: str, chunks: list[IndexedChunk]) -> tuple[list[Chat
         used.append(c)
         parts.append(body)
         budget -= cost
-    user = f"<documents>\n{chr(10).join(parts)}\n</documents>\n<question>\n{question}\n</question>"
+    user = f"<documents>\n{chr(10).join(parts)}\n</documents>\n<question>\n{clean_question}\n</question>"
     return [ChatMessage("system", system), ChatMessage("user", user)], used, version
 
 
@@ -135,11 +150,11 @@ def ask(
     if not found.chunks:
         return AskResult(False, NO_ANSWER, [], mode="no-context", retrieval_mode=found.mode)
     messages, used, version = build_messages(question, found.chunks)
-    texts = [c.content for c in used]
+    texts = [_strip_cf(c.content) for c in used]
     result = AskResult(False, NO_ANSWER, [], prompt_version=version, retrieval_mode=found.mode)
     level = 0
     rejected: str | None = None
-    known = None if _over_budget(router, result) else _known_pii(names, [question, *texts])
+    known = None if _over_budget(router, result) else _known_pii(names, _texts_for_masking(question, used))
     for _ in range(2 if known is not None else 0):  # first attempt + one retry with the next model on a bad output
         r = router.complete(TASK, messages, known, start_level=level, json_reply=True)
         result.attempts.append(r)
@@ -233,13 +248,13 @@ def ask_stream(
         yield FinalEvent(result)
         return
     messages, used, version = build_messages(question, found.chunks)
-    texts = [c.content for c in used]
+    texts = [_strip_cf(c.content) for c in used]
     result.prompt_version = version
     level = 0
     rejected: str | None = None
     visible = False  # tokens are on the client's screen and not retracted yet
     first_token_seen = False
-    known = None if _over_budget(router, result) else _known_pii(names, [question, *texts])
+    known = None if _over_budget(router, result) else _known_pii(names, _texts_for_masking(question, used))
     for _ in range(2 if known is not None else 0):  # first attempt + one retry with the next model on a bad output
         stream = router.stream(TASK, messages, known, start_level=level, json_reply=True)
         r = stream.result
