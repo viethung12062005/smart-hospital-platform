@@ -61,6 +61,20 @@ Response 200 (non-streaming):
 by commas) is checked as `[1][2]`. In an answer that also has another bracket of only digits, commas and spaces (such as
 `[100, 3]` or `[1, 3,]`), groups are not read, so it passes only with a plain `[n]`.
 
+**Doses in the answer.** A dose or measured quantity passes only if the same whole quantity stands in one cited
+passage: number or range, unit and denominator (`5 mg` does not match `0,5 mg`, `5 mg/kg` or `5-10 mg`). Units are mass,
+volume, `UI`/`IU`, `đơn vị`, `%`, `mmol`, `mEq`, `mmHg`, dose forms (`viên`, `giọt`, `gói`, ...), counts, times, age and
+length; spellings of one unit (`gam`/`g`, `lít`/`l`, `phần trăm`/`%`, `mg mỗi kg`/`mg/kg`) are equal. Nothing is converted or
+computed: a number keeps its spelling, except that a comma before one or two decimals equals a point, and for `mg`, `mcg`,
+`µg`, `g`, `ml`, `UI`, `IU` and `đơn vị` the answer's text must also appear in the passages as written. Where a neighbour may
+belong to the number (spaced thousands, range, product, `120/80`), it is read with it. This check only adds rejections.
+
+**Known limits of the dose check.** It does not read number words ("năm viên"), comparison words ("dưới 10 mg" holds
+"10 mg"), denominators written as words other than "mỗi kg" ("5 mg mỗi ngày" holds "5 mg"), powers (`10^9/L`), units not
+listed above, a decimal mistyped with a space (`2, 5 mg` holds `5 mg`; `0, 5 mg` does not), or which drug a
+quantity belongs to. An answer that rewrites a quantity (`1 g` for `1.000 mg`, `2 tuần` for
+`14 ngày`) is rejected.
+
 **Known limit of the instruction check.** The prompt-injection patterns (used on questions, document passages and answers)
 also match some ordinary Vietnamese: "ai" meaning "anyone" ("bất kỳ ai ... cần") reads as "AI", and "say" in "say nắng" (heat
 stroke) reads as the English verb. Such text is rejected. Exceptions for these were tried and dropped because each version

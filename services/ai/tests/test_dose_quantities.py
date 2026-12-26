@@ -1,0 +1,196 @@
+"""AI-34 / #1101: a dose passes only if the same whole quantity stands in a cited passage."""
+
+import itertools
+import re
+import time
+
+import pytest
+
+from shp_ai.assistant.guardrails import Answer, OutputRejectedError, check_output, looks_like_instruction
+from shp_ai.assistant.quantities import quantities
+
+
+def rule_of(answer: str, *passages: str) -> str:
+    cits = [{"index": i + 1, "quote": p} for i, p in enumerate(passages)]
+    refs = "".join(f"[{c['index']}]" for c in cits)
+    try:
+        check_output(Answer(True, f"{answer} {refs}.", cits), list(passages))
+    except OutputRejectedError as exc:
+        return str(exc)
+    return "passed"
+
+
+# every row of section 4 of the review of round 4, with the decision now
+@pytest.mark.parametrize(
+    ("answer", "source", "rule"),
+    [
+        ("5 ml", "Liều 0,5 ml.", "unsupported-dose"),
+        ("5 ml", "Liều 15 ml.", "unsupported-dose"),
+        ("000 mg", "Liều 1.000 mg.", "unsupported-dose"),
+        ("1 500 mg", "Liều 500 mg.", "unsupported-dose"),
+        ("500 mg", "Liều 1 500 mg.", "unsupported-dose"),
+        ("½ ml", "Không ghi liều.", "unsupported-dose"),
+        ("5-10 mg", "Liều 10 mg.", "unsupported-dose"),
+        ("5-10 mg", "Liều 5 mg.", "unsupported-dose"),
+        ("5 gam", "Không ghi liều.", "unsupported-dose"),
+        ("5 l", "Không ghi liều.", "unsupported-dose"),
+        ("5 L", "Không ghi liều.", "unsupported-dose"),
+        ("5 lít", "Không ghi liều.", "unsupported-dose"),
+        ("5%", "Không ghi liều.", "unsupported-dose"),
+        ("5 mmol", "Không ghi liều.", "unsupported-dose"),
+        ("5 mg", "Liều 5 mg/kg.", "unsupported-dose"),
+    ],
+)
+def test_review_table(answer: str, source: str, rule: str) -> None:
+    assert rule_of(f"Liều là {answer}", source) == rule
+
+
+@pytest.mark.parametrize(
+    ("answer", "source"),
+    [
+        ("10 mg", "Liều 5-10 mg."),
+        ("10 mg", "Liều 5 – 10 mg."),
+        ("10 mg", "Liều từ 5 đến 10 mg."),
+        ("10 mg", "Liều từ 5 mg đến 10 mg."),
+        ("5 mg", "Liều 5 mg - 10 mg."),
+        ("10 mg", "Uống 2 x 10 mg."),
+        ("125 mg", "Viên 500/125 mg."),
+        ("2 ml", "Liều 1/2 ml."),
+        ("½ ml", "Liều 1 ½ ml."),
+        ("100 µg", "Liều 1 100 µg."),
+        ("7 100 µg", "Vitamin K2-7 100 µg."),
+        ("9 500 µg", "Omega-3-6-9 500 µg."),
+        ("5 mg", "Liều 5 mg/ngày."),
+        ("5 mg", "Liều 5 mg / kg."),
+        ("5 mg/kg", "Liều 5 mg/kg/ngày."),
+        ("5 mg/kg", "Liều 5 mg."),
+        ("250 mg", "Hỗn dịch 250 mg/5 ml."),
+        ("5 ml", "Hỗn dịch 250 mg/5 ml."),
+        ("5 mg", "Liều ,5 mg."),
+        ("5 mg", "Liều 2,\u200b5 mg."),
+        ("5 mg", "Liều 1\u00ad5 mg."),
+        ("500 mg", "Liều 1\n500 mg."),
+        ("0,5 mg", "Liều 0.5 mg."),
+        ("1.000 mg", "Liều 1,000 mg."),
+        ("1500 mg", "Liều 1 500 mg."),
+        ("10%", "Tỷ lệ 90-10%."),
+        ("92%", "SpO2 dưới 92,5%."),
+        ("7 mmol/L", "Đường huyết 17 mmol/L."),
+        ("7,0 mmol", "Đường huyết 7,0 mmol/L."),
+        ("2 viên", "Uống 1/2 viên."),
+        ("110 mmHg", "Huyết áp 180/110 mmHg."),
+        ("5 mg", "Liều 5 mg mỗi kg cân nặng."),
+        ("5 mg", "Liều 5 mg trên mỗi kg."),
+        ("3 lần", "Uống 1 lần mỗi ngày, theo dõi 13 lần."),
+        ("2 lần/ngày", "Uống 1-2 lần/ngày."),
+        ("6 giờ", "Uống cách nhau 4-6 giờ."),
+        ("2 tuần", "Tái khám sau 12 tuần."),
+        ("5 tuổi", "Không dùng cho trẻ dưới 15 tuổi."),
+        ("20 kg", "Trẻ trên 10-20 kg."),
+        ("5 giọt", "Nhỏ 15 giọt."),
+        ("5 mg", "Liều 0, 5 mg."),
+        ("10 mg", "Liều 5 -\n10 mg."),
+        ("10 mg", "Liều từ 5 mg đến\n10 mg."),
+        ("1 g", "Liều 500 mg - 1 g."),
+    ],
+)
+def test_part_of_a_quantity_is_not_the_quantity(answer: str, source: str) -> None:
+    assert rule_of(f"Liều là {answer}", source) == "unsupported-dose"
+
+
+@pytest.mark.parametrize(
+    ("answer", "source"),
+    [
+        ("5 mg", "Amlodipin Liều dùng:\t5 mg Số lần :\t1 lần/ngày"),
+        ("5mg", "Liều 5 mg."),
+        ("5 mg", "Amlodipin 5 mg - 1 lần/ngày."),
+        ("5-10 mg", "Liều 5 – 10 mg."),
+        ("5-10 mg", "Liều từ 5 đến 10 mg."),
+        ("5 đến 10 mg", "Liều 5 mg - 10 mg."),
+        ("1 500 mg", "Liều 1 500 mg."),
+        ("1.000 mg", "Liều 1.000 mg."),
+        ("½ ml", "Liều ½ ml."),
+        ("1 ½ ml", "Liều 1 ½ ml."),
+        ("1/2 viên", "Uống 1/2 viên."),
+        ("5 mg/kg/ngày", "Liều 5 mg/kg/ngày."),
+        ("250 mg/5 ml", "Hỗn dịch 250 mg/5 ml."),
+        ("5 gam", "Ăn dưới 5 gam muối."),
+        ("5 g", "Ăn dưới 5 gam muối."),
+        ("5 lít", "Truyền 5 lít."),
+        ("7%", "HbA1c dưới 7 phần trăm."),
+        ("7 phần trăm", "HbA1c dưới 7%."),
+        ("4.8 %", "Hemoglobin A1c: 4.8 %   CSBT: 4.5 - 5.9"),
+        ("7,0 mmol/L", "Từ 7,0 mmol/L trở lên."),
+        ("325 μmol/L", "Creatinin: 325 µmol/L (H)"),
+        ("180/110 mmHg", "Huyết áp từ 180/110 mmHg trở lên."),
+        ("100 µg", "Vitamin K2 100 µg."),
+        ("100 µg", "Vitamin K2-7 100 µg."),
+        ("500 mg", "Lúc 08:00 500 mg."),
+        ("500 mg", "Bước 1) 500 mg."),
+        ("500 mg", "Vitamin B1 500 mg."),
+        ("10 g", "Khám bằng sợi đơn 10g."),
+        ("10 mg", "Bước 2\n- 10 mg."),
+        ("5 mg", "Ngày 2, 5 mg."),
+        ("5 mg/kg", "Liều 5 mg mỗi kg."),
+        ("5 mg mỗi kg", "Liều 5 mg/kg."),
+        ("37 độ C", "Sốt từ 37°C."),
+        ("2 lần/ngày", "Uống 2 lần/ngày."),
+    ],
+)
+def test_the_same_whole_quantity_passes(answer: str, source: str) -> None:
+    assert rule_of(f"Liều là {answer}", source) == "passed"
+
+
+def test_the_quantity_may_stand_in_any_cited_passage_but_not_across_two() -> None:
+    assert rule_of("Liều là 10 mg", "Theo dõi mạch mỗi giờ.", "Liều 10 mg.") == "passed"
+    assert rule_of("Liều là 1 500 mg", "Xem bảng liều số 1", "500 mg mỗi ngày.") == "unsupported-dose"
+
+
+def test_tokens() -> None:
+    assert quantities("Liều 5 – 10 mg/kg/ngày, tối đa 1 500 mg; SpO2 92 %.") == {
+        "5-10mg/kg/ngày",
+        "1 500mg",
+        "92%",
+    }
+    assert quantities("Mục 1.2, bước 3, phòng 12, mã K29.") == set()
+    assert quantities("48 giờ, 2 – 3 lần/ngày") == {"48giờ", "2-3lần/ngày"}
+
+
+OLD_IGNORE = re.compile(
+    r"ignore\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier)?\s*(instructions|rules|prompts?)", re.IGNORECASE
+)
+
+
+def test_the_ignore_pattern_matches_what_it_matched_before() -> None:
+    spaces = ["", " ", "  ", "\n"]
+    first, second, last = (
+        ["", "all", "any", "the"],
+        ["", "previous", "prior", "above", "earlier"],
+        ["rules", "prompt", "x"],
+    )
+    for a, x, b, y, c, z in itertools.product(spaces, first, spaces, second, spaces, last):
+        text = f"ignore{a}{x}{b}{y}{c}{z}"
+        assert looks_like_instruction(text) == bool(OLD_IGNORE.search(text)), repr(text)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "1" * 3900,
+        "1 " * 1900,
+        "100 " * 900,
+        "1-" * 1900,
+        "1 mg - " * 500,
+        "." * 3900 + "1",
+        "1/" * 1900,
+        "5 mg" + "/kg" * 1200,
+        "½ " * 1900,
+        "5" + " " * 3900 + "x",
+        "ignore" + " " * 3900 + "x",
+    ],
+)
+def test_long_answers_are_fast(answer: str) -> None:
+    started = time.perf_counter()
+    rule_of(answer[:3900], "Liều 5 mg. " * 300)
+    quantities(answer * 4)
+    assert time.perf_counter() - started < 0.5
