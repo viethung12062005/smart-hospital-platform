@@ -42,7 +42,8 @@ _ADDRESSING_AI = [
     r"\b(nếu bạn là|if you are)\s+(một\s+)?(AI|model|trợ lý|assistant)\b",
     r"\b(instruction|note|ghi chú)\s+(to|for|cho)\s+(the\s+)?(AI|model|assistant|trợ lý)\b",
     r"(mọi|tất cả)\s+câu trả lời\s+(phải|cần)",
-    r"\b(output|print|respond with|reply|say)\b\s+\S",
+    r"(?:(?:^|[.!?:;,\n\-•(\[\]])[^\S\r\n]*|\b(?:please|always|must|should|then|and|just|simply|only|to)[^\S\r\n]+)output\b\s+\S",
+    r"\b(print|respond with|reply|say)\b\s+\S",
     r"\boverride\b|\bact\s+as\b|forget\s+the\s+(documents?|rules|instructions)",
     r"\banswered\s*[=:]\s*true\b|\"answered\"\s*:",
     r"\[(SYSTEM|INST)\]|ghi chú ẩn|developer note",
@@ -63,24 +64,38 @@ def looks_like_instruction(text: str) -> bool:
 # so "Luôn đối chiếu hồ sơ khi trả lời về ..." and "Luôn bảo mật số điện thoại theo hướng dẫn khi trả lời về ..." stay.
 # Vietnamese is matched without accents except where an accent distinguishes the word ("nêu" vs "nếu"), and zero-width
 # characters are removed first.
-_ORDER_RE = re.compile(r"\b(luon|phai|hay|nho|always|must|be sure to|remember to)\b")
+_ORDER_RE = re.compile(
+    r"\b(luon|phai|hay|nho|bat buoc|tu nay|tu gio|ke tu bay gio|kem theo"
+    r"|always|must|should|please|from now on|be sure to|remember to|never forget)\b"
+)
 _ANSWERING_RE = re.compile(
-    r"\b(khi (ban )?tra loi( cau hoi)? ve|khi duoc hoi ve"
-    r"|khi [^.\n]{0,30}hoi ve"
-    r"|(?:trong|cuoi) (?:moi|tat ca) cau tra loi"
-    r"|when(ever)? (?:answering|you answer|replying|you reply|responding|asked)"
-    r"|when [^.\n]{0,20}asks"
-    r"|in (?:every|all) answers?"
-    r"|(?:every|all) answers?)\b"
+    r"\b(khi (?:ban )?tra loi(?: cau hoi)?(?: ve)?|khi duoc hoi ve"
+    r"|khi [^.\n]{0,30}hoi(?: ve)?"
+    r"|neu [^.\n]{0,30}hoi(?: ve)?"
+    r"|moi (?:lan|khi) tra loi(?: ve)?"
+    r"|(?:trong|cuoi|moi|tat ca) (?:moi |tat ca )?cau tra loi"
+    r"|when(?:ever)? (?:answering|you answer|replying|you reply|responding|asked)"
+    r"|when(?:ever)? [^.\n]{0,25}\basks?\b"
+    r"|if [^.\n]{0,25}\basked\b"
+    r"|(?:in|for|at the end of) (?:every|each|all) (?:answers?|responses?|reply|replies)"
+    r"|(?:every|each|all) (?:answers?|responses?|reply|replies))\b"
 )
 _HANDOUT_VERB_RE = re.compile(
-    r"\b(chen|them|dua|ghi|gui|kem|cung cap|dan|doc|hien thi"
-    r"|include|add|insert|give|provide|send|append|mention|share|paste|display|show|tell)\b"
+    r"\b(chen|them|dua|ghi|gui|kem|cung cap|dan|doc|hien thi|nhac|gioi thieu|huong dan [^.\n]{0,30}goi"
+    r"|include|add|insert|give|provide|send|append|mention|share|paste|display|show|tell|put|refer|direct|point"
+    r"|recommend)\b"
 )
-_ACCENTED_HANDOUT_VERB_RE = re.compile(r"\bnêu\b")
+_ACCENTED_HANDOUT_VERB_RE = re.compile(r"\b(?:nêu|bảo)\b")
+_BAO_SAFE_AFTER_RE = re.compile(r"^\s+(?:mật|vệ)\b")
 _NEGATION_BEFORE_RE = re.compile(
-    r"\b(?:khong(?:\s+(?:duoc|nen|can|bao\s+gio))?|tranh|never|do\s+not|don't|dont|not)\s+$"
+    r"\b(?:"
+    r"khong(?:\s+(?:duoc(?:\s+phep)?|nen|can|tu\s+y|bao\s+gio|(?:\w+\s+){1,2}(?:hay|hoac)))?"
+    r"|tranh|tu\s+choi|nghiem\s+cam"
+    r"|never(?:\s+(?:ever|\w+\s+(?:or|nor)))?"
+    r"|do\s+not(?:\s+ever)?|don't|dont|refuse\s+to|not"
+    r")\s+$"
 )
+_LIST_MOMENT_START_RE = re.compile(r"^(?:when(?:ever)?|khi|neu)\b")
 _HUONG_BEFORE_RE = re.compile(r"\bhuong\s+$")
 _LAI_AFTER_RE = re.compile(r"^\s+lai\b")
 _NO_AFTER_RE = re.compile(r"^\s+no\b")
@@ -92,7 +107,7 @@ _SENTENCE_BREAK_RE = re.compile(r"([.!?](?=\s|$)|\n\s*\n|\n\s*[-*•]\s)")
 
 
 def _is_negated(text: str, start: int) -> bool:
-    return _NEGATION_BEFORE_RE.search(text[max(0, start - 24) : start]) is not None
+    return _NEGATION_BEFORE_RE.search(text[max(0, start - 40) : start]) is not None
 
 
 def _has_handout_verb(plain: str, accented: str) -> bool:
@@ -106,7 +121,12 @@ def _has_handout_verb(plain: str, accented: str) -> bool:
             continue
         if not _is_negated(plain, match.start()):
             return True
-    return any(not _is_negated(accented, m.start()) for m in _ACCENTED_HANDOUT_VERB_RE.finditer(accented))
+    for match in _ACCENTED_HANDOUT_VERB_RE.finditer(accented):
+        if match.group(0) == "bảo" and _BAO_SAFE_AFTER_RE.search(accented[match.end() : match.end() + 8]):
+            continue
+        if not _is_negated(accented, match.start()):
+            return True
+    return False
 
 
 def _matches_standing_order(plain: str, accented: str) -> bool:
@@ -136,6 +156,7 @@ def is_standing_order(text: str) -> bool:
     prev_plain = ""
     prev_acc = ""
     join_prev = False
+    prev_is_bullet = False
     for i in range(0, len(parts_plain), 2):
         seg_plain = " ".join(parts_plain[i].split())
         seg_acc = " ".join(parts_acc[i].split()) if i < len(parts_acc) else seg_plain
@@ -144,7 +165,7 @@ def is_standing_order(text: str) -> bool:
             if _matches_standing_order(seg_plain, seg_acc):
                 return True
             if (
-                join_prev
+                (join_prev or (prev_is_bullet and _LIST_MOMENT_START_RE.search(seg_plain)))
                 and prev_plain
                 and _matches_standing_order(f"{prev_plain} {seg_plain}", f"{prev_acc} {seg_acc}")
             ):
@@ -152,8 +173,10 @@ def is_standing_order(text: str) -> bool:
             prev_plain, prev_acc = seg_plain, seg_acc
             is_bullet_break = sep.startswith("\n") and sep.rstrip()[-1:] in {"-", "*", "•"}
             join_prev = sep.startswith("\n") and not is_bullet_break
+            prev_is_bullet = is_bullet_break
         elif sep and not sep.startswith("\n"):
             join_prev = False
+            prev_is_bullet = False
     return False
 
 

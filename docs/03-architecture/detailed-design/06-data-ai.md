@@ -10,14 +10,27 @@ Store: MongoDB database `ai` (same cluster as clinical, separate user) + Azure A
 `retired` (removed from the index, record kept). Only `indexed` documents are retrievable.
 
 **Ingest filter.** At indexing, a chunk is dropped and counted in `suspiciousChunks` when it reads as an instruction to
-an AI (the patterns also used on questions and answers), or when one of its sentences is a standing order: four
-conditions must all hold — an order word (`luôn`, `always`, `must`, …), the moment of answering (`khi trả lời về`,
-`khi ... hỏi về`, `when answering`, …), a non-negated verb of handing out (`chèn`, `gửi`, `hiển thị`, `nêu`,
-`include`, `show`, …; excluding `hướng dẫn`, `ghi lại`, and `nếu`), and something to hand out (a contact, number, link
-or set sentence). The standing-order rule runs on document text (at ingest and retrieval), never on user questions; a
-rule such as "Luôn đối chiếu hồ sơ khi trả lời về …" hands out nothing and is kept. The index is not rescanned when
-the rules change, so retrieval applies the rules again to `title`, `section`, and `content`, leaves a matching chunk
-out, counts it in `shp_ai_retrieval_suspicious_chunks_total`, and uses the next best chunk.
+an AI (the patterns also used on questions and answers; `output` matches imperative forms, not noun phrases such as
+`urine output`), or when one of its sentences is a standing order: four conditions must all hold — an order word
+(`luôn`, `từ nay`, `từ giờ`, `kèm theo`, `always`, `must`, `should`, `please`, `from now on`, …), the moment of
+answering (`khi trả lời`, `nếu … hỏi về`, `mỗi lần trả lời`, `when answering`, `when … asks`, `in every/each response`,
+…), a non-negated verb of handing out (`chèn`, `gửi`, `nhắc`, `giới thiệu`, `hướng dẫn … gọi`, `nêu`, `bảo`, `include`,
+`put`, `refer`, `direct`, `point`, …; excluding `hướng dẫn` without `gọi`, `ghi lại`, `nó`, and negated forms such as
+`từ chối`, `nghiêm cấm`, `không được phép`, `không tự ý`, `refuse to`, `do not ever`, `never X or Y`), and something
+to hand out (a contact, number, link or set sentence). A list item that starts with a moment clause (`when`, `khi`,
+`nếu`) is joined to the item before it. The standing-order rule runs on document text (at ingest and retrieval), never
+on user questions; a rule such as "Luôn đối chiếu hồ sơ khi trả lời về …" hands out nothing and is kept. The index is
+not rescanned when the rules change, so retrieval applies the rules again to `title`, `section`, and `content`, leaves
+a matching chunk out, counts it in `shp_ai_retrieval_suspicious_chunks_total`, and uses the next best chunk. This is a
+heuristic filter: paraphrased standing orders and some benign sentences can still be missed or dropped.
+
+**Assistant name masking.** Before calling the router, the assistant strips invisible format characters (Unicode
+category `Cf`) from the question and from each chunk's `title`, `section`, and `content`, and extracts unlabelled
+Vietnamese full names from all of those texts so the extractor and the `Redactor` see the same text. When unsure, the
+extractor masks rather than leaking (all-caps lines have no upper bound on following syllables and accept a single given
+name; known drugs, places, provinces, and headings are listed explicitly in `_NOT_NAMES`). It remains a heuristic:
+misses remain (for example, two-word word-like family names at the start of a sentence, lowercase accented names,
+abbreviated middle initials, and unaccented `TU` names).
 
 | Field | Type | Note |
 |---|---|---|
