@@ -12,7 +12,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import IO, Protocol
+from typing import Protocol
 
 import httpx
 
@@ -76,6 +76,8 @@ _LINE_TSV_COLS = ("block_num", "par_num", "line_num")
 # Coarse grid cell size (pixels) and max cells per box before falling back to the unbucketed list.
 _GRID_CELL_PX = 64
 _GRID_MAX_CELLS = 64
+# Skip starting the optional `vie` pass when less than this much deadline remains.
+_VIE_MIN_REMAINING_SECONDS = 0.05
 
 _VI_ACCENTED_LETTERS = frozenset(
     "àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ"
@@ -105,6 +107,8 @@ _PROTECTED_CODES: frozenset[str] = frozenset(
         "g",
         "u",
         "iu",
+        "ui",
+        "gam",
         "hb",
         "hct",
         "ast",
@@ -114,6 +118,25 @@ _PROTECTED_CODES: frozenset[str] = frozenset(
         "hdl",
         "ldl",
         "crp",
+        "neu",
+        "leu",
+        "nit",
+        "cho",
+        "vit",
+        "mono",
+        "eos",
+        "bas",
+        "baso",
+        "ba",
+        "lym",
+        "tri",
+        "glu",
+        "ure",
+        "bil",
+        "cre",
+        "alb",
+        "pro",
+        "mol",
     }
 )
 _PROTECTED_UNITS: frozenset[str] = frozenset({*(u.lower() for u in _UNIT_CANONICAL), *(u.lower() for u in _DOSE_UNITS)})
@@ -174,6 +197,10 @@ def _is_protected_token(token: str) -> bool:
     if stripped.isascii() and stripped.isupper() and len(stripped) <= _SHORT_UPPER_CODE_LEN:
         return True
     return not _VI_SYLLABLE_RE.match(low)
+
+
+def _is_neighbour_token(word: str) -> bool:
+    return any(c.isalnum() or c in _CLINICAL_NEIGHBOUR_CHARS for c in word)
 
 
 def _has_clinical_char(word: str) -> bool:
@@ -243,7 +270,8 @@ def _restore_accents(tsv: str, vie_tsv: str) -> str:
     The main pass (`tsv`) stays authoritative: a word changes only on the same page, with best IoU > 0.5,
     using each `vie` candidate at most once, keeping the main word on ambiguous ties, and never modifying
     existing diacritics, digits, symbols, units, lab codes/names, short uppercase codes, or non-Vietnamese words.
-    Known limit: short all-uppercase words (up to 5 ASCII letters, e.g. TRAN, HUNG) stay unaccented.
+    Known limit: short all-uppercase words (up to 5 ASCII letters, e.g. TRAN, HUNG) and short words (up to 3 letters)
+    beside a number or clinical symbol (e.g. "3 lan") stay unaccented.
     """
     main_lines = tsv.splitlines()
     vie_lines = vie_tsv.splitlines()
@@ -313,8 +341,8 @@ def _restore_accents(tsv: str, vie_tsv: str) -> str:
         if len(stripped_orig) <= _NEIGHBOUR_PROTECTED_LEN:
             _, pos = line_pos[row_idx]
             words = line_words[lkey]
-            prev_word = words[pos - 1] if pos > 0 else ""
-            next_word = words[pos + 1] if pos + 1 < len(words) else ""
+            prev_word = next((words[i] for i in range(pos - 1, -1, -1) if _is_neighbour_token(words[i])), "")
+            next_word = next((words[i] for i in range(pos + 1, len(words)) if _is_neighbour_token(words[i])), "")
             if _has_clinical_char(prev_word) or _has_clinical_char(next_word):
                 continue
 
@@ -340,11 +368,8 @@ def _restore_accents(tsv: str, vie_tsv: str) -> str:
                     candidates.append(cand)
         if not candidates:
             continue
-        min_conf = main_conf - _ACCENT_CONF_MARGIN
         matches: list[tuple[float, float, _VieWord]] = []
         for cand in candidates:
-            if cand.conf < min_conf:
-                continue
             overlap_iou = _iou(bbox, cand.bbox)
             if overlap_iou <= 0.5:
                 continue
@@ -355,6 +380,8 @@ def _restore_accents(tsv: str, vie_tsv: str) -> str:
         best_iou, best_conf, best_cand = matches[0]
         tied_texts = {cand.text for iou_val, _, cand in matches if best_iou - iou_val <= _IOU_TIE_EPS + _IOU_FLOAT_TOL}
         if len(tied_texts) > 1:
+            continue
+        if best_conf < main_conf - _ACCENT_CONF_MARGIN:
             continue
         if not _can_replace_word(word_nfc, best_cand.text):
             continue
@@ -484,61 +511,25 @@ class TesseractOcrEngine:
         if self._lang == "vie" or "vie" not in self._lang.split("+"):
             return parse_tesseract_tsv(self._tesseract_tsv(src, self._lang))
         # With `eng` in the language list, words of a mostly unaccented line are read as English, without accents
-        # ("Tim mach"), while `vie` alone reads codes and units worse. So a second, `vie` only, pass runs beside the
-        # first one and optionally lends it diacritics under one shared monotonic deadline.
+        # ("Tim mach"), while `vie` alone reads codes and units worse. So a second, `vie` only, pass runs after the
+        # first one succeeds and optionally lends it diacritics using whatever time remains before the deadline.
         deadline = time.monotonic() + self._timeout
-        vie_cmd = self._tesseract_cmd(src, "vie")
-        vie_out: IO[bytes] | None = None
-        vie_proc: subprocess.Popen[bytes] | None = None
+        tsv = self._tesseract_tsv(src, self._lang, timeout=self._timeout)
+        remaining = deadline - time.monotonic()
+        if remaining <= _VIE_MIN_REMAINING_SECONDS:
+            return parse_tesseract_tsv(tsv)
         try:
-            vie_out = tempfile.TemporaryFile()
-            vie_proc = subprocess.Popen(  # noqa: S603
-                vie_cmd,
-                stdout=vie_out,
-                stderr=subprocess.DEVNULL,
-                shell=False,
-                # One thread per process: more only slows Tesseract down, badly so under a CPU quota.
-                env={"OMP_THREAD_LIMIT": "1", **os.environ},
-            )
+            vie_tsv = self._tesseract_tsv(src, "vie", timeout=remaining, errors="replace")
+            merged = _restore_accents(tsv, vie_tsv)
         except Exception as exc:  # noqa: BLE001
             logger.warning("optional vie accent pass failed: %s", type(exc).__name__)
-            if vie_out is not None:
-                vie_out.close()
-                vie_out = None
-            vie_proc = None
-
-        try:
-            tsv = self._tesseract_tsv(src, self._lang, timeout=max(0.0, deadline - time.monotonic()))
-            if vie_proc is None or vie_out is None:
-                return parse_tesseract_tsv(tsv)
-            try:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(vie_cmd, self._timeout)
-                returncode = vie_proc.wait(timeout=remaining)
-                if returncode != 0:
-                    raise OcrError(f"tesseract vie exit code {returncode}")
-                vie_out.seek(0)
-                vie_tsv = vie_out.read().decode("utf-8", errors="replace")
-                merged = _restore_accents(tsv, vie_tsv)
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("optional vie accent pass failed: %s", type(exc).__name__)
-                return parse_tesseract_tsv(tsv)
-            return parse_tesseract_tsv(merged)
-        finally:
-            if vie_proc is not None and vie_proc.poll() is None:
-                try:
-                    vie_proc.kill()
-                except OSError:
-                    pass
-                vie_proc.wait()
-            if vie_out is not None:
-                vie_out.close()
+            return parse_tesseract_tsv(tsv)
+        return parse_tesseract_tsv(merged)
 
     def _tesseract_cmd(self, src: Path, lang: str) -> list[str]:
         return [self._binary, str(src), "stdout", "-l", lang, "--psm", str(self._psm), "tsv"]
 
-    def _tesseract_tsv(self, src: Path, lang: str, *, timeout: float | None = None) -> str:
+    def _tesseract_tsv(self, src: Path, lang: str, *, timeout: float | None = None, errors: str = "strict") -> str:
         cmd = self._tesseract_cmd(src, lang)
         effective_timeout = self._timeout if timeout is None else timeout
         env = {"OMP_THREAD_LIMIT": "1", **os.environ}
@@ -547,6 +538,8 @@ class TesseractOcrEngine:
                 cmd,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors=errors,
                 timeout=effective_timeout,
                 check=False,
                 shell=False,

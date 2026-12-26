@@ -31,42 +31,6 @@ def _tsv(*words: tuple[str, int, int]) -> str:
     return HEADER + "".join(_row(w, x, c, word_num=i) for i, (w, x, c) in enumerate(words, 1))
 
 
-class _FakePopen:
-    def __init__(
-        self,
-        cmd: list[str],
-        *,
-        stdout: Any = None,
-        returncode: int = 0,
-        output: bytes = b"",
-        timeout_exc: Exception | None = None,
-        **_: Any,
-    ) -> None:
-        self.cmd = cmd
-        self._stdout = stdout
-        self._returncode = returncode
-        self._output = output
-        self._timeout_exc = timeout_exc
-        self.killed = False
-        self._done = False
-
-    def wait(self, timeout: float | None = None) -> int:
-        if self._timeout_exc is not None and not self.killed:
-            raise self._timeout_exc
-        if self._stdout is not None and not self.killed and self._output:
-            self._stdout.write(self._output)
-            self._stdout.flush()
-        self._done = True
-        return self._returncode
-
-    def poll(self) -> int | None:
-        return self._returncode if self._done or self.killed else None
-
-    def kill(self) -> None:
-        self.killed = True
-        self._done = True
-
-
 def _fake_tesseract(monkeypatch: pytest.MonkeyPatch, by_lang: dict[str, str]) -> list[list[str]]:
     calls: list[list[str]] = []
 
@@ -74,13 +38,7 @@ def _fake_tesseract(monkeypatch: pytest.MonkeyPatch, by_lang: dict[str, str]) ->
         calls.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, by_lang[cmd[cmd.index("-l") + 1]], "")
 
-    def popen(cmd: list[str], **kwargs: Any) -> _FakePopen:
-        calls.append(cmd)
-        lang = cmd[cmd.index("-l") + 1]
-        return _FakePopen(cmd, stdout=kwargs.get("stdout"), output=by_lang[lang].encode("utf-8"))
-
     monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(subprocess, "Popen", popen)
     return calls
 
 
@@ -123,6 +81,19 @@ def test_accents_dropped_by_the_first_pass_come_from_the_vie_pass(monkeypatch: p
         (("Pa", 0, 90), ("Pà", 0, 90)),  # protected clinical code
         (("Bun", 0, 90), ("Bún", 0, 90)),  # protected clinical code
         (("min", 0, 90), ("mìn", 0, 90)),  # protected unit
+        (("Neu", 0, 90), ("Nếu", 0, 90)),  # protected lab code
+        (("Leu", 0, 90), ("Lêu", 0, 90)),  # protected lab code
+        (("Nit", 0, 90), ("Nịt", 0, 90)),  # protected lab code
+        (("Cho", 0, 90), ("Chờ", 0, 90)),  # protected lab code
+        (("Vit", 0, 90), ("Vịt", 0, 90)),  # protected lab code
+        (("gam", 0, 90), ("gấm", 0, 90)),  # protected unit
+        (("ui/ml", 0, 90), ("úi/ml", 0, 90)),  # protected unit
+        (("mono", 0, 90), ("mônô", 0, 90)),  # protected lab code
+        (("eos", 0, 90), ("éos", 0, 90)),  # protected lab code
+        (("ba", 0, 90), ("bà", 0, 90)),  # protected lab code
+        (("tri", 0, 90), ("trí", 0, 90)),  # protected lab code
+        (("glu", 0, 90), ("glù", 0, 90)),  # protected lab code
+        (("ure", 0, 90), ("ùre", 0, 90)),  # protected lab code
     ],
 )
 def test_the_vie_pass_changes_nothing_else(
@@ -139,6 +110,36 @@ def test_the_vie_pass_changes_nothing_else(
         ([("5", 0, 90), ("min", 50, 90)], [("5", 0, 90), ("mìn", 50, 90)], "5 min"),
         ([("3", 0, 90), ("lan", 50, 90)], [("3", 0, 90), ("lần", 50, 90)], "3 lan"),  # <=3 chars next to digit
         ([("45", 0, 90), ("tuoi", 50, 90)], [("45", 0, 90), ("tuổi", 50, 90)], "45 tuổi"),  # >3 chars next to digit
+        (
+            [("lan", 0, 90), (":", 40, 90), ("3", 80, 90)],
+            [("lần", 0, 90), (":", 40, 90), ("3", 80, 90)],
+            "lan : 3",
+        ),  # punctuation token skipped
+        (
+            [("lan", 0, 90), ("|", 40, 90), ("65", 80, 90), ("%", 120, 90)],
+            [("lần", 0, 90), ("|", 40, 90), ("65", 80, 90), ("%", 120, 90)],
+            "lan | 65 %",
+        ),  # pipe separator skipped
+        (
+            [("Neu", 0, 90), (":", 40, 90), ("65", 80, 90)],
+            [("Nếu", 0, 90), (":", 40, 90), ("65", 80, 90)],
+            "Neu : 65",
+        ),
+        (
+            [("Neu", 0, 90), ("|", 40, 90), ("65", 80, 90), ("%", 120, 90)],
+            [("Nếu", 0, 90), ("|", 40, 90), ("65", 80, 90), ("%", 120, 90)],
+            "Neu | 65 %",
+        ),
+        (
+            [("Vit", 0, 90), ("C", 40, 90)],
+            [("Vịt", 0, 90), ("C", 40, 90)],
+            "Vit C",
+        ),
+        (
+            [("Leu", 0, 90), (":", 40, 90), ("neg", 80, 90)],
+            [("Lêu", 0, 90), (":", 40, 90), ("neg", 80, 90)],
+            "Leu : neg",
+        ),
     ],
 )
 def test_clinical_neighbour_rule_protects_short_words_only(
@@ -223,6 +224,30 @@ def test_unaccented_best_box_keeps_main_word(monkeypatch: pytest.MonkeyPatch) ->
     assert TesseractOcrEngine().extract(b"png", "image/png").text == "ma"
 
 
+@pytest.mark.parametrize("best_word", ["ma", "mà"])
+def test_low_confidence_best_box_is_not_bypassed_by_worse_box(monkeypatch: pytest.MonkeyPatch, best_word: str) -> None:
+    main = HEADER + _row("ma", 0, 90, width=40)
+    vie = HEADER + _row(best_word, 0, 79, word_num=1, width=40) + _row("má", 8, 90, word_num=2, width=40)
+    _fake_tesseract(monkeypatch, {"vie+eng": main, "vie": vie})
+    assert TesseractOcrEngine().extract(b"png", "image/png").text == "ma"
+
+
+def test_candidate_spanning_cell_boundary_is_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Main box spans cells (0,0), (1,0), (2,0); vie starts in cell (1,0), not (0,0).
+    main = HEADER + _row("ma", 50, 90, width=80, height=20)
+    vie = HEADER + _row("má", 64, 90, width=66, height=20)
+    _fake_tesseract(monkeypatch, {"vie+eng": main, "vie": vie})
+    assert TesseractOcrEngine().extract(b"png", "image/png").text == "má"
+
+
+def test_wide_vie_box_is_matched(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Main covers 64 cells (uses grid lookup); vie covers 65 cells (stored in `wide`).
+    main = HEADER + _row("ma", 0, 90, width=64 * 64, height=20)
+    vie = HEADER + _row("má", 0, 90, width=64 * 65, height=20)
+    _fake_tesseract(monkeypatch, {"vie+eng": main, "vie": vie})
+    assert TesseractOcrEngine().extract(b"png", "image/png").text == "má"
+
+
 def test_tie_at_exact_005_iou_boundary_keeps_main_word(monkeypatch: pytest.MonkeyPatch) -> None:
     main = HEADER + _row("ma", 0, 90, width=20, height=20)
     # IoU(má) = 1.0, IoU(mà) = 19/20 = 0.95; 1.0 - 0.95 == 0.050000000000000044 in IEEE 754.
@@ -245,98 +270,99 @@ def test_tie_at_exact_005_iou_boundary_keeps_main_word(monkeypatch: pytest.Monke
         "bad_utf8",
         "empty",
         "header_only",
+        "os_error",
     ],
 )
 def test_vie_pass_failure_keeps_main_result(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, vie_mode: str
 ) -> None:
-    def run(cmd: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(cmd, 0, _tsv(("ma", 0, 90)), "")
+    marker = "VIE_LEAK_MARKER_739"
 
-    def popen(cmd: list[str], **kwargs: Any) -> _FakePopen:
-        stdout = kwargs.get("stdout")
+    def run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        lang = cmd[cmd.index("-l") + 1]
+        if lang != "vie":
+            return subprocess.CompletedProcess(cmd, 0, _tsv(("ma", 0, 90)), "")
+        if vie_mode == "os_error":
+            raise OSError(marker)
         if vie_mode == "error":
-            return _FakePopen(cmd, stdout=stdout, returncode=1)
+            return subprocess.CompletedProcess(cmd, 1, marker, marker)
         if vie_mode == "timeout":
-            return _FakePopen(cmd, stdout=stdout, timeout_exc=subprocess.TimeoutExpired(cmd, 30.0))
+            raise subprocess.TimeoutExpired(cmd, 30.0, output=marker, stderr=marker)
         if vie_mode == "bad_conf":
-            return _FakePopen(cmd, stdout=stdout, output=(HEADER + _row("má", 0, "x")).encode("utf-8"))
+            return subprocess.CompletedProcess(cmd, 0, HEADER + _row("má", 0, "x"), marker)
         if vie_mode == "nan_conf":
-            return _FakePopen(cmd, stdout=stdout, output=(HEADER + _row("má", 0, "nan")).encode("utf-8"))
+            return subprocess.CompletedProcess(cmd, 0, HEADER + _row("má", 0, "nan"), marker)
         if vie_mode == "over_100_conf":
-            return _FakePopen(cmd, stdout=stdout, output=(HEADER + _row("má", 0, "101")).encode("utf-8"))
+            return subprocess.CompletedProcess(cmd, 0, HEADER + _row("má", 0, "101"), marker)
         if vie_mode == "reordered_short":
-            return _FakePopen(cmd, stdout=stdout, output=b"text\tpage_num\tleft\ttop\twidth\theight\tconf\nm\xc3\xa1\n")
+            return subprocess.CompletedProcess(cmd, 0, "text\tpage_num\tleft\ttop\twidth\theight\tconf\nmá\n", marker)
         if vie_mode == "bad_utf8":
-            return _FakePopen(cmd, stdout=stdout, output=HEADER.encode("utf-8") + b"\xff\xfe\n")
+            assert kwargs.get("errors") == "replace"
+            raw = HEADER.encode("utf-8") + b"\xff\xfe\n"
+            return subprocess.CompletedProcess(cmd, 0, raw.decode("utf-8", errors="replace"), marker)
         if vie_mode == "empty":
-            return _FakePopen(cmd, stdout=stdout, output=b"")
-        return _FakePopen(cmd, stdout=stdout, output=HEADER.encode("utf-8"))
+            return subprocess.CompletedProcess(cmd, 0, "", marker)
+        return subprocess.CompletedProcess(cmd, 0, HEADER, marker)
 
     monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(subprocess, "Popen", popen)
     with caplog.at_level("WARNING", logger="shp_ai.extraction.ocr"):
         assert TesseractOcrEngine().extract(b"png", "image/png").text == "ma"
-    if vie_mode in {"error", "timeout"}:
+    if vie_mode in {"error", "timeout", "os_error"}:
         assert "optional vie accent pass failed" in caplog.text
-        assert "boom" not in caplog.text
+    assert marker not in caplog.text
 
 
 def test_main_pass_failure_still_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
     def run(cmd: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        lang = cmd[cmd.index("-l") + 1]
+        calls.append(lang)
+        if lang == "vie":
+            return subprocess.CompletedProcess(cmd, 0, _tsv(("má", 0, 90)), "")
         return subprocess.CompletedProcess(cmd, 1, "", "main failed")
 
-    def popen(cmd: list[str], **kwargs: Any) -> _FakePopen:
-        return _FakePopen(cmd, stdout=kwargs.get("stdout"), output=_tsv(("má", 0, 90)).encode("utf-8"))
-
     monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(subprocess, "Popen", popen)
     with pytest.raises(OcrError, match="main failed"):
         TesseractOcrEngine().extract(b"png", "image/png")
+    assert calls == ["vie+eng"]
 
 
-def test_slow_vie_subprocess_is_killed_on_main_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    real_popen = subprocess.Popen
-    spawned: list[subprocess.Popen[bytes]] = []
+def test_vie_pass_skipped_when_deadline_nearly_exhausted(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
 
     def run(cmd: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
-        return subprocess.CompletedProcess(cmd, 1, "", "main failed")
-
-    def popen(cmd: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
-        proc = real_popen(["sleep", "30"], stdout=kwargs.get("stdout"), stderr=kwargs.get("stderr"))
-        spawned.append(proc)
-        return proc
+        lang = cmd[cmd.index("-l") + 1]
+        calls.append(lang)
+        time.sleep(0.12)
+        return subprocess.CompletedProcess(cmd, 0, _tsv(("ma", 0, 90)), "")
 
     monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(subprocess, "Popen", popen)
-    with pytest.raises(OcrError, match="main failed"):
-        TesseractOcrEngine(timeout_seconds=1.0).extract(b"png", "image/png")
-    assert len(spawned) == 1
-    assert spawned[0].poll() is not None
+    result = TesseractOcrEngine(timeout_seconds=0.15).extract(b"png", "image/png")
+    assert result.text == "ma"
+    assert calls == ["vie+eng"]
 
 
 def test_slow_vie_subprocess_stops_at_shared_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
-    real_popen = subprocess.Popen
-    spawned: list[subprocess.Popen[bytes]] = []
+    real_run = subprocess.run
+    timeouts: dict[str, float | None] = {}
 
-    def run(cmd: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+    def run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        lang = cmd[cmd.index("-l") + 1]
+        timeouts[lang] = kwargs.get("timeout")
+        if lang == "vie":
+            return real_run(["sleep", "30"], **kwargs)
         time.sleep(0.08)
         return subprocess.CompletedProcess(cmd, 0, _tsv(("ma", 0, 90)), "")
 
-    def popen(cmd: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
-        proc = real_popen(["sleep", "30"], stdout=kwargs.get("stdout"), stderr=kwargs.get("stderr"))
-        spawned.append(proc)
-        return proc
-
     monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(subprocess, "Popen", popen)
     start = time.monotonic()
-    result = TesseractOcrEngine(timeout_seconds=0.15).extract(b"png", "image/png")
+    result = TesseractOcrEngine(timeout_seconds=1.0).extract(b"png", "image/png")
     elapsed = time.monotonic() - start
     assert result.text == "ma"
-    assert elapsed < 0.25
-    assert len(spawned) == 1
-    assert spawned[0].poll() is not None
+    assert timeouts["vie+eng"] == 1.0
+    assert timeouts["vie"] is not None and timeouts["vie"] < 1.0
+    assert elapsed < 2.0
 
 
 def test_merge_scales_near_linearly_with_repeated_words() -> None:
@@ -386,11 +412,6 @@ def test_tesseract_runs_single_threaded_unless_the_operator_says_otherwise(
         limits.append(kwargs["env"]["OMP_THREAD_LIMIT"])
         return subprocess.CompletedProcess(cmd, 0, _tsv(("mach", 0, 90)), "")
 
-    def popen(cmd: list[str], **kwargs: Any) -> _FakePopen:
-        limits.append(kwargs["env"]["OMP_THREAD_LIMIT"])
-        return _FakePopen(cmd, stdout=kwargs.get("stdout"), output=_tsv(("mach", 0, 90)).encode("utf-8"))
-
     monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(subprocess, "Popen", popen)
     TesseractOcrEngine().extract(b"png", "image/png")
     assert limits == [expected, expected]
