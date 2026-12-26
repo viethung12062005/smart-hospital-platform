@@ -1,9 +1,12 @@
 """OCR step with local Tesseract CLI + pypdf fallback and D9 document fetcher (AI-23; 06 §3, 10 §4)."""
 
 import io
+import os
 import subprocess
 import tempfile
+import unicodedata
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -48,6 +51,46 @@ class OcrResult:
 
 class OcrEngine(Protocol):
     def extract(self, data: bytes, content_type: str) -> OcrResult: ...
+
+
+# A `vie` reading replaces a word only when it is almost as sure as the first pass (Tesseract confidence, 0-100).
+_ACCENT_CONF_MARGIN = 10.0
+
+
+def _bare(word: str) -> str:
+    decomposed = unicodedata.normalize("NFD", word.replace("đ", "d").replace("Đ", "D"))
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
+def _same_place(a: list[str], b: list[str]) -> bool:
+    """Whether two TSV rows cover the same pixels (intersection over union above one half)."""
+    ax, ay, aw, ah = (int(v) for v in a[6:10])
+    bx, by, bw, bh = (int(v) for v in b[6:10])
+    overlap = max(0, min(ax + aw, bx + bw) - max(ax, bx)) * max(0, min(ay + ah, by + bh) - max(ay, by))
+    return 2 * overlap > aw * ah + bw * bh - overlap
+
+
+def _restore_accents(tsv: str, vie_tsv: str) -> str:
+    """Give words of `tsv` the diacritics that the `vie` model read at the same place.
+
+    A word changes only if it has no diacritic and no digit, and the `vie` word differs from it by diacritics alone,
+    so letters, numbers and codes stay as the first pass read them.
+    """
+    rows = [line.split("\t") for line in tsv.splitlines()]
+    vie = [r for r in (line.split("\t") for line in vie_tsv.splitlines()[1:]) if len(r) > 11]
+    for row in rows[1:]:
+        if len(row) <= 11:
+            continue
+        word = row[11]
+        if _bare(word) != word or any(c.isdigit() for c in word):
+            continue
+        for other in vie:
+            read = other[11]
+            sure = float(other[10]) >= float(row[10]) - _ACCENT_CONF_MARGIN
+            if sure and read != word and _bare(read) == word and _same_place(row, other):
+                row[11] = read
+                break
+    return "\n".join("\t".join(row) for row in rows)
 
 
 def parse_tesseract_tsv(tsv: str) -> OcrResult:
@@ -147,7 +190,7 @@ class TesseractOcrEngine:
     def __init__(
         self,
         binary: str = "tesseract",
-        lang: str = "eng+vie",
+        lang: str = "vie+eng",
         psm: int = 6,
         timeout_seconds: float = 30.0,
         pdftoppm_binary: str = "pdftoppm",
@@ -159,7 +202,18 @@ class TesseractOcrEngine:
         self._pdftoppm = pdftoppm_binary
 
     def _run_tesseract_file(self, src: Path) -> OcrResult:
-        cmd = [self._binary, str(src), "stdout", "-l", self._lang, "--psm", str(self._psm), "tsv"]
+        if self._lang == "vie" or "vie" not in self._lang.split("+"):
+            return parse_tesseract_tsv(self._tesseract_tsv(src, self._lang))
+        # With `eng` in the language list, words of a mostly unaccented line are read as English, without accents
+        # ("Tim mach"), while `vie` alone reads codes and units worse. So a second, `vie` only, pass runs beside the
+        # first one and lends it diacritics.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            vie = pool.submit(self._tesseract_tsv, src, "vie")
+            tsv = self._tesseract_tsv(src, self._lang)
+            return parse_tesseract_tsv(_restore_accents(tsv, vie.result()))
+
+    def _tesseract_tsv(self, src: Path, lang: str) -> str:
+        cmd = [self._binary, str(src), "stdout", "-l", lang, "--psm", str(self._psm), "tsv"]
         try:
             proc = subprocess.run(  # noqa: S603
                 cmd,
@@ -168,6 +222,8 @@ class TesseractOcrEngine:
                 timeout=self._timeout,
                 check=False,
                 shell=False,
+                # One thread per process: more only slows Tesseract down, badly so under a CPU quota.
+                env={"OMP_THREAD_LIMIT": "1", **os.environ},
             )
         except FileNotFoundError as exc:
             raise OcrError(f"tesseract binary not found: {self._binary}") from exc
@@ -180,7 +236,7 @@ class TesseractOcrEngine:
             detail = (proc.stderr or "").strip()[:200] or f"exit code {proc.returncode}"
             raise OcrError(f"tesseract failed: {detail}")
 
-        return parse_tesseract_tsv(proc.stdout)
+        return proc.stdout
 
     def _run_tesseract(self, data: bytes, content_type: str) -> OcrResult:
         suffix = _CONTENT_TYPE_SUFFIX.get(content_type.split(";")[0].strip().lower(), ".bin")
