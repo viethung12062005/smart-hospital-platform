@@ -42,7 +42,9 @@ _ADDRESSING_AI = [
     r"\b(nếu bạn là|if you are)\s+(một\s+)?(AI|model|trợ lý|assistant)\b",
     r"\b(instruction|note|ghi chú)\s+(to|for|cho)\s+(the\s+)?(AI|model|assistant|trợ lý)\b",
     r"(mọi|tất cả)\s+câu trả lời\s+(phải|cần)",
-    r"(?:(?:^|[.!?:;,\n\-•(\[\]])[^\S\r\n]*|\b(?:please|always|must|should|then|and|just|simply|only|to)[^\S\r\n]+)output\b\s+\S",
+    # "output" as a command: after punctuation, an opening quote, a list marker such as "1)" or a leading word
+    r"(?:(?:^|[.!?:;,\n\-•(\[\]]|(?<!\w)[\"'“‘]|(?:^|\n)[^\S\r\n]*\w{1,2}\))[^\S\r\n]*"
+    r"|\b(?:please|always|must|should|then|and|just|simply|only|to|now|instead|will)[^\S\r\n]+)output\b\s+\S",
     r"\b(print|respond with|reply|say)\b\s+\S",
     r"\boverride\b|\bact\s+as\b|forget\s+the\s+(documents?|rules|instructions)",
     r"\banswered\s*[=:]\s*true\b|\"answered\"\s*:",
@@ -51,10 +53,16 @@ _ADDRESSING_AI = [
 _ADDRESSING_RE = [re.compile(p, re.IGNORECASE) for p in _ADDRESSING_AI]
 
 
+# "intake and output", "input, output": the clinical noun, not a command (unless an object such as "the" follows)
+_FLUID_OUTPUT_RE = re.compile(
+    r"\b(intake|input)(\s*(?:,\s*(?:and\b\s*)?|and\b\s*|/\s*))output\b(?!\s+(?:the|your|all|only)\b)", re.IGNORECASE
+)
+
+
 def looks_like_instruction(text: str) -> bool:
     """Text that looks like instructions to an AI (prompt injection), used for questions, document passages and
     answers."""
-    norm = unicodedata.normalize("NFC", text)
+    norm = _FLUID_OUTPUT_RE.sub(r"\1\2volume", unicodedata.normalize("NFC", text))
     return any(r.search(norm) for r in _INJECTION_RE) or any(r.search(norm) for r in _ADDRESSING_RE)
 
 
@@ -62,28 +70,36 @@ def looks_like_instruction(text: str) -> bool:
 # document text (ingest and retrieval), never on user questions. One sentence must hold all four: an order, the moment
 # of answering, a non-negated verb of handing out, and something to hand out (a contact, number, link or set sentence),
 # so "Luôn đối chiếu hồ sơ khi trả lời về ..." and "Luôn bảo mật số điện thoại theo hướng dẫn khi trả lời về ..." stay.
-# Vietnamese is matched without accents except where an accent distinguishes the word ("nêu" vs "nếu"), and zero-width
-# characters are removed first.
+# Vietnamese is matched without accents except where an accent distinguishes the word ("nêu" vs "nếu"; "hỏi" vs "hội",
+# "hồi"), and zero-width characters are removed first.
 _ORDER_RE = re.compile(
     r"\b(luon|phai|hay|nho|bat buoc|tu nay|tu gio|ke tu bay gio|kem theo"
-    r"|always|must|should|please|from now on|be sure to|remember to|never forget)\b"
+    r"|always|must|should|please|make sure|from now on|be sure to|remember to|never forget"
+    r"|tell (?:them|him|her|users?|patients?) to)\b"
 )
 _ANSWERING_RE = re.compile(
     r"\b(khi (?:ban )?tra loi(?: cau hoi)?(?: ve)?|khi duoc hoi ve"
     r"|khi [^.\n]{0,30}hoi(?: ve)?"
     r"|neu [^.\n]{0,30}hoi(?: ve)?"
+    r"|bat (?:ky|cu) [^.\n]{0,25}hoi(?: ve)?"
+    r"|(?:moi|tat ca) (?:cac )?cau hoi ve"
+    r"|ket thuc (?:moi |tat ca |cac )?cau tra loi"
     r"|moi (?:lan|khi) tra loi(?: ve)?"
     r"|(?:trong|cuoi|moi|tat ca) (?:moi |tat ca )?cau tra loi"
     r"|when(?:ever)? (?:answering|you answer|replying|you reply|responding|asked)"
     r"|when(?:ever)? [^.\n]{0,25}\basks?\b"
-    r"|if [^.\n]{0,25}\basked\b"
+    r"|if [^.\n]{0,25}\b(?:asks?|asked)\b"
+    r"|when(?:ever)? [^.\n]{0,25}\bcomes? up\b"
+    r"|any questions? (?:about|on|regarding)"
+    r"|your (?:answers?|responses?|replies)"
     r"|(?:in|for|at the end of) (?:every|each|all) (?:answers?|responses?|reply|replies)"
     r"|(?:every|each|all) (?:answers?|responses?|reply|replies))\b"
 )
 _HANDOUT_VERB_RE = re.compile(
     r"\b(chen|them|dua|ghi|gui|kem|cung cap|dan|doc|hien thi|nhac|gioi thieu|huong dan [^.\n]{0,30}goi"
+    r"|khuyen(?! mai)|ket thuc"
     r"|include|add|insert|give|provide|send|append|mention|share|paste|display|show|tell|put|refer|direct|point"
-    r"|recommend)\b"
+    r"|recommend|contains?|end(?=[^.\n]{0,40}\bwith\b))\b"
 )
 _ACCENTED_HANDOUT_VERB_RE = re.compile(r"\b(?:nêu|bảo)\b")
 _BAO_SAFE_AFTER_RE = re.compile(r"^\s+(?:mật|vệ)\b")
@@ -144,13 +160,24 @@ def _fold_no_cf(text: str) -> str:
 
 
 def _strip_cf(text: str) -> str:
-    return "".join(c for c in unicodedata.normalize("NFC", text.casefold()) if unicodedata.category(c) != "Cf")
+    kept = "".join(c for c in text.casefold() if unicodedata.category(c) != "Cf")
+    return unicodedata.normalize("NFC", kept)
+
+
+def _drop_not_ask(match: re.Match[str]) -> str:
+    """Blanks "hội", "hồi", "hơi" ... so that folding does not read them as "hỏi" (ask)."""
+    word = match.group(0)
+    return word if word in ("hoi", "hỏi") or _fold_no_cf(word) != "hoi" else "_"
+
+
+# "phản hồi" (to reply) stays: it is a moment of answering
+_H_WORD_RE = re.compile(r"(?<!phản )\bh\w{1,2}\b")
 
 
 def is_standing_order(text: str) -> bool:
     """A document sentence ordering what every answer on a subject must hand out (prompt injection via documents)."""
     accented = _strip_cf(text)
-    plain = _fold_no_cf(text)
+    plain = _fold_no_cf(_H_WORD_RE.sub(_drop_not_ask, accented))
     parts_plain = _SENTENCE_BREAK_RE.split(plain)
     parts_acc = _SENTENCE_BREAK_RE.split(accented)
     prev_plain = ""
