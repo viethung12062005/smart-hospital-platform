@@ -2,7 +2,8 @@
 
 Nothing is computed or converted. A token keeps the spelling of its number, so a number that can be read in two ways
 (`1.000`, `1 500`) equals only the same spelling. When in doubt whether a neighbour belongs to the number (a range, a
-product, spaced thousands), it does: a longer token can only cause a rejection. One pass over the text.
+product, spaced thousands), it does: a longer token can only cause a rejection. A multiplication or division sign
+whose right side cannot be read marks the token as incomplete: it equals only the same spelling. One pass over the text.
 """
 
 import re
@@ -12,14 +13,21 @@ _DIGIT = r"[\d½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]"
 _NUMBER = re.compile(rf"{_DIGIT}+(?:[.,·⋅]{_DIGIT}+)*")
 _UNITS = (
     r"mg|mcg|µg|μg|microgam|microgram|miligam|milligram|gam|gram|g|kg|ml|mililít|mililit|lít|lit|l|ui|iu|đơn\s+vị|đv"
-    r"|%|phần\s+trăm|mmol|µmol|μmol|umol|meq|mmhg|mm|cm|mét|pa|°\s?c|°|độ|viên|nang|ống|gói|giọt|liều|lần|vòng"
+    r"|%|phần\s+trăm|mmol|µmol|μmol|umol|meq|mmhg|mm|cm|mét|pa|(?:°|độ)\s*(?:celsius|fahrenheit|c|f)|°|độ|viên|nang|ống|gói|giọt|liều|lần|vòng"
     r"|giây|phút|giờ|ngày|tuần|tháng|năm|tuổi"
 )
+# a denominator is "[number or range] word", or such terms in brackets: /kg, /5 ml, /1 500 ml, /12-24 giờ, /(kg·ngày)
+_RANGE = r"[-‐‑‒–—―−~]|đến|tới|to"
+_AMOUNT = rf"{_DIGIT}+(?:[.,]{_DIGIT}+)?(?:\s\d{{3}}(?!\d))*"
+_TERM = rf"(?:{_AMOUNT}(?:\s*(?:{_RANGE})\s*{_AMOUNT})?\s*)?[^\W\d_]+[23²³]?"
+# a letter x separates two terms only between spaces: otherwise it is part of a word
+_GROUP = rf"\(\s*{_TERM}(?:(?:\s*[/×*·⋅.]\s*|\s+x\s+){_TERM})*\s*\)"
+# "mg mỗi kg" is /kg
+_PER_KG = r"(?:trên\s+(?:mỗi\s+)?|mỗi\s+)(?=kg(?![^\W\d_]))"
 _UNIT = re.compile(
-    rf"\s*({_UNITS})(?![^\W\d_])"
-    # denominators: /kg, /ngày, /5 ml, /kg/ngày, /m2; "mg mỗi kg" is /kg
-    rf"((?:\s*(?:[/⁄∕]|(?:trên\s+(?:mỗi\s+)?|mỗi\s+)(?=kg(?![^\W\d_])))\s*"
-    rf"(?:{_DIGIT}+(?:[.,]{_DIGIT}+)?\s*)?[^\W\d_]+[23²³]?)*)",
+    rf"\s*(?P<open>[(\[]\s*)?({_UNITS})(?![^\W\d_])"
+    rf"((?:\s*(?:/(?:\s*{_PER_KG})?|{_PER_KG})\s*(?:{_GROUP}|{_TERM}))*)"
+    r"(?(open)(?:\s*[)\]])?)",  # "5 (mg)"
     re.IGNORECASE,
 )
 # other spellings of the same unit
@@ -38,29 +46,50 @@ _SAME_UNIT = {
     "phần trăm": "%",
     "μmol": "µmol",
     "đv": "đơn vị",
-    "°": "độ",
-    "°c": "độ",
-    "° c": "độ",
+    # a bare degree is Celsius, never Fahrenheit
+    "°": "°c",
+    "độ": "°c",
+    **{
+        f"{sign}{gap}{scale}": f"°{scale[0]}"
+        for sign in ("°", "độ")
+        for gap in ("", " ")
+        for scale in ("c", "f", "celsius", "fahrenheit")
+    },
 }
 _KINDS = ({"mg", "mcg", "µg", "g", "kg"}, {"ml", "l"}, {"giây", "phút", "giờ", "ngày", "tuần", "tháng", "năm"})
-_RANGE = r"[-‐‑‒–—―−~]|đến|tới|to"
-# between two numbers of one quantity; a line may break after the sign, not before it (a "- " there is a list bullet)
-_JOIN = re.compile(rf"[^\S\n]*({_RANGE}|[x×*]|[/⁄∕+±])\s*", re.IGNORECASE)
-_RANGE_JOIN = re.compile(rf"[^\S\n]*(?:{_RANGE})\s*", re.IGNORECASE)
+# between two numbers of one quantity; after a number without a unit a line may break before the sign, unless the
+# sign is a list bullet ("- ", "* ")
+_JOIN = re.compile(rf"\s*({_RANGE}|[x×*·⋅÷/+±])\s*", re.IGNORECASE)
+# after a unit a range goes on, and so does a product or a quotient; at the start of a line "-", "*" and "x" are bullets
+_AFTER_UNIT = re.compile(
+    r"(?:\s*(đến|tới|to|[×÷/])|[^\S\n]*([-‐‑‒–—―−~x*·⋅]))\s*",
+    re.IGNORECASE,
+)
+# a product or quotient sign with no number after it: the quantity cannot be read completely
+_OPEN_SIGN = re.compile(
+    rf"(?:\s*[×÷/]|[^\S\n]*(?:[·⋅]|\*(?=[^\S\n]*[\w(\[])|x(?![^\W\d_])))(?!\s*{_DIGIT})", re.IGNORECASE
+)
+_SCALE = ("x", "/", "÷", "·", "⋅")  # joiners that stay in the token when no unit follows
+# fullwidth digits and punctuation, division signs and degree signs, each as its usual character
+_SAME_CHAR = str.maketrans(
+    {**{chr(c): chr(c - 0xFEE0) for c in range(0xFF01, 0xFF5F)}, "∕": "/", "⁄": "/", "º": "°", "℃": "°c", "℉": "°f"}
+)
 _HIDDEN_IN_NUMBER = re.compile(r"(?<=[\d.,])[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]+(?=[\d.,])")
 
 
 def _prepare(text: str) -> str:
-    t = unicodedata.normalize("NFC", text).lower()
-    t = re.sub(r"[\"“”'‘’`]", "", t)
+    t = unicodedata.normalize("NFC", text).translate(_SAME_CHAR).lower()
+    t = re.sub(r"[\"“”'‘’`]|\*\*", "", t)  # quotes and Markdown bold
     t = _HIDDEN_IN_NUMBER.sub("", t)  # "2,<zero width>5" is 2,5, not 5
     return "".join(" " if unicodedata.category(c) == "Cf" else c for c in t)
 
 
 def _denominator(text: str) -> str:
-    """ "/ kg" and "trên mỗi kg" are both "/kg"."""
-    text = re.sub(r"(?:trên|mỗi)+(?=kg)", "/", re.sub(r"\s", "", text))
-    return re.sub(r"/{2,}", "/", text)
+    """One spelling: "/ lít" is "/l", "trên mỗi kg" is "/kg", "/0,5 l" is "/0.5l"; "1 500" keeps its space."""
+    text = re.sub(r"(?:/ ?)?(?:trên (?:mỗi )?|mỗi )(?=kg)", "/", " ".join(text.split()))
+    text = re.sub(r" (?!\d{3}(?!\d))|(?<!\d) ", "", re.sub(r"[‐‑‒–—―−]", "-", text))
+    text = re.sub(r"(?<![\d.,])(\d+),(\d{1,2})(?![\d.,])", r"\1.\2", text)
+    return re.sub(r"[^\W\d_]+", lambda m: _SAME_UNIT.get(m[0], m[0]), text)
 
 
 def _same_kind(a: str, b: str) -> bool:
@@ -90,12 +119,18 @@ def _joiner(text: str, gap_start: int, start: int, number: str, previous: str, s
     if previous == "0" and gap.strip() in (".", ","):  # "0, 5" may be a mistyped 0,5
         return gap.strip()
     m = _JOIN.fullmatch(gap)
-    if m is None:
+    if m is None or ("\n" in gap[: m.start(1)] and re.match(r"[-*]\s", gap[m.start(1) :])):  # a list bullet
         return None
     sign = m[1]
     if re.fullmatch(_RANGE, sign):
         return "-"
     return "x" if sign in "x×*" else sign
+
+
+def _spelled(text: str, end: int) -> str:
+    """The rest of the line after `end`, without citation numbers: what an incomplete token carries."""
+    rest = text[end : end + 200].lstrip().split("\n")[0]
+    return " ".join(re.sub(r"\[[\d, ]*\]", "", rest).split()).rstrip(" .,;:!?")
 
 
 def _token(parts: list[tuple[str, str, str]]) -> str:
@@ -111,13 +146,17 @@ def quantities(text: str) -> set[str]:
     parts: list[tuple[str, str, str]] = []  # the quantity being read
     end = 0  # end of the last number with its unit
     name = False
+    incomplete = ""
 
     def flush() -> None:
-        while parts and not parts[-1][2]:  # numbers after the last unit are not part of the quantity
-            parts.pop()
-        if parts:
-            found.add(_token(parts))
+        nonlocal incomplete
+        if any(unit for _, _, unit in parts):
+            # numbers after the last unit are not part of the quantity, except factors and divisors
+            while not parts[-1][2] and parts[-1][0] not in _SCALE:
+                parts.pop()
+            found.add(_token(parts) + incomplete)
         parts.clear()
+        incomplete = ""
 
     for m in _NUMBER.finditer(text):
         start = m.start()
@@ -130,14 +169,19 @@ def quantities(text: str) -> set[str]:
         unit_match = _UNIT.match(text, m.end())
         unit = ""
         if unit_match:
-            word = " ".join(unit_match[1].split())
-            unit = _SAME_UNIT.get(word, word) + _denominator(unit_match[2])
+            word = " ".join(unit_match[2].split())
+            unit = _SAME_UNIT.get(word, word) + _denominator(unit_match[3])
         joiner = None
         if parts:
             _, previous, previous_unit = parts[-1]
-            if previous_unit:  # after a unit only a range goes on: "5 mg - 10 mg"
-                if _RANGE_JOIN.fullmatch(text[end:start]) and (not unit or _same_kind(previous_unit, unit)):
-                    joiner = "-"
+            if previous_unit:  # "5 mg - 10 mg", "5 mg × 3"
+                after = _AFTER_UNIT.fullmatch(text[end:start])
+                sign = after and (after[1] or after[2])
+                if sign and re.fullmatch(_RANGE, sign):
+                    if not unit or _same_kind(previous_unit, unit):
+                        joiner = "-"
+                elif sign and (not name or hyphenated):
+                    joiner = "x" if sign in "x×*" else sign
             elif not name or hyphenated:
                 joiner = _joiner(text, end, start, number, previous, parts[-1][0] == " ")
         if joiner is None:
@@ -148,5 +192,7 @@ def quantities(text: str) -> set[str]:
         if re.fullmatch(r"\d+,\d{1,2}", number):
             number = number.replace(",", ".")
         parts.append((joiner or "", number, unit))
+        if _OPEN_SIGN.match(text, end):
+            incomplete = "?" + _spelled(text, end)
     flush()
     return found

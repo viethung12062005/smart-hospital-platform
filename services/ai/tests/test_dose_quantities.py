@@ -194,3 +194,94 @@ def test_long_answers_are_fast(answer: str) -> None:
     rule_of(answer[:3900], "Liều 5 mg. " * 300)
     quantities(answer * 4)
     assert time.perf_counter() - started < 0.5
+
+
+# the gaps of the review of PR #1103: each answer says something the source does not
+@pytest.mark.parametrize(
+    ("answer", "source"),
+    [
+        ("5 mg", "Liều 5 mg/1 500 ml."),
+        ("5 mg", "Liều 5 mg/(kg·ngày)."),
+        ("5 mg", "Liều 5 mg/12–24 giờ."),
+        ("5 mg/(kg·ngày)", "Liều 5 mg."),
+        ("10 mg", "Liều 5\nđến 10 mg."),
+        ("5 mg", "Liều 1\n–5 mg."),
+        ("10 mg", "Liều 5 mg\nđến 10 mg."),
+        ("5 mg", "Liều 0，5 mg."),
+        ("5 mg", "Liều ０．５ mg, tức 0．5 mg."),
+        ("5 (mg)", "Liều không ghi liều."),
+        ("5 [mg]", "Liều không ghi liều."),
+        ("5 mg × 3", "Liều 5 mg × 2."),
+        ("5 mg × 2", "Liều 5 mg."),
+        ("5 mg", "Liều 5 mg × 2."),
+        ("5 mg", "Liều 5 mg × hai lần."),
+        ("5 mg × ba lần", "Liều 5 mg × hai lần."),
+        ("5 mg", "Liều 5 mg/[kg]."),
+        ("5 mg", "Liều 5 mg/(kg mỗi ngày)."),
+        ("5 mg/kg", "Liều 5 mg/kg/(ngày đầu)."),
+        ("5 mg", "Liều 5 mg ÷ 2."),
+        ("5 mg", "Liều 5 mg\n× 2."),
+        ("37°C", "Nhiệt độ 37 độ F."),
+        ("37 độ", "Nhiệt độ 37°F."),
+        ("37 độ F", "Nhiệt độ 37 độ."),
+        ("37°F", "Nhiệt độ 37°C."),
+    ],
+)
+def test_compound_quantity_is_not_the_plain_one(answer: str, source: str) -> None:
+    assert rule_of(f"Liều là {answer}", source) == "unsupported-dose"
+
+
+@pytest.mark.parametrize(
+    ("answer", "source"),
+    [
+        ("5 mg/1 500 ml", "Liều 5 mg/1 500 ml."),
+        ("5 mg/(kg·ngày)", "Liều 5 mg/(kg·ngày), chia 2 lần."),
+        ("5 mg/12-24 giờ", "Liều 5 mg/12–24 giờ."),
+        ("5 mg", "Lưu ý:\n- 5 mg mỗi ngày."),
+        ("5 mg", "Liều dùng 2 lần\n- 5 mg."),
+        ("5 mg", "**Liều**: **5 mg**\n* theo dõi."),
+        ("5 (mg)", "Liều 5 (mg)."),
+        ("5 (mg)", "Liều 5 (mg), tức 5 mg."),
+        ("5 mg × 2", "Liều 5 mg × 2."),
+        ("5 mg × (2 lần)", "Liều 5 mg × (2 lần)."),
+        ("5 mg × hai lần", "Liều 5 mg × hai lần."),
+        ("37°C", "Nhiệt độ 37 độ C."),
+        ("37 độ", "Nhiệt độ 37°C."),
+        ("37 độ F", "Nhiệt độ 37°F."),
+        ("5 mg/lít", "Liều 5 mg/L."),
+        ("5 mg/kg", "Liều 5 mg∕kg."),
+        ("5 mg/0.5 l", "Liều 5 mg/0,5 l."),
+    ],
+)
+def test_the_same_compound_quantity_passes(answer: str, source: str) -> None:
+    assert rule_of(f"Liều là {answer}", source) == "passed"
+
+
+def test_a_three_digit_group_in_a_denominator_keeps_its_mark() -> None:
+    assert quantities("5 mg/1,500 ml") != quantities("5 mg/1.500 ml")
+
+
+@pytest.mark.parametrize(
+    "piece",
+    ["mỗi", "trên ", "mỗi ", "/1 000", "/1 ", " ", "(a", "a x ", "axa", "× ", "/(", "1-", "- ", "\n", "độ ", "**"],
+)
+@pytest.mark.parametrize("head", ["5 mg/", "5 mg/(", "5 mg ×", "5 (mg"])
+def test_time_grows_linearly(head: str, piece: str) -> None:
+    def seconds(n: int) -> float:
+        text = head + piece * n + "z"
+        best = float("inf")
+        for _ in range(3):
+            started = time.perf_counter()
+            quantities(text)
+            best = min(best, time.perf_counter() - started)
+        return best
+
+    # eight times the text: linear is about 8 times the time, quadratic about 64
+    assert seconds(16000) < 24 * seconds(2000) + 0.005
+
+
+@pytest.mark.parametrize("piece", ["5 mg × a ", "5 mg/(1 g ", "1 mg x "])
+def test_many_quantities_grow_linearly(piece: str) -> None:
+    started = time.perf_counter()
+    quantities(piece * 4000)
+    assert time.perf_counter() - started < 1
