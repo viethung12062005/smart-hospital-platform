@@ -27,6 +27,20 @@ FACTS_VALIDATOR = {
         },
     }
 }
+STATE_VALIDATOR = {
+    "$jsonSchema": {
+        "bsonType": "object",
+        "required": ["_id"],
+        "properties": {
+            "_id": {"bsonType": "string"},
+            "booked": {"bsonType": "bool"},
+            "patientId": {"bsonType": "string"},
+            "outcome": {"enum": ["fulfilled", "noshow", "cancelled"]},
+            "outcomeAt": {"bsonType": "date"},
+            "version": {"bsonType": ["int", "long"], "minimum": 0},
+        },
+    }
+}
 CONSENTS_VALIDATOR = {
     "$jsonSchema": {
         "bsonType": "object",
@@ -51,6 +65,14 @@ def ensure_schema(db: Database[dict[str, Any]]) -> None:
             pass
     db.appointment_facts.create_index([("startAt", ASCENDING)])
     db.appointment_facts.create_index([("patientId", ASCENDING), ("startAt", DESCENDING)])
+    # one document per appointment, written by both its booking and an early end (consumer.py); created here, not inside
+    # the first consumer transaction
+    if "appointment_state" not in names:
+        try:
+            db.create_collection("appointment_state", validator=STATE_VALIDATOR)
+        except CollectionInvalid:
+            pass
+    db.appointment_state.create_index([("patientId", ASCENDING)], sparse=True)
     if "patient_consents" not in names:
         try:
             db.create_collection("patient_consents", validator=CONSENTS_VALIDATOR)

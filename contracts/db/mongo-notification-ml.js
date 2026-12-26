@@ -55,6 +55,13 @@ ensureCollection(ml, "appointment_facts", { $jsonSchema: { bsonType: "object", r
   bookedAt: { bsonType: "date" }, startAt: { bsonType: "date" } } } });
 ml.appointment_facts.createIndex({ startAt: 1 });
 ml.appointment_facts.createIndex({ patientId: 1, startAt: -1 });
+// One document per appointment, written by both the booking and an early end so concurrent handling raises a write
+// conflict (ML-06). Holds no patient name or contact data; no expiry.
+ensureCollection(ml, "appointment_state", { $jsonSchema: { bsonType: "object", required: ["_id"], properties: {
+  _id: { bsonType: "string" }, booked: { bsonType: "bool" }, patientId: { bsonType: "string" },
+  outcome: { enum: ["fulfilled", "noshow", "cancelled"] }, outcomeAt: { bsonType: "date" },
+  version: { bsonType: ["int", "long"], minimum: 0 } } } });
+ml.appointment_state.createIndex({ patientId: 1 }, { sparse: true });
 // AI-processing consent projected from E13 (AC-CS.1). No document means not granted; the training export reads only aiProcessing: true.
 ensureCollection(ml, "patient_consents", { $jsonSchema: { bsonType: "object", required: ["_id", "aiProcessing", "version", "termsVersion", "recordedAt"], properties: {
   _id: { bsonType: "string" }, aiProcessing: { bsonType: "bool" }, version: { bsonType: ["int", "long"], minimum: 1 },
