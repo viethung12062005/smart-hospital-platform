@@ -137,6 +137,11 @@ _PROTECTED_CODES: frozenset[str] = frozenset(
         "alb",
         "pro",
         "mol",
+        "ket",
+        "mon",
+        "eo",
+        "lac",
+        "hem",
     }
 )
 _PROTECTED_UNITS: frozenset[str] = frozenset({*(u.lower() for u in _UNIT_CANONICAL), *(u.lower() for u in _DOSE_UNITS)})
