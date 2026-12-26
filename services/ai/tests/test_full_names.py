@@ -112,24 +112,28 @@ def test_a_full_name_without_a_label_is_masked(text: str, name: str, form: Liter
 
 
 @pytest.mark.parametrize(
-    ("text", "name"),
+    ("text", "name", "kept"),
     [
-        ("HỒ QUANG VINH TÁI KHÁM", "HỒ QUANG VINH"),
-        ("BỆNH NHÂN CAO THÀNH ĐẠT TÁI KHÁM", "CAO THÀNH ĐẠT"),
-        ("BÁC SĨ HỒ QUANG VINH HỘI CHẨN", "HỒ QUANG VINH"),
-        ("BỆNH NHÂN LÂM GIA BẢO SỐT CAO", "LÂM GIA BẢO"),
-        ("BỆNH NHÂN TĂNG THANH HÀ NHẬP VIỆN", "TĂNG THANH HÀ"),
+        ("HỒ QUANG VINH TÁI KHÁM", "HỒ QUANG VINH", "TÁI KHÁM"),
+        ("BỆNH NHÂN CAO THÀNH ĐẠT TÁI KHÁM", "CAO THÀNH ĐẠT", "TÁI KHÁM"),
+        # "HỘI" cannot be told from a name syllable and is masked; the known word after it stays
+        ("BÁC SĨ HỒ QUANG VINH HỘI CHẨN", "HỒ QUANG VINH", "CHẨN"),
+        ("BỆNH NHÂN LÂM GIA BẢO SỐT CAO", "LÂM GIA BẢO", "SỐT CAO"),
+        ("BỆNH NHÂN TĂNG THANH HÀ NHẬP VIỆN", "TĂNG THANH HÀ", "NHẬP VIỆN"),
     ],
 )
 @pytest.mark.parametrize("form", ["NFC", "NFD"])
-def test_all_caps_line_masks_name_with_trailing_words(text: str, name: str, form: Literal["NFC", "NFD"]) -> None:
-    """On an all-caps line trailing uppercase words may be absorbed, but every syllable of the name is masked."""
+def test_all_caps_line_masks_name_and_keeps_clinical_words(
+    text: str, name: str, kept: str, form: Literal["NFC", "NFD"]
+) -> None:
+    """On an all-caps line every syllable of the name is masked and known clinical words stay readable."""
     written = unicodedata.normalize(form, text)
     pii = _known_pii(None, [written])
     assert pii is not None
     redacted = unicodedata.normalize("NFC", str(Redactor(pii).redact(written)))
     for syllable in name.split():
         assert syllable not in redacted
+    assert kept in redacted
 
 
 @pytest.mark.parametrize(
