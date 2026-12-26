@@ -2,9 +2,12 @@
 
 Each event is processed in ONE transaction together with the inbox mark: update `appointment_facts`, `patient_stats`,
 write `predictions` and the `shp.ml.no-show-scored.v1` outbox event. Events with a `version` ≤ the stored version
-are ignored (redelivery, out of order). No production model yet: appointments are still recorded, just not scored
+are ignored (redelivery, out of order). An appointment that ended (E2, E3, E5) before its booking arrived is remembered
+in `appointment_state`; the late booking is then recorded with that outcome and not scored. The same collection keeps
+the link from a replaced appointment to its replacement (E3) and, under `merged:<patientId>`, the target of a patient
+merge (E7), so that events delivered late still reach the right appointment and patient.
+No production model yet: appointments are still recorded, just not scored
 (AC-15.1: an ML failure must not affect reminders). No PII: only IDs, 10-year age band and timestamps.
-No PII: only IDs, 10-year age band and timestamps.
 """
 
 import uuid
@@ -12,7 +15,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from pymongo import MongoClient
+from pymongo import MongoClient, ReturnDocument
 from pymongo.client_session import ClientSession
 from pymongo.database import Database
 
@@ -31,6 +34,7 @@ MERGED = "shp.clinical.patient-merged.v1"
 CONSENT_CHANGED = "shp.clinical.consent-changed.v1"
 TYPES = [BOOKED, CANCELLED, RESCHEDULED, STATUS, MERGED, CONSENT_CHANGED]
 SCORED = "shp.ml.no-show-scored.v1"
+MERGED_KEY = "merged:"  # appointment_state _id prefix; appointment IDs are UUIDs and cannot collide with it
 
 Doc = dict[str, Any]
 
@@ -84,7 +88,7 @@ class NoShowConsumer:
         d = evt["data"]
         fact = {
             "_id": d["appointmentId"],
-            "patientId": d["patientId"],
+            "patientId": self._current_patient(s, d["patientId"]),
             "practitionerId": d["practitionerId"],
             "specialty": d["specialty"],
             "channel": d["channel"],
@@ -94,23 +98,31 @@ class NoShowConsumer:
             "outcome": "pending",
             "version": int(d["version"]),
         }
-        if not self._newer(s, fact["_id"], fact["version"]):
-            return
-        self.db.appointment_facts.replace_one({"_id": fact["_id"]}, fact, upsert=True, session=s)
-        self._score(s, fact)
+        self._record(s, fact)
 
     # ---------------- E3 ----------------
     def _rescheduled(self, s: ClientSession, evt: dict[str, Any]) -> None:
         d = evt["data"]
+        patient_id = self._current_patient(s, d["patientId"])
         old = self.db.appointment_facts.find_one({"_id": d["oldAppointmentId"]}, session=s)
-        if old is not None and old["outcome"] == "pending":
+        if old is None:
+            # no version: E3 carries the version of the new appointment only
+            self._remember_end(s, d["oldAppointmentId"], patient_id, "cancelled", ts(evt["time"]), 0)
+        elif old["outcome"] == "pending":
             # rescheduling is not a late cancellation: do not increment lateCancelTotal
             self.db.appointment_facts.update_one(
                 {"_id": old["_id"]}, {"$set": {"outcome": "cancelled", "outcomeAt": ts(evt["time"])}}, session=s
             )
+        # also when the old one is already booked: its booking data may still be incomplete and be corrected later
+        self.db.appointment_state.update_one(
+            {"_id": d["oldAppointmentId"]},
+            {"$set": {"newAppointmentId": d["newAppointmentId"]}},
+            upsert=True,
+            session=s,
+        )
         fact = {
             "_id": d["newAppointmentId"],
-            "patientId": d["patientId"],
+            "patientId": patient_id,
             "practitionerId": d["practitionerId"],
             "specialty": d["specialty"],
             "channel": old["channel"] if old else "web",
@@ -120,13 +132,12 @@ class NoShowConsumer:
             "outcome": "pending",
             "version": int(d["version"]),
         }
-        if self._newer(s, fact["_id"], fact["version"]):
-            self.db.appointment_facts.replace_one({"_id": fact["_id"]}, fact, upsert=True, session=s)
-            self._score(s, fact)
+        self._record(s, fact)
 
     # ---------------- E2 ----------------
     def _cancelled(self, s: ClientSession, evt: dict[str, Any]) -> None:
         d = evt["data"]
+        patient_id = self._current_patient(s, d["patientId"])
         fact = self.db.appointment_facts.find_one({"_id": d["appointmentId"]}, session=s)
         if fact is not None and (fact["outcome"] != "pending" or int(d["version"]) <= fact.get("version", 0)):
             return
@@ -136,8 +147,12 @@ class NoShowConsumer:
                 {"$set": {"outcome": "cancelled", "outcomeAt": ts(d["cancelledAt"]), "version": int(d["version"])}},
                 session=s,
             )
+        elif not self._remember_end(
+            s, d["appointmentId"], patient_id, "cancelled", ts(d["cancelledAt"]), int(d["version"])
+        ):
+            return
         if float(d["hoursBeforeStart"]) < LATE_CANCEL.total_seconds() / 3600:
-            self._inc(s, d["patientId"], {"lateCancelTotal": 1})
+            self._inc(s, patient_id, {"lateCancelTotal": 1})
 
     # ---------------- E5 ----------------
     def _status(self, s: ClientSession, evt: dict[str, Any]) -> None:
@@ -145,6 +160,7 @@ class NoShowConsumer:
         new = d["newStatus"]
         if new not in ("fulfilled", "noshow"):
             return
+        patient_id = self._current_patient(s, d["patientId"])
         fact = self.db.appointment_facts.find_one({"_id": d["appointmentId"]}, session=s)
         if fact is not None:
             if fact["outcome"] != "pending" or int(d["version"]) <= fact.get("version", 0):
@@ -154,16 +170,24 @@ class NoShowConsumer:
                 {"$set": {"outcome": new, "outcomeAt": ts(d["changedAt"]), "version": int(d["version"])}},
                 session=s,
             )
+        elif not self._remember_end(s, d["appointmentId"], patient_id, new, ts(d["changedAt"]), int(d["version"])):
+            return
         at = _aware(fact["startAt"]) if fact else ts(d["changedAt"])
         if new == "noshow":
-            self._inc(s, d["patientId"], {"bookedTotal": 1, "noshowTotal": 1}, {"lastNoshowAt": at})
+            self._inc(s, patient_id, {"bookedTotal": 1, "noshowTotal": 1}, {"lastNoshowAt": at})
         else:
-            self._inc(s, d["patientId"], {"bookedTotal": 1, "fulfilledTotal": 1}, {"lastVisitAt": at})
+            self._inc(s, patient_id, {"bookedTotal": 1, "fulfilledTotal": 1}, {"lastVisitAt": at})
 
     # ---------------- E7 ----------------
     def _merged(self, s: ClientSession, evt: dict[str, Any]) -> None:
         d = evt["data"]
-        src, dst = d["sourcePatientId"], d["targetPatientId"]
+        src = d["sourcePatientId"]
+        if src == d["targetPatientId"]:
+            return
+        dst = self._current_patient(s, d["targetPatientId"])  # the target's own merge may have arrived first
+        if dst == src:  # merged back: the target is current again
+            dst = d["targetPatientId"]
+            self.db.appointment_state.delete_one({"_id": MERGED_KEY + dst}, session=s)
         stats = self.db.patient_stats.find_one({"_id": src}, session=s)
         if stats is not None:
             inc = {k: int(stats.get(k, 0)) for k in ("bookedTotal", "fulfilledTotal", "noshowTotal", "lateCancelTotal")}
@@ -172,6 +196,14 @@ class NoShowConsumer:
             self.db.patient_stats.delete_one({"_id": src}, session=s)
         self.db.appointment_facts.update_many({"patientId": src}, {"$set": {"patientId": dst}}, session=s)
         self.db.predictions.update_many({"patientId": src}, {"$set": {"patientId": dst}}, session=s)
+        # includes the earlier merges that ended at src
+        self.db.appointment_state.update_many({"patientId": src}, {"$set": {"patientId": dst}}, session=s)
+        self.db.appointment_state.update_one(
+            {"_id": MERGED_KEY + src}, {"$set": {"patientId": dst}}, upsert=True, session=s
+        )
+        # an end counted before this merge may have been computed without the appointments of the other ID
+        for outcome in ("noshow", "fulfilled"):
+            self._recompute_last_at(s, dst, outcome)
 
     # ---------------- E13 ----------------
     def _consent_changed(self, s: ClientSession, evt: dict[str, Any]) -> None:
@@ -197,9 +229,110 @@ class NoShowConsumer:
         )
 
     # ---------------- helpers ----------------
-    def _newer(self, s: ClientSession, appointment_id: str, version: int) -> bool:
-        cur = self.db.appointment_facts.find_one({"_id": appointment_id}, {"version": 1}, session=s)
-        return cur is None or version > int(cur.get("version", 0))
+    def _current_patient(self, s: ClientSession, patient_id: str) -> str:
+        """The ID an event's patient has now: an event published before a merge may arrive after it."""
+        merged = self.db.appointment_state.find_one({"_id": MERGED_KEY + patient_id}, session=s)
+        return str(merged["patientId"]) if merged else patient_id
+
+    def _record(self, s: ClientSession, fact: dict[str, Any]) -> None:
+        """Store a booked appointment (E1, the new one of E3) and score it, unless it has already ended."""
+        cur = self.db.appointment_facts.find_one({"_id": fact["_id"]}, {"version": 1, "outcome": 1}, session=s)
+        # an ended (or replaced) appointment is final: no event of any version makes it pending again
+        if cur is not None and (cur["outcome"] != "pending" or fact["version"] <= int(cur.get("version", 0))):
+            return
+        # The booking and an early end both write this one document: handled at the same moment on two replicas, one of
+        # them gets a write conflict and sees the other on retry. Writing two different documents would let both commit.
+        state = self.db.appointment_state.find_one_and_update(
+            {"_id": fact["_id"]},
+            {"$set": {"booked": True}},
+            upsert=True,
+            return_document=ReturnDocument.AFTER,
+            session=s,
+        )
+        assert state is not None  # upsert returning the document after the update
+        ended = "outcome" in state
+        if ended:
+            fact.update(
+                patientId=state["patientId"],  # follows a patient merge (E7) that happened in between
+                outcome=state["outcome"],
+                outcomeAt=state["outcomeAt"],
+                version=max(fact["version"], state["version"]),
+            )
+        self.db.appointment_facts.replace_one({"_id": fact["_id"]}, fact, upsert=True, session=s)
+        if not ended:
+            self._score(s, fact)
+        elif state["outcome"] in ("noshow", "fulfilled"):
+            self._recompute_last_at(s, fact["patientId"], state["outcome"])
+        self._copy_to_replacements(s, fact, state.get("newAppointmentId"))
+
+    def _copy_to_replacements(self, s: ClientSession, fact: dict[str, Any], next_id: str | None) -> None:
+        """A replacement (E3) has the channel and ageBand of the appointment it replaces. When that one is recorded
+        after the reschedule, copy them along the chain; score a pending, future appointment again only if they
+        differ from what it had (under the same model version the stored prediction is overwritten; an E10 event that
+        was already sent is not withdrawn). Like every scoring, the re-score uses the patient history known at that
+        moment."""
+        copied = {"channel": fact["channel"], "ageBand": fact["ageBand"]}
+        seen = {fact["_id"]}
+        while next_id is not None and next_id not in seen:
+            seen.add(next_id)
+            nxt = self.db.appointment_facts.find_one({"_id": next_id}, session=s)
+            if nxt is None:
+                return
+            if any(nxt[key] != value for key, value in copied.items()):
+                self.db.appointment_facts.update_one({"_id": next_id}, {"$set": copied}, session=s)
+                nxt.update(copied)
+                if nxt["outcome"] == "pending" and _aware(nxt["startAt"]) > datetime.now(UTC):
+                    self._score(s, nxt)
+            state = self.db.appointment_state.find_one({"_id": next_id}, session=s)
+            next_id = state.get("newAppointmentId") if state else None
+
+    def _recompute_last_at(self, s: ClientSession, patient_id: str, outcome: str) -> None:
+        """Recompute lastNoshowAt / lastVisitAt after a late booking supplies the real startAt.
+
+        An early E5 temporarily records changedAt because startAt is unknown. Once the booking arrives,
+        appointment_state has booked=True and appointment_facts holds startAt, so taking the max over booked
+        facts (startAt) and any still-unbooked early ends (outcomeAt) converges to the booking-first value
+        without moving behind a newer appointment or double-counting.
+        """
+        field = "lastNoshowAt" if outcome == "noshow" else "lastVisitAt"
+        best: datetime | None = None
+        fact = self.db.appointment_facts.find_one(
+            {"patientId": patient_id, "outcome": outcome},
+            {"startAt": 1},
+            sort=[("startAt", -1)],
+            session=s,
+        )
+        if fact is not None:
+            best = _aware(fact["startAt"])
+        state = self.db.appointment_state.find_one(
+            {"patientId": patient_id, "outcome": outcome, "booked": {"$ne": True}},
+            {"outcomeAt": 1},
+            sort=[("outcomeAt", -1)],
+            session=s,
+        )
+        if state is not None:
+            state_at = _aware(state["outcomeAt"])
+            best = state_at if best is None or state_at > best else best
+        if best is not None:
+            self.db.patient_stats.update_one(
+                {"_id": patient_id},
+                {"$set": {field: best, "updatedAt": datetime.now(UTC)}},
+                upsert=True,
+                session=s,
+            )
+
+    def _remember_end(
+        self, s: ClientSession, appointment_id: str, patient_id: str, outcome: str, at: datetime, version: int
+    ) -> bool:
+        """An end whose booking has not arrived; False if the appointment had already ended. Not an
+        `appointment_facts` row: the end events do not carry what that collection requires (specialty, channel, ...)."""
+        res = self.db.appointment_state.update_one(
+            {"_id": appointment_id},
+            {"$setOnInsert": {"patientId": patient_id, "outcome": outcome, "outcomeAt": at, "version": version}},
+            upsert=True,
+            session=s,
+        )
+        return res.upserted_id is not None
 
     def _inc(
         self, s: ClientSession, patient_id: str, inc: dict[str, int], mx: dict[str, datetime] | None = None
