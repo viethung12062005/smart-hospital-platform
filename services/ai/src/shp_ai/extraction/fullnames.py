@@ -7,8 +7,10 @@ bounded length, so the time is linear in the length of the text.
 
 import re
 import unicodedata
+from collections.abc import Sequence
 
 from shp_ai.extraction.names import _CLINICAL_TERMS, _LEADING_CLINICAL_TERMS, _UNACCENTED_STATE_RE, _fold
+from shp_platform.pii import _name
 
 # Family names that are rarely an ordinary word: one following syllable is enough.
 _DISTINCT: frozenset[str] = frozenset(
@@ -51,7 +53,8 @@ _MAYBE_LONG = "hồ chí minh"
 # Whole clinical phrases that open like a name. Unlike a two-word opening above, they stand whatever follows them.
 _COMPLETE_PHRASES = (
     "tràn dịch màng phổi, tràn dịch màng tim, tràn dịch màng bụng, tràn dịch ổ bụng, tràn dịch khớp gối, "
-    "tràn khí màng phổi, tràn khí dưới da, ngộ độc thực phẩm, ngộ độc thuốc, ngộ độc rượu, ngộ độc cấp, "
+    "tràn dịch khớp vai, tràn khí màng phổi, tràn khí dưới da, ngộ độc thực phẩm, ngộ độc thuốc, ngộ độc rượu, "
+    "ngộ độc cấp, ngộ độc hóa chất, "
     "phản ứng sau tiêm, phản ứng phản vệ, phản ứng dị ứng, phản ứng thuốc, phản ứng phụ, phản ứng truyền máu, "
     "dinh dưỡng tĩnh mạch, dinh dưỡng đường uống, dinh dưỡng qua ống, phân loại bệnh, phân công trực, "
     "phân công nhiệm vụ, vô trùng dụng cụ, vô khuẩn dụng cụ, đình chỉ thai nghén, hoàng đản sơ sinh, "
@@ -215,16 +218,31 @@ def _starts_clinical(words: list[str]) -> bool:
     return " " in state[0] or state[0] == "khong"  # "không" is no name
 
 
-def _line_all_caps(text: str) -> list[tuple[int, bool]]:
-    """Map each line start offset to whether that line has no lowercase letters."""
-    lines: list[tuple[int, bool]] = []
-    pos = 0
-    for line in text.splitlines(keepends=True):
-        has_upper = any(c.isupper() for c in line)
-        has_lower = any(c.islower() for c in line)
-        lines.append((pos, has_upper and not has_lower))
-        pos += len(line)
-    return lines
+def _run_all_caps(text: str, tokens: list[re.Match[str]], i: int) -> bool:
+    """Whether the local run starting at `tokens[i]` opens with two uppercase words on the same line."""
+    return (
+        tokens[i].group().isupper()
+        and i + 1 < len(tokens)
+        and _GAP.fullmatch(text, tokens[i].end(), tokens[i + 1].start()) is not None
+        and tokens[i + 1].group().isupper()
+    )
+
+
+def _known_spans(text: str, known: Sequence[str]) -> list[tuple[int, int]]:
+    """Non-overlapping spans matched by known names, longest name first."""
+    spans: list[tuple[int, int]] = []
+    for value in sorted({v.strip() for v in known if v and len(v.strip()) >= 2}, key=len, reverse=True):
+        parsed = _name(value)
+        if parsed is None:
+            continue
+        for match in parsed.pattern.finditer(text):
+            if not parsed.matches(match.group(0)):
+                continue
+            start, end = match.start(), match.end()
+            if not any(start < e and end > s for s, e in spans):
+                spans.append((start, end))
+    spans.sort()
+    return spans
 
 
 def _strip_cf_with_map(text: str) -> tuple[str, list[int]]:
@@ -257,24 +275,16 @@ def _complete_phrase_length(words: list[str]) -> int:
     return next((n for n in range(len(words), 2, -1) if _listed(words[:n], _COMPLETE)), 0)
 
 
-def extract_full_names(text: str) -> tuple[str, ...]:
-    """Return the distinct full names written in `text`, in NFC."""
-    text = unicodedata.normalize("NFC", text)
-    text, _offsets = _strip_cf_with_map(text)
+def _extract_segment(text: str, found: dict[str, None]) -> None:
     tokens = list(_WORD.finditer(text))
     surnames = _DISTINCT | _WORDLIKE | _DISTINCT_PLAIN | _PLAIN_OTHER
-    line_caps = _line_all_caps(text)
-    line_idx = 0
-    found: dict[str, None] = {}
     i = 0
     while i < len(tokens):
         first = tokens[i]
         if first.group().casefold() not in surnames or not _capitalised(first.group()):
             i += 1
             continue
-        while line_idx + 1 < len(line_caps) and line_caps[line_idx + 1][0] <= first.start():
-            line_idx += 1
-        all_caps = bool(line_caps) and line_caps[line_idx][1]
+        all_caps = _run_all_caps(text, tokens, i)
         phrase = _complete_phrase_length(_phrase_at(text, tokens, i, _LONGEST_PHRASE))
         if phrase:
             i += phrase
@@ -292,4 +302,21 @@ def extract_full_names(text: str) -> tuple[str, ...]:
             i = j
         else:
             i += 1
+
+
+def extract_full_names(text: str, known: Sequence[str] = ()) -> tuple[str, ...]:
+    """Return the distinct full names written in `text`, in NFC, never overlapping `known` names."""
+    text = unicodedata.normalize("NFC", text)
+    text, _offsets = _strip_cf_with_map(text)
+    found: dict[str, None] = {}
+    if not known:
+        _extract_segment(text, found)
+        return tuple(found)
+    pos = 0
+    for start, end in _known_spans(text, known):
+        if start > pos:
+            _extract_segment(text[pos:start], found)
+        pos = end
+    if pos < len(text):
+        _extract_segment(text[pos:], found)
     return tuple(found)

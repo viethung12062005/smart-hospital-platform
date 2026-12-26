@@ -116,12 +116,13 @@ def _known_pii(names: Callable[[], Sequence[str]] | None, texts: Sequence[str]) 
     from shp_ai.extraction.fullnames import extract_full_names
     from shp_ai.extraction.names import extract_labelled_names
 
-    found = tuple(n for t in texts for n in (*extract_labelled_names(t), *extract_full_names(t)))
     try:
-        return {"PERSON": (*(names() if names else ()), *found)}
+        known = tuple(names() if names else ())
     except ShpError as exc:
         LOG.warning("name lookup failed, no model called: %s", exc.info.code)
         return None
+    found = tuple(n for t in texts for n in (*extract_labelled_names(t), *extract_full_names(t, known)))
+    return {"PERSON": (*known, *found)}
 
 
 def _over_budget(router: Router, result: AskResult) -> bool:

@@ -26,9 +26,12 @@ heuristic filter: paraphrased standing orders and some benign sentences can stil
 
 **Assistant name masking.** Before calling the router, the assistant strips invisible format characters (Unicode
 category `Cf`) from the question and from each chunk's `title`, `section`, and `content`, and extracts unlabelled
-Vietnamese full names from all of those texts so the extractor and the `Redactor` see the same text. When unsure, the
-extractor masks rather than leaking (all-caps lines have no upper bound on following syllables and accept a single given
-name; known drugs, places, provinces, and headings are listed explicitly in `_NOT_NAMES`). It remains a heuristic:
+Vietnamese full names from all of those texts so the extractor and the `Redactor` see the same text. Known names from
+the lookup are matched first and never overlapped by heuristic spans (`extract_full_names` runs only on the text
+between known-name spans). When unsure, the extractor masks rather than leaking: every name has a bounded length (at
+most four following syllables), a local run of capitals accepts a single given name and stops before a recognised
+multi-word clinical phrase, and ordinary phrases that open like a name are listed in `_NEVER_NAMES`, `_MAYBE_NAMES`,
+`_NEVER_LONG`, `_MAYBE_LONG`, and `_COMPLETE_PHRASES`. It remains a heuristic:
 misses remain (for example, two-word word-like family names at the start of a sentence, lowercase accented names,
 abbreviated middle initials, and unaccented `TU` names).
 
