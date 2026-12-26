@@ -1876,6 +1876,18 @@ def test_empty_list_gives_the_no_card_reply(monkeypatch: pytest.MonkeyPatch) -> 
     assert result.reply == NO_CARD_REPLY
 
 
+@pytest.mark.parametrize("parsed_too", [False, True])
+def test_appointment_with_an_unparseable_start_is_left_out_of_the_reply(
+    monkeypatch: pytest.MonkeyPatch, parsed_too: bool
+) -> None:
+    appointments = [{"id": "appt-unparsed", "start": "not-a-time"}]
+    if parsed_too:
+        appointments.append({"id": APPOINTMENT_ID, "start": LIST_START_0825})
+    result = _appointment_list_turn(monkeypatch, CARD_CLAIM, appointments=appointments)
+    assert result.proposal is None
+    assert result.reply == (_fixed_list(f"- {WD_0825}") if parsed_too else NO_CARD_REPLY)
+
+
 def test_reply_without_a_card_claim_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     text = f"Bạn có lịch khám vào {WD_0825}."
     result = _appointment_list_turn(monkeypatch, text)
