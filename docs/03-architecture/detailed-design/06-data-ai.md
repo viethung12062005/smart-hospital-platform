@@ -129,7 +129,7 @@ text makes the router start the next chain step from scratch and tells the calle
 that into `event: reset`, and also sends `reset` when the finished answer fails the output check (citations, directives, doses).
 The assistant streams only the `answer` string of the model's JSON reply. Metrics: `shp_ai_assistant_first_token_seconds{provider,model}`
 (request to first token shown, the NFR-P5 first-token measure), `shp_ai_llm_first_delta_seconds{provider,model}` (provider only) and
-`shp_ai_assistant_stream_resets_total{reason}`.
+`shp_ai_assistant_stream_resets_total{reason,rule}`.
 
 Prompt templates are versioned in the repo (`prompts/<task>/v<N>.md`); the prompt version ID is recorded in `messages` for traceability.
 

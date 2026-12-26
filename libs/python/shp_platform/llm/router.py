@@ -394,6 +394,9 @@ class Router:
         if self._on_call is not None:
             self._on_call(step.provider, step.model, outcome, tin, tout)
 
+    def max_output_tokens(self, task: str) -> int:
+        return self._tasks[task].max_output_tokens
+
     def chain_length(self, task: str) -> int:
         return len(self._tasks[task].chain)
 

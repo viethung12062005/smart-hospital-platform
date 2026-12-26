@@ -57,6 +57,15 @@ Response 200 (non-streaming):
 | Prompt injection detected in the question | 200 `answered=false`, `guardrail = "blocked:prompt-injection"`; write audit |
 | Stream | SSE: `event: token` (`{ "text" }`), `event: citations`, `event: done` (usage, model), `event: error`; if the model fails **after** streaming has started, send `event: reset` and re-stream from the next model |
 
+**Citations in the answer.** Every `[n]` must have a citation. A group such as `[1, 2]` (numbers of 1-2 digits, separated
+by commas) is checked as `[1][2]`. In an answer that also has another bracket of only digits, commas and spaces (such as
+`[100, 3]` or `[1, 3,]`), groups are not read, so it passes only with a plain `[n]`.
+
+**Known limit of the instruction check.** The prompt-injection patterns (used on questions, document passages and answers)
+also match some ordinary Vietnamese: "ai" meaning "anyone" ("bất kỳ ai ... cần") reads as "AI", and "say" in "say nắng" (heat
+stroke) reads as the English verb. Such text is rejected. Exceptions for these were tried and dropped because each version
+let injected instructions through.
+
 Target: first token ≤ 3 seconds, completion ≤ 10 seconds (p95, NFR-P5).
 
 ### AI2 `POST /api/v1/ai/messages/{id}/feedback`
