@@ -4,8 +4,9 @@ input check → retrieval (trimming) → no relevant passage: answered=false, NO
 tokens in a <documents> block → router (DeepSeek → Gemini → Ollama, PII redacted when leaving) → output check (schema,
 verbatim quote, no directives) → on failure retry once with the next model → still failing: answered=false.
 All models fail: retrieval-only mode (return the list of relevant items). Budget exhausted: budget_exceeded.
-`names` returns the names of the people involved, masked by the router. When it fails, no model is called:
-retrieval-only. It is not called when no model will be (rejected input, no passage, budget exhausted).
+`names` returns the names of the people involved, masked by the router, as are the names found in the question or a
+passage: after a label, or written as a full name. When the lookup fails, no model is called: retrieval-only. It is not
+called when no model will be (rejected input, no passage, budget exhausted).
 """
 
 import html
@@ -18,7 +19,14 @@ from typing import Any
 
 from shp_ai import prompts
 from shp_ai.assistant.answer_stream import AnswerExtractor
-from shp_ai.assistant.guardrails import Answer, OutputRejectedError, check_input, check_output, parse_answer
+from shp_ai.assistant.guardrails import (
+    Answer,
+    OutputRejectedError,
+    check_input,
+    check_output,
+    parse_answer,
+    strip_invisible,
+)
 from shp_ai.assistant.retrieval import Retrieved, retrieve
 from shp_ai.kb.embedding import Embedder
 from shp_ai.kb.index import IndexedChunk, Scope, SearchIndex
@@ -68,15 +76,22 @@ def citation(i: int, c: IndexedChunk, quote: str = "") -> dict[str, Any]:
     }
 
 
+def _texts_for_masking(question: str, chunks: Sequence[IndexedChunk]) -> list[str]:
+    """Texts whose names must be extracted before redaction, including each chunk's title and section."""
+    return [strip_invisible(question), *(strip_invisible(t) for c in chunks for t in (c.title, c.section, c.content))]
+
+
 def build_messages(question: str, chunks: list[IndexedChunk]) -> tuple[list[ChatMessage], list[IndexedChunk], str]:
     version, system = prompts.load(TASK)
+    clean_question = strip_invisible(question)
     used: list[IndexedChunk] = []
     parts: list[str] = []
     budget = CONTEXT_TOKENS
     for c in chunks:
         body = (
-            f'<document index="{len(used) + 1}" title="{html.escape(c.title)}" section="{html.escape(c.section)}">'
-            f"\n{neutralize(c.content)}\n</document>"
+            f'<document index="{len(used) + 1}" title="{html.escape(strip_invisible(c.title))}" '
+            f'section="{html.escape(strip_invisible(c.section))}">'
+            f"\n{neutralize(strip_invisible(c.content))}\n</document>"
         )
         cost = count(body)
         if cost > budget:
@@ -87,19 +102,27 @@ def build_messages(question: str, chunks: list[IndexedChunk]) -> tuple[list[Chat
         used.append(c)
         parts.append(body)
         budget -= cost
-    user = f"<documents>\n{chr(10).join(parts)}\n</documents>\n<question>\n{question}\n</question>"
+    user = f"<documents>\n{chr(10).join(parts)}\n</documents>\n<question>\n{clean_question}\n</question>"
     return [ChatMessage("system", system), ChatMessage("user", user)], used, version
 
 
-def _known_pii(names: Callable[[], Sequence[str]] | None) -> dict[str, Sequence[str]] | None:
-    """The identifiers to mask, or None when they could not be fetched (then nothing may be sent to a provider)."""
-    if names is None:
-        return {}
+def _known_pii(names: Callable[[], Sequence[str]] | None, texts: Sequence[str]) -> dict[str, Sequence[str]] | None:
+    """The identifiers to mask, or None when they could not be fetched (then nothing may be sent to a provider).
+
+    The caller's record does not know the other people named in the question or a passage, so a name after a label
+    ("Người liên hệ: ...") or written as a full name is masked too (AIP-14). Both rules are heuristics: a name they do
+    not recognise is sent as written."""
+    # late: the extraction package imports this module
+    from shp_ai.extraction.fullnames import extract_full_names
+    from shp_ai.extraction.names import extract_labelled_names
+
     try:
-        return {"PERSON": names()}
+        known = tuple(names() if names else ())
     except ShpError as exc:
         LOG.warning("name lookup failed, no model called: %s", exc.info.code)
         return None
+    found = tuple(n for t in texts for n in (*extract_labelled_names(t), *extract_full_names(t, known)))
+    return {"PERSON": (*known, *found)}
 
 
 def _over_budget(router: Router, result: AskResult) -> bool:
@@ -127,11 +150,11 @@ def ask(
     if not found.chunks:
         return AskResult(False, NO_ANSWER, [], mode="no-context", retrieval_mode=found.mode)
     messages, used, version = build_messages(question, found.chunks)
-    texts = [c.content for c in used]
+    texts = [strip_invisible(c.content) for c in used]
     result = AskResult(False, NO_ANSWER, [], prompt_version=version, retrieval_mode=found.mode)
     level = 0
     rejected: str | None = None
-    known = None if _over_budget(router, result) else _known_pii(names)
+    known = None if _over_budget(router, result) else _known_pii(names, _texts_for_masking(question, used))
     for _ in range(2 if known is not None else 0):  # first attempt + one retry with the next model on a bad output
         r = router.complete(TASK, messages, known, start_level=level, json_reply=True)
         result.attempts.append(r)
@@ -225,13 +248,13 @@ def ask_stream(
         yield FinalEvent(result)
         return
     messages, used, version = build_messages(question, found.chunks)
-    texts = [c.content for c in used]
+    texts = [strip_invisible(c.content) for c in used]
     result.prompt_version = version
     level = 0
     rejected: str | None = None
     visible = False  # tokens are on the client's screen and not retracted yet
     first_token_seen = False
-    known = None if _over_budget(router, result) else _known_pii(names)
+    known = None if _over_budget(router, result) else _known_pii(names, _texts_for_masking(question, used))
     for _ in range(2 if known is not None else 0):  # first attempt + one retry with the next model on a bad output
         stream = router.stream(TASK, messages, known, start_level=level, json_reply=True)
         r = stream.result

@@ -624,3 +624,85 @@ def test_a_lookup_that_takes_too_long_is_an_unavailable_dependency() -> None:
         with pytest.raises(ShpError) as exc:
             name_lookup.start(slow, USER)(timeout=0.05)
     assert exc.value.info.code == "dependency-unavailable"
+
+
+@pytest.mark.parametrize("name", ["Nguyễn Văn An", "Nguyen Van An"])
+@pytest.mark.parametrize("streamed", [False, True])
+def test_ask_masks_labelled_names_of_other_people_in_question_and_passages(api: Any, name: str, streamed: bool) -> None:
+    """The caller's record does not know these people: a name after a label is masked all the same."""
+    ds = FakeProvider("deepseek", reply=grounded)
+    tc, deps = api(providers=fake_providers(deepseek=ds), directory=NamedDirectory())
+    question = f"Họ và tên bệnh nhân {name}\n{QUESTION}"
+    md = MD + f"\nNgười liên hệ: {name}, trực chuyển tuyến tăng huyết áp.\n".encode()
+    with tc:
+        doc = deps.kb.upload(
+            NewDocument("Phác đồ THA", "nội bộ", "cardiology", ("doctor",)), md, "text/markdown", "admin-1"
+        )
+        deps.kb.approve(doc["_id"], "admin-1", (), True)
+        assert deps.kb.index_document(doc["_id"])["status"] == "indexed"
+        if streamed:
+            assert stream(tc, question)[0].status_code == 200
+        else:
+            assert tc.post(ASK, json={"question": question}, headers=bearer(**DOCTOR)).status_code == 200
+    outbound = sent(ds)
+    assert "Người liên hệ: [PERSON_1]" in outbound  # the passage reached the model, masked
+    assert name not in outbound
+
+
+@pytest.mark.parametrize("zw", ["\u200b", "\u200c", "\ufeff", "\u00ad"])
+@pytest.mark.parametrize("streamed", [False, True])
+def test_ask_strips_cf_and_masks_name_end_to_end(api: Any, zw: str, streamed: bool) -> None:
+    """Invisible Cf characters are stripped before extraction and redaction so both see the same text."""
+    ds = FakeProvider("deepseek", reply=grounded)
+    tc, deps = api(providers=fake_providers(deepseek=ds), directory=NamedDirectory())
+    obfuscated = f"Ngu{zw}yễn Văn An"
+    question = f"Hồ sơ của {obfuscated}. {QUESTION}"
+    md = MD.decode().replace("Chuyển tuyến khi", f"Chuyển tuyến cho Trần Thị B{zw}ình khi")
+    with tc:
+        doc = deps.kb.upload(
+            NewDocument("Phác đồ THA", "nội bộ", "cardiology", ("doctor",)), md.encode(), "text/markdown", "admin-1"
+        )
+        deps.kb.approve(doc["_id"], "admin-1", (), True)
+        assert deps.kb.index_document(doc["_id"])["status"] == "indexed"
+        if streamed:
+            assert stream(tc, question)[0].status_code == 200
+        else:
+            assert tc.post(ASK, json={"question": question}, headers=bearer(**DOCTOR)).status_code == 200
+    outbound = sent(ds)
+    assert "Nguyễn Văn An" not in outbound and obfuscated not in outbound
+    assert "Trần Thị Bình" not in outbound and f"Trần Thị B{zw}ình" not in outbound
+    assert zw not in outbound
+    assert "[PERSON_" in outbound
+
+
+@pytest.mark.parametrize("streamed", [False, True])
+def test_ask_masks_names_in_chunk_title_and_section(api: Any, streamed: bool) -> None:
+    """Names in a retrieved chunk's title or section are extracted and masked before calling the model."""
+    from shp_ai.kb.index import HOSPITAL_WIDE, IndexedChunk
+
+    ds = FakeProvider("deepseek", reply=grounded)
+    tc, deps = api(providers=fake_providers(deepseek=ds), directory=NamedDirectory())
+    content = MD.decode()
+    chunk = IndexedChunk(
+        id="title-sec:1:0",
+        document_id="doc-title-sec",
+        document_version=1,
+        title="Ca bệnh Nguyễn Văn An",
+        section="Bác sĩ Trần Thị Bình",
+        page=1,
+        department=HOSPITAL_WIDE,
+        allowed_roles=("doctor",),
+        content=content,
+        vector=tuple(deps.embedder.embed([content])[0]),
+    )
+    with tc:
+        deps.index.upsert([chunk])
+        if streamed:
+            assert stream(tc, QUESTION)[0].status_code == 200
+        else:
+            assert tc.post(ASK, json={"question": QUESTION}, headers=bearer(**DOCTOR)).status_code == 200
+    outbound = sent(ds)
+    assert "Nguyễn Văn An" not in outbound
+    assert "Trần Thị Bình" not in outbound
+    assert 'title="Ca bệnh [PERSON_' in outbound
+    assert 'section="Bác sĩ [PERSON_' in outbound

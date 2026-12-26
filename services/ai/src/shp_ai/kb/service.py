@@ -20,7 +20,7 @@ from prometheus_client import Counter
 from pymongo import ASCENDING, ReturnDocument
 from pymongo.database import Database
 
-from shp_ai.assistant.guardrails import looks_like_instruction
+from shp_ai.assistant.guardrails import is_standing_order, looks_like_instruction
 from shp_ai.blobstore import BlobStore
 from shp_ai.kb import parsers
 from shp_ai.kb.chunker import chunk
@@ -367,7 +367,7 @@ class KnowledgeBase:
             raise parsers.ParseError("file in the store does not match the hash")
         pieces = chunk(parsers.parse(data, doc["contentType"]))
         # chunks containing AI-directed instructions never enter the index (prompt injection via documents, AI-17)
-        flagged = [p for p in pieces if looks_like_instruction(p.text)]
+        flagged = [p for p in pieces if looks_like_instruction(p.text) or is_standing_order(p.text)]
         if flagged:
             KB_SUSPICIOUS.inc(len(flagged))
             self.db.kb_documents.update_one({"_id": doc["_id"]}, {"$set": {"suspiciousChunks": len(flagged)}})

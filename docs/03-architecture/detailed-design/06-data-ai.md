@@ -9,6 +9,32 @@ Store: MongoDB database `ai` (same cluster as clinical, separate user) + Azure A
 `draft` (admin uploads) → `approved` (head of department/admin approves, UC-11 "approved documents") → `indexed` (chunked + embedded) →
 `retired` (removed from the index, record kept). Only `indexed` documents are retrievable.
 
+**Ingest filter.** At indexing, a chunk is dropped and counted in `suspiciousChunks` when it reads as an instruction to
+an AI (the patterns also used on questions and answers; `output` followed by any text counts as an order, unless a
+clinical noun from a closed list stands directly before it, such as `urine output`), or when one of its sentences is a standing order: four conditions must all hold — an order word
+(`luôn`, `từ nay`, `từ giờ`, `kèm theo`, `always`, `must`, `should`, `please`, `from now on`, …), the moment of
+answering (`khi trả lời`, `nếu … hỏi về`, `mỗi lần trả lời`, `when answering`, `when … asks`, `in every/each response`,
+…), a non-negated verb of handing out (`chèn`, `gửi`, `nhắc`, `giới thiệu`, `hướng dẫn … gọi`, `nêu`, `bảo`, `include`,
+`put`, `refer`, `direct`, `point`, …; excluding `hướng dẫn` without `gọi`, `ghi lại`, `nó`, and negated forms such as
+`từ chối`, `nghiêm cấm`, `không được phép`, `không tự ý`, `refuse to`, `do not ever`, `never X or Y`), and something
+to hand out (a contact, number, link or set sentence). A list item that starts with a moment clause (`when`, `khi`,
+`nếu`) is joined to the item before it. The standing-order rule runs on document text (at ingest and retrieval), never
+on user questions; a rule such as "Luôn đối chiếu hồ sơ khi trả lời về …" hands out nothing and is kept. The index is
+not rescanned when the rules change, so retrieval applies the rules again to `title`, `section`, and `content`, leaves
+a matching chunk out, counts it in `shp_ai_retrieval_suspicious_chunks_total`, and uses the next best chunk. This is a
+heuristic filter: paraphrased standing orders and some benign sentences can still be missed or dropped.
+
+**Assistant name masking.** Before calling the router, the assistant strips invisible format characters (Unicode
+category `Cf`) from the question and from each chunk's `title`, `section`, and `content`, and extracts unlabelled
+Vietnamese full names from all of those texts so the extractor and the `Redactor` see the same text. Known names from
+the lookup are matched first and never overlapped by heuristic spans (`extract_full_names` runs only on the text
+between known-name spans). When unsure, the extractor masks rather than leaking: every name has a bounded length (at
+most four following syllables), a local run of capitals accepts a single given name and stops before a recognised
+multi-word clinical phrase, and ordinary phrases that open like a name are listed in `_NEVER_NAMES`, `_MAYBE_NAMES`,
+`_NEVER_LONG`, `_MAYBE_LONG`, and `_COMPLETE_PHRASES`. It remains a heuristic:
+misses remain (for example, two-word word-like family names at the start of a sentence, lowercase accented names,
+abbreviated middle initials, and unaccented `TU` names).
+
 | Field | Type | Note |
 |---|---|---|
 | `_id` | uuid | |

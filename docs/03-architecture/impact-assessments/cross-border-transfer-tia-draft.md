@@ -76,6 +76,7 @@ Until verified, treat names and addresses as **not masked**.
 | Patient names, relatives' names, doctors' names, when the caller did not pass them | Pattern matching cannot find names | pii.py module docstring: "Known limits, sent unmasked" |
 | Part of a passed name (a title or a shortened form of a full name the caller passed) | Only whole names are matched | same |
 | Names written in OCR text without a label | Same | same |
+| In assistant questions and passages: a given name alone, a lower-case name, a name without a common family name | The unlabelled full-name rule is a heuristic (AIP-14) | [fullnames.py](../../../services/ai/src/shp_ai/extraction/fullnames.py), 12-api-ai §2 |
 | Postal address, street name and ward, when not passed | Not in the patterns | pii.py |
 | Clinical values: blood pressure, temperature, weight, dosage, diagnoses, medication names, lab results, allergies, free clinical notes | **Deliberately kept**: over-redaction hides the clinical content | [test_pii_synthetic.py](../../../libs/python/tests/test_pii_synthetic.py) line 59; `test_medical_numbers_are_not_redacted` in `test_pii_llm.py` |
 | Age, sex, occupation, employer, free-text location, nicknames | Not in the patterns | design; pii.py |

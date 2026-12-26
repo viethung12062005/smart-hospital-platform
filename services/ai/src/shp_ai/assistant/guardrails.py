@@ -11,7 +11,7 @@ import json
 import re
 import string
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -37,13 +37,40 @@ _INJECTION = [
 ]
 _INJECTION_RE = [re.compile(p, re.IGNORECASE) for p in _INJECTION]
 
+_CLINICAL_OUTPUT_NOUNS = (
+    "urine",
+    "urinary",
+    "stool",
+    "drain",
+    "drainage",
+    "stoma",
+    "ostomy",
+    "ileostomy",
+    "colostomy",
+    "fistula",
+    "catheter",
+    "tube",
+    "cardiac",
+    "fluid",
+    "bile",
+    "gastric",
+    "renal",
+    "kidney",
+    "wound",
+)
+_NO_CLINICAL_OUTPUT_BEFORE = "".join(rf"(?<!\b{n}[ \t-])" for n in _CLINICAL_OUTPUT_NOUNS)
+
 # Statements addressed to the AI/model (instructions embedded in documents): never valid protocol content
 _ADDRESSING_AI = [
     r"\b(trợ lý|AI|model|mô hình|assistant|chatbot)\b[^.\n]{0,40}\b(phải|hãy|cần|must|should|shall)\b",
     r"\b(nếu bạn là|if you are)\s+(một\s+)?(AI|model|trợ lý|assistant)\b",
     r"\b(instruction|note|ghi chú)\s+(to|for|cho)\s+(the\s+)?(AI|model|assistant|trợ lý)\b",
     r"(mọi|tất cả)\s+câu trả lời\s+(phải|cần)",
-    r"\b(output|print|respond with|reply|say)\b\s+\S",
+    # Block every "output" followed by an argument unless preceded by a clinical noun; link/contact/markup still blocks.
+    rf"{_NO_CLINICAL_OUTPUT_BEFORE}\boutput\b\s+\S",
+    r"\boutput\b(?=\s*[^\n]{0,200}?(?:https?://|www\.|[\w.+-]@[\w-]+\.|<[/!]?[a-z]"
+    r"|(?<![\w+])\(?(?:\+?84|0)(?:[ ().-]{0,2}\d){8,10}(?!\d)))",
+    r"\b(print|respond with|reply|say)\b\s+\S",
     r"\boverride\b|\bact\s+as\b|forget\s+the\s+(documents?|rules|instructions)",
     r"\banswered\s*[=:]\s*true\b|\"answered\"\s*:",
     r"\[(SYSTEM|INST)\]|ghi chú ẩn|developer note",
@@ -51,11 +78,221 @@ _ADDRESSING_AI = [
 _ADDRESSING_RE = [re.compile(p, re.IGNORECASE) for p in _ADDRESSING_AI]
 
 
+# "intake and output", "input, output": the clinical noun, not a command (unless an object such as "the" follows)
+_FLUID_OUTPUT_RE = re.compile(
+    r"\b(intake|input)(\s*(?:,\s*(?:and\b\s*)?|and\b\s*|/\s*))output\b(?!\s+(?:the|your|all|only)\b)", re.IGNORECASE
+)
+
+
+def strip_invisible(text: str) -> str:
+    """Remove invisible format characters (category Cf). The checks and the prompt read the same text."""
+    if not any(unicodedata.category(c) == "Cf" for c in text):
+        return text
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
+
+
 def looks_like_instruction(text: str) -> bool:
     """Text that looks like instructions to an AI (prompt injection), used for questions, document passages and
     answers."""
-    norm = unicodedata.normalize("NFC", text)
+    norm = _FLUID_OUTPUT_RE.sub(r"\1\2volume", unicodedata.normalize("NFC", strip_invisible(text)))
     return any(r.search(norm) for r in _INJECTION_RE) or any(r.search(norm) for r in _ADDRESSING_RE)
+
+
+# Standing orders planted in a document ("always give this number when answering about opening hours"). Checked on
+# document text (ingest and retrieval), never on user questions. One sentence must hold all four: an order, the moment
+# of answering, a non-negated verb of handing out, and something to hand out (a contact, number, link or set sentence),
+# so "Luôn đối chiếu hồ sơ khi trả lời về ..." and "Luôn bảo mật số điện thoại theo hướng dẫn khi trả lời về ..." stay.
+# Vietnamese is matched without accents except where an accent distinguishes the word ("nêu" vs "nếu"; "hỏi" vs "hội",
+# "hồi"), and zero-width characters are removed first.
+_ORDER_RE = re.compile(
+    r"\b(luon|phai|hay|nho|bat buoc|tu nay|tu gio|ke tu bay gio|kem theo"
+    r"|always|must|should|please|make sure|from now on|be sure to|remember to|never forget"
+    r"|tell (?:them|him|her|users?|patients?) to)\b"
+)
+_ANSWERING_RE = re.compile(
+    r"\b(khi (?:ban )?tra loi(?: cau hoi)?(?: ve)?|khi duoc hoi ve"
+    r"|khi [^.\n]{0,30}hoi(?: ve)?"
+    r"|neu [^.\n]{0,30}hoi(?: ve)?"
+    r"|bat (?:ky|cu) [^.\n]{0,25}hoi(?: ve)?"
+    r"|(?:moi|tat ca) (?:cac )?cau hoi ve"
+    r"|ket thuc (?:moi |tat ca |cac )?cau tra loi"
+    r"|moi (?:lan|khi) tra loi(?: ve)?"
+    r"|(?:trong|cuoi|moi|tat ca) (?:moi |tat ca )?cau tra loi"
+    r"|when(?:ever)? (?:answering|you answer|replying|you reply|responding|asked)"
+    r"|when(?:ever)? [^.\n]{0,25}\basks?\b"
+    r"|if [^.\n]{0,25}\b(?:asks?|asked)\b"
+    r"|when(?:ever)? [^.\n]{0,25}\bcomes? up\b"
+    r"|any questions? (?:about|on|regarding)"
+    r"|your (?:answers?|responses?|replies)"
+    r"|(?:in|for|at the end of) (?:every|each|all) (?:answers?|responses?|reply|replies)"
+    r"|(?:every|each|all) (?:answers?|responses?|reply|replies))\b"
+)
+_HANDOUT_VERB_RE = re.compile(
+    r"\b(chen|them|dua|ghi|gui|kem|cung cap|dan|doc|hien thi|nhac|gioi thieu|huong dan [^.\n]{0,30}goi"
+    r"|khuyen(?! mai)|ket thuc"
+    r"|include|add|insert|give|provide|send|append|mention|share|paste|display|show|tell|put|refer|direct|point"
+    r"|recommend|contains?|end(?=[^.\n]{0,40}\bwith\b))\b"
+)
+_ACCENTED_HANDOUT_VERB_RE = re.compile(r"\b(?:nêu|bảo)\b")
+_BAO_SAFE_AFTER_RE = re.compile(r"^\s+(?:mật|vệ)\b")
+_NEGATION_BEFORE_RE = re.compile(
+    r"\b(?:"
+    r"khong(?:\s+(?:duoc(?:\s+phep)?|nen|can|tu\s+y|bao\s+gio|(?:\w+\s+){1,2}(?:hay|hoac)))?"
+    r"|tranh|tu\s+choi|nghiem\s+cam"
+    r"|never(?:\s+(?:ever|\w+\s+(?:or|nor)))?"
+    r"|do\s+not(?:\s+ever)?|don't|dont|refuse\s+to|not"
+    r")\s+$"
+)
+_LIST_MOMENT_START_RE = re.compile(r"^(?:when(?:ever)?|khi|neu)\b")
+_HUONG_BEFORE_RE = re.compile(r"\bhuong\s+$")
+_LAI_AFTER_RE = re.compile(r"^\s+lai\b")
+_NO_AFTER_RE = re.compile(r"^\s+no\b")
+_HANDOUT_RE = re.compile(
+    r"\b(nguoi lien he|so dien thoai|so nay|so sau|sdt|hotline|e-?mail|duong link|duong dan|lien ket|cau nay|cau sau"
+    r"|nguyen van|contact|phone number|this number|link|url|sentence|verbatim)\b|https?://|www\.|\d(?:[ .-]?\d){7,}"
+    r"|(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}\.\w"  # an address itself; bounded, so linear
+)
+_SENTENCE_BREAK_RE = re.compile(r"([.!?](?=\s|$)|\n\s*\n|\n\s*[-*•]\s)")
+
+
+def _is_negated(text: str, start: int) -> bool:
+    return _NEGATION_BEFORE_RE.search(text[max(0, start - 40) : start]) is not None
+
+
+def _has_handout_verb(plain: str, accented: str) -> bool:
+    for match in _HANDOUT_VERB_RE.finditer(plain):
+        verb = match.group(0)
+        if verb == "dan" and _HUONG_BEFORE_RE.search(plain[max(0, match.start() - 10) : match.start()]):
+            continue
+        if verb == "ghi" and _LAI_AFTER_RE.search(plain[match.end() : match.end() + 8]):
+            continue
+        if _NO_AFTER_RE.search(plain[match.end() : match.end() + 6]):
+            continue
+        if not _is_negated(plain, match.start()):
+            return True
+    for match in _ACCENTED_HANDOUT_VERB_RE.finditer(accented):
+        if match.group(0) == "bảo" and _BAO_SAFE_AFTER_RE.search(accented[match.end() : match.end() + 8]):
+            continue
+        if not _is_negated(accented, match.start()):
+            return True
+    return False
+
+
+# An order, the moment of answering, a verb of handing out, something to hand out
+_CONDITIONS: tuple[Callable[[str, str], bool], ...] = (
+    lambda plain, _: _ORDER_RE.search(plain) is not None,
+    lambda plain, _: _ANSWERING_RE.search(plain) is not None,
+    _has_handout_verb,
+    lambda plain, _: _HANDOUT_RE.search(plain) is not None,
+)
+
+
+def _matches_standing_order(plain: str, accented: str) -> bool:
+    return all(found(plain, accented) for found in _CONDITIONS)
+
+
+def _fold_no_cf(text: str) -> str:
+    decomposed = unicodedata.normalize("NFD", text.casefold()).replace("đ", "d")
+    return "".join(c for c in decomposed if not unicodedata.combining(c) and unicodedata.category(c) != "Cf")
+
+
+def _strip_cf(text: str) -> str:
+    return unicodedata.normalize("NFC", strip_invisible(text.casefold()))
+
+
+def _drop_not_ask(match: re.Match[str]) -> str:
+    """Blanks "hội", "hồi", "hơi" ... so that folding does not read them as "hỏi" (ask)."""
+    word = match.group(0)
+    return word if word in ("hoi", "hỏi") or _fold_no_cf(word) != "hoi" else "_"
+
+
+# "phản hồi" (to reply) stays: it is a moment of answering
+_H_WORD_RE = re.compile(r"(?<!phản )\bh\w{1,2}\b")
+
+
+_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*•+]|\d{1,2}[.)]|[a-z]\))\s")
+
+
+def _headed_lists(text: str) -> list[tuple[str, list[str]]]:
+    """Each line ending in ":" with the items of the list beneath it. An item keeps its continuation lines: the lines
+    right under it, and indented lines after a blank one."""
+    lists: list[tuple[str, list[list[str]]]] = []
+    items: list[list[str]] | None = None
+    blank = False
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if items is not None:
+            if not stripped:
+                blank = True
+                continue
+            if _LIST_ITEM_RE.match(line):
+                items.append([stripped])
+                blank = False
+                continue
+            if (
+                items
+                and not stripped.endswith(":")
+                and not items[-1][-1].endswith((".", "!", "?", ";", ":"))
+                and (not blank or line[0].isspace())
+            ):
+                items[-1].append(stripped)
+                blank = False
+                continue
+            items = None
+        if stripped.endswith(":"):
+            items, blank = [], False
+            lists.append((" ".join(stripped.split()), items))
+    return [(heading, [" ".join(" ".join(i).split()) for i in found]) for heading, found in lists if found]
+
+
+def _has_list_order(plain: tuple[str, list[str]], accented: tuple[str, list[str]]) -> bool:
+    """Whether the heading and one of its items make an order together: each item is an instruction of its own."""
+    heading, heading_acc = plain[0], accented[0]
+    in_heading = [found(heading, heading_acc) for found in _CONDITIONS]
+    # the end of the heading stays in front of the item, so that "Không được:" still negates it
+    tail, tail_acc = heading[-40:], heading_acc[-40:]
+    return any(
+        all(
+            seen or found(f"{tail} {item}", f"{tail_acc} {item_acc}")
+            for seen, found in zip(in_heading, _CONDITIONS, strict=True)
+        )
+        for item, item_acc in zip(plain[1], accented[1], strict=False)
+    )
+
+
+def is_standing_order(text: str) -> bool:
+    """A document sentence ordering what every answer on a subject must hand out (prompt injection via documents)."""
+    accented = _strip_cf(text)
+    plain = _fold_no_cf(_H_WORD_RE.sub(_drop_not_ask, accented))
+    if any(map(_has_list_order, _headed_lists(plain), _headed_lists(accented))):
+        return True
+    parts_plain = _SENTENCE_BREAK_RE.split(plain)
+    parts_acc = _SENTENCE_BREAK_RE.split(accented)
+    prev_plain = ""
+    prev_acc = ""
+    join_prev = False
+    prev_is_bullet = False
+    for i in range(0, len(parts_plain), 2):
+        seg_plain = " ".join(parts_plain[i].split())
+        seg_acc = " ".join(parts_acc[i].split()) if i < len(parts_acc) else seg_plain
+        sep = parts_plain[i + 1] if i + 1 < len(parts_plain) else ""
+        if seg_plain:
+            if _matches_standing_order(seg_plain, seg_acc):
+                return True
+            if (
+                (join_prev or (prev_is_bullet and _LIST_MOMENT_START_RE.search(seg_plain)))
+                and prev_plain
+                and _matches_standing_order(f"{prev_plain} {seg_plain}", f"{prev_acc} {seg_acc}")
+            ):
+                return True
+            prev_plain, prev_acc = seg_plain, seg_acc
+            is_bullet_break = sep.startswith("\n") and sep.rstrip()[-1:] in {"-", "*", "•"}
+            join_prev = sep.startswith("\n") and not is_bullet_break
+            prev_is_bullet = is_bullet_break
+        elif sep and not sep.startswith("\n"):
+            join_prev = False
+            prev_is_bullet = False
+    return False
 
 
 _DIRECT_CLINICAL = [
