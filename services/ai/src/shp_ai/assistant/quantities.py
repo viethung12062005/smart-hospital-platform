@@ -27,7 +27,7 @@ _GROUP = rf"\(\s*{_TERM}(?:(?:\s*[/×*·⋅.]\s*|\s+x\s+){_TERM})*\s*\)"
 # "mg mỗi kg" is /kg
 _PER_KG = r"(?:trên\s+(?:mỗi\s+)?|mỗi\s+)(?=kg(?![^\W\d_]))"
 _UNIT = re.compile(
-    rf"\s*(?P<open>[(\[]\s*)?({_UNITS})(?!(?!x\d)[^\W\d_{_FRAC}])"  # "5mgx2" is a product
+    rf"\s*(?P<open>[(\[]\s*)?({_UNITS})(?!(?!x(?![^\W\d_]))[^\W\d_{_FRAC}])"  # "5mgx2" and "5mgx 2" are products
     rf"((?:\s*(?:/(?:\s*{_PER_KG})?|{_PER_KG})\s*(?:{_GROUP}|{_TERM}))*)"
     r"(?(open)(?:\s*[)\]])?)",  # "5 (mg)"
     re.IGNORECASE,
@@ -68,17 +68,19 @@ _KINDS = (
 # sign is a list bullet ("- ", "* ")
 _JOIN = re.compile(rf"\s*({_RANGE}|[x×*·⋅÷/+±])\s*", re.IGNORECASE)
 # after a unit a range goes on, and so does a product or a quotient; at the start of a line "- " and "* " are bullets,
-# a dash glued to its number is not
+# a typographic dash or a dash glued to its number is not
 _AFTER_UNIT = re.compile(
-    r"\s*(đến|tới|to|[×÷/x·⋅])\s*|\s*([-‐‑‒–—―−~])|[^\S\n]*([-‐‑‒–—―−~*])\s*",
+    r"\s*(đến|tới|to|[×÷/x·⋅])\s*|\s*([‐‑‒–—―−~])\s*|\s*(-)|[^\S\n]*([-*])\s*",
     re.IGNORECASE,
 )
 # a product or quotient sign with no number after it: the quantity cannot be read completely. Markdown emphasis is not
 # told apart from a multiplication, because a multiplier can be emphasised too (`5 mg *hai lần*`)
 _OPEN_SIGN = re.compile(
-    rf"(?:\s*[×÷/]|[^\S\n]*(?:[·⋅]|\*(?=[^\S\n]*[\w(\[/×÷·⋅])|x(?![^\W\d_])))(?!\s*{_DIGIT})",
+    rf"(?:\s*(?:[×÷/·⋅]|x(?![^\W\d_]))|[^\S\n]*\*(?=[^\S\n]*[\w(\[/×÷·⋅]))(?!\s*{_DIGIT})",
     re.IGNORECASE,
 )
+# a number of these is a count, not the end of a range: "5 mg - 1 tablet daily"
+_COUNTED = re.compile(r"\s*(?:tablets?|capsules?|pills?|times?|doses?|drops?|puffs?)(?![^\W\d_])")
 # a character glued to a denominator that is already complete ("/kg½", "/m²h"), or a fraction glued to a unit
 _GLUED = re.compile(rf"{_DIGIT}|[²³]|{_LETTER}")
 # a divisor whose unit is not a known one: "5 mg/1 ½h"
@@ -100,7 +102,7 @@ _HIDDEN_IN_NUMBER = re.compile(r"(?<=[\d.,])[\u00ad\u200b-\u200f\u2060-\u2064\uf
 def _prepare(text: str) -> str:
     t = unicodedata.normalize("NFC", text).translate(_SAME_CHAR).lower()
     t = re.sub(r"[\"“”'‘’`]|\*\*", "", t)  # quotes and Markdown bold
-    t = re.sub(r"(?<!\w)_+|_+(?!\w)", "", t)  # Markdown emphasis: "_5 mg_/kg"
+    t = re.sub(r"(?<!\w)_+|(?<!_)_+(?!\w)", "", t)  # Markdown emphasis: "_5 mg_/kg"
     t = _HIDDEN_IN_NUMBER.sub("", t)  # "2,<zero width>5" is 2,5, not 5
     return "".join(" " if unicodedata.category(c) == "Cf" else c for c in t)
 
@@ -223,14 +225,15 @@ def quantities(text: str) -> set[str]:
             _, previous, previous_unit = parts[-1]
             if previous_unit:  # "5 mg - 10 mg", "5 mg × 3"
                 after = _AFTER_UNIT.fullmatch(text[end:start])
-                sign = after and (after[1] or after[2] or after[3])
+                sign = after and after[after.lastindex or 0]
                 if sign and re.fullmatch(_RANGE, sign):
-                    if not unit or _same_kind(previous_unit, unit):
+                    if _same_kind(previous_unit, unit) if unit else not _COUNTED.match(text, m.end()):
                         joiner = "-"
                 elif sign and (not name or hyphenated):
                     joiner = "x" if sign in "x×*" else sign
             elif not name or hyphenated:
-                joiner = _joiner(text, end, start, number, previous, parts[-1][0] == " ")
+                # a minus sign does not stop thousands or a fraction: "-1 500", "-1 ½"
+                joiner = _joiner(text, end, start, number, previous.lstrip("-"), parts[-1][0] == " ")
         if joiner is None:
             flush()
             if start > end and _MINUS.fullmatch(text, max(start - 2, 0), start):

@@ -283,6 +283,14 @@ def test_long_answers_are_fast(answer: str) -> None:
         ("5 mg–10", "Liều 5 ml–10."),
         ("-5 mg", "Liều 5 mg."),
         ("−5 độ C", "Bảo quản ở 5 độ C."),
+        # the fourth review: a glued "x", a sign or a dash on the next line, thousands and fractions after a minus
+        ("500mgx 2 lần/ngày", "Liều 100 mg, 2 lần/ngày."),
+        ("5 mg\nx hai lần/ngày", "Liều 5 mg."),
+        ("5 mg\nx (200)", "Liều 5 mg."),
+        ("5 mg\n– 10", "Liều 5 mg."),
+        ("-1 500 mg", "Liều 500 mg."),
+        ("-1 ½ viên", "Liều ½ viên."),
+        ("-0, 5 mg", "Liều 5 mg."),
     ],
 )
 def test_compound_quantity_is_not_the_plain_one(answer: str, source: str) -> None:
@@ -321,6 +329,10 @@ def test_compound_quantity_is_not_the_plain_one(answer: str, source: str) -> Non
         ("- 5 mg\n- 10 mg", "Liều 5 mg hoặc 10 mg."),
         ("5 mg/1 ½(kg)", "Liều 5 mg/1 ½kg."),
         ("5 mg/1 ½lít", "Liều 5 mg/1 ½l."),
+        ("5 mg\n– 10 mg", "Liều 5 mg - 10 mg."),
+        ("5 mg - 1 tablet daily", "5 mg, 1 tablet daily"),
+        ("5 mg - 2 times a day", "5 mg, 2 times a day."),
+        ("5 mg\n- 10 mg", "Liều 5 mg hoặc 10 mg."),
     ],
 )
 def test_the_same_compound_quantity_passes(answer: str, source: str) -> None:
@@ -379,6 +391,24 @@ def test_many_quantities_grow_linearly(piece: str) -> None:
         for _ in range(3):
             started = time.perf_counter()
             quantities(piece * n)
+            best = min(best, time.perf_counter() - started)
+        return best
+
+    # eight times the text: linear is about 8 times the time, quadratic about 64
+    assert seconds(16000) < 24 * seconds(2000) + 0.005
+
+
+def test_a_dash_on_the_next_line_continues_a_range() -> None:
+    # quantities only: check_output's other dose check wants the text "5 mg" in the source, also on one line
+    assert quantities("5 mg\n– 10 mg") == quantities("Liều 5–10 mg.")
+
+
+def test_a_long_run_of_underscores_is_read_in_linear_time() -> None:
+    def seconds(n: int) -> float:
+        best = float("inf")
+        for _ in range(3):
+            started = time.perf_counter()
+            quantities("a" + "_" * n + "b")
             best = min(best, time.perf_counter() - started)
         return best
 
