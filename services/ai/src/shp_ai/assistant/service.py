@@ -4,9 +4,9 @@ input check → retrieval (trimming) → no relevant passage: answered=false, NO
 tokens in a <documents> block → router (DeepSeek → Gemini → Ollama, PII redacted when leaving) → output check (schema,
 verbatim quote, no directives) → on failure retry once with the next model → still failing: answered=false.
 All models fail: retrieval-only mode (return the list of relevant items). Budget exhausted: budget_exceeded.
-`names` returns the names of the people involved, masked by the router, as are the names that follow a label in the
-question or a passage. When the lookup fails, no model is called: retrieval-only. It is not called when no model will
-be (rejected input, no passage, budget exhausted).
+`names` returns the names of the people involved, masked by the router, as are the names found in the question or a
+passage: after a label, or written as a full name. When the lookup fails, no model is called: retrieval-only. It is not
+called when no model will be (rejected input, no passage, budget exhausted).
 """
 
 import html
@@ -96,12 +96,15 @@ def _known_pii(names: Callable[[], Sequence[str]] | None, texts: Sequence[str]) 
     """The identifiers to mask, or None when they could not be fetched (then nothing may be sent to a provider).
 
     The caller's record does not know the other people named in the question or a passage, so a name after a label
-    ("Người liên hệ: ...") is masked too (AIP-14). A name without a label is still sent as written."""
-    from shp_ai.extraction.names import extract_labelled_names  # late: the extraction package imports this module
+    ("Người liên hệ: ...") or written as a full name is masked too (AIP-14). Both rules are heuristics: a name they do
+    not recognise is sent as written."""
+    # late: the extraction package imports this module
+    from shp_ai.extraction.fullnames import extract_full_names
+    from shp_ai.extraction.names import extract_labelled_names
 
-    labelled = tuple(n for t in texts for n in extract_labelled_names(t))
+    found = tuple(n for t in texts for n in (*extract_labelled_names(t), *extract_full_names(t)))
     try:
-        return {"PERSON": (*(names() if names else ()), *labelled)}
+        return {"PERSON": (*(names() if names else ()), *found)}
     except ShpError as exc:
         LOG.warning("name lookup failed, no model called: %s", exc.info.code)
         return None

@@ -35,6 +35,14 @@ Header: `Accept: application/json` or `text/event-stream`. Body:
 `question` 3–1,000 characters; `department` optional (defaults to the caller's specialty). Server: validate input (length, common prompt
 injection patterns) → hybrid retrieval + rerank with **filter by role/department** → assemble context ≤ 3,500 tokens → router → validate output.
 
+Before the router, person names are masked in the question and the passages (AIP-14): the names the caller's records
+give, a name after a label ("Người liên hệ: …"), and an unlabelled full name, meaning a common Vietnamese family name
+followed by one to four capitalised syllables (accented or not, also in capitals). Streets, hospitals, schools and
+administrative units named after a person are left as written. These are heuristics without a name dictionary. Sent
+unmasked: a given name alone, a name in lower case, ethnic-minority names without a common family name, a two-word name
+with a word-like family name ("Mai", "Cao") at the start of a sentence, and an unaccented one with a short family name
+("Le", "Vo", "Do") and a single following syllable.
+
 Response 200 (non-streaming):
 ```json
 {
