@@ -1,6 +1,8 @@
 """OCR step with local Tesseract CLI + pypdf fallback and D9 document fetcher (AI-23; 06 §3, 10 §4)."""
 
 import io
+import logging
+import math
 import os
 import re
 import subprocess
@@ -16,6 +18,8 @@ import httpx
 
 from shp_ai.directory import TokenSource
 from shp_ai.extraction.validator import _DOSE_UNITS, _UNIT_CANONICAL, LAB_RANGES
+
+logger = logging.getLogger(__name__)
 
 PDF_CONTENT_TYPE = "application/pdf"
 _CONTENT_TYPE_SUFFIX: dict[str, str] = {
@@ -59,9 +63,16 @@ class OcrEngine(Protocol):
 _ACCENT_CONF_MARGIN = 10.0
 # Two candidates whose IoU differ by at most this much are treated as competing equally for the same word.
 _IOU_TIE_EPS = 0.05
+# Floating-point tolerance for boundary comparisons such as 1.0 - 0.95 <= 0.05.
+_IOU_FLOAT_TOL = 1e-9
 # Maximum length of an all-uppercase ASCII token treated as a protected code (e.g. ALT, AST, IU, CRP).
 _SHORT_UPPER_CODE_LEN = 5
+# Maximum length of a word protected when its line neighbour looks clinical/numeric.
+_NEIGHBOUR_PROTECTED_LEN = 3
+_CLINICAL_NEIGHBOUR_CHARS = frozenset("/%=<>")
 _STRIP_EDGE_CHARS = ".,;:()[]{}\"'`!?~<>"
+_REQUIRED_TSV_COLS = ("page_num", "left", "top", "width", "height", "conf", "text")
+_LINE_TSV_COLS = ("block_num", "par_num", "line_num")
 
 _VI_ACCENTED_LETTERS = frozenset(
     "àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ"
@@ -75,6 +86,33 @@ _VI_SYLLABLE_RE = re.compile(
     r"(?:ch|ng|nh|[cmnpt])?$"
 )
 
+_PROTECTED_CODES: frozenset[str] = frozenset(
+    {
+        "na",
+        "ca",
+        "k",
+        "cl",
+        "mg",
+        "fe",
+        "bun",
+        "min",
+        "pa",
+        "h",
+        "l",
+        "g",
+        "u",
+        "iu",
+        "hb",
+        "hct",
+        "ast",
+        "alt",
+        "inr",
+        "ph",
+        "hdl",
+        "ldl",
+        "crp",
+    }
+)
 _PROTECTED_UNITS: frozenset[str] = frozenset({*(u.lower() for u in _UNIT_CANONICAL), *(u.lower() for u in _DOSE_UNITS)})
 _PROTECTED_LAB_NAMES: frozenset[str] = frozenset(
     {
@@ -82,6 +120,7 @@ _PROTECTED_LAB_NAMES: frozenset[str] = frozenset(
         *(part.lower() for name in LAB_RANGES for part in name.split("_") if len(part) >= 2),
     }
 )
+_PROTECTED_TOKENS: frozenset[str] = _PROTECTED_CODES | _PROTECTED_UNITS | _PROTECTED_LAB_NAMES
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,11 +166,15 @@ def _is_protected_token(token: str) -> bool:
     if not stripped:
         return True
     low = stripped.lower()
-    if low in _PROTECTED_UNITS or low in _PROTECTED_LAB_NAMES:
+    if low in _PROTECTED_TOKENS:
         return True
     if stripped.isascii() and stripped.isupper() and len(stripped) <= _SHORT_UPPER_CODE_LEN:
         return True
     return not _VI_SYLLABLE_RE.match(low)
+
+
+def _has_clinical_char(word: str) -> bool:
+    return any(c.isdigit() or c in _CLINICAL_NEIGHBOUR_CHARS for c in word)
 
 
 def _can_replace_word(orig_nfc: str, cand_nfc: str) -> bool:
@@ -139,7 +182,7 @@ def _can_replace_word(orig_nfc: str, cand_nfc: str) -> bool:
     if _bare(orig_nfc) != orig_nfc or any(c.isdigit() for c in orig_nfc):
         return False
     stripped_orig = orig_nfc.strip(_STRIP_EDGE_CHARS).lower()
-    if not stripped_orig or stripped_orig in _PROTECTED_UNITS or stripped_orig in _PROTECTED_LAB_NAMES:
+    if not stripped_orig or stripped_orig in _PROTECTED_TOKENS:
         return False
     if not _is_valid_accent_change(orig_nfc, cand_nfc):
         return False
@@ -151,7 +194,7 @@ def _can_replace_word(orig_nfc: str, cand_nfc: str) -> bool:
 
 
 def _parse_tsv_row(parts: list[str], col: dict[str, int]) -> tuple[int, tuple[int, int, int, int], float, str] | None:
-    if len(parts) <= col["text"]:
+    if any(col[k] >= len(parts) for k in _REQUIRED_TSV_COLS):
         return None
     try:
         page_num = int(parts[col["page_num"]])
@@ -164,8 +207,19 @@ def _parse_tsv_row(parts: list[str], col: dict[str, int]) -> tuple[int, tuple[in
         conf = float(parts[col["conf"]])
     except ValueError:
         return None
+    if not math.isfinite(conf) or conf < 0.0 or conf > 100.0:
+        return None
     text = unicodedata.normalize("NFC", parts[col["text"]])
     return page_num, bbox, conf, text
+
+
+def _line_key(parts: list[str], col: dict[str, int], page_num: int, has_line_cols: bool) -> tuple[int, ...]:
+    if not has_line_cols or any(col[k] >= len(parts) for k in _LINE_TSV_COLS):
+        return (page_num,)
+    try:
+        return (page_num, int(parts[col["block_num"]]), int(parts[col["par_num"]]), int(parts[col["line_num"]]))
+    except ValueError:
+        return (page_num,)
 
 
 def _restore_accents(tsv: str, vie_tsv: str) -> str:
@@ -174,21 +228,21 @@ def _restore_accents(tsv: str, vie_tsv: str) -> str:
     The main pass (`tsv`) stays authoritative: a word changes only on the same page, with best IoU > 0.5,
     using each `vie` candidate at most once, keeping the main word on ambiguous ties, and never modifying
     existing diacritics, digits, symbols, units, lab codes/names, short uppercase codes, or non-Vietnamese words.
+    Known limit: short all-uppercase words (up to 5 ASCII letters, e.g. TRAN, HUNG) stay unaccented.
     """
     main_lines = tsv.splitlines()
     vie_lines = vie_tsv.splitlines()
     if not main_lines or not vie_lines:
         return tsv
 
-    required = ("page_num", "left", "top", "width", "height", "conf", "text")
     main_header = main_lines[0].split("\t")
     vie_header = vie_lines[0].split("\t")
     main_col = {name: idx for idx, name in enumerate(main_header)}
     vie_col = {name: idx for idx, name in enumerate(vie_header)}
-    if any(k not in main_col for k in required) or any(k not in vie_col for k in required):
+    if any(k not in main_col for k in _REQUIRED_TSV_COLS) or any(k not in vie_col for k in _REQUIRED_TSV_COLS):
         return tsv
 
-    # Index `vie` candidates by (page, bare_word) for near-linear matching.
+    # Index all valid `vie` candidates (including unaccented ones) by (page, bare_word).
     by_key: dict[tuple[int, str], list[_VieWord]] = {}
     vie_idx = 0
     for line in vie_lines[1:]:
@@ -196,11 +250,9 @@ def _restore_accents(tsv: str, vie_tsv: str) -> str:
         if parsed is None:
             continue
         page_num, bbox, conf, text_nfc = parsed
-        if not text_nfc or conf < 0:
+        if not text_nfc:
             continue
         bare = _bare(text_nfc)
-        if bare == text_nfc:
-            continue
         by_key.setdefault((page_num, bare), []).append(_VieWord(vie_idx, bbox, conf, text_nfc))
         vie_idx += 1
 
@@ -208,17 +260,37 @@ def _restore_accents(tsv: str, vie_tsv: str) -> str:
         return tsv
 
     rows = [line.split("\t") for line in main_lines]
-    # Collect best unambiguous candidate per eligible main row: (iou, conf, main_row_idx, vie_word)
-    proposals: list[tuple[float, float, int, _VieWord]] = []
-    text_col = main_col["text"]
-
+    has_line_cols = all(k in main_col for k in _LINE_TSV_COLS)
+    parsed_rows: list[tuple[int, int, tuple[int, int, int, int], float, str, tuple[int, ...]]] = []
+    line_words: dict[tuple[int, ...], list[str]] = {}
+    line_pos: dict[int, tuple[tuple[int, ...], int]] = {}
     for row_idx in range(1, len(rows)):
         parsed = _parse_tsv_row(rows[row_idx], main_col)
         if parsed is None:
             continue
         page_num, bbox, main_conf, word_nfc = parsed
-        if not word_nfc or main_conf < 0:
+        if not word_nfc:
             continue
+        lkey = _line_key(rows[row_idx], main_col, page_num, has_line_cols)
+        words = line_words.setdefault(lkey, [])
+        line_pos[row_idx] = (lkey, len(words))
+        words.append(word_nfc)
+        parsed_rows.append((row_idx, page_num, bbox, main_conf, word_nfc, lkey))
+
+    # Collect best unambiguous candidate per eligible main row: (iou, conf, main_row_idx, vie_word)
+    proposals: list[tuple[float, float, int, _VieWord]] = []
+    text_col = main_col["text"]
+
+    for row_idx, page_num, bbox, main_conf, word_nfc, lkey in parsed_rows:
+        stripped_orig = word_nfc.strip(_STRIP_EDGE_CHARS)
+        if len(stripped_orig) <= _NEIGHBOUR_PROTECTED_LEN:
+            _, pos = line_pos[row_idx]
+            words = line_words[lkey]
+            prev_word = words[pos - 1] if pos > 0 else ""
+            next_word = words[pos + 1] if pos + 1 < len(words) else ""
+            if _has_clinical_char(prev_word) or _has_clinical_char(next_word):
+                continue
+
         candidates = by_key.get((page_num, word_nfc))
         if not candidates:
             continue
@@ -230,15 +302,15 @@ def _restore_accents(tsv: str, vie_tsv: str) -> str:
             overlap_iou = _iou(bbox, cand.bbox)
             if overlap_iou <= 0.5:
                 continue
-            if not _can_replace_word(word_nfc, cand.text):
-                continue
             matches.append((overlap_iou, cand.conf, cand))
         if not matches:
             continue
         matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
         best_iou, best_conf, best_cand = matches[0]
-        tied_texts = {cand.text for iou_val, _, cand in matches if best_iou - iou_val <= _IOU_TIE_EPS}
+        tied_texts = {cand.text for iou_val, _, cand in matches if best_iou - iou_val <= _IOU_TIE_EPS + _IOU_FLOAT_TOL}
         if len(tied_texts) > 1:
+            continue
+        if not _can_replace_word(word_nfc, best_cand.text):
             continue
         proposals.append((best_iou, best_conf, row_idx, best_cand))
 
@@ -370,29 +442,44 @@ class TesseractOcrEngine:
         # first one and optionally lends it diacritics.
         pool = ThreadPoolExecutor(max_workers=1)
         try:
-            vie = pool.submit(self._tesseract_tsv, src, "vie")
+            vie = pool.submit(self._tesseract_tsv, src, "vie", optional=True)
             tsv = self._tesseract_tsv(src, self._lang)
             try:
                 vie_tsv = vie.result(timeout=self._timeout)
-            except (OcrError, OSError, TimeoutError, RuntimeError):
+                merged = _restore_accents(tsv, vie_tsv)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("optional vie accent pass failed: %s", type(exc).__name__)
                 return parse_tesseract_tsv(tsv)
-            return parse_tesseract_tsv(_restore_accents(tsv, vie_tsv))
+            return parse_tesseract_tsv(merged)
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
 
-    def _tesseract_tsv(self, src: Path, lang: str) -> str:
+    def _tesseract_tsv(self, src: Path, lang: str, *, optional: bool = False) -> str:
         cmd = [self._binary, str(src), "stdout", "-l", lang, "--psm", str(self._psm), "tsv"]
+        env = {"OMP_THREAD_LIMIT": "1", **os.environ}
         try:
-            proc = subprocess.run(  # noqa: S603
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=self._timeout,
-                check=False,
-                shell=False,
-                # One thread per process: more only slows Tesseract down, badly so under a CPU quota.
-                env={"OMP_THREAD_LIMIT": "1", **os.environ},
-            )
+            if optional:
+                proc = subprocess.run(  # noqa: S603
+                    cmd,
+                    capture_output=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    timeout=self._timeout,
+                    check=False,
+                    shell=False,
+                    # One thread per process: more only slows Tesseract down, badly so under a CPU quota.
+                    env=env,
+                )
+            else:
+                proc = subprocess.run(  # noqa: S603
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    timeout=self._timeout,
+                    check=False,
+                    shell=False,
+                    env=env,
+                )
         except FileNotFoundError as exc:
             raise OcrError(f"tesseract binary not found: {self._binary}") from exc
         except subprocess.TimeoutExpired as exc:
