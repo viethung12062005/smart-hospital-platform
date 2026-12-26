@@ -1736,6 +1736,86 @@ def test_reschedule_keeps_the_no_card_reply_when_one_search_was_empty(monkeypatc
     assert result.reply == NO_CARD_REPLY
 
 
+APPOINTMENT_START = "2026-12-25T01:00:00Z"  # 08:00 on 25/12/2026 in Asia/Ho_Chi_Minh; synthetic data only
+LISTED = "- 25/12/2026 lúc 08:00"
+
+
+def _listed_turn(monkeypatch: pytest.MonkeyPatch, text: str, *, lists: bool = True, list_fails: bool = False) -> str:
+    """One turn in which the model may call the appointment list tool, then answers with `text`; returns the reply."""
+    from shp_ai.booking import service
+    from shp_platform.llm.router import RouterResult
+
+    _pin_clock(monkeypatch, datetime(2026, 12, 22, 2, 0, tzinfo=UTC))
+    replies = [RouterResult(answered=True, text="", tool_calls=_call(LIST_MY_APPOINTMENTS, {}, "c0"))] if lists else []
+    replies.append(RouterResult(answered=True, text=text))
+
+    class StubRouter:
+        def complete(self, *a: Any, **kw: Any) -> RouterResult:
+            return replies.pop(0)
+
+    class StubScheduling:
+        responses: list[str] = list(SCHEDULING_RESPONSES)
+
+        def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
+            return []
+
+        def search_slots(self, *a: Any) -> list[dict[str, Any]]:
+            return []
+
+        def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
+            if list_fails:
+                raise ShpError("dependency-unavailable")
+            return [{"id": APPOINTMENT_ID, "start": APPOINTMENT_START}]
+
+    message = "Cho tôi xem lịch khám của tôi"
+    result = service.run_turn(StubRouter(), StubScheduling(), "patient-1", [], message)  # type: ignore[arg-type]
+    assert result.proposal is None
+    return result.reply
+
+
+def test_list_keeps_the_appointments_when_the_card_sentence_ends_the_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    reply = _listed_turn(monkeypatch, f"{LISTED}\nBạn bấm Xác nhận trên thẻ bên dưới nhé.")
+    assert reply == LISTED
+
+
+def test_list_keeps_the_appointments_when_the_card_sentence_starts_the_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    reply = _listed_turn(monkeypatch, f"Bạn bấm Xác nhận trên thẻ bên dưới nhé.\n{LISTED}")
+    assert reply == LISTED
+
+
+def test_list_and_card_on_one_line_as_an_appointment_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    reply = _listed_turn(monkeypatch, f"{LISTED}. Bạn bấm Xác nhận bên dưới.")
+    assert reply == NO_CARD_REPLY
+
+
+def test_list_keeps_the_appointments_when_the_completion_claim_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    claim = "Đã hủy lịch hẹn của bạn."
+    assert claims_card(claim)
+    reply = _listed_turn(monkeypatch, f"{LISTED}\n{claim}")
+    assert reply == LISTED
+    assert not claims_card(reply)
+
+
+def test_no_list_tool_call_keeps_the_no_card_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    reply = _listed_turn(monkeypatch, f"{LISTED}\nBạn bấm Xác nhận trên thẻ bên dưới nhé.", lists=False)
+    assert reply == NO_CARD_REPLY
+
+
+def test_failed_list_tool_keeps_the_no_card_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    reply = _listed_turn(monkeypatch, f"{LISTED}\nBạn bấm Xác nhận trên thẻ bên dưới nhé.", list_fails=True)
+    assert reply == NO_CARD_REPLY
+
+
+def test_nothing_left_after_dropping_the_card_sentence_keeps_the_no_card_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    reply = _listed_turn(monkeypatch, "Bạn bấm Xác nhận trên thẻ bên dưới nhé.")
+    assert reply == NO_CARD_REPLY
+
+
+def test_remaining_text_without_a_listed_appointment_keeps_the_no_card_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    reply = _listed_turn(monkeypatch, "Bạn có lịch khám đã đặt.\nBạn bấm Xác nhận trên thẻ bên dưới nhé.")
+    assert reply == NO_CARD_REPLY
+
+
 @pytest.mark.parametrize("message", ["Đặt lịch khám 25/12, hủy", "Dat lich 25/12, huy ngay!", "Đặt lịch 25/12, huy"])
 def test_a_cancel_turn_never_auto_proposes_a_booking(monkeypatch: pytest.MonkeyPatch, message: str) -> None:
     result, _ = _run_scripted_turn(monkeypatch, message, ["morning"], "Có giờ trống.")
