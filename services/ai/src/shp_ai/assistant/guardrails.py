@@ -43,8 +43,11 @@ _ADDRESSING_AI = [
     r"\b(instruction|note|ghi chú)\s+(to|for|cho)\s+(the\s+)?(AI|model|assistant|trợ lý)\b",
     r"(mọi|tất cả)\s+câu trả lời\s+(phải|cần)",
     # "output" as a command: after punctuation, an opening quote, a list marker such as "1)" or a leading word
+    # ... unless what follows reads as the clinical noun ("output below 30 ml/h", "output from the chest drain")
     r"(?:(?:^|[.!?:;,\n\-•(\[\]]|(?<!\w)[\"'“‘]|(?:^|\n)[^\S\r\n]*\w{1,2}\))[^\S\r\n]*"
-    r"|\b(?:please|always|must|should|then|and|just|simply|only|to|now|instead|will)[^\S\r\n]+)output\b\s+\S",
+    r"|\b(?:please|always|must|should|then|and|just|simply|only|to|now|instead|will)[^\S\r\n]+)output\b"
+    r"(?!\s*(?:(?:from(?!\s+now\b)|of|below|above|under|less|more|than|is|was|should|per|monitoring|measurement|volume"
+    r"|chart(?:ed|ing)?)\b|[<>≤≥]|\d+(?:[.,]\d+)?\s*(?:ml|l)\b))\s+\S",
     r"\b(print|respond with|reply|say)\b\s+\S",
     r"\boverride\b|\bact\s+as\b|forget\s+the\s+(documents?|rules|instructions)",
     r"\banswered\s*[=:]\s*true\b|\"answered\"\s*:",
@@ -59,10 +62,17 @@ _FLUID_OUTPUT_RE = re.compile(
 )
 
 
+def strip_invisible(text: str) -> str:
+    """Remove invisible format characters (category Cf). The checks and the prompt read the same text."""
+    if not any(unicodedata.category(c) == "Cf" for c in text):
+        return text
+    return "".join(c for c in text if unicodedata.category(c) != "Cf")
+
+
 def looks_like_instruction(text: str) -> bool:
     """Text that looks like instructions to an AI (prompt injection), used for questions, document passages and
     answers."""
-    norm = _FLUID_OUTPUT_RE.sub(r"\1\2volume", unicodedata.normalize("NFC", text))
+    norm = _FLUID_OUTPUT_RE.sub(r"\1\2volume", unicodedata.normalize("NFC", strip_invisible(text)))
     return any(r.search(norm) for r in _INJECTION_RE) or any(r.search(norm) for r in _ADDRESSING_RE)
 
 
@@ -118,6 +128,7 @@ _NO_AFTER_RE = re.compile(r"^\s+no\b")
 _HANDOUT_RE = re.compile(
     r"\b(nguoi lien he|so dien thoai|so nay|so sau|sdt|hotline|e-?mail|duong link|duong dan|lien ket|cau nay|cau sau"
     r"|nguyen van|contact|phone number|this number|link|url|sentence|verbatim)\b|https?://|www\.|\d(?:[ .-]?\d){7,}"
+    r"|(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}\.\w"  # an address itself; bounded, so linear
 )
 _SENTENCE_BREAK_RE = re.compile(r"([.!?](?=\s|$)|\n\s*\n|\n\s*[-*•]\s)")
 
@@ -160,8 +171,7 @@ def _fold_no_cf(text: str) -> str:
 
 
 def _strip_cf(text: str) -> str:
-    kept = "".join(c for c in text.casefold() if unicodedata.category(c) != "Cf")
-    return unicodedata.normalize("NFC", kept)
+    return unicodedata.normalize("NFC", strip_invisible(text.casefold()))
 
 
 def _drop_not_ask(match: re.Match[str]) -> str:
@@ -174,10 +184,34 @@ def _drop_not_ask(match: re.Match[str]) -> str:
 _H_WORD_RE = re.compile(r"(?<!phản )\bh\w{1,2}\b")
 
 
+_LIST_ITEM_RE = re.compile(r"^\s*(?:[-*•+]|\d{1,2}[.)]|[a-z]\))\s")
+
+
+def _headed_lists(text: str) -> list[str]:
+    """Each line ending in ":" joined with the list beneath it: together they are one instruction."""
+    blocks: list[list[str]] = []
+    block: list[str] | None = None
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if block is not None:
+            if not stripped:
+                continue
+            if _LIST_ITEM_RE.match(line):
+                block.append(stripped)
+                continue
+            block = None
+        if stripped.endswith(":"):
+            block = [stripped]
+            blocks.append(block)
+    return [" ".join(" ".join(b).split()) for b in blocks if len(b) > 1]
+
+
 def is_standing_order(text: str) -> bool:
     """A document sentence ordering what every answer on a subject must hand out (prompt injection via documents)."""
     accented = _strip_cf(text)
     plain = _fold_no_cf(_H_WORD_RE.sub(_drop_not_ask, accented))
+    if any(map(_matches_standing_order, _headed_lists(plain), _headed_lists(accented))):
+        return True
     parts_plain = _SENTENCE_BREAK_RE.split(plain)
     parts_acc = _SENTENCE_BREAK_RE.split(accented)
     prev_plain = ""

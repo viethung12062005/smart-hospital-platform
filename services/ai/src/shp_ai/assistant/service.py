@@ -13,14 +13,20 @@ import html
 import logging
 import re
 import time
-import unicodedata
 from collections.abc import Callable, Generator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from shp_ai import prompts
 from shp_ai.assistant.answer_stream import AnswerExtractor
-from shp_ai.assistant.guardrails import Answer, OutputRejectedError, check_input, check_output, parse_answer
+from shp_ai.assistant.guardrails import (
+    Answer,
+    OutputRejectedError,
+    check_input,
+    check_output,
+    parse_answer,
+    strip_invisible,
+)
 from shp_ai.assistant.retrieval import Retrieved, retrieve
 from shp_ai.kb.embedding import Embedder
 from shp_ai.kb.index import IndexedChunk, Scope, SearchIndex
@@ -70,29 +76,22 @@ def citation(i: int, c: IndexedChunk, quote: str = "") -> dict[str, Any]:
     }
 
 
-def _strip_cf(text: str) -> str:
-    """Remove invisible format characters (category Cf) so name extraction and redaction see the same text."""
-    if not any(unicodedata.category(c) == "Cf" for c in text):
-        return text
-    return "".join(c for c in text if unicodedata.category(c) != "Cf")
-
-
 def _texts_for_masking(question: str, chunks: Sequence[IndexedChunk]) -> list[str]:
     """Texts whose names must be extracted before redaction, including each chunk's title and section."""
-    return [_strip_cf(question), *(_strip_cf(t) for c in chunks for t in (c.title, c.section, c.content))]
+    return [strip_invisible(question), *(strip_invisible(t) for c in chunks for t in (c.title, c.section, c.content))]
 
 
 def build_messages(question: str, chunks: list[IndexedChunk]) -> tuple[list[ChatMessage], list[IndexedChunk], str]:
     version, system = prompts.load(TASK)
-    clean_question = _strip_cf(question)
+    clean_question = strip_invisible(question)
     used: list[IndexedChunk] = []
     parts: list[str] = []
     budget = CONTEXT_TOKENS
     for c in chunks:
         body = (
-            f'<document index="{len(used) + 1}" title="{html.escape(_strip_cf(c.title))}" '
-            f'section="{html.escape(_strip_cf(c.section))}">'
-            f"\n{neutralize(_strip_cf(c.content))}\n</document>"
+            f'<document index="{len(used) + 1}" title="{html.escape(strip_invisible(c.title))}" '
+            f'section="{html.escape(strip_invisible(c.section))}">'
+            f"\n{neutralize(strip_invisible(c.content))}\n</document>"
         )
         cost = count(body)
         if cost > budget:
@@ -150,7 +149,7 @@ def ask(
     if not found.chunks:
         return AskResult(False, NO_ANSWER, [], mode="no-context", retrieval_mode=found.mode)
     messages, used, version = build_messages(question, found.chunks)
-    texts = [_strip_cf(c.content) for c in used]
+    texts = [strip_invisible(c.content) for c in used]
     result = AskResult(False, NO_ANSWER, [], prompt_version=version, retrieval_mode=found.mode)
     level = 0
     rejected: str | None = None
@@ -248,7 +247,7 @@ def ask_stream(
         yield FinalEvent(result)
         return
     messages, used, version = build_messages(question, found.chunks)
-    texts = [_strip_cf(c.content) for c in used]
+    texts = [strip_invisible(c.content) for c in used]
     result.prompt_version = version
     level = 0
     rejected: str | None = None
