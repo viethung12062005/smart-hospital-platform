@@ -105,7 +105,10 @@ refuses to run `docker system prune` or to touch any container, image, volume or
   docker exec k3d-shp-serverlb sh -c "grep -E 'worker_(processes|rlimit_nofile|connections)' /etc/nginx/nginx.conf; set -- \$(pgrep -f '[n]ginx: worker'); test \$# -gt 0 || exit 1; for p; do grep 'open files' /proc/\$p/limits; done"
   ```
 
-  Expect `worker_connections 16384;` and worker `open files` limits of `65536` (soft) / `524288` (hard).
+  Expect `worker_connections 16384;` and worker `open files` limits of `65536` (soft) / `524288` (hard). After the in-place
+  change below, expect `65536` / `65536`, because `worker_rlimit_nofile` sets both limits.
+- **Result:** the in-place change was made on OCI on 2026-12-26. At 114 requests/s the load test then had 0 failed
+  requests; two runs before it had 237 and 322.
 - **Rollback:** remove both settings from `k3d-shp.yaml`, delete the cluster with `uninstall-k3d.sh` and create it again
   with `install-k3d.sh`. The installer records the hash of the file; a manual `k3d cluster create` does not, and the next
   installer run then refuses to continue.
