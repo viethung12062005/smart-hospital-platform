@@ -91,6 +91,15 @@ CANCEL_CARD_READY_REPLY = (
 )
 
 
+def _appointments_reply(lines: Sequence[str]) -> str:
+    """Fixed text that lists the patient's appointments in place of a reply that claimed a card."""
+    return (
+        "Bạn đang có các lịch hẹn sau:\n"
+        + "\n".join(lines)
+        + "\nHiện chưa có thẻ xác nhận nào. Nếu muốn hủy hoặc đổi lịch, bạn cho mình biết lịch nào nhé."
+    )
+
+
 class BookingUnavailableError(Exception):
     """Every model in the chain failed (AC-14.3): the web falls back to the regular booking form."""
 
@@ -767,6 +776,7 @@ def _run_turn(
     turn_doctor: str | None = None  # first doctor searched in the turn; a card may only be for this doctor
     empty_searches: list[_EmptySearch] = []
     search_failed = False
+    listed_appointments: list[str] = []  # lines of the last successful list call, with a parsed time
 
     def discard_options() -> None:
         nonlocal options, options_scope
@@ -834,10 +844,14 @@ def _run_turn(
                     now=turn_now,
                 )
             if auto_proposal is None and claims_card(reply_text):
-                # Never claim a card that is not shown; slots that were found still answer the message.
-                reply_text = (
-                    _slots_reply(requested, options) if options and not is_reschedule(message) else NO_CARD_REPLY
-                )
+                # Never claim a card that is not shown; slots that were found still answer the message,
+                # then the appointments listed in this turn, and only then the fixed no-card reply.
+                if options and not is_reschedule(message):
+                    reply_text = _slots_reply(requested, options)
+                elif listed_appointments:
+                    reply_text = _appointments_reply(listed_appointments)
+                else:
+                    reply_text = NO_CARD_REPLY
             if (
                 auto_proposal is not None
                 and options
@@ -938,9 +952,11 @@ def _run_turn(
                 try:
                     appts = scheduling.my_appointments(patient_id)
                 except ShpError as exc:
+                    listed_appointments = []  # a failed list call leaves no list to fall back on
                     messages.append(_tool_result_message(call.id, {"error": exc.info.code}))
                     continue
                 formatted_appts = []
+                listed_appointments = []  # this call replaces the list of an earlier call in the turn
                 for a in appts:
                     appt_id = str(a["id"])
                     dt_vn = _slot_vn_datetime(a)
@@ -950,6 +966,13 @@ def _run_turn(
                         else a.get("start")
                     )
                     spec_code, spec_disp, doc_disp = _extract_appointment_details(a, scheduling)
+                    if dt_vn is not None:
+                        line = f"- {when_str}"
+                        if spec_disp:
+                            line += f" – {spec_disp}"
+                        if doc_disp:
+                            line += f" – {doc_disp}"
+                        listed_appointments.append(line)
                     item: dict[str, Any] = {"appointmentId": appt_id, "start": a.get("start"), "when": when_str}
                     if spec_code:
                         item["specialty"] = spec_code

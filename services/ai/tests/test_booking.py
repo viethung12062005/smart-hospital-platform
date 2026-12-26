@@ -1736,6 +1736,163 @@ def test_reschedule_keeps_the_no_card_reply_when_one_search_was_empty(monkeypatc
     assert result.reply == NO_CARD_REPLY
 
 
+LIST_START_0825 = "2026-12-25T01:00:00Z"  # 08:00 on 25/12/2026 in Asia/Ho_Chi_Minh; synthetic data only
+LIST_START_0926 = "2026-12-26T02:30:00Z"  # 09:30 on 26/12/2026 in Asia/Ho_Chi_Minh; synthetic data only
+WD_0825 = "Thứ Sáu, 25/12/2026 lúc 08:00"  # the when-text of LIST_START_0825
+WD_0926 = "Thứ Bảy, 26/12/2026 lúc 09:30"  # the when-text of LIST_START_0926
+LIST_HEADER = "Bạn đang có các lịch hẹn sau:"
+LIST_FOOTER = "Hiện chưa có thẻ xác nhận nào. Nếu muốn hủy hoặc đổi lịch, bạn cho mình biết lịch nào nhé."
+CARD_CLAIM = "Bạn bấm Xác nhận trên thẻ bên dưới nhé."
+
+
+def _fixed_list(*lines: str) -> str:
+    return "\n".join([LIST_HEADER, *lines, LIST_FOOTER])
+
+
+def _appointment_list_turn(
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    *,
+    lists: Sequence[bool] = (True,),
+    appointments: Sequence[dict[str, Any]] | None = None,
+    shifts: Sequence[str] = (),
+    message: str = "Cho tôi xem lịch khám của tôi",
+) -> Any:
+    """One turn: optional slot searches, then one appointment-list call per entry of `lists` (True = succeeds),
+    then the final answer `text`. Returns the turn result."""
+    from shp_ai.booking import service
+    from shp_platform.llm.router import RouterResult
+
+    _pin_clock(monkeypatch, datetime(2026, 12, 22, 2, 0, tzinfo=UTC))
+    args = {"specialty": "cardiology", "from": "2026-12-25", "to": "2026-12-26"}
+    replies = [
+        RouterResult(answered=True, text="", tool_calls=_call(SEARCH_SLOTS, {**args, "shift": shift}, f"s{i}"))
+        for i, shift in enumerate(shifts)
+    ]
+    replies += [
+        RouterResult(answered=True, text="", tool_calls=_call(LIST_MY_APPOINTMENTS, {}, f"c{i}"))
+        for i in range(len(lists))
+    ]
+    replies.append(RouterResult(answered=True, text=text))
+    outcomes = list(lists)
+    listed = list(appointments) if appointments is not None else [{"id": APPOINTMENT_ID, "start": LIST_START_0825}]
+
+    class StubRouter:
+        def complete(self, *a: Any, **kw: Any) -> RouterResult:
+            return replies.pop(0)
+
+    class StubScheduling:
+        responses: list[str] = list(SCHEDULING_RESPONSES)
+
+        def list_doctors(self, specialty: str) -> list[dict[str, Any]]:
+            return []
+
+        def search_slots(self, *a: Any) -> list[dict[str, Any]]:
+            return [{"id": SLOT_ID, "start": "2026-12-25T01:00:00Z"}]
+
+        def my_appointments(self, patient_id: str) -> list[dict[str, Any]]:
+            if not outcomes.pop(0):
+                raise ShpError("dependency-unavailable")
+            return listed
+
+    result = service.run_turn(StubRouter(), StubScheduling(), "patient-1", [], message)  # type: ignore[arg-type]
+    return result
+
+
+def test_card_claim_after_the_list_gives_the_fixed_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _appointment_list_turn(monkeypatch, f"{WD_0825}\n{CARD_CLAIM}")
+    assert result.proposal is None
+    assert result.reply == _fixed_list(f"- {WD_0825}")
+
+
+def test_card_claim_before_the_list_gives_the_fixed_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _appointment_list_turn(monkeypatch, f"{CARD_CLAIM}\n{WD_0825}")
+    assert result.reply == _fixed_list(f"- {WD_0825}")
+
+
+def test_card_claim_on_the_same_line_gives_the_fixed_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _appointment_list_turn(monkeypatch, f"{WD_0825}. {CARD_CLAIM}")
+    assert result.reply == _fixed_list(f"- {WD_0825}")
+
+
+def test_card_claim_wrapped_over_two_lines_gives_the_fixed_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = f"{WD_0825}\nBạn bấm Xác nhận\ntrên thẻ bên dưới nhé."
+    assert claims_card(text)
+    result = _appointment_list_turn(monkeypatch, text)
+    assert result.reply == _fixed_list(f"- {WD_0825}")
+
+
+def test_doctor_completion_claim_gives_the_fixed_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    claim = "Bạn bấm Xác nhận cho lịch khám với BS. Nguyễn Thị Hoa đã được hủy."
+    assert claims_card(claim)
+    result = _appointment_list_turn(monkeypatch, f"{WD_0825}\n{claim}")
+    assert result.reply == _fixed_list(f"- {WD_0825}")
+
+
+def test_cancelled_claim_next_to_a_card_sentence_gives_the_fixed_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    claim = "Đã hủy lịch khám của bạn."
+    assert claims_card(claim)
+    result = _appointment_list_turn(monkeypatch, f"{claim}\n{CARD_CLAIM}")
+    assert result.reply == _fixed_list(f"- {WD_0825}")
+
+
+def test_specialty_and_doctor_are_shown_in_the_fixed_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    appt = {"id": APPOINTMENT_ID, "start": LIST_START_0825, "specialty": "cardiology", "doctor": "BS. Nguyễn Văn An"}
+    result = _appointment_list_turn(monkeypatch, CARD_CLAIM, appointments=[appt])
+    assert result.reply == _fixed_list(f"- {WD_0825} – Tim mạch – BS. Nguyễn Văn An")
+
+
+def test_two_appointments_are_listed_in_tool_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    appts = [
+        {"id": APPOINTMENT_ID, "start": LIST_START_0825, "specialty": "cardiology"},
+        {"id": "44444444-4444-4444-8444-444444444444", "start": LIST_START_0926},
+    ]
+    result = _appointment_list_turn(monkeypatch, CARD_CLAIM, appointments=appts)
+    assert result.reply == _fixed_list(f"- {WD_0825} – Tim mạch", f"- {WD_0926}")
+
+
+def test_a_later_list_call_replaces_the_list_instead_of_appending(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _appointment_list_turn(monkeypatch, CARD_CLAIM, lists=(True, True))
+    assert result.reply == _fixed_list(f"- {WD_0825}")
+
+
+def test_failed_later_list_call_clears_the_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _appointment_list_turn(monkeypatch, CARD_CLAIM, lists=(True, False))
+    assert result.reply == NO_CARD_REPLY
+
+
+def test_no_list_call_gives_the_no_card_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _appointment_list_turn(monkeypatch, f"{WD_0825}\n{CARD_CLAIM}", lists=())
+    assert result.reply == NO_CARD_REPLY
+
+
+def test_failed_list_call_gives_the_no_card_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _appointment_list_turn(monkeypatch, f"{WD_0825}\n{CARD_CLAIM}", lists=(False,))
+    assert result.reply == NO_CARD_REPLY
+
+
+def test_empty_list_gives_the_no_card_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _appointment_list_turn(monkeypatch, CARD_CLAIM, appointments=[])
+    assert result.reply == NO_CARD_REPLY
+
+
+def test_reply_without_a_card_claim_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = f"Bạn có lịch khám vào {WD_0825}."
+    result = _appointment_list_turn(monkeypatch, text)
+    assert result.reply == text
+
+
+def test_slots_reply_still_wins_over_the_appointment_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    from shp_ai.booking import service
+
+    result = _appointment_list_turn(
+        monkeypatch, CARD_CLAIM, shifts=("morning",), message="Ngày 25/12 khám tim mạch còn chỗ nào không?"
+    )
+    assert result.options and result.proposal is None
+    assert result.reply == service._slots_reply(None, result.options)
+    assert LIST_HEADER not in result.reply
+
+
 @pytest.mark.parametrize("message", ["Đặt lịch khám 25/12, hủy", "Dat lich 25/12, huy ngay!", "Đặt lịch 25/12, huy"])
 def test_a_cancel_turn_never_auto_proposes_a_booking(monkeypatch: pytest.MonkeyPatch, message: str) -> None:
     result, _ = _run_scripted_turn(monkeypatch, message, ["morning"], "Có giờ trống.")

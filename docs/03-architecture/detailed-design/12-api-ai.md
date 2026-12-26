@@ -176,6 +176,8 @@ Tool loop limit: at most 6 turns/message, total timeout 10 seconds. Tool paramet
 A cancel card is created only for one of the caller's own booked appointments, and names its date, time and doctor.
 If the message names an appointment id, date, time, doctor or specialty that the appointment does not have, no card is
 created and the reply says so. The reply never announces a card when `pendingAction` is null.
+If the model claims a card that does not exist, its text is replaced: by the slots found in this turn, else by the appointments that
+`list_my_appointments` returned in this turn, else by a fixed reply that asks which appointment is meant.
 
 ### AI8 `POST /api/v1/ai/booking/actions/{actionId}/confirm`
 Header: `Idempotency-Key`. Only when the user presses confirm in the UI (AC-14.1). The server calls `$book`/`$cancel` with the user's token, `channel=chatbot`.
