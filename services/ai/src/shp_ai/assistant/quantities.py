@@ -96,10 +96,11 @@ _SCALE = ("x", "/", "÷", "·", "⋅")  # joiners that stay in the token when no
 _SAME_CHAR = str.maketrans(
     {**{chr(c): chr(c - 0xFEE0) for c in range(0xFF01, 0xFF5F)}, "∕": "/", "⁄": "/", "º": "°", "℃": "°c", "℉": "°f"}
 )
-# neither a middle dot that starts a list item (but "· 200" with no unit is a factor) nor the "X"
-# of "X-quang" or "X-ray" is a multiplication sign
+# neither a middle dot that starts a list item (unless it wraps after a digit, or "· 200" has no unit)
+# nor the "X" of "X-quang" or "X-ray" is a multiplication sign
 _DOT_BULLET = re.compile(
-    r"^[^\S\n]*[·⋅][^\S\n]++(?![\d.,]++(?:[^\S\n]\d{3}(?!\d))*+(?:/\d++)?+[^\S\n]*+(?![^\W\d_]|[°%‐‑‒–-]))",
+    r"^(?<!\d\n)(?<!\d \n)(?<!\d  \n)[^\S\n]*[·⋅][^\S\n]++"
+    r"(?![\d.,]++(?:[^\S\n]\d{3}(?!\d))*+(?:/\d++)?+[^\S\n]*+(?![^\W\d_]|[°%‐‑‒–-]))",
     re.MULTILINE,
 )
 _X_RAY = re.compile(r"(?<!\w)x[^\S\n]*+[-‐‑‒–]?+[^\S\n]*+(?=(?:quang|rays?)(?!\w))")

@@ -315,6 +315,8 @@ def test_compound_quantity_is_not_the_plain_one(answer: str, source: str) -> Non
         ("5 mg\n· 1/2 viên mỗi lần", "Liều 5 mg. 1/2 viên mỗi lần."),
         ("5 mg\n· 1 500 ml", "Liều 5 mg. 1 500 ml."),
         ("5 mg\n·  1 500 ml", "Liều 5 mg. 1 500 ml."),
+        ("2\n⋅ 1 500 mg", "Liều 2 ⋅ 1 500 mg."),
+        ("2\n· 1 500 mg", "Liều 2 · 1 500 mg."),
         ("5 mg\nX quang phổi", "Liều 5 mg. Chụp X quang phổi."),
         ("5 mg\nX-ray of the chest", "Liều 5 mg. X-ray of the chest."),
         ("5 (mg)", "Liều 5 (mg)."),
@@ -433,3 +435,9 @@ def test_an_unreadable_quantity_equals_nothing() -> None:
     assert not a == b
     assert {a} - {b} == {a}
     assert b not in {a: 1}
+
+
+@pytest.mark.parametrize("dot", ["⋅", "·"])
+def test_wrapped_middle_dot_after_a_digit_matches_one_line(dot: str) -> None:
+    source = "Liều 1 500 mg."
+    assert rule_of(f"Liều là 2\n{dot} 1 500 mg", source) == rule_of(f"Liều là 2 {dot} 1 500 mg", source)
