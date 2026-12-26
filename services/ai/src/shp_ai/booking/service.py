@@ -89,39 +89,15 @@ NO_UPCOMING_APPOINTMENTS_REPLY = "Hiện bạn không có lịch hẹn sắp t�
 CANCEL_CARD_READY_REPLY = (
     "Mình đã chuẩn bị thẻ xác nhận hủy lịch bên dưới, bạn kiểm tra và bấm Xác nhận để hoàn tất nhé (hiệu lực 5 phút)."
 )
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
 
 
-def _claims_card_on_a_line(text: str) -> bool:
-    """claims_card of the whole text or of any one line: a claim after another line can be missed as a whole."""
-    return claims_card(text) or any(claims_card(line) for line in text.split("\n"))
-
-
-def _without_card_sentences(reply: str, listed: Sequence[tuple[str, str]]) -> str | None:
-    """The reply minus the sentences that claim a card, or None when that is not safe.
-
-    Only sentences on lines without a listed appointment are dropped; a claim on an appointment's line means the
-    reply cannot be trusted. What remains must still name one listed appointment (date and time) and claim nothing.
-    """
-
-    def names_appointment(text: str) -> bool:
-        return any(day in text and hour in text for day, hour in listed)
-
-    kept_lines: list[str] = []
-    for line in reply.split("\n"):
-        if not claims_card(line):
-            kept_lines.append(line)
-            continue
-        if names_appointment(line):
-            return None
-        sentences = _SENTENCE_SPLIT_RE.split(line)
-        kept = [sentence for sentence in sentences if sentence.strip() and not claims_card(sentence)]
-        if kept:
-            kept_lines.append(" ".join(kept))
-    remaining = "\n".join(kept_lines).strip()
-    if not remaining or _claims_card_on_a_line(remaining) or not names_appointment(remaining):
-        return None
-    return remaining
+def _appointments_reply(lines: Sequence[str]) -> str:
+    """Fixed text that lists the patient's appointments in place of a reply that claimed a card."""
+    return (
+        "Bạn đang có các lịch hẹn sau:\n"
+        + "\n".join(lines)
+        + "\nHiện chưa có thẻ xác nhận nào. Nếu muốn hủy hoặc đổi lịch, bạn cho mình biết lịch nào nhé."
+    )
 
 
 class BookingUnavailableError(Exception):
@@ -800,8 +776,7 @@ def _run_turn(
     turn_doctor: str | None = None  # first doctor searched in the turn; a card may only be for this doctor
     empty_searches: list[_EmptySearch] = []
     search_failed = False
-    appointments_listed = False  # the list tool succeeded in this turn
-    listed_appointments: list[tuple[str, str]] = []  # (dd/mm/yyyy, HH:MM) of each appointment it returned
+    listed_appointments: list[str] = []  # lines of the last successful list call, with a parsed time
 
     def discard_options() -> None:
         nonlocal options, options_scope
@@ -868,17 +843,15 @@ def _run_turn(
                     prior_cancel_choices=active_cancel_choices,
                     now=turn_now,
                 )
-            if auto_proposal is None and (
-                claims_card(reply_text) or (appointments_listed and _claims_card_on_a_line(reply_text))
-            ):
-                # Never claim a card that is not shown; slots that were found still answer the message.
-                kept = _without_card_sentences(reply_text, listed_appointments) if appointments_listed else None
-                if kept is not None:  # the appointment list the patient asked for stays
-                    reply_text = kept
+            if auto_proposal is None and claims_card(reply_text):
+                # Never claim a card that is not shown; slots that were found still answer the message,
+                # then the appointments listed in this turn, and only then the fixed no-card reply.
+                if options and not is_reschedule(message):
+                    reply_text = _slots_reply(requested, options)
+                elif listed_appointments:
+                    reply_text = _appointments_reply(listed_appointments)
                 else:
-                    reply_text = (
-                        _slots_reply(requested, options) if options and not is_reschedule(message) else NO_CARD_REPLY
-                    )
+                    reply_text = NO_CARD_REPLY
             if (
                 auto_proposal is not None
                 and options
@@ -979,20 +952,27 @@ def _run_turn(
                 try:
                     appts = scheduling.my_appointments(patient_id)
                 except ShpError as exc:
+                    listed_appointments = []  # a failed list call leaves no list to fall back on
                     messages.append(_tool_result_message(call.id, {"error": exc.info.code}))
                     continue
                 formatted_appts = []
+                listed_appointments = []  # this call replaces the list of an earlier call in the turn
                 for a in appts:
                     appt_id = str(a["id"])
                     dt_vn = _slot_vn_datetime(a)
-                    if dt_vn is not None:
-                        listed_appointments.append((dt_vn.strftime("%d/%m/%Y"), dt_vn.strftime("%H:%M")))
                     when_str = (
                         f"{_VN_WEEKDAYS[dt_vn.weekday()]}, {dt_vn.strftime('%d/%m/%Y lúc %H:%M')}"
                         if dt_vn
                         else a.get("start")
                     )
                     spec_code, spec_disp, doc_disp = _extract_appointment_details(a, scheduling)
+                    if dt_vn is not None:
+                        line = f"- {when_str}"
+                        if spec_disp:
+                            line += f" – {spec_disp}"
+                        if doc_disp:
+                            line += f" – {doc_disp}"
+                        listed_appointments.append(line)
                     item: dict[str, Any] = {"appointmentId": appt_id, "start": a.get("start"), "when": when_str}
                     if spec_code:
                         item["specialty"] = spec_code
@@ -1001,7 +981,6 @@ def _run_turn(
                     if doc_disp:
                         item["doctor"] = doc_disp
                     formatted_appts.append(item)
-                appointments_listed = True
                 messages.append(_tool_result_message(call.id, {"appointments": formatted_appts}))
             elif call.name == PROPOSE_BOOKING:
                 slot_id = args["slotId"]
