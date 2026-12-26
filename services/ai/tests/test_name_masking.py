@@ -624,3 +624,26 @@ def test_a_lookup_that_takes_too_long_is_an_unavailable_dependency() -> None:
         with pytest.raises(ShpError) as exc:
             name_lookup.start(slow, USER)(timeout=0.05)
     assert exc.value.info.code == "dependency-unavailable"
+
+
+@pytest.mark.parametrize("name", ["Nguyễn Văn An", "Nguyen Van An"])
+@pytest.mark.parametrize("streamed", [False, True])
+def test_ask_masks_labelled_names_of_other_people_in_question_and_passages(api: Any, name: str, streamed: bool) -> None:
+    """The caller's record does not know these people: a name after a label is masked all the same."""
+    ds = FakeProvider("deepseek", reply=grounded)
+    tc, deps = api(providers=fake_providers(deepseek=ds), directory=NamedDirectory())
+    question = f"Họ và tên bệnh nhân {name}\n{QUESTION}"
+    md = MD + f"\nNgười liên hệ: {name}, trực chuyển tuyến tăng huyết áp.\n".encode()
+    with tc:
+        doc = deps.kb.upload(
+            NewDocument("Phác đồ THA", "nội bộ", "cardiology", ("doctor",)), md, "text/markdown", "admin-1"
+        )
+        deps.kb.approve(doc["_id"], "admin-1", (), True)
+        assert deps.kb.index_document(doc["_id"])["status"] == "indexed"
+        if streamed:
+            assert stream(tc, question)[0].status_code == 200
+        else:
+            assert tc.post(ASK, json={"question": question}, headers=bearer(**DOCTOR)).status_code == 200
+    outbound = sent(ds)
+    assert "Người liên hệ: [PERSON_1]" in outbound  # the passage reached the model, masked
+    assert name not in outbound
