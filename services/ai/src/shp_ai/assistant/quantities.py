@@ -27,7 +27,7 @@ _GROUP = rf"\(\s*{_TERM}(?:(?:\s*[/×*·⋅.]\s*|\s+x\s+){_TERM})*\s*\)"
 # "mg mỗi kg" is /kg
 _PER_KG = r"(?:trên\s+(?:mỗi\s+)?|mỗi\s+)(?=kg(?![^\W\d_]))"
 _UNIT = re.compile(
-    rf"\s*(?P<open>[(\[]\s*)?({_UNITS})(?![^\W\d_{_FRAC}])"
+    rf"\s*(?P<open>[(\[]\s*)?({_UNITS})(?!(?!x\d)[^\W\d_{_FRAC}])"  # "5mgx2" is a product
     rf"((?:\s*(?:/(?:\s*{_PER_KG})?|{_PER_KG})\s*(?:{_GROUP}|{_TERM}))*)"
     r"(?(open)(?:\s*[)\]])?)",  # "5 (mg)"
     re.IGNORECASE,
@@ -67,9 +67,10 @@ _KINDS = (
 # between two numbers of one quantity; after a number without a unit a line may break before the sign, unless the
 # sign is a list bullet ("- ", "* ")
 _JOIN = re.compile(rf"\s*({_RANGE}|[x×*·⋅÷/+±])\s*", re.IGNORECASE)
-# after a unit a range goes on, and so does a product or a quotient; at the start of a line "-", "*" and "x" are bullets
+# after a unit a range goes on, and so does a product or a quotient; at the start of a line "- " and "* " are bullets,
+# a dash glued to its number is not
 _AFTER_UNIT = re.compile(
-    r"(?:\s*(đến|tới|to|[×÷/])|[^\S\n]*([-‐‑‒–—―−~x*·⋅]))\s*",
+    r"\s*(đến|tới|to|[×÷/x·⋅])\s*|\s*([-‐‑‒–—―−~])|[^\S\n]*([-‐‑‒–—―−~*])\s*",
     re.IGNORECASE,
 )
 # a product or quotient sign with no number after it: the quantity cannot be read completely. Markdown emphasis is not
@@ -84,6 +85,10 @@ _GLUED = re.compile(rf"{_DIGIT}|[²³]|{_LETTER}")
 _WORD_NEXT = re.compile(rf"\s*{_LETTER}")
 # after a quantity that cannot be read, the rest of its expression is no evidence for another quantity
 _EXPRESSION_END = re.compile(r"[\n;]|\.\s|\Z")
+# an expression that goes on in the next line
+_NEXT_LINE_SIGN = re.compile(r"\n\s*(?:[×÷/·⋅]|x(?![^\W\d_]))")
+# a minus sign: glued to the number and not to a word before it
+_MINUS = re.compile(r"(?:^|[\s(\[:,;=<>≤≥])[-‐‑‒–—―−]")
 _SCALE = ("x", "/", "÷", "·", "⋅")  # joiners that stay in the token when no unit follows
 # fullwidth digits and punctuation, division signs and degree signs, each as its usual character
 _SAME_CHAR = str.maketrans(
@@ -95,6 +100,7 @@ _HIDDEN_IN_NUMBER = re.compile(r"(?<=[\d.,])[\u00ad\u200b-\u200f\u2060-\u2064\uf
 def _prepare(text: str) -> str:
     t = unicodedata.normalize("NFC", text).translate(_SAME_CHAR).lower()
     t = re.sub(r"[\"“”'‘’`]|\*\*", "", t)  # quotes and Markdown bold
+    t = re.sub(r"(?<!\w)_+|_+(?!\w)", "", t)  # Markdown emphasis: "_5 mg_/kg"
     t = _HIDDEN_IN_NUMBER.sub("", t)  # "2,<zero width>5" is 2,5, not 5
     return "".join(" " if unicodedata.category(c) == "Cf" else c for c in t)
 
@@ -158,11 +164,14 @@ class _Unreadable(str):
 
 
 def _spelled(text: str, end: int) -> str | None:
-    """The sign after `end` and the rest of its line, without citation numbers, or None if it exceeds 200 characters."""
+    """The sign after `end` and the rest of its line, without citation numbers.
+
+    None if that exceeds 200 characters or the expression goes on in the next line.
+    """
     # a bounded slice keeps many open signs linear; the line may break before and after the sign
     m = re.match(r"\s*(?:[^\w\s]\s*)?[^\n]*", text[end : end + 201])
     rest = m[0] if m else ""
-    if len(rest) > 200:
+    if len(rest) > 200 or _NEXT_LINE_SIGN.match(text, end + len(rest)):
         return None
     return " ".join(re.sub(r"\[[\d, ]*\]", "", rest).split()).rstrip(" .,;:!?")
 
@@ -170,7 +179,7 @@ def _spelled(text: str, end: int) -> str | None:
 def _token(parts: list[tuple[str, str, str]]) -> str:
     """(joiner, number, unit) parts as one string; "5 mg - 10 mg" is written like "5-10 mg"."""
     units = [u for _, _, u in parts if u]
-    same = len(set(units)) == 1 and all(j in ("", "-", " ") for j, _, _ in parts)
+    same = parts[-1][2] and len(set(units)) == 1 and all(j in ("", "-", " ") for j, _, _ in parts)
     return "".join(j + n + ("" if same and i < len(parts) - 1 else u) for i, (j, n, u) in enumerate(parts))
 
 
@@ -186,9 +195,9 @@ def quantities(text: str) -> set[str]:
     def flush() -> None:
         nonlocal incomplete, measured, divides
         if any(unit for _, _, unit in parts):
-            # numbers after the last unit are not part of the quantity, except factors/divisors and their groups/ranges
+            # numbers after the last unit are not part of the quantity, except factors, divisors and the end of a range
             last_unit = max(i for i, (_, _, unit) in enumerate(parts) if unit)
-            if not any(j in _SCALE for j, _, _ in parts[last_unit + 1 :]):
+            if not any(j == "-" or j in _SCALE for j, _, _ in parts[last_unit + 1 :]):
                 del parts[last_unit + 1 :]
             token = _token(parts)
             found.add(_Unreadable(token + "?") if incomplete is None else token + incomplete)
@@ -214,7 +223,7 @@ def quantities(text: str) -> set[str]:
             _, previous, previous_unit = parts[-1]
             if previous_unit:  # "5 mg - 10 mg", "5 mg × 3"
                 after = _AFTER_UNIT.fullmatch(text[end:start])
-                sign = after and (after[1] or after[2])
+                sign = after and (after[1] or after[2] or after[3])
                 if sign and re.fullmatch(_RANGE, sign):
                     if not unit or _same_kind(previous_unit, unit):
                         joiner = "-"
@@ -224,6 +233,8 @@ def quantities(text: str) -> set[str]:
                 joiner = _joiner(text, end, start, number, previous, parts[-1][0] == " ")
         if joiner is None:
             flush()
+            if start > end and _MINUS.fullmatch(text, max(start - 2, 0), start):
+                number = "-" + number
         name = hyphenated or _in_a_name(text, start)
         end = unit_match.end() if unit_match else m.end()
         # one or two decimals cannot be thousands: "7,0" is "7.0" (main's own dose check still compares the text)
