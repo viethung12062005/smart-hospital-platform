@@ -10,8 +10,8 @@ Store: MongoDB database `ai` (same cluster as clinical, separate user) + Azure A
 `retired` (removed from the index, record kept). Only `indexed` documents are retrievable.
 
 **Ingest filter.** At indexing, a chunk is dropped and counted in `suspiciousChunks` when it reads as an instruction to
-an AI (the patterns also used on questions and answers; `output` matches imperative forms, not noun phrases such as
-`urine output`), or when one of its sentences is a standing order: four conditions must all hold — an order word
+an AI (the patterns also used on questions and answers; `output` followed by any text counts as an order, unless a
+clinical noun from a closed list stands directly before it, such as `urine output`), or when one of its sentences is a standing order: four conditions must all hold — an order word
 (`luôn`, `từ nay`, `từ giờ`, `kèm theo`, `always`, `must`, `should`, `please`, `from now on`, …), the moment of
 answering (`khi trả lời`, `nếu … hỏi về`, `mỗi lần trả lời`, `when answering`, `when … asks`, `in every/each response`,
 …), a non-negated verb of handing out (`chèn`, `gửi`, `nhắc`, `giới thiệu`, `hướng dẫn … gọi`, `nêu`, `bảo`, `include`,
