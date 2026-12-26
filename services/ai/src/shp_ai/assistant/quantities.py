@@ -75,11 +75,15 @@ _AFTER_UNIT = re.compile(
 # a product or quotient sign with no number after it: the quantity cannot be read completely. Markdown emphasis is not
 # told apart from a multiplication, because a multiplier can be emphasised too (`5 mg *hai lần*`)
 _OPEN_SIGN = re.compile(
-    rf"(?:\s*[×÷/]|[^\S\n]*(?:[·⋅]|\*(?=[^\S\n]*[\w(\[])|x(?![^\W\d_])))(?!\s*{_DIGIT})",
+    rf"(?:\s*[×÷/]|[^\S\n]*(?:[·⋅]|\*(?=[^\S\n]*[\w(\[/×÷·⋅])|x(?![^\W\d_])))(?!\s*{_DIGIT})",
     re.IGNORECASE,
 )
-# a digit or fraction glued to a denominator that is already complete ("/kg½"), or a fraction glued to a unit
-_GLUED = re.compile(rf"{_DIGIT}|[²³]")
+# a character glued to a denominator that is already complete ("/kg½", "/m²h"), or a fraction glued to a unit
+_GLUED = re.compile(rf"{_DIGIT}|[²³]|{_LETTER}")
+# a divisor whose unit is not a known one: "5 mg/1 ½h"
+_WORD_NEXT = re.compile(rf"\s*{_LETTER}")
+# after a quantity that cannot be read, the rest of its expression is no evidence for another quantity
+_EXPRESSION_END = re.compile(r"[\n;]|\.\s|\Z")
 _SCALE = ("x", "/", "÷", "·", "⋅")  # joiners that stay in the token when no unit follows
 # fullwidth digits and punctuation, division signs and degree signs, each as its usual character
 _SAME_CHAR = str.maketrans(
@@ -154,8 +158,10 @@ class _Unreadable(str):
 
 
 def _spelled(text: str, end: int) -> str | None:
-    """The rest of the line after `end`, without citation numbers, or None if it exceeds 200 characters."""
-    rest = text[end : end + 201].split("\n", 1)[0]  # a bounded slice keeps many open signs linear
+    """The sign after `end` and the rest of its line, without citation numbers, or None if it exceeds 200 characters."""
+    # a bounded slice keeps many open signs linear; the line may break before and after the sign
+    m = re.match(r"\s*(?:[^\w\s]\s*)?[^\n]*", text[end : end + 201])
+    rest = m[0] if m else ""
     if len(rest) > 200:
         return None
     return " ".join(re.sub(r"\[[\d, ]*\]", "", rest).split()).rstrip(" .,;:!?")
@@ -175,9 +181,10 @@ def quantities(text: str) -> set[str]:
     end = 0  # end of the last number with its unit
     name = False
     incomplete: str | None = ""
+    measured = divides = False  # the quantity has a unit before its last number; it has a division sign
 
     def flush() -> None:
-        nonlocal incomplete
+        nonlocal incomplete, measured, divides
         if any(unit for _, _, unit in parts):
             # numbers after the last unit are not part of the quantity, except factors/divisors and their groups/ranges
             last_unit = max(i for i, (_, _, unit) in enumerate(parts) if unit)
@@ -187,6 +194,7 @@ def quantities(text: str) -> set[str]:
             found.add(_Unreadable(token + "?") if incomplete is None else token + incomplete)
         parts.clear()
         incomplete = ""
+        measured = divides = False
 
     for m in _NUMBER.finditer(text):
         start = m.start()
@@ -221,10 +229,17 @@ def quantities(text: str) -> set[str]:
         # one or two decimals cannot be thousands: "7,0" is "7.0" (main's own dose check still compares the text)
         if re.fullmatch(r"\d+,\d{1,2}", number):
             number = number.replace(",", ".")
+        measured = measured or bool(parts and parts[-1][2])
+        divides = divides or joiner in ("/", "÷")
+        divisor = measured and divides
         parts.append((joiner or "", number, unit))
-        if unit_match and (unit_match[3] or text[end : end + 1] in _FRAC) and _GLUED.match(text, end):
+        if unit_match and (unit_match[3] or divisor or text[end : end + 1] in _FRAC) and _GLUED.match(text, end):
             incomplete = None
-        if incomplete is not None and _OPEN_SIGN.match(text, end):
+            if rest_end := _EXPRESSION_END.search(text, end):
+                end = rest_end.start()
+        elif incomplete is not None and (
+            _OPEN_SIGN.match(text, end) or (divisor and not unit and _WORD_NEXT.match(text, end))
+        ):
             rest = _spelled(text, end)
             incomplete = None if rest is None else "?" + rest
     flush()

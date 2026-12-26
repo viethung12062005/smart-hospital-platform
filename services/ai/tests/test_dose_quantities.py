@@ -253,6 +253,21 @@ def test_long_answers_are_fast(answer: str) -> None:
         ("5 mg", "Liều 5 mg *sau ăn*."),
         ("5 mg ×" + " " * 200 + "(3)", "Liều 5 mg ×" + " " * 200 + "(2)."),
         ("5 mg ×" + " " * 200 + "(2)", "Liều 5 mg ×" + " " * 200 + "(2)."),
+        # the second review: a part that is not read to its end must not pass as the shorter dose
+        ("5 mg\n× (200)", "Liều 5 mg\n× (2)."),
+        ("5 mg\n× ba lần/ngày", "Liều 5 mg\n× hai lần/ngày."),
+        ("5 mg\n÷ (3)", "Liều 5 mg\n/ (2)."),
+        ("5 mg/m²", "Liều 5 mg/m²ngày."),
+        ("5 mg/m²s", "Liều 5 mg/m²h."),
+        ("5 mg/1 ½s", "Liều 5 mg/1 ½h."),
+        ("5 mg/1 ½m³/giờ", "Liều 5 mg/1 ½m²/ngày."),
+        ("5 mg/1 ½kg2", "Liều 5 mg/1 ½kg."),
+        ("½ ngày", "Liều 5 mg/kg½ ngày."),
+        ("1 mg", "Liều 5 mg/kg½–1 mg."),
+        ("2 ml", "Liều 5 mg/kg½ × 2 ml."),
+        ("*5 mg*/kg", "Liều 5 mg."),
+        ("*5 mg*/ngày", "Liều 5 mg."),
+        ("5 mg *× 2*", "Liều 5 mg."),
     ],
 )
 def test_compound_quantity_is_not_the_plain_one(answer: str, source: str) -> None:
@@ -283,6 +298,9 @@ def test_compound_quantity_is_not_the_plain_one(answer: str, source: str) -> Non
         ("5 mg × 2–3", "Liều 5 mg × 2–3."),
         ("37°C–100 độ F", "Liều 37°C–100 độ F."),
         ("5 mg*2", "Liều 5 mg*2."),
+        ("5 mg/1 ½ kg", "Liều 5 mg/1 ½kg."),
+        ("5 mg/1 ½(kg)", "Liều 5 mg/1 ½kg."),
+        ("5 mg/1 ½lít", "Liều 5 mg/1 ½l."),
     ],
 )
 def test_the_same_compound_quantity_passes(answer: str, source: str) -> None:
