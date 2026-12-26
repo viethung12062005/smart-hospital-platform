@@ -175,9 +175,11 @@ class TokenEvent:
 @dataclass(frozen=True)
 class ResetEvent:
     """Discard every token shown so far: `model-switch` (the model failed mid-answer) or `guardrail` (the finished
-    answer failed the output check)."""
+    answer failed the output check). `rule` names the check for the metric only, never sent to the client; its values
+    are fixed: `none`, the reasons of `check_output` / `parse_answer`, `truncated` and `answer-mismatch`."""
 
     reason: str
+    rule: str = "none"
 
 
 @dataclass(frozen=True)
@@ -265,7 +267,9 @@ def ask_stream(
             rejected = str(exc)
             if visible:
                 visible = False
-                yield ResetEvent("guardrail")
+                # a reply cut off at the output limit is not valid JSON: tell it apart from other schema failures
+                cut = rejected == "schema" and r.tokens_out >= router.max_output_tokens(TASK)
+                yield ResetEvent("guardrail", "truncated" if cut else rejected)
             level = r.fallback_level + 1
             if level >= router.chain_length(TASK):
                 break
@@ -273,7 +277,7 @@ def ask_stream(
         final_text = ans.answer if ans.answered else NO_ANSWER
         if visible and extractor.text.strip() != final_text:  # e.g. the model said answered=false but wrote text
             visible = False
-            yield ResetEvent("guardrail")
+            yield ResetEvent("guardrail", "answer-mismatch")
         if not visible:
             yield TokenEvent(final_text, r.provider, r.model)
         result.answered = ans.answered

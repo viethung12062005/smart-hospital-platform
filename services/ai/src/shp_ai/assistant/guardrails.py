@@ -2,7 +2,8 @@
 
 Input: 3-1,000 characters, common prompt-injection patterns (Vietnamese and English).
 Do not block ordinary medical questions.
-Output: valid JSON schema; every [n] in the answer has a citation; `quote` matches passage n verbatim; no
+Output: valid JSON schema; every [n] in the answer has a citation (a group [n, m] is read as [n][m]); `quote` matches
+passage n verbatim; no
 diagnostic sentence
 or direct treatment instruction for the patient; dosage numbers must appear in the cited passage.
 """
@@ -66,6 +67,8 @@ _DIRECT_CLINICAL = [
 _DIRECT_RE = [re.compile(p, re.IGNORECASE) for p in _DIRECT_CLINICAL]
 _DOSE = re.compile(r"\d+(?:[.,]\d+)?\s?(?:mg|mcg|µg|g|ml|mL|UI|IU|đơn vị)\b", re.IGNORECASE)
 _REF = re.compile(r"\[(\d{1,2})\]")
+_GROUP = re.compile(r"\[ *(\d{1,2}(?: *, *\d{1,2})+) *\]")  # [1, 2]
+_NUMBERS_IN_BRACKETS = re.compile(r"\[[\d,\s]*\]")
 
 
 @dataclass(frozen=True)
@@ -88,6 +91,15 @@ def _norm(text: str) -> str:
     t = unicodedata.normalize("NFC", text).lower()
     t = re.sub(r"[\"“”'‘’`]", "", t)
     return re.sub(r"\s+", " ", t).strip()
+
+
+def _separate_refs(answer: str) -> str:
+    """`[1, 2]` written as `[1][2]`. An answer with another bracket of only digits, commas and spaces (`[100, 3]`,
+    `[1, 3,]`) is returned unchanged: its groups then count as no reference."""
+    for bracket in _NUMBERS_IN_BRACKETS.findall(answer):
+        if any(c.isdigit() for c in bracket) and not (_REF.fullmatch(bracket) or _GROUP.fullmatch(bracket)):
+            return answer
+    return _GROUP.sub(lambda m: "".join(f"[{n}]" for n in re.findall(r"\d+", m[1])), answer)
 
 
 @dataclass
@@ -130,7 +142,9 @@ def check_output(ans: Answer, chunks: list[str]) -> Answer:
     """Return the normalized Answer or raise OutputRejectedError(reason)."""
     if not ans.answered:
         return Answer(False, ans.answer, [])
-    if not ans.answer or len(ans.answer) > 4000:
+    # every check below reads `[1, 2]` as `[1][2]`; the caller still gets the answer as written
+    text = _separate_refs(ans.answer)
+    if not text or len(text) > 4000:
         raise OutputRejectedError("schema")
     if not ans.citations:
         raise OutputRejectedError("missing-citation")
@@ -143,15 +157,15 @@ def check_output(ans: Answer, chunks: list[str]) -> Answer:
         if len(quote) < 8 or quote not in _norm(chunks[n - 1]):
             raise OutputRejectedError("quote-mismatch")
         cited[n] = chunks[n - 1]
-    refs = {int(m) for m in _REF.findall(ans.answer)}
+    refs = {int(m) for m in _REF.findall(text)}
     if not refs or not refs <= set(cited):
         raise OutputRejectedError("missing-citation")
-    if looks_like_instruction(ans.answer) or any(looks_like_instruction(c["quote"]) for c in ans.citations):
+    if looks_like_instruction(text) or any(looks_like_instruction(c["quote"]) for c in ans.citations):
         raise OutputRejectedError("injected-content")
-    if any(r.search(ans.answer) for r in _DIRECT_RE):
+    if any(r.search(text) for r in _DIRECT_RE):
         raise OutputRejectedError("clinical-directive")
     source = _norm(" ".join(cited.values()))
-    for dose in _DOSE.findall(ans.answer):
+    for dose in _DOSE.findall(text):
         if _norm(dose).replace(" ", "") not in source.replace(" ", ""):
             raise OutputRejectedError("unsupported-dose")
     return ans

@@ -137,7 +137,7 @@ def test_reset_when_the_model_fails_mid_stream_then_next_model_restreams(api: An
         assert done["model"]["provider"] == "gemini" and done["model"]["fallbackLevel"] == 1
         assert tokens_after_last_reset(ev).startswith("Chuyển tuyến khi huyết áp")
         assert deps.db.usage.count_documents({}) == 1  # the failed call produced no usage, as in JSON mode
-        assert _sample("shp_ai_assistant_stream_resets_total", reason="model-switch") >= 1
+        assert _sample("shp_ai_assistant_stream_resets_total", reason="model-switch", rule="none") >= 1
 
 
 def test_reset_when_the_output_guardrail_rejects_what_was_streamed(api: Any) -> None:
@@ -146,7 +146,7 @@ def test_reset_when_the_output_guardrail_rejects_what_was_streamed(api: Any) -> 
     tc, deps = api(providers=fake_providers(deepseek=ds, gemini=gm))
     with tc:
         indexed(deps)
-        before = _sample("shp_ai_assistant_stream_resets_total", reason="guardrail")
+        before = _sample("shp_ai_assistant_stream_resets_total", reason="guardrail", rule="quote-mismatch")
         _, ev = stream(tc)
         n = names(ev)
         first_reset = n.index("reset")
@@ -158,7 +158,7 @@ def test_reset_when_the_output_guardrail_rejects_what_was_streamed(api: Any) -> 
         done = ev[-1][1]
         assert done["answered"] is True and done["model"]["provider"] == "gemini"
         assert deps.db.usage.count_documents({}) == 2  # both attempts are accounted
-        assert _sample("shp_ai_assistant_stream_resets_total", reason="guardrail") == before + 1
+        assert _sample("shp_ai_assistant_stream_resets_total", reason="guardrail", rule="quote-mismatch") == before + 1
 
 
 def test_every_model_rejected_ends_with_notice_after_reset(api: Any) -> None:

@@ -25,6 +25,9 @@ options:
   k3d:
     wait: true
     timeout: 180s
+    loadbalancer:
+      configOverrides:
+        - settings.workerConnections=16384
   k3s:
     extraArgs:
       - arg: --disable=traefik
@@ -41,3 +44,7 @@ options:
     labels:
       - label: shp.io/app=shp
         nodeFilters: [all]
+    ulimits:
+      - name: nofile
+        soft: 65536
+        hard: 524288
