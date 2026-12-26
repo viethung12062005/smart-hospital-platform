@@ -38,6 +38,7 @@ STATE_VALIDATOR = {
             "outcome": {"enum": ["fulfilled", "noshow", "cancelled"]},
             "outcomeAt": {"bsonType": "date"},
             "version": {"bsonType": ["int", "long"], "minimum": 0},
+            "newAppointmentId": {"bsonType": "string"},
         },
     }
 }

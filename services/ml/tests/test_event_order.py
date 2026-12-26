@@ -455,68 +455,180 @@ def test_reschedule_backfill_chain_all_orders(
         assert got_preds[c_id]["age_band"] == "20-29"
 
 
-def test_reschedule_backfill_skips_when_two_candidates_match(env: tuple[Any, NoShowConsumer]) -> None:
+def test_backfill_follows_the_link_not_the_booking_time(env: tuple[Any, NoShowConsumer]) -> None:
     db, c = env
     pid = str(uuid.uuid4())
     a, b, other = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
     t_ab = NOW + timedelta(minutes=10)
-    b_start = NOW + timedelta(days=5)
 
-    c.handle(_rescheduled_at(pid, a, b, t_ab, b_start))
+    c.handle(_rescheduled_at(pid, a, b, t_ab, NOW + timedelta(days=5)))
     other_evt = booked(pid, other, channel="web", age="unknown")
     other_evt["data"]["bookedAt"] = iso(t_ab)
     c.handle(other_evt)
-    before_b = scored(db, b)
     before_other = scored(db, other)
 
     c.handle(booked(pid, a, channel="staff", age="70-79"))
 
-    assert db.appointment_facts.find_one({"_id": b})["channel"] == "web"
-    assert db.appointment_facts.find_one({"_id": b})["ageBand"] == "unknown"
-    assert db.appointment_facts.find_one({"_id": other})["channel"] == "web"
-    assert db.appointment_facts.find_one({"_id": other})["ageBand"] == "unknown"
-    assert scored(db, b) == before_b
+    fact_b = db.appointment_facts.find_one({"_id": b})
+    assert (fact_b["channel"], fact_b["ageBand"]) == ("staff", "70-79")
+    assert db.appointment_state.find_one({"_id": a})["newAppointmentId"] == b
+    fact_other = db.appointment_facts.find_one({"_id": other})
+    assert (fact_other["channel"], fact_other["ageBand"]) == ("web", "unknown")
     assert scored(db, other) == before_other
 
 
-def test_e2_cancel_at_same_time_as_other_booking_does_not_backfill(env: tuple[Any, NoShowConsumer]) -> None:
+def test_reschedule_of_a_booked_appointment_stores_the_link(env: tuple[Any, NoShowConsumer]) -> None:
     db, c = env
     pid = str(uuid.uuid4())
-    a, b = str(uuid.uuid4()), str(uuid.uuid4())
-    same_time = NOW + timedelta(minutes=10)
-
-    e2_a = cancelled(pid, a, version=2)
-    e2_a["data"]["cancelledAt"] = iso(same_time)
-    c.handle(e2_a)
-
-    e1_b = booked(pid, b, channel="chatbot", age="30-39")
-    e1_b["data"]["bookedAt"] = iso(same_time)
-    c.handle(e1_b)
-    before_b = scored(db, b)
-
-    c.handle(booked(pid, a, channel="staff", age="70-79"))
-
-    fact_b = db.appointment_facts.find_one({"_id": b})
-    assert fact_b["channel"] == "chatbot"
-    assert fact_b["ageBand"] == "30-39"
-    assert scored(db, b) == before_b
+    booking = booked(pid)
+    old, new = booking["data"]["appointmentId"], str(uuid.uuid4())
+    c.handle(booking)
+    c.handle(rescheduled(pid, old, new))
+    assert db.appointment_state.find_one({"_id": old})["newAppointmentId"] == new
 
 
-def test_reschedule_backfill_stops_on_cycle(env: tuple[Any, NoShowConsumer]) -> None:
-    db, c = env
-    pid = str(uuid.uuid4())
-    a, b, c_id = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+def _merge(source: str, target: str) -> dict[str, Any]:
+    return evt(MERGED, {"sourcePatientId": source, "targetPatientId": target, "mergedAt": iso(NOW)}, target)
+
+
+Snapshot = tuple[dict[str, Any], dict[str, Any], dict[str, Any]]
+
+
+def _replay(mongo_uri: str, registry: FileRegistry, seq: tuple[dict[str, Any], ...]) -> Snapshot:
+    """Handle each event twice (redelivery); return all facts, all patient stats and the latest features."""
+    client, db = fresh_db(mongo_uri, "ml_replay")
+    ensure_schema(db)
+    holder = ModelHolder(registry, shadow_enabled=False)
+    holder.refresh()
+    c = NoShowConsumer(client, db, holder, consent_checker=StaticConsentChecker(allow_all=True))
+    for e in seq:
+        c.handle(e)
+        c.handle(e)
+    facts = {d["_id"]: d for d in db.appointment_facts.find()}
+    # a counter that is zero and one that was never written mean the same (stats_for)
+    stats = {d["_id"]: {k: v for k, v in _norm_stats(d).items() if v != 0} for d in db.patient_stats.find()}
+    preds = {d["appointmentId"]: d["features"] for d in db.predictions.find().sort("predictedAt", 1)}
+    client.close()
+    return facts, stats, preds
+
+
+def test_reschedule_chain_with_merge_all_orders(mongo_uri: str, registry: FileRegistry) -> None:
+    src, dst = str(uuid.uuid4()), str(uuid.uuid4())
+    a, b, c_id, other = (str(uuid.uuid4()) for _ in range(4))
     t_ab = NOW + timedelta(minutes=10)
-    t_bc = NOW + timedelta(minutes=20)
-    future = NOW + timedelta(days=5)
+    unrelated = booked(src, other, channel="web", age="unknown")
+    unrelated["data"]["bookedAt"] = iso(t_ab)  # the same millisecond as the first reschedule
+    natural = (
+        booked(src, a, channel="staff", age="40-49"),
+        _rescheduled_at(src, a, b, t_ab, NOW + timedelta(days=5)),
+        _rescheduled_at(src, b, c_id, t_ab + timedelta(minutes=10), NOW + timedelta(days=7)),
+        _merge(src, dst),
+    )
+    ref_facts, ref_stats, ref_preds = _replay(mongo_uri, registry, (unrelated, *natural))
+    assert {f["patientId"] for f in ref_facts.values()} == {dst}
+    assert (ref_facts[c_id]["channel"], ref_facts[c_id]["ageBand"]) == ("staff", "40-49")
 
-    c.handle(_rescheduled_at(pid, a, b, t_ab, future))
-    c.handle(_rescheduled_at(pid, b, c_id, t_bc, future))
-    # Force a synthetic cycle (C -> B) by pointing C's outcomeAt back to B's bookedAt.
-    db.appointment_facts.update_one({"_id": c_id}, {"$set": {"outcome": "cancelled", "outcomeAt": t_ab, "version": 1}})
-    c.handle(booked(pid, a, channel="staff", age="50-59"))
+    wrong = []
+    for order in itertools.permutations(range(len(natural))):
+        facts, stats, preds = _replay(mongo_uri, registry, (unrelated, *(natural[i] for i in order)))
+        if (facts, stats, preds[c_id], preds[other]) != (ref_facts, ref_stats, ref_preds[c_id], ref_preds[other]):
+            wrong.append(order)
+    assert wrong == []
 
+
+@pytest.mark.parametrize("end_patient", ["source", "target"])
+@pytest.mark.parametrize("kind", ["noshow", "fulfilled"])
+def test_booking_end_and_merge_all_orders(mongo_uri: str, registry: FileRegistry, kind: str, end_patient: str) -> None:
+    src, dst, appt = (str(uuid.uuid4()) for _ in range(3))
+    start = NOW - timedelta(days=1)
+    natural = (
+        _booked_at(src, appt, start),
+        _status_at(src if end_patient == "source" else dst, appt, kind, start + timedelta(hours=1)),
+        _merge(src, dst),
+    )
+    ref = _replay(mongo_uri, registry, natural)
+    assert ref[1][dst]["lastNoshowAt" if kind == "noshow" else "lastVisitAt"] == start
+
+    wrong = [  # facts and statistics only: an appointment that had ended before its booking arrived is never scored
+        o
+        for o in itertools.permutations(range(3))
+        if _replay(mongo_uri, registry, tuple(natural[i] for i in o))[:2] != ref[:2]
+    ]
+    assert wrong == []
+
+
+@pytest.mark.parametrize("kind", ["noshow", "fulfilled"])
+def test_last_stat_timestamp_with_two_appointments_and_a_merge_all_orders(
+    mongo_uri: str, registry: FileRegistry, kind: str
+) -> None:
+    """A is booked under the source ID, B (older) under the target ID; the merge reaches ml at any point."""
+    src, dst, a, b = (str(uuid.uuid4()) for _ in range(4))
+    a_start, b_start = NOW - timedelta(days=1), NOW - timedelta(days=3)
+    natural = (
+        _booked_at(src, a, a_start),
+        _status_at(dst, a, kind, a_start + timedelta(hours=1)),
+        _booked_at(dst, b, b_start),
+        _status_at(dst, b, kind, NOW),
+        _merge(src, dst),
+    )
+    ref = _replay(mongo_uri, registry, natural)
+    assert ref[1][dst]["lastNoshowAt" if kind == "noshow" else "lastVisitAt"] == a_start
+    assert ref[1][dst]["bookedTotal"] == 2
+
+    wrong = [  # facts and statistics only: an appointment that had ended before its booking arrived is never scored
+        o
+        for o in itertools.permutations(range(5))
+        if _replay(mongo_uri, registry, tuple(natural[i] for i in o))[:2] != ref[:2]
+    ]
+    assert wrong == []
+
+
+def test_merges_delivered_in_reverse_order(env: tuple[Any, NoShowConsumer]) -> None:
+    db, c = env
+    first, second, last = (str(uuid.uuid4()) for _ in range(3))
+    c.handle(_merge(second, last))
+    c.handle(_merge(first, second))
+    booking = booked(first)
+    c.handle(booking)
+    assert db.appointment_facts.find_one({"_id": booking["data"]["appointmentId"]})["patientId"] == last
+
+
+def test_merge_back_keeps_the_statistics(env: tuple[Any, NoShowConsumer]) -> None:
+    db, c = env
+    first, second, appt = (str(uuid.uuid4()) for _ in range(3))
+    c.handle(booked(first, appt))
+    c.handle(status(first, appt, "noshow"))
+    c.handle(_merge(first, second))
+    c.handle(_merge(second, first))
+    assert counters(db, first) == expected_counters("noshow")
+    assert db.appointment_facts.find_one({"_id": appt})["patientId"] == first
+
+
+@pytest.mark.parametrize(("channel", "age", "expected"), [("web", "unknown", 1), ("staff", "40-49", 2)])
+def test_replacement_is_scored_again_only_when_its_features_change(
+    env: tuple[Any, NoShowConsumer], channel: str, age: str, expected: int
+) -> None:
+    db, c = env
+    pid = str(uuid.uuid4())
+    a, b, c_id = (str(uuid.uuid4()) for _ in range(3))
+    c.handle(_rescheduled_at(pid, b, c_id, NOW + timedelta(minutes=20), NOW + timedelta(days=7)))
+    c.handle(_rescheduled_at(pid, a, b, NOW + timedelta(minutes=10), NOW + timedelta(days=5)))
+    assert scored(db, c_id) == 1  # the earlier reschedule brought no new feature
+    original = booked(pid, a, channel=channel, age=age)
+    c.handle(original)
+    c.handle(original)
+    assert scored(db, c_id) == expected
+
+
+@pytest.mark.parametrize("case", ["past", "consent-withdrawn"])
+def test_backfill_does_not_score_again(env: tuple[Any, NoShowConsumer], case: str) -> None:
+    db, c = env
+    pid, a, b = (str(uuid.uuid4()) for _ in range(3))
+    new_start = NOW - timedelta(days=1) if case == "past" else NOW + timedelta(days=5)
+    c.handle(_rescheduled_at(pid, a, b, NOW, new_start))
+    before = scored(db, b)
+    if case == "consent-withdrawn":
+        c.consent_checker = StaticConsentChecker(allow_all=False)
+    c.handle(booked(pid, a, channel="staff", age="40-49"))
     assert db.appointment_facts.find_one({"_id": b})["channel"] == "staff"
-    assert db.appointment_facts.find_one({"_id": b})["ageBand"] == "50-59"
-    assert db.appointment_facts.find_one({"_id": c_id})["channel"] == "staff"
-    assert db.appointment_facts.find_one({"_id": c_id})["ageBand"] == "50-59"
+    assert scored(db, b) == before

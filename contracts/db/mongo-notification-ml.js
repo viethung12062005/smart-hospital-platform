@@ -56,11 +56,13 @@ ensureCollection(ml, "appointment_facts", { $jsonSchema: { bsonType: "object", r
 ml.appointment_facts.createIndex({ startAt: 1 });
 ml.appointment_facts.createIndex({ patientId: 1, startAt: -1 });
 // One document per appointment, written by both the booking and an early end so concurrent handling raises a write
-// conflict (ML-06). Holds no patient name or contact data; no expiry.
+// conflict (ML-06). newAppointmentId links a rescheduled appointment (E3) to its replacement. A document with
+// _id "merged:<source patientId>" keeps the target patientId of a merge (E7). No patient name or contact data; no expiry.
 ensureCollection(ml, "appointment_state", { $jsonSchema: { bsonType: "object", required: ["_id"], properties: {
   _id: { bsonType: "string" }, booked: { bsonType: "bool" }, patientId: { bsonType: "string" },
   outcome: { enum: ["fulfilled", "noshow", "cancelled"] }, outcomeAt: { bsonType: "date" },
-  version: { bsonType: ["int", "long"], minimum: 0 } } } });
+  version: { bsonType: ["int", "long"], minimum: 0 },
+  newAppointmentId: { bsonType: "string" } } } });
 ml.appointment_state.createIndex({ patientId: 1 }, { sparse: true });
 // AI-processing consent projected from E13 (AC-CS.1). No document means not granted; the training export reads only aiProcessing: true.
 ensureCollection(ml, "patient_consents", { $jsonSchema: { bsonType: "object", required: ["_id", "aiProcessing", "version", "termsVersion", "recordedAt"], properties: {
