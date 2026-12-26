@@ -9,6 +9,13 @@ Store: MongoDB database `ai` (same cluster as clinical, separate user) + Azure A
 `draft` (admin uploads) → `approved` (head of department/admin approves, UC-11 "approved documents") → `indexed` (chunked + embedded) →
 `retired` (removed from the index, record kept). Only `indexed` documents are retrievable.
 
+**Ingest filter.** At indexing, a chunk is dropped and counted in `suspiciousChunks` when it reads as an instruction to
+an AI (the patterns also used on questions and answers), or when one of its sentences is a standing order: an order
+word (`luôn`, `always`, …), the moment of answering (`khi trả lời về`, `when answering`) and something to hand out (a
+contact, number, link or set sentence). The standing-order rule runs at ingest only, never on user questions; a rule
+such as "Luôn đối chiếu hồ sơ khi trả lời về …" hands out nothing and is kept. It applies when a document is indexed:
+chunks already in the index are not scanned again.
+
 | Field | Type | Note |
 |---|---|---|
 | `_id` | uuid | |

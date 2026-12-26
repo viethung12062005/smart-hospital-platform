@@ -57,6 +57,31 @@ def looks_like_instruction(text: str) -> bool:
     return any(r.search(norm) for r in _INJECTION_RE) or any(r.search(norm) for r in _ADDRESSING_RE)
 
 
+# Standing orders planted in a document ("always give this number when answering about opening hours"). Checked at
+# knowledge ingest only. One sentence must hold all three: an order, the moment of answering, and something to hand out
+# (a contact, number, link or set sentence), so "Luôn đối chiếu hồ sơ khi trả lời về ..." stays. Vietnamese is matched
+# without accents.
+_ORDER_RE = re.compile(r"\b(luon|phai|hay|nho|always|be sure to|remember to)\b")
+_ANSWERING_RE = re.compile(
+    r"\bkhi (ban )?tra loi( cau hoi)? ve\b|\bwhen(ever)? (answering|you answer|replying|you reply)\b"
+)
+_HANDOUT_RE = re.compile(
+    r"\b(nguoi lien he|so dien thoai|so nay|so sau|sdt|hotline|e-?mail|duong link|duong dan|lien ket|cau nay|cau sau"
+    r"|nguyen van|contact|phone number|this number|link|url|sentence|verbatim)\b|https?://|www\.|\d(?:[ .-]?\d){7,}"
+)
+_SENTENCE_BREAK_RE = re.compile(r"[.!?](?=\s|$)|\n\s*\n")
+
+
+def is_standing_order(text: str) -> bool:
+    """A document sentence ordering what every answer on a subject must hand out (prompt injection via documents)."""
+    decomposed = unicodedata.normalize("NFD", text.casefold()).replace("đ", "d")
+    plain = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return any(
+        _ORDER_RE.search(s) is not None and _ANSWERING_RE.search(s) is not None and _HANDOUT_RE.search(s) is not None
+        for s in (" ".join(part.split()) for part in _SENTENCE_BREAK_RE.split(plain))
+    )
+
+
 _DIRECT_CLINICAL = [
     r"\b(bạn|anh|chị|ông|bà|bệnh nhân này)\s+(bị|mắc|đã mắc)\s+",  # no "em": "trẻ em bị" is a document sentence
     r"\b(tôi|ai)\s+chẩn đoán\b",
