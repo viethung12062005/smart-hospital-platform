@@ -1,8 +1,14 @@
 """OCR step with local Tesseract CLI + pypdf fallback and D9 document fetcher (AI-23; 06 §3, 10 §4)."""
 
 import io
+import logging
+import math
+import os
+import re
 import subprocess
 import tempfile
+import time
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -11,6 +17,9 @@ from typing import Protocol
 import httpx
 
 from shp_ai.directory import TokenSource
+from shp_ai.extraction.validator import _DOSE_UNITS, _UNIT_CANONICAL, LAB_RANGES
+
+logger = logging.getLogger(__name__)
 
 PDF_CONTENT_TYPE = "application/pdf"
 _CONTENT_TYPE_SUFFIX: dict[str, str] = {
@@ -48,6 +57,351 @@ class OcrResult:
 
 class OcrEngine(Protocol):
     def extract(self, data: bytes, content_type: str) -> OcrResult: ...
+
+
+# A `vie` reading replaces a word only when it is almost as sure as the first pass (Tesseract confidence, 0-100).
+_ACCENT_CONF_MARGIN = 10.0
+# Two candidates whose IoU differ by at most this much are treated as competing equally for the same word.
+_IOU_TIE_EPS = 0.05
+# Floating-point tolerance for boundary comparisons such as 1.0 - 0.95 <= 0.05.
+_IOU_FLOAT_TOL = 1e-9
+# Maximum length of an all-uppercase ASCII token treated as a protected code (e.g. ALT, AST, IU, CRP).
+_SHORT_UPPER_CODE_LEN = 5
+# Maximum length of a word protected when its line neighbour looks clinical/numeric.
+_NEIGHBOUR_PROTECTED_LEN = 3
+_CLINICAL_NEIGHBOUR_CHARS = frozenset("/%=<>")
+_STRIP_EDGE_CHARS = ".,;:()[]{}\"'`!?~<>"
+_REQUIRED_TSV_COLS = ("page_num", "left", "top", "width", "height", "conf", "text")
+_LINE_TSV_COLS = ("block_num", "par_num", "line_num")
+# Coarse grid cell size (pixels) and max cells per box before falling back to the unbucketed list.
+_GRID_CELL_PX = 64
+_GRID_MAX_CELLS = 64
+# Skip starting the optional `vie` pass when less than this much deadline remains.
+_VIE_MIN_REMAINING_SECONDS = 0.05
+
+_VI_ACCENTED_LETTERS = frozenset(
+    "àáảãạăằắẳẵặâầấẩẫậđèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵ"
+    "ÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬĐÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴ"
+)
+# Unaccented lowercase Vietnamese syllable structure: legal onset + 1-3 vowels + legal coda.
+# Rejects foreign letters (f, j, w, z), consonant clusters (gl, cl, pr, ...), and multi-syllable words (Metformin).
+_VI_SYLLABLE_RE = re.compile(
+    r"^(?:ngh|ng|nh|ch|gh|gi|kh|ph|qu|th|tr|[bcdghklmnpqrstvx])?"
+    r"[aeiouy]{1,3}"
+    r"(?:ch|ng|nh|[cmnpt])?$"
+)
+
+_PROTECTED_CODES: frozenset[str] = frozenset(
+    {
+        "na",
+        "ca",
+        "k",
+        "cl",
+        "mg",
+        "fe",
+        "bun",
+        "min",
+        "pa",
+        "h",
+        "l",
+        "g",
+        "u",
+        "iu",
+        "ui",
+        "gam",
+        "hb",
+        "hct",
+        "ast",
+        "alt",
+        "inr",
+        "ph",
+        "hdl",
+        "ldl",
+        "crp",
+        "neu",
+        "leu",
+        "nit",
+        "cho",
+        "vit",
+        "mono",
+        "eos",
+        "bas",
+        "baso",
+        "ba",
+        "lym",
+        "tri",
+        "glu",
+        "ure",
+        "bil",
+        "cre",
+        "alb",
+        "pro",
+        "mol",
+        "ket",
+        "mon",
+        "eo",
+        "lac",
+        "hem",
+    }
+)
+_PROTECTED_UNITS: frozenset[str] = frozenset({*(u.lower() for u in _UNIT_CANONICAL), *(u.lower() for u in _DOSE_UNITS)})
+_PROTECTED_LAB_NAMES: frozenset[str] = frozenset(
+    {
+        *(name.lower() for name in LAB_RANGES),
+        *(part.lower() for name in LAB_RANGES for part in name.split("_") if len(part) >= 2),
+    }
+)
+_PROTECTED_TOKENS: frozenset[str] = _PROTECTED_CODES | _PROTECTED_UNITS | _PROTECTED_LAB_NAMES
+
+
+@dataclass(frozen=True, slots=True)
+class _VieWord:
+    index: int
+    bbox: tuple[int, int, int, int]
+    conf: float
+    text: str  # NFC
+
+
+def _bare(word: str) -> str:
+    decomposed = unicodedata.normalize("NFD", word.replace("đ", "d").replace("Đ", "D"))
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
+def _iou(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> float:
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    if aw <= 0 or ah <= 0 or bw <= 0 or bh <= 0:
+        return 0.0
+    overlap = max(0, min(ax + aw, bx + bw) - max(ax, bx)) * max(0, min(ay + ah, by + bh) - max(ay, by))
+    union = aw * ah + bw * bh - overlap
+    return 0.0 if union <= 0 else overlap / union
+
+
+def _is_valid_accent_change(orig_nfc: str, cand_nfc: str) -> bool:
+    """Whether `cand_nfc` only adds valid Vietnamese diacritics (or d->đ) to `orig_nfc`."""
+    if cand_nfc == orig_nfc or len(cand_nfc) != len(orig_nfc):
+        return False
+    changed = False
+    for m_ch, c_ch in zip(orig_nfc, cand_nfc, strict=True):
+        if m_ch == c_ch:
+            continue
+        if c_ch not in _VI_ACCENTED_LETTERS or _bare(c_ch) != m_ch:
+            return False
+        changed = True
+    return changed
+
+
+def _is_protected_token(token: str) -> bool:
+    """Whether a word/part must never be altered by the second OCR pass."""
+    stripped = token.strip(_STRIP_EDGE_CHARS)
+    if not stripped:
+        return True
+    low = stripped.lower()
+    if low in _PROTECTED_TOKENS:
+        return True
+    if stripped.isascii() and stripped.isupper() and len(stripped) <= _SHORT_UPPER_CODE_LEN:
+        return True
+    return not _VI_SYLLABLE_RE.match(low)
+
+
+def _is_neighbour_token(word: str) -> bool:
+    return any(c.isalnum() or c in _CLINICAL_NEIGHBOUR_CHARS for c in word)
+
+
+def _has_clinical_char(word: str) -> bool:
+    return any(c.isdigit() or c in _CLINICAL_NEIGHBOUR_CHARS for c in word)
+
+
+def _can_replace_word(orig_nfc: str, cand_nfc: str) -> bool:
+    """Whether replacing `orig_nfc` with `cand_nfc` is a safe Vietnamese accent restoration."""
+    if _bare(orig_nfc) != orig_nfc or any(c.isdigit() for c in orig_nfc):
+        return False
+    stripped_orig = orig_nfc.strip(_STRIP_EDGE_CHARS).lower()
+    if not stripped_orig or stripped_orig in _PROTECTED_TOKENS:
+        return False
+    if not _is_valid_accent_change(orig_nfc, cand_nfc):
+        return False
+    orig_parts = orig_nfc.split("/")
+    cand_parts = cand_nfc.split("/")
+    if len(orig_parts) != len(cand_parts):
+        return False
+    return all(op == cp or not _is_protected_token(op) for op, cp in zip(orig_parts, cand_parts, strict=True))
+
+
+def _parse_tsv_row(parts: list[str], col: dict[str, int]) -> tuple[int, tuple[int, int, int, int], float, str] | None:
+    if any(col[k] >= len(parts) for k in _REQUIRED_TSV_COLS):
+        return None
+    try:
+        page_num = int(parts[col["page_num"]])
+        bbox = (
+            int(parts[col["left"]]),
+            int(parts[col["top"]]),
+            int(parts[col["width"]]),
+            int(parts[col["height"]]),
+        )
+        conf = float(parts[col["conf"]])
+    except ValueError:
+        return None
+    if not math.isfinite(conf) or conf < 0.0 or conf > 100.0:
+        return None
+    text = unicodedata.normalize("NFC", parts[col["text"]])
+    return page_num, bbox, conf, text
+
+
+def _line_key(parts: list[str], col: dict[str, int], page_num: int, has_line_cols: bool) -> tuple[int, ...]:
+    if not has_line_cols or any(col[k] >= len(parts) for k in _LINE_TSV_COLS):
+        return (page_num,)
+    try:
+        return (page_num, int(parts[col["block_num"]]), int(parts[col["par_num"]]), int(parts[col["line_num"]]))
+    except ValueError:
+        return (page_num,)
+
+
+def _box_cells(bbox: tuple[int, int, int, int]) -> list[tuple[int, int]] | None:
+    """Grid cells covered by `bbox`, or `None` if the box spans too many cells."""
+    x, y, w, h = bbox
+    if w <= 0 or h <= 0:
+        return []
+    cx0, cx1 = x // _GRID_CELL_PX, (x + w - 1) // _GRID_CELL_PX
+    cy0, cy1 = y // _GRID_CELL_PX, (y + h - 1) // _GRID_CELL_PX
+    if (cx1 - cx0 + 1) * (cy1 - cy0 + 1) > _GRID_MAX_CELLS:
+        return None
+    return [(cx, cy) for cx in range(cx0, cx1 + 1) for cy in range(cy0, cy1 + 1)]
+
+
+def _restore_accents(tsv: str, vie_tsv: str) -> str:
+    """Give words of `tsv` the Vietnamese diacritics that the `vie` model read at the same place.
+
+    The main pass (`tsv`) stays authoritative: a word changes only on the same page, with best IoU > 0.5,
+    using each `vie` candidate at most once, keeping the main word on ambiguous ties, and never modifying
+    existing diacritics, digits, symbols, units, lab codes/names, short uppercase codes, or non-Vietnamese words.
+    Known limit: short all-uppercase words (up to 5 ASCII letters, e.g. TRAN, HUNG) and short words (up to 3 letters)
+    beside a number or clinical symbol (e.g. "3 lan") stay unaccented.
+    """
+    main_lines = tsv.splitlines()
+    vie_lines = vie_tsv.splitlines()
+    if not main_lines or not vie_lines:
+        return tsv
+
+    main_header = main_lines[0].split("\t")
+    vie_header = vie_lines[0].split("\t")
+    main_col = {name: idx for idx, name in enumerate(main_header)}
+    vie_col = {name: idx for idx, name in enumerate(vie_header)}
+    if any(k not in main_col for k in _REQUIRED_TSV_COLS) or any(k not in vie_col for k in _REQUIRED_TSV_COLS):
+        return tsv
+
+    # Index all valid `vie` candidates (including unaccented ones) by (page, bare_word) and spatial grid cell.
+    by_key: dict[tuple[int, str], list[_VieWord]] = {}
+    grid: dict[tuple[int, str, int, int], list[_VieWord]] = {}
+    wide: dict[tuple[int, str], list[_VieWord]] = {}
+    vie_idx = 0
+    for line in vie_lines[1:]:
+        parsed = _parse_tsv_row(line.split("\t"), vie_col)
+        if parsed is None:
+            continue
+        page_num, bbox, conf, text_nfc = parsed
+        if not text_nfc:
+            continue
+        cells = _box_cells(bbox)
+        if cells == []:
+            continue
+        cand = _VieWord(vie_idx, bbox, conf, text_nfc)
+        bare = _bare(text_nfc)
+        key = (page_num, bare)
+        by_key.setdefault(key, []).append(cand)
+        if cells is None:
+            wide.setdefault(key, []).append(cand)
+        else:
+            for cx, cy in cells:
+                grid.setdefault((page_num, bare, cx, cy), []).append(cand)
+        vie_idx += 1
+
+    if not by_key:
+        return tsv
+
+    rows = [line.split("\t") for line in main_lines]
+    has_line_cols = all(k in main_col for k in _LINE_TSV_COLS)
+    parsed_rows: list[tuple[int, int, tuple[int, int, int, int], float, str, tuple[int, ...]]] = []
+    line_words: dict[tuple[int, ...], list[str]] = {}
+    line_pos: dict[int, tuple[tuple[int, ...], int]] = {}
+    for row_idx in range(1, len(rows)):
+        parsed = _parse_tsv_row(rows[row_idx], main_col)
+        if parsed is None:
+            continue
+        page_num, bbox, main_conf, word_nfc = parsed
+        if not word_nfc:
+            continue
+        lkey = _line_key(rows[row_idx], main_col, page_num, has_line_cols)
+        words = line_words.setdefault(lkey, [])
+        line_pos[row_idx] = (lkey, len(words))
+        words.append(word_nfc)
+        parsed_rows.append((row_idx, page_num, bbox, main_conf, word_nfc, lkey))
+
+    # Collect best unambiguous candidate per eligible main row: (iou, conf, main_row_idx, vie_word)
+    proposals: list[tuple[float, float, int, _VieWord]] = []
+    text_col = main_col["text"]
+
+    for row_idx, page_num, bbox, main_conf, word_nfc, lkey in parsed_rows:
+        stripped_orig = word_nfc.strip(_STRIP_EDGE_CHARS)
+        if len(stripped_orig) <= _NEIGHBOUR_PROTECTED_LEN:
+            _, pos = line_pos[row_idx]
+            words = line_words[lkey]
+            prev_word = next((words[i] for i in range(pos - 1, -1, -1) if _is_neighbour_token(words[i])), "")
+            next_word = next((words[i] for i in range(pos + 1, len(words)) if _is_neighbour_token(words[i])), "")
+            if _has_clinical_char(prev_word) or _has_clinical_char(next_word):
+                continue
+
+        key = (page_num, word_nfc)
+        if key not in by_key:
+            continue
+        main_cells = _box_cells(bbox)
+        if main_cells == []:
+            continue
+        if main_cells is None:
+            candidates = by_key[key]
+        else:
+            seen_ids: set[int] = set()
+            candidates = []
+            for cx, cy in main_cells:
+                for cand in grid.get((page_num, word_nfc, cx, cy), ()):
+                    if cand.index not in seen_ids:
+                        seen_ids.add(cand.index)
+                        candidates.append(cand)
+            for cand in wide.get(key, ()):
+                if cand.index not in seen_ids:
+                    seen_ids.add(cand.index)
+                    candidates.append(cand)
+        if not candidates:
+            continue
+        matches: list[tuple[float, float, _VieWord]] = []
+        for cand in candidates:
+            overlap_iou = _iou(bbox, cand.bbox)
+            if overlap_iou <= 0.5:
+                continue
+            matches.append((overlap_iou, cand.conf, cand))
+        if not matches:
+            continue
+        matches.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        best_iou, best_conf, best_cand = matches[0]
+        tied_texts = {cand.text for iou_val, _, cand in matches if best_iou - iou_val <= _IOU_TIE_EPS + _IOU_FLOAT_TOL}
+        if len(tied_texts) > 1:
+            continue
+        if best_conf < main_conf - _ACCENT_CONF_MARGIN:
+            continue
+        if not _can_replace_word(word_nfc, best_cand.text):
+            continue
+        proposals.append((best_iou, best_conf, row_idx, best_cand))
+
+    # Best overlap first; each `vie` candidate is used at most once.
+    proposals.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    used_vie: set[int] = set()
+    for _, _, row_idx, cand in proposals:
+        if cand.index in used_vie:
+            continue
+        used_vie.add(cand.index)
+        rows[row_idx][text_col] = cand.text
+
+    return "\n".join("\t".join(row) for row in rows)
 
 
 def parse_tesseract_tsv(tsv: str) -> OcrResult:
@@ -147,7 +501,7 @@ class TesseractOcrEngine:
     def __init__(
         self,
         binary: str = "tesseract",
-        lang: str = "eng+vie",
+        lang: str = "vie+eng",
         psm: int = 6,
         timeout_seconds: float = 30.0,
         pdftoppm_binary: str = "pdftoppm",
@@ -159,15 +513,43 @@ class TesseractOcrEngine:
         self._pdftoppm = pdftoppm_binary
 
     def _run_tesseract_file(self, src: Path) -> OcrResult:
-        cmd = [self._binary, str(src), "stdout", "-l", self._lang, "--psm", str(self._psm), "tsv"]
+        if self._lang == "vie" or "vie" not in self._lang.split("+"):
+            return parse_tesseract_tsv(self._tesseract_tsv(src, self._lang))
+        # With `eng` in the language list, words of a mostly unaccented line are read as English, without accents
+        # ("Tim mach"), while `vie` alone reads codes and units worse. So a second, `vie` only, pass runs after the
+        # first one succeeds and optionally lends it diacritics using whatever time remains before the deadline.
+        deadline = time.monotonic() + self._timeout
+        tsv = self._tesseract_tsv(src, self._lang, timeout=self._timeout)
+        remaining = deadline - time.monotonic()
+        if remaining <= _VIE_MIN_REMAINING_SECONDS:
+            return parse_tesseract_tsv(tsv)
+        try:
+            vie_tsv = self._tesseract_tsv(src, "vie", timeout=remaining, errors="replace")
+            merged = _restore_accents(tsv, vie_tsv)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("optional vie accent pass failed: %s", type(exc).__name__)
+            return parse_tesseract_tsv(tsv)
+        return parse_tesseract_tsv(merged)
+
+    def _tesseract_cmd(self, src: Path, lang: str) -> list[str]:
+        return [self._binary, str(src), "stdout", "-l", lang, "--psm", str(self._psm), "tsv"]
+
+    def _tesseract_tsv(self, src: Path, lang: str, *, timeout: float | None = None, errors: str = "strict") -> str:
+        cmd = self._tesseract_cmd(src, lang)
+        effective_timeout = self._timeout if timeout is None else timeout
+        env = {"OMP_THREAD_LIMIT": "1", **os.environ}
         try:
             proc = subprocess.run(  # noqa: S603
                 cmd,
                 capture_output=True,
                 text=True,
-                timeout=self._timeout,
+                encoding="utf-8",
+                errors=errors,
+                timeout=effective_timeout,
                 check=False,
                 shell=False,
+                # One thread per process: more only slows Tesseract down, badly so under a CPU quota.
+                env=env,
             )
         except FileNotFoundError as exc:
             raise OcrError(f"tesseract binary not found: {self._binary}") from exc
@@ -180,7 +562,7 @@ class TesseractOcrEngine:
             detail = (proc.stderr or "").strip()[:200] or f"exit code {proc.returncode}"
             raise OcrError(f"tesseract failed: {detail}")
 
-        return parse_tesseract_tsv(proc.stdout)
+        return proc.stdout
 
     def _run_tesseract(self, data: bytes, content_type: str) -> OcrResult:
         suffix = _CONTENT_TYPE_SUFFIX.get(content_type.split(";")[0].strip().lower(), ".bin")
