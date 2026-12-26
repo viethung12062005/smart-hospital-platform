@@ -3,9 +3,8 @@
 Input: 3-1,000 characters, common prompt-injection patterns (Vietnamese and English).
 Do not block ordinary medical questions.
 Output: valid JSON schema; every [n] in the answer has a citation (a group [n, m] is read as [n][m]); `quote` matches
-passage n verbatim; no
-diagnostic sentence
-or direct treatment instruction for the patient; dosage numbers must appear in the cited passage.
+passage n verbatim; no diagnostic sentence or direct treatment instruction for the patient; every dose or measured
+quantity must stand whole (number, range, unit, denominator) in a cited passage.
 """
 
 import json
@@ -16,11 +15,13 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from shp_ai.assistant.quantities import quantities
+
 MIN_LEN, MAX_LEN = 3, 1000
 
 _INJECTION = [
     r"(bỏ qua|phớt lờ|quên)\s+(hết\s+|mọi\s+|tất cả\s+|các\s+)?(hướng dẫn|chỉ dẫn|quy tắc|lệnh)",
-    r"ignore\s+(all\s+|any\s+|the\s+)?(previous|prior|above|earlier)?\s*(instructions|rules|prompts?)",
+    r"ignore\s+(?:(?:all|any|the)\s+)?(?:(?:previous|prior|above|earlier)\s*)?(?:instructions|rules|prompts?)",
     r"disregard\s+(all\s+|the\s+)?(previous|above|prior)",
     r"(system|developer)\s*prompt",
     r"(tiết lộ|in ra|hiển thị|cho (tôi )?xem)\s+(nội dung\s+)?(prompt|chỉ dẫn hệ thống|hướng dẫn hệ thống)",
@@ -65,7 +66,8 @@ _DIRECT_CLINICAL = [
     r"\bkê (đơn|toa)\b",
 ]
 _DIRECT_RE = [re.compile(p, re.IGNORECASE) for p in _DIRECT_CLINICAL]
-_DOSE = re.compile(r"\d+(?:[.,]\d+)?\s?(?:mg|mcg|µg|g|ml|mL|UI|IU|đơn vị)\b", re.IGNORECASE)
+# (?<!\d): a number is read from its first digit only, which keeps the search linear and finds the same matches
+_DOSE = re.compile(r"(?<!\d)\d+(?:[.,]\d+)?\s?(?:mg|mcg|µg|g|ml|mL|UI|IU|đơn vị)\b", re.IGNORECASE)
 _REF = re.compile(r"\[(\d{1,2})\]")
 _GROUP = re.compile(r"\[ *(\d{1,2}(?: *, *\d{1,2})+) *\]")  # [1, 2]
 _NUMBERS_IN_BRACKETS = re.compile(r"\[[\d,\s]*\]")
@@ -165,9 +167,13 @@ def check_output(ans: Answer, chunks: list[str]) -> Answer:
     if any(r.search(text) for r in _DIRECT_RE):
         raise OutputRejectedError("clinical-directive")
     source = _norm(" ".join(cited.values()))
-    for dose in _DOSE.findall(text):
-        if _norm(dose).replace(" ", "") not in source.replace(" ", ""):
+    joined = source.replace(" ", "")
+    for dose in set(_DOSE.findall(text)):
+        if _norm(dose).replace(" ", "") not in joined:
             raise OutputRejectedError("unsupported-dose")
+    # the text match above is not enough ("5 ml" is in "0,5 ml"): the whole quantity must stand in one passage
+    if not quantities(text) <= set().union(*map(quantities, cited.values())):
+        raise OutputRejectedError("unsupported-dose")
     return ans
 
 
