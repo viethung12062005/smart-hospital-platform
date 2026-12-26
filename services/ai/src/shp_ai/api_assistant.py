@@ -262,7 +262,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                         yield _ev("token", {"text": ev.text})
                     elif isinstance(ev, ResetEvent):
                         shown = False
-                        usage.STREAM_RESETS.labels(reason=ev.reason).inc()
+                        usage.STREAM_RESETS.labels(reason=ev.reason, rule=ev.rule).inc()
                         yield _ev("reset", {})
                     else:
                         apply_retired_notice(d, body, scope, res)

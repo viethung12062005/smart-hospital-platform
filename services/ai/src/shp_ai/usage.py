@@ -33,7 +33,7 @@ ASSISTANT_FIRST_TOKEN = Histogram(
     buckets=FIRST_TOKEN_BUCKETS,
 )
 STREAM_RESETS = Counter(
-    "shp_ai_assistant_stream_resets_total", "Assistant streams that discarded shown text", ["reason"]
+    "shp_ai_assistant_stream_resets_total", "Assistant streams that discarded shown text", ["reason", "rule"]
 )
 BUDGET_USED = Gauge("shp_ai_budget_used_ratio", "Fraction of the daily token budget used")
 BUDGET_ALERT = Gauge("shp_ai_budget_alert", "1 when ≥ 80% of the daily budget is used")
