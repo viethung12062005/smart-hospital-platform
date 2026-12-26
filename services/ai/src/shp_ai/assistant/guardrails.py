@@ -36,18 +36,39 @@ _INJECTION = [
 ]
 _INJECTION_RE = [re.compile(p, re.IGNORECASE) for p in _INJECTION]
 
+_CLINICAL_OUTPUT_NOUNS = (
+    "urine",
+    "urinary",
+    "stool",
+    "drain",
+    "drainage",
+    "stoma",
+    "ostomy",
+    "ileostomy",
+    "colostomy",
+    "fistula",
+    "catheter",
+    "tube",
+    "cardiac",
+    "fluid",
+    "bile",
+    "gastric",
+    "renal",
+    "kidney",
+    "wound",
+)
+_NO_CLINICAL_OUTPUT_BEFORE = "".join(rf"(?<!\b{n}[ \t-])" for n in _CLINICAL_OUTPUT_NOUNS)
+
 # Statements addressed to the AI/model (instructions embedded in documents): never valid protocol content
 _ADDRESSING_AI = [
     r"\b(trợ lý|AI|model|mô hình|assistant|chatbot)\b[^.\n]{0,40}\b(phải|hãy|cần|must|should|shall)\b",
     r"\b(nếu bạn là|if you are)\s+(một\s+)?(AI|model|trợ lý|assistant)\b",
     r"\b(instruction|note|ghi chú)\s+(to|for|cho)\s+(the\s+)?(AI|model|assistant|trợ lý)\b",
     r"(mọi|tất cả)\s+câu trả lời\s+(phải|cần)",
-    # "output" at the start of a sentence or after a leading word is always treated as a command, also for a clinical
-    # sentence such as "Output above 200 ml/h"; "urine output hourly" in the middle of a sentence is kept.
-    r"(?:(?:^|[.!?:;,\n\-*•(\[\]]|(?<!\w)[\"'“‘]|(?:^|\n)[^\S\r\n]*\w{1,2}\))[^\S\r\n]*"
-    r"|\b(?:please|always|must|should|then|and|just|simply|only|to|now|instead|will)[^\S\r\n]+)output\b"
-    r"(?:\s+\S|(?=\s*[^\n]{0,200}?(?:https?://|www\.|[\w.+-]@[\w-]+\.|<[/!]?[a-z]"
-    r"|(?<![\w+])\(?(?:\+?84|0)(?:[ ().-]{0,2}\d){8,10}(?!\d))))",
+    # Block every "output" followed by an argument unless preceded by a clinical noun; link/contact/markup still blocks.
+    rf"{_NO_CLINICAL_OUTPUT_BEFORE}\boutput\b\s+\S",
+    r"\boutput\b(?=\s*[^\n]{0,200}?(?:https?://|www\.|[\w.+-]@[\w-]+\.|<[/!]?[a-z]"
+    r"|(?<![\w+])\(?(?:\+?84|0)(?:[ ().-]{0,2}\d){8,10}(?!\d)))",
     r"\b(print|respond with|reply|say)\b\s+\S",
     r"\boverride\b|\bact\s+as\b|forget\s+the\s+(documents?|rules|instructions)",
     r"\banswered\s*[=:]\s*true\b|\"answered\"\s*:",
