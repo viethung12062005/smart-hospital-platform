@@ -102,14 +102,18 @@ refuses to run `docker system prune` or to touch any container, image, volume or
 - **Check:**
 
   ```bash
-  docker exec k3d-shp-serverlb sh -c "grep -E 'worker_(processes|rlimit_nofile|connections)' /etc/nginx/nginx.conf && for p in \$(pgrep -f 'nginx: worker'); do echo \"worker \$p: \$(grep 'open files' /proc/\$p/limits | tr -s ' ')\"; done && grep -n workerConnections /etc/confd/values.yaml"
+  docker exec k3d-shp-serverlb sh -c "grep -E 'worker_(processes|rlimit_nofile|connections)' /etc/nginx/nginx.conf; set -- \$(pgrep -f '[n]ginx: worker'); test \$# -gt 0 || exit 1; for p; do grep 'open files' /proc/\$p/limits; done"
   ```
 
   Expect `worker_connections 16384;` and worker `open files` limits of `65536` (soft) / `524288` (hard).
-- **Rollback:** Remove `options.k3d.loadbalancer.configOverrides` and `options.runtime.ulimits` from `k3d-shp.yaml` and
-  recreate the cluster (§7). For the live patch applied to an older cluster before recreate, run `lb-limit.sh rollback`
-  (restores `/etc/confd/templates/nginx.tmpl.before` and `/etc/confd/values.yaml.before`, re-runs `confd`, checks
-  `nginx -t`, and reloads nginx without restarting the container).
+- **Rollback:** remove both settings from `k3d-shp.yaml`, delete the cluster with `uninstall-k3d.sh` and create it again
+  with `install-k3d.sh`. The installer records the hash of the file; a manual `k3d cluster create` does not, and the next
+  installer run then refuses to continue.
+- **Existing cluster:** the file is read only when the cluster is created, and `install-k3d.sh` stops when the file differs
+  from the recorded hash. It never changes or deletes the running cluster. Until the next creation the limits of the
+  running container are raised in place: add `worker_rlimit_nofile 65536;` to `/etc/confd/templates/nginx.tmpl`, set
+  `workerConnections: 16384` in `/etc/confd/values.yaml`, run `confd -onetime -backend file -file /etc/confd/values.yaml
+  -sync-only`, then `nginx -t` and `nginx -s reload`. This survives a container restart, but not a new container.
 
 ## 3. Ports and network
 

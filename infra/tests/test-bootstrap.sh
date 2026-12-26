@@ -325,7 +325,8 @@ with open(sys.argv[1], encoding="utf-8") as fh:
 
 opts = cfg["options"]
 overrides = opts["k3d"]["loadbalancer"]["configOverrides"]
-assert "settings.workerConnections=16384" in overrides, f"missing workerConnections override: {overrides!r}"
+workers = [o for o in overrides if o.lower().startswith("settings.workerconnections=")]
+assert workers == ["settings.workerConnections=16384"], f"expected exactly one workerConnections override: {overrides!r}"
 
 ulimits = opts["runtime"]["ulimits"]
 nofile = [u for u in ulimits if u.get("name") == "nofile"]
