@@ -870,13 +870,14 @@ def test_validator_normalizes_blood_pressure_dosage_and_vietnamese_wbc_unit() ->
     assert dose.unit == "mg"
 
 
-def test_default_llm_config_uses_gemini_2_5_flash_fallback() -> None:
+def test_default_llm_config_uses_gemini_3_5_flash_lite_free_tier_fallback() -> None:
     from shp_ai.llm_config import DEFAULT
 
     for task_name, cfg in DEFAULT["tasks"].items():
         gemini_steps = [s for s in cfg["chain"] if s["provider"] == "gemini"]
         assert gemini_steps, f"{task_name} missing gemini fallback"
-        assert all(s["model"] == "gemini-2.5-flash" for s in gemini_steps)
+        assert all(s["model"] == "gemini-3.5-flash-lite" for s in gemini_steps)
+    assert DEFAULT["pricing"]["gemini"] == [0.0, 0.0]  # free tier
 
 
 def test_validator_blood_pressure_bounds_match_clinical_vital_signs() -> None:

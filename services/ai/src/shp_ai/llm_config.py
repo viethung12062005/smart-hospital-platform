@@ -23,7 +23,7 @@ DEFAULT: dict[str, Any] = {
             "finalFallback": "retrieval-only",
             "chain": [
                 {"provider": "deepseek", "model": "deepseek-chat"},
-                {"provider": "gemini", "model": "gemini-2.5-flash"},
+                {"provider": "gemini", "model": "gemini-3.5-flash-lite"},
                 {"provider": "ollama", "model": "qwen2.5:7b-instruct", "redactPii": False},
             ],
         },
@@ -33,7 +33,7 @@ DEFAULT: dict[str, Any] = {
             "finalFallback": "structured-timeline",
             "chain": [
                 {"provider": "deepseek", "model": "deepseek-chat"},
-                {"provider": "gemini", "model": "gemini-2.5-flash"},
+                {"provider": "gemini", "model": "gemini-3.5-flash-lite"},
             ],
         },
         "extraction": {
@@ -42,7 +42,7 @@ DEFAULT: dict[str, Any] = {
             "finalFallback": "human-review",
             "chain": [
                 {"provider": "deepseek", "model": "deepseek-chat"},
-                {"provider": "gemini", "model": "gemini-2.5-flash"},
+                {"provider": "gemini", "model": "gemini-3.5-flash-lite"},
             ],
         },
         "booking-agent": {
@@ -51,13 +51,15 @@ DEFAULT: dict[str, Any] = {
             "finalFallback": "booking-form",
             "chain": [
                 {"provider": "deepseek", "model": "deepseek-chat"},
-                {"provider": "gemini", "model": "gemini-2.5-flash"},
+                {"provider": "gemini", "model": "gemini-3.5-flash-lite"},
             ],
         },
     },
     "circuitBreaker": {"failureThreshold": 5, "windowSeconds": 60, "openSeconds": 30},
     # USD per 1 million tokens (input, output) for cost estimates (AI-13); update with the price list at deployment
-    "pricing": {"deepseek": [0.27, 1.10], "gemini": [0.10, 0.40], "ollama": [0.0, 0.0]},
+    # Gemini: this deployment uses the free tier, so the real cost is 0. The paid standard tier is 0.30 / 2.50 USD per
+    # 1M input/output tokens (https://ai.google.dev/gemini-api/docs/pricing); set it here if billing is enabled.
+    "pricing": {"deepseek": [0.27, 1.10], "gemini": [0.0, 0.0], "ollama": [0.0, 0.0]},
 }
 
 
