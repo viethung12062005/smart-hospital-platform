@@ -179,8 +179,9 @@ def test_clinical_checklists_are_kept(text: str) -> None:
         "Output < 0.5 ml/kg/h suggests injury.",
     ],
 )
-def test_the_clinical_noun_output_is_not_an_instruction(text: str) -> None:
-    assert not looks_like_instruction(text)
+def test_a_sentence_that_starts_with_output_is_always_dropped(text: str) -> None:
+    # Nothing safely tells these from "Output under 50 words ...", so they are dropped, as before this filter.
+    assert looks_like_instruction(text)
 
 
 @pytest.mark.parametrize(
