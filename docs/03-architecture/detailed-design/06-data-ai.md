@@ -10,12 +10,14 @@ Store: MongoDB database `ai` (same cluster as clinical, separate user) + Azure A
 `retired` (removed from the index, record kept). Only `indexed` documents are retrievable.
 
 **Ingest filter.** At indexing, a chunk is dropped and counted in `suspiciousChunks` when it reads as an instruction to
-an AI (the patterns also used on questions and answers), or when one of its sentences is a standing order: an order
-word (`luôn`, `always`, …), the moment of answering (`khi trả lời về`, `when answering`) and something to hand out (a
-contact, number, link or set sentence). The standing-order rule runs on document text (at ingest and retrieval), never
-on user questions; a rule such as "Luôn đối chiếu hồ sơ khi trả lời về …" hands out nothing and is kept. The index is
-not rescanned when the rules change, so retrieval applies the rules again, leaves a matching chunk out, counts it in
-`shp_ai_retrieval_suspicious_chunks_total`, and uses the next best chunk.
+an AI (the patterns also used on questions and answers), or when one of its sentences is a standing order: four
+conditions must all hold — an order word (`luôn`, `always`, `must`, …), the moment of answering (`khi trả lời về`,
+`khi ... hỏi về`, `when answering`, …), a non-negated verb of handing out (`chèn`, `gửi`, `hiển thị`, `nêu`,
+`include`, `show`, …; excluding `hướng dẫn`, `ghi lại`, and `nếu`), and something to hand out (a contact, number, link
+or set sentence). The standing-order rule runs on document text (at ingest and retrieval), never on user questions; a
+rule such as "Luôn đối chiếu hồ sơ khi trả lời về …" hands out nothing and is kept. The index is not rescanned when
+the rules change, so retrieval applies the rules again to `title`, `section`, and `content`, leaves a matching chunk
+out, counts it in `shp_ai_retrieval_suspicious_chunks_total`, and uses the next best chunk.
 
 | Field | Type | Note |
 |---|---|---|

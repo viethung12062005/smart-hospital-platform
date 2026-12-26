@@ -61,7 +61,9 @@ class Retrieved:
 
 def addresses_the_assistant(chunk: IndexedChunk) -> bool:
     """Same rule as knowledge ingest. Repeated here because stored chunks are not rescanned when the rule changes."""
-    return looks_like_instruction(chunk.content) or is_standing_order(chunk.content)
+    return any(
+        looks_like_instruction(part) or is_standing_order(part) for part in (chunk.title, chunk.section, chunk.content)
+    )
 
 
 def retrieve(index: SearchIndex, embedder: Embedder, query: str, scope: Scope, k: int = TOP_K) -> Retrieved:
