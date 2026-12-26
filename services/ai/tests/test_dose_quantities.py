@@ -225,6 +225,14 @@ def test_long_answers_are_fast(answer: str) -> None:
         ("37 độ", "Nhiệt độ 37°F."),
         ("37 độ F", "Nhiệt độ 37 độ."),
         ("37°F", "Nhiệt độ 37°C."),
+        ("37°C", "Liều 37°C–100 độ F."),
+        ("100 độ F", "Liều 37°C–100 độ F."),
+        ("5 mg × 2 000", "Liều 5 mg × 2."),
+        ("5 mg × 2–3", "Liều 5 mg × 2."),
+        ("5 mg", "Liều 5 mg*2."),
+        ("5 mg", "Liều 5 mg *hai lần."),
+        ("5 mg ×" + " " * 200 + "(3)", "Liều 5 mg ×" + " " * 200 + "(2)."),
+        ("5 mg ×" + " " * 200 + "(2)", "Liều 5 mg ×" + " " * 200 + "(2)."),
     ],
 )
 def test_compound_quantity_is_not_the_plain_one(answer: str, source: str) -> None:
@@ -251,6 +259,11 @@ def test_compound_quantity_is_not_the_plain_one(answer: str, source: str) -> Non
         ("5 mg/lít", "Liều 5 mg/L."),
         ("5 mg/kg", "Liều 5 mg∕kg."),
         ("5 mg/0.5 l", "Liều 5 mg/0,5 l."),
+        ("5 mg × 2 000", "Liều 5 mg × 2 000."),
+        ("5 mg × 2–3", "Liều 5 mg × 2–3."),
+        ("37°C–100 độ F", "Liều 37°C–100 độ F."),
+        ("5 mg", "Liều 5 mg *sau ăn*."),
+        ("5 mg*2", "Liều 5 mg*2."),
     ],
 )
 def test_the_same_compound_quantity_passes(answer: str, source: str) -> None:
@@ -263,9 +276,31 @@ def test_a_three_digit_group_in_a_denominator_keeps_its_mark() -> None:
 
 @pytest.mark.parametrize(
     "piece",
-    ["mỗi", "trên ", "mỗi ", "/1 000", "/1 ", " ", "(a", "a x ", "axa", "× ", "/(", "1-", "- ", "\n", "độ ", "**"],
+    [
+        "mỗi",
+        "trên ",
+        "mỗi ",
+        "/1 000",
+        "/1 ",
+        " ",
+        "(a",
+        "a x ",
+        "axa",
+        "× ",
+        "/(",
+        "1-",
+        "- ",
+        "\n",
+        "độ ",
+        "**",
+        "m²·",
+        "m³·",
+        "m2·",
+        "½",
+        "*a ",
+    ],
 )
-@pytest.mark.parametrize("head", ["5 mg/", "5 mg/(", "5 mg ×", "5 (mg"])
+@pytest.mark.parametrize("head", ["5 mg/", "5 mg/(", "5 mg ×", "5 (mg", "5 mg *"])
 def test_time_grows_linearly(head: str, piece: str) -> None:
     def seconds(n: int) -> float:
         text = head + piece * n + "z"

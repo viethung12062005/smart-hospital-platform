@@ -66,8 +66,10 @@ passage: number or range, unit and denominator (`5 mg` does not match `0,5 mg`, 
 volume, `UI`/`IU`, `đơn vị`, `%`, `mmol`, `mEq`, `mmHg`, temperature, dose forms (`viên`, `giọt`, `gói`, ...), counts,
 times, age and length; a unit may stand in brackets (`5 (mg)`). A denominator is a word with an optional number or range
 (`/1 500 ml`, `/12-24 giờ`), or such terms in brackets (`/(kg·ngày)`). A product or quotient is part of the quantity
-(`5 mg × 2` is not `5 mg`). When the sign is not followed by a number or a readable denominator, the quantity is
-incomplete and equals only the same sign with the same rest of the line.
+(`5 mg × 2` is not `5 mg`, and a multiplier keeps its whole thousands group or range, so `5 mg × 2 000` and `5 mg × 2–3`
+are not `5 mg × 2`). When the sign is not followed by a number or a readable denominator, the quantity is incomplete and
+equals only the same sign with the same rest of the line; if that remainder is longer than 200 characters, the quantity
+matches nothing and is rejected.
 
 Spellings of one unit (`gam`/`g`, `lít`/`l`, `phần trăm`/`%`, `mg mỗi kg`/`mg/kg`), in the unit or the denominator, are
 equal, as are the division signs and fullwidth digits and punctuation. `°C` and `°F` differ; a bare `độ` or `°` is read as

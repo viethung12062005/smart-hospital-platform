@@ -9,7 +9,9 @@ whose right side cannot be read marks the token as incomplete: it equals only th
 import re
 import unicodedata
 
-_DIGIT = r"[\d½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]"
+_FRAC = r"½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞"
+_DIGIT = rf"[\d{_FRAC}]"
+_LETTER = rf"[^\W\d_²³{_FRAC}]"
 _NUMBER = re.compile(rf"{_DIGIT}+(?:[.,·⋅]{_DIGIT}+)*")
 _UNITS = (
     r"mg|mcg|µg|μg|microgam|microgram|miligam|milligram|gam|gram|g|kg|ml|mililít|mililit|lít|lit|l|ui|iu|đơn\s+vị|đv"
@@ -19,7 +21,7 @@ _UNITS = (
 # a denominator is "[number or range] word", or such terms in brackets: /kg, /5 ml, /1 500 ml, /12-24 giờ, /(kg·ngày)
 _RANGE = r"[-‐‑‒–—―−~]|đến|tới|to"
 _AMOUNT = rf"{_DIGIT}+(?:[.,]{_DIGIT}+)?(?:\s\d{{3}}(?!\d))*"
-_TERM = rf"(?:{_AMOUNT}(?:\s*(?:{_RANGE})\s*{_AMOUNT})?\s*)?[^\W\d_]+[23²³]?"
+_TERM = rf"(?:{_AMOUNT}(?:\s*(?:{_RANGE})\s*{_AMOUNT})?\s*)?{_LETTER}+[23²³]?"
 # a letter x separates two terms only between spaces: otherwise it is part of a word
 _GROUP = rf"\(\s*{_TERM}(?:(?:\s*[/×*·⋅.]\s*|\s+x\s+){_TERM})*\s*\)"
 # "mg mỗi kg" is /kg
@@ -56,7 +58,12 @@ _SAME_UNIT = {
         for scale in ("c", "f", "celsius", "fahrenheit")
     },
 }
-_KINDS = ({"mg", "mcg", "µg", "g", "kg"}, {"ml", "l"}, {"giây", "phút", "giờ", "ngày", "tuần", "tháng", "năm"})
+_KINDS = (
+    {"mg", "mcg", "µg", "g", "kg"},
+    {"ml", "l"},
+    {"giây", "phút", "giờ", "ngày", "tuần", "tháng", "năm"},
+    {"°c", "°f"},
+)
 # between two numbers of one quantity; after a number without a unit a line may break before the sign, unless the
 # sign is a list bullet ("- ", "* ")
 _JOIN = re.compile(rf"\s*({_RANGE}|[x×*·⋅÷/+±])\s*", re.IGNORECASE)
@@ -65,9 +72,11 @@ _AFTER_UNIT = re.compile(
     r"(?:\s*(đến|tới|to|[×÷/])|[^\S\n]*([-‐‑‒–—―−~x*·⋅]))\s*",
     re.IGNORECASE,
 )
-# a product or quotient sign with no number after it: the quantity cannot be read completely
+# a product or quotient sign with no number after it: the quantity cannot be read completely.
+# Markdown emphasis `*word*` (no space inside either `*`) is not a multiplication.
 _OPEN_SIGN = re.compile(
-    rf"(?:\s*[×÷/]|[^\S\n]*(?:[·⋅]|\*(?=[^\S\n]*[\w(\[])|x(?![^\W\d_])))(?!\s*{_DIGIT})", re.IGNORECASE
+    rf"(?:\s*[×÷/]|[^\S\n]*(?:[·⋅]|\*(?!(?:[^\s*](?:[^*\n]*[^\s*])?)\*)(?=[^\S\n]*[\w(\[])|x(?![^\W\d_])))(?!\s*{_DIGIT})",
+    re.IGNORECASE,
 )
 _SCALE = ("x", "/", "÷", "·", "⋅")  # joiners that stay in the token when no unit follows
 # fullwidth digits and punctuation, division signs and degree signs, each as its usual character
@@ -127,9 +136,23 @@ def _joiner(text: str, gap_start: int, start: int, number: str, previous: str, s
     return "x" if sign in "x×*" else sign
 
 
-def _spelled(text: str, end: int) -> str:
-    """The rest of the line after `end`, without citation numbers: what an incomplete token carries."""
-    rest = text[end : end + 200].lstrip().split("\n")[0]
+class _Unreadable(str):
+    """A quantity whose unreadable remainder exceeded the limit; it equals no other token."""
+
+    __slots__ = ()
+
+    def __eq__(self, other: object) -> bool:
+        return False
+
+    def __hash__(self) -> int:
+        return object.__hash__(self)
+
+
+def _spelled(text: str, end: int) -> str | None:
+    """The rest of the line after `end`, without citation numbers, or None if it exceeds 200 characters."""
+    rest = text[end:].split("\n", 1)[0].lstrip()
+    if len(rest) > 200:
+        return None
     return " ".join(re.sub(r"\[[\d, ]*\]", "", rest).split()).rstrip(" .,;:!?")
 
 
@@ -146,15 +169,17 @@ def quantities(text: str) -> set[str]:
     parts: list[tuple[str, str, str]] = []  # the quantity being read
     end = 0  # end of the last number with its unit
     name = False
-    incomplete = ""
+    incomplete: str | None = ""
 
     def flush() -> None:
         nonlocal incomplete
         if any(unit for _, _, unit in parts):
-            # numbers after the last unit are not part of the quantity, except factors and divisors
-            while not parts[-1][2] and parts[-1][0] not in _SCALE:
-                parts.pop()
-            found.add(_token(parts) + incomplete)
+            # numbers after the last unit are not part of the quantity, except factors/divisors and their groups/ranges
+            last_unit = max(i for i, (_, _, unit) in enumerate(parts) if unit)
+            if not any(j in _SCALE for j, _, _ in parts[last_unit + 1 :]):
+                del parts[last_unit + 1 :]
+            token = _token(parts)
+            found.add(_Unreadable(token + "?") if incomplete is None else token + incomplete)
         parts.clear()
         incomplete = ""
 
@@ -193,6 +218,7 @@ def quantities(text: str) -> set[str]:
             number = number.replace(",", ".")
         parts.append((joiner or "", number, unit))
         if _OPEN_SIGN.match(text, end):
-            incomplete = "?" + _spelled(text, end)
+            rest = _spelled(text, end)
+            incomplete = None if rest is None else "?" + rest
     flush()
     return found
