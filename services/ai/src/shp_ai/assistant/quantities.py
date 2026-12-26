@@ -96,6 +96,10 @@ _SCALE = ("x", "/", "÷", "·", "⋅")  # joiners that stay in the token when no
 _SAME_CHAR = str.maketrans(
     {**{chr(c): chr(c - 0xFEE0) for c in range(0xFF01, 0xFF5F)}, "∕": "/", "⁄": "/", "º": "°", "℃": "°c", "℉": "°f"}
 )
+# neither a middle dot that starts a list item (but "· 200" with no unit is a factor) nor the "X"
+# of "X-quang" or "X-ray" is a multiplication sign
+_DOT_BULLET = re.compile(r"^[^\S\n]*[·⋅][^\S\n]+(?![\d.,]++[^\S\n]*+(?![^\W\d_]|[°%‐‑‒–-]))", re.MULTILINE)
+_X_RAY = re.compile(r"(?<!\w)x[^\S\n]*[-‐‑‒–]?[^\S\n]*(?=(?:quang|rays?)(?!\w))")
 _HIDDEN_IN_NUMBER = re.compile(r"(?<=[\d.,])[\u00ad\u200b-\u200f\u2060-\u2064\ufeff]+(?=[\d.,])")
 
 
@@ -104,6 +108,8 @@ def _prepare(text: str) -> str:
     t = re.sub(r"[\"“”'‘’`]|\*\*", "", t)  # quotes and Markdown bold
     t = re.sub(r"(?<!\w)_+|(?<!_)_+(?!\w)", "", t)  # Markdown emphasis: "_5 mg_/kg"
     t = _HIDDEN_IN_NUMBER.sub("", t)  # "2,<zero width>5" is 2,5, not 5
+    t = _DOT_BULLET.sub("- ", t)
+    t = _X_RAY.sub("x", t)
     return "".join(" " if unicodedata.category(c) == "Cf" else c for c in t)
 
 
