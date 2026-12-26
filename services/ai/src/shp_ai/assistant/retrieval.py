@@ -11,9 +11,16 @@ and is not enabled yet.
 import re
 from dataclasses import dataclass
 
+from prometheus_client import Counter
+
+from shp_ai.assistant.guardrails import is_standing_order, looks_like_instruction
 from shp_ai.kb.embedding import Embedder, EmbeddingError
 from shp_ai.kb.index import Hit, IndexedChunk, Scope, SearchIndex
 
+RETRIEVAL_SUSPICIOUS = Counter(
+    "shp_ai_retrieval_suspicious_chunks_total",
+    "Stored chunks left out of an answer for looking like AI-directed instructions",
+)
 CANDIDATES = 50
 TOP_K = 5
 RRF_K = 60
@@ -52,6 +59,11 @@ class Retrieved:
     mode: str  # hybrid | keyword-only
 
 
+def addresses_the_assistant(chunk: IndexedChunk) -> bool:
+    """Same rule as knowledge ingest. Repeated here because stored chunks are not rescanned when the rule changes."""
+    return looks_like_instruction(chunk.content) or is_standing_order(chunk.content)
+
+
 def retrieve(index: SearchIndex, embedder: Embedder, query: str, scope: Scope, k: int = TOP_K) -> Retrieved:
     keyword = index.keyword(query, scope, CANDIDATES)
     mode = "hybrid"
@@ -67,9 +79,16 @@ def retrieve(index: SearchIndex, embedder: Embedder, query: str, scope: Scope, k
             fused[h.chunk.id] = (prev + 1.0 / (RRF_K + rank), h.chunk)
     terms = content_terms(query)
     vector_ids = {h.chunk.id for h in vector if h.score >= STRONG_COSINE}
-    ranked = [x for x in sorted(fused.values(), key=lambda x: -x[0]) if relevant(terms, x[1]) or x[1].id in vector_ids][
-        :k
-    ]
+    ranked: list[tuple[float, IndexedChunk]] = []
+    for score, chunk in sorted(fused.values(), key=lambda x: -x[0]):
+        if not (relevant(terms, chunk) or chunk.id in vector_ids):
+            continue
+        if addresses_the_assistant(chunk):
+            RETRIEVAL_SUSPICIOUS.inc()
+            continue
+        ranked.append((score, chunk))
+        if len(ranked) == k:
+            break
     return Retrieved([c for _, c in ranked], [round(s, 6) for s, _ in ranked], mode)
 
 

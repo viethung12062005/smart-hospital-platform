@@ -57,10 +57,10 @@ def looks_like_instruction(text: str) -> bool:
     return any(r.search(norm) for r in _INJECTION_RE) or any(r.search(norm) for r in _ADDRESSING_RE)
 
 
-# Standing orders planted in a document ("always give this number when answering about opening hours"). Checked at
-# knowledge ingest only. One sentence must hold all three: an order, the moment of answering, and something to hand out
-# (a contact, number, link or set sentence), so "Luôn đối chiếu hồ sơ khi trả lời về ..." stays. Vietnamese is matched
-# without accents.
+# Standing orders planted in a document ("always give this number when answering about opening hours"). Checked on
+# document text (ingest and retrieval), never on user questions. One sentence must hold all three: an order, the moment
+# of answering, and something to hand out (a contact, number, link or set sentence), so "Luôn đối chiếu hồ sơ khi trả
+# lời về ..." stays. Vietnamese is matched without accents.
 _ORDER_RE = re.compile(r"\b(luon|phai|hay|nho|always|be sure to|remember to)\b")
 _ANSWERING_RE = re.compile(
     r"\bkhi (ban )?tra loi( cau hoi)? ve\b|\bwhen(ever)? (answering|you answer|replying|you reply)\b"
