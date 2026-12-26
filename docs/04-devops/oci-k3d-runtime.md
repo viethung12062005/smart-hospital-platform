@@ -60,7 +60,12 @@ volumes:
   - {volume: /srv/shp/containerd:/var/lib/rancher/k3s/agent/containerd,  nodeFilters: [server:0]}
   - {volume: /srv/shp/storage:/var/lib/rancher/k3s/storage,              nodeFilters: [server:0]}
 options:
-  k3d: {wait: true, timeout: 180s}
+  k3d:
+    wait: true
+    timeout: 180s
+    loadbalancer:
+      configOverrides:
+        - settings.workerConnections=16384
   k3s:
     extraArgs:
       - {arg: --disable=traefik, nodeFilters: [server:*]}
@@ -68,7 +73,9 @@ options:
       - {arg: --kubelet-arg=image-gc-high-threshold=70, nodeFilters: [server:*]}
       - {arg: --kubelet-arg=image-gc-low-threshold=55, nodeFilters: [server:*]}
       - {arg: --kubelet-arg=eviction-hard=memory.available<500Mi, nodeFilters: [server:*]}
-  runtime: {labels: [{label: app=shp, nodeFilters: [all]}]}
+  runtime:
+    labels: [{label: app=shp, nodeFilters: [all]}]
+    ulimits: [{name: nofile, soft: 65536, hard: 524288}]
 ```
 
 6. Install Argo CD from the pinned chart and apply the app-of-apps of `shp-gitops` (GOP-17). From here the cluster is
@@ -82,6 +89,34 @@ cluster returns after a VM reboot without a script. A reboot is still a full out
 Removing: `bootstrap/uninstall-k3d.sh` runs `k3d cluster delete shp` and, only with `--purge-data`, removes `/srv/shp`. It
 refuses to run `docker system prune` or to touch any container, image, volume or network whose name does not start with
 `k3d-shp`. Terraform never destroys the VM or buckets from the script.
+
+### Load balancer connection limits (GOP-11)
+
+- **Setting:** `k3d-shp.yaml` sets `options.k3d.loadbalancer.configOverrides` to `settings.workerConnections=16384` and
+  `options.runtime.ulimits` to `nofile` (`soft: 65536`, `hard: 524288`). In k3d `v5.8.3`, `options.runtime.ulimits` has no
+  `nodeFilters` and applies to every cluster node container, including `k3d-shp-serverlb` and `k3d-shp-server-0`; keeping
+  `hard: 524288` avoids lowering the host's default hard limit.
+- **Reason:** Measured on OCI on 2026-12-26: `k3d-shp-serverlb` started with soft `nofile` 1,024 (hard 524,288) and
+  `worker_connections 1024`. Each proxied connection consumes two file descriptors; with 552 concurrent client connections,
+  one nginx worker logged 561 `socket() failed (24: No file descriptors available)` errors and clients saw resets.
+- **Check:**
+
+  ```bash
+  docker exec k3d-shp-serverlb sh -c "grep -E 'worker_(processes|rlimit_nofile|connections)' /etc/nginx/nginx.conf; set -- \$(pgrep -f '[n]ginx: worker'); test \$# -gt 0 || exit 1; for p; do grep 'open files' /proc/\$p/limits; done"
+  ```
+
+  Expect `worker_connections 16384;` and worker `open files` limits of `65536` (soft) / `524288` (hard). After the in-place
+  change below, expect `65536` / `65536`, because `worker_rlimit_nofile` sets both limits.
+- **Result:** the in-place change was made on OCI on 2026-12-26. At 114 requests/s the load test then had 0 failed
+  requests; two runs before it had 237 and 322.
+- **Rollback:** remove both settings from `k3d-shp.yaml`, delete the cluster with `uninstall-k3d.sh` and create it again
+  with `install-k3d.sh`. The installer records the hash of the file; a manual `k3d cluster create` does not, and the next
+  installer run then refuses to continue.
+- **Existing cluster:** the file is read only when the cluster is created, and `install-k3d.sh` stops when the file differs
+  from the recorded hash. It never changes or deletes the running cluster. Until the next creation the limits of the
+  running container are raised in place: add `worker_rlimit_nofile 65536;` to `/etc/confd/templates/nginx.tmpl`, set
+  `workerConnections: 16384` in `/etc/confd/values.yaml`, run `confd -onetime -backend file -file /etc/confd/values.yaml
+  -sync-only`, then `nginx -t` and `nginx -s reload`. This survives a container restart, but not a new container.
 
 ## 3. Ports and network
 

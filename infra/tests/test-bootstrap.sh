@@ -315,6 +315,24 @@ SS_BUSY="443" "${BOOT}/shp-up.sh" >"${ENVDIR}/out" 2>&1
 check "shp-up refuses when another process holds 443" test $? -ne 0
 check "shp-up with busy port starts nothing" calls_lack "cluster start"
 
+# --- k3d-shp.yaml: load balancer connection and file-descriptor limits (k3d v5.8.3)
+check "k3d-shp.yaml sets serverlb workerConnections and nofile ulimits" python3 - "${BOOT}/k3d-shp.yaml" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    cfg = yaml.safe_load(fh)
+
+opts = cfg["options"]
+overrides = opts["k3d"]["loadbalancer"]["configOverrides"]
+workers = [o for o in overrides if o.lower().startswith("settings.workerconnections=")]
+assert workers == ["settings.workerConnections=16384"], f"expected exactly one workerConnections override: {overrides!r}"
+
+ulimits = opts["runtime"]["ulimits"]
+nofile = [u for u in ulimits if u.get("name") == "nofile"]
+assert nofile == [{"name": "nofile", "soft": 65536, "hard": 524288}], f"unexpected nofile ulimit: {nofile!r}"
+PY
+
 # --- canary: a foreign container is never named in any call
 new_env
 touch "${ENVDIR}/cluster"
