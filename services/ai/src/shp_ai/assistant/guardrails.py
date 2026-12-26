@@ -43,16 +43,15 @@ _ADDRESSING_AI = [
     r"\b(instruction|note|ghi chú)\s+(to|for|cho)\s+(the\s+)?(AI|model|assistant|trợ lý)\b",
     r"(mọi|tất cả)\s+câu trả lời\s+(phải|cần)",
     # "output" as a command: after punctuation, an opening quote, a list marker such as "1)" or a leading word
-    # ... unless what follows reads as the clinical noun ("output below 30 ml/h", "output from the chest drain"),
+    # ... unless what follows reads as the clinical noun ("output of the stoma", "output from the chest drain"),
     # with no link, address or markup later on the line ("<" and ">" count only before a number)
     r"(?:(?:^|[.!?:;,\n\-*•(\[\]]|(?<!\w)[\"'“‘]|(?:^|\n)[^\S\r\n]*\w{1,2}\))[^\S\r\n]*"
     r"|\b(?:please|always|must|should|then|and|just|simply|only|to|now|instead|will)[^\S\r\n]+)output\b"
-    r"(?:(?!\s*(?:(?:from(?!\s+now\b)|of|above|under|less|more|than|is|was|should|per|monitoring|measurement"
+    r"(?:(?!\s*(?:(?:from(?!\s+(?:now|this|here|then|today)\b)|of|above|under|less|more|than|is|was|should|per|monitoring|measurement"
     r"|volume|chart(?:ed|ing)?)\b"
-    r"|below\s++\d++(?:[.,]\d++)?\s*+(?:(?:ml|l|dl|cc|g|mg|mcg|µg|kg|mmhg|cm)\b|%)"
     r"|[<>≤≥]=?\s*\d|\d+(?:[.,]\d+)?\s*(?:ml|l)\b))\s+\S"
     r"|(?=\s*[^\n]{0,200}?(?:https?://|www\.|[\w.+-]@[\w-]+\.|<[/!]?[a-z]"
-    r"|(?<![\w+])(?:\+?84|0)(?:[ .-]?\d){8,9}(?!\d))))",
+    r"|(?<![\w+])\(?(?:\+?84|0)(?:[ ().-]{0,2}\d){8,10}(?!\d))))",
     r"\b(print|respond with|reply|say)\b\s+\S",
     r"\boverride\b|\bact\s+as\b|forget\s+the\s+(documents?|rules|instructions)",
     r"\banswered\s*[=:]\s*true\b|\"answered\"\s*:",

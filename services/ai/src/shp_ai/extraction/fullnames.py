@@ -7,6 +7,7 @@ bounded length, so the time is linear in the length of the text.
 
 import re
 import unicodedata
+from bisect import bisect_left
 from collections.abc import Sequence
 
 from shp_ai.extraction.names import _CLINICAL_TERMS, _LEADING_CLINICAL_TERMS, _UNACCENTED_STATE_RE, _fold
@@ -215,6 +216,8 @@ def _starts_clinical(words: list[str]) -> bool:
     state = _UNACCENTED_STATE_RE.match(_fold(text))
     if state is None or state[0].split()[0] in _NAME_LIKE_STATES:
         return False
+    if not text.isascii() and state[0] in _NAME_LIKE_PLAIN:
+        return False
     return " " in state[0] or state[0] == "khong"  # "không" is no name
 
 
@@ -239,9 +242,10 @@ def _known_spans(text: str, known: Sequence[str]) -> list[tuple[int, int]]:
             if not parsed.matches(match.group(0)):
                 continue
             start, end = match.start(), match.end()
-            if not any(start < e and end > s for s, e in spans):
-                spans.append((start, end))
-    spans.sort()
+            idx = bisect_left(spans, (start, end))
+            if (idx > 0 and spans[idx - 1][1] > start) or (idx < len(spans) and spans[idx][0] < end):
+                continue
+            spans.insert(idx, (start, end))
     return spans
 
 
