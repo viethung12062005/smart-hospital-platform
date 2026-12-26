@@ -91,11 +91,13 @@ the image on every change (`svc-ml` job `container-train`); pushing to ACR and t
 ## Serving, monitoring and retraining (US-064, US-065, US-073, US-074)
 
 ```
-scheduling ─E1/E2/E3/E5, clinical E7─► consumer (inbox, 1 transaction) ─► appointment_facts, patient_stats
+scheduling ─E1/E2/E3/E5, clinical E7─► consumer (inbox, 1 transaction) ─► appointment_facts, appointment_state, patient_stats
                                           └─► score production (+ shadow candidate) ─► predictions + outbox E10
 02:00 VN  monitor: 7-day PSI (features from predictions) + 14-day live AUC ─► metric ─► retrain_requests
 Job       retrain: lock ─► Parquet snapshot 24 months (hash) ─► pipeline + gates ─► candidate alias (never production)
 ```
+
+E3 stores `newAppointmentId` in the `appointment_state` of the old appointment. When a booking arrives after its reschedule, `consumer.py` copies `channel` and `ageBand` along these links and scores a pending replacement with a future start again only if they differ (under the same model version the stored prediction is overwritten; an E10 event that was already sent is not withdrawn). E7 leaves `merged:<sourcePatientId>` in the same collection, so events delivered after a merge are recorded under the target patient.
 
 | Command | Task |
 |---|---|
