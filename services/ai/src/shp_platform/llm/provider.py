@@ -8,18 +8,26 @@ to switch models.
 Streaming (`stream`): the same request with `stream: true`; the adapter yields each text delta as it arrives and
 ends with one `Completion` (full text, usage). A failure after the first delta raises the same `LlmError`, so the
 router can tell the caller to discard what was shown and switch models.
+
+Gemini thought signatures (AI-34): Gemini 3 answers HTTP 400 when a function call of the current turn comes back
+without its signature, which travels in `tool_calls[i].extra_content.google.thought_signature`. It is opaque: never
+log or store it. Only a provider built with `thought_signatures=True` sends it.
+https://docs.cloud.google.com/vertex-ai/generative-ai/docs/thought-signatures
 """
 
 import json
 import time
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol, runtime_checkable
 
 import httpx
 
 Role = Literal["system", "user", "assistant", "tool"]
 ErrorKind = Literal["timeout", "rate-limited", "server", "auth-error", "bad-request", "invalid-response"]
+
+# documented value that skips the check, for a call Gemini did not generate (here: made by a fallback's other model)
+_NO_SIGNATURE = "skip_thought_signature_validator"
 
 
 @dataclass(frozen=True)
@@ -37,6 +45,7 @@ class ToolCall:
     id: str
     name: str
     arguments: str  # raw JSON returned by the model; the caller does json.loads and validates (never trust blindly)
+    thought_signature: str | None = field(default=None, repr=False)  # Gemini only; repr=False keeps it out of logs
 
 
 @dataclass(frozen=True)
@@ -96,24 +105,34 @@ class OpenAICompatibleProvider:
         external: bool,
         http: httpx.Client | None = None,
         clock: Callable[[], float] = time.monotonic,
+        thought_signatures: bool = False,  # True for Gemini
     ) -> None:
         self.name = name
         self.external = external
+        self._thought_signatures = thought_signatures
         self._clock = clock
         self._url = base_url.rstrip("/") + "/chat/completions"
         self._headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         self._http = http or httpx.Client()
 
-    @staticmethod
-    def _wire_message(m: ChatMessage) -> dict[str, object]:
+    def _wire_message(self, m: ChatMessage) -> dict[str, object]:
         out: dict[str, object] = {"role": m.role, "content": m.content}
         if m.tool_call_id:
             out["tool_call_id"] = m.tool_call_id
         if m.tool_calls:
-            out["tool_calls"] = [
-                {"id": t.id, "type": "function", "function": {"name": t.name, "arguments": t.arguments}}
-                for t in m.tool_calls
-            ]
+            calls: list[dict[str, object]] = []
+            for i, t in enumerate(m.tool_calls):
+                call: dict[str, object] = {
+                    "id": t.id,
+                    "type": "function",
+                    "function": {"name": t.name, "arguments": t.arguments},
+                }
+                # Gemini requires one on the first call of each assistant message; parallel calls after it have none
+                signature = t.thought_signature or (_NO_SIGNATURE if i == 0 else None)
+                if self._thought_signatures and signature:
+                    call["extra_content"] = {"google": {"thought_signature": signature}}
+                calls.append(call)
+            out["tool_calls"] = calls
         return out
 
     def complete(
@@ -161,7 +180,12 @@ class OpenAICompatibleProvider:
             raise LlmError("invalid-response", self.name)
         try:
             tool_calls = tuple(
-                ToolCall(id=c["id"], name=c["function"]["name"], arguments=c["function"]["arguments"])
+                ToolCall(
+                    id=c["id"],
+                    name=c["function"]["name"],
+                    arguments=c["function"]["arguments"],
+                    thought_signature=_thought_signature(c),
+                )
                 for c in raw_calls
             )
         except (KeyError, TypeError) as exc:
@@ -254,6 +278,14 @@ class OpenAICompatibleProvider:
         if not isinstance(content, str):
             raise LlmError("invalid-response", self.name)
         return content, served
+
+
+def _thought_signature(call: dict[str, object]) -> str | None:
+    """`extra_content.google.thought_signature` of a returned tool call; None when absent or not a string."""
+    value: object = call
+    for key in ("extra_content", "google", "thought_signature"):
+        value = value.get(key) if isinstance(value, dict) else None
+    return value if isinstance(value, str) and value else None
 
 
 def _as_int(value: object, default: int) -> int:
