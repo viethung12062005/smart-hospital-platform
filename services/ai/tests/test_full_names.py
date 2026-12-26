@@ -1,6 +1,7 @@
 """Unlabelled full names are masked in assistant questions and passages (AIP-14). Names are synthetic."""
 
 import unicodedata
+from typing import Literal
 
 import pytest
 
@@ -103,7 +104,7 @@ from shp_platform.pii import Redactor
     ],
 )
 @pytest.mark.parametrize("form", ["NFC", "NFD"])
-def test_a_full_name_without_a_label_is_masked(text: str, name: str, form: str) -> None:
+def test_a_full_name_without_a_label_is_masked(text: str, name: str, form: Literal["NFC", "NFD"]) -> None:
     written = unicodedata.normalize(form, text)
     pii = _known_pii(None, [written])
     assert pii is not None and name in pii["PERSON"]
@@ -121,7 +122,7 @@ def test_a_full_name_without_a_label_is_masked(text: str, name: str, form: str) 
     ],
 )
 @pytest.mark.parametrize("form", ["NFC", "NFD"])
-def test_all_caps_line_masks_name_with_trailing_words(text: str, name: str, form: str) -> None:
+def test_all_caps_line_masks_name_with_trailing_words(text: str, name: str, form: Literal["NFC", "NFD"]) -> None:
     """On an all-caps line trailing uppercase words may be absorbed, but every syllable of the name is masked."""
     written = unicodedata.normalize(form, text)
     pii = _known_pii(None, [written])
@@ -140,7 +141,9 @@ def test_all_caps_line_masks_name_with_trailing_words(text: str, name: str, form
     ],
 )
 @pytest.mark.parametrize("form", ["NFC", "NFD"])
-def test_extract_full_names_handles_zero_width_and_unaccented_caps(text: str, name: str, form: str) -> None:
+def test_extract_full_names_handles_zero_width_and_unaccented_caps(
+    text: str, name: str, form: Literal["NFC", "NFD"]
+) -> None:
     extracted = extract_full_names(unicodedata.normalize(form, text))
     assert any(name in item for item in extracted)
 
