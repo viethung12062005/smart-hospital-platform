@@ -231,6 +231,26 @@ def test_long_answers_are_fast(answer: str) -> None:
         ("5 mg × 2–3", "Liều 5 mg × 2."),
         ("5 mg", "Liều 5 mg*2."),
         ("5 mg", "Liều 5 mg *hai lần."),
+        *(
+            pair
+            for marked in (
+                "5 mg *hai lần*",
+                "5 mg *x 2*",
+                "5 mg ***hai lần***",
+                "5 mg *hai **lần***",
+                "5 mg *hai lần* × 3",
+                "5 mg/kg½",
+                "5 mg/kg½ ngày",
+                "5 mg/m²½",
+                "5 mg½",
+            )
+            for pair in (("5 mg", f"Liều {marked}."), (marked, "Liều 5 mg."))
+        ),
+        ("5 mg/kg", "Liều 5 mg/kg½."),
+        ("5 mg/kg½", "Liều 5 mg/kg."),
+        ("5 mg/m²", "Liều 5 mg/m²½."),
+        # emphasis after a dose is not told apart from a multiplier: a wrong rejection, on purpose
+        ("5 mg", "Liều 5 mg *sau ăn*."),
         ("5 mg ×" + " " * 200 + "(3)", "Liều 5 mg ×" + " " * 200 + "(2)."),
         ("5 mg ×" + " " * 200 + "(2)", "Liều 5 mg ×" + " " * 200 + "(2)."),
     ],
@@ -262,7 +282,6 @@ def test_compound_quantity_is_not_the_plain_one(answer: str, source: str) -> Non
         ("5 mg × 2 000", "Liều 5 mg × 2 000."),
         ("5 mg × 2–3", "Liều 5 mg × 2–3."),
         ("37°C–100 độ F", "Liều 37°C–100 độ F."),
-        ("5 mg", "Liều 5 mg *sau ăn*."),
         ("5 mg*2", "Liều 5 mg*2."),
     ],
 )
@@ -315,8 +334,23 @@ def test_time_grows_linearly(head: str, piece: str) -> None:
     assert seconds(16000) < 24 * seconds(2000) + 0.005
 
 
-@pytest.mark.parametrize("piece", ["5 mg × a ", "5 mg/(1 g ", "1 mg x "])
+@pytest.mark.parametrize("piece", ["5 mg × a ", "5 mg/(1 g ", "1 mg x ", "6 mg × hai "])
 def test_many_quantities_grow_linearly(piece: str) -> None:
-    started = time.perf_counter()
-    quantities(piece * 4000)
-    assert time.perf_counter() - started < 1
+    def seconds(n: int) -> float:
+        best = float("inf")
+        for _ in range(3):
+            started = time.perf_counter()
+            quantities(piece * n)
+            best = min(best, time.perf_counter() - started)
+        return best
+
+    # eight times the text: linear is about 8 times the time, quadratic about 64
+    assert seconds(16000) < 24 * seconds(2000) + 0.005
+
+
+def test_an_unreadable_quantity_equals_nothing() -> None:
+    (a,), (b,) = quantities("5 mg/kg½"), quantities("5 mg/kg½")
+    assert a != b
+    assert not a == b
+    assert {a} - {b} == {a}
+    assert b not in {a: 1}

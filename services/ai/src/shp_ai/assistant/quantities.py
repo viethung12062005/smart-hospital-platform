@@ -27,7 +27,7 @@ _GROUP = rf"\(\s*{_TERM}(?:(?:\s*[/×*·⋅.]\s*|\s+x\s+){_TERM})*\s*\)"
 # "mg mỗi kg" is /kg
 _PER_KG = r"(?:trên\s+(?:mỗi\s+)?|mỗi\s+)(?=kg(?![^\W\d_]))"
 _UNIT = re.compile(
-    rf"\s*(?P<open>[(\[]\s*)?({_UNITS})(?![^\W\d_])"
+    rf"\s*(?P<open>[(\[]\s*)?({_UNITS})(?![^\W\d_{_FRAC}])"
     rf"((?:\s*(?:/(?:\s*{_PER_KG})?|{_PER_KG})\s*(?:{_GROUP}|{_TERM}))*)"
     r"(?(open)(?:\s*[)\]])?)",  # "5 (mg)"
     re.IGNORECASE,
@@ -72,12 +72,14 @@ _AFTER_UNIT = re.compile(
     r"(?:\s*(đến|tới|to|[×÷/])|[^\S\n]*([-‐‑‒–—―−~x*·⋅]))\s*",
     re.IGNORECASE,
 )
-# a product or quotient sign with no number after it: the quantity cannot be read completely.
-# Markdown emphasis `*word*` (no space inside either `*`) is not a multiplication.
+# a product or quotient sign with no number after it: the quantity cannot be read completely. Markdown emphasis is not
+# told apart from a multiplication, because a multiplier can be emphasised too (`5 mg *hai lần*`)
 _OPEN_SIGN = re.compile(
-    rf"(?:\s*[×÷/]|[^\S\n]*(?:[·⋅]|\*(?!(?:[^\s*](?:[^*\n]*[^\s*])?)\*)(?=[^\S\n]*[\w(\[])|x(?![^\W\d_])))(?!\s*{_DIGIT})",
+    rf"(?:\s*[×÷/]|[^\S\n]*(?:[·⋅]|\*(?=[^\S\n]*[\w(\[])|x(?![^\W\d_])))(?!\s*{_DIGIT})",
     re.IGNORECASE,
 )
+# a digit or fraction glued to a denominator that is already complete ("/kg½"), or a fraction glued to a unit
+_GLUED = re.compile(rf"{_DIGIT}|[²³]")
 _SCALE = ("x", "/", "÷", "·", "⋅")  # joiners that stay in the token when no unit follows
 # fullwidth digits and punctuation, division signs and degree signs, each as its usual character
 _SAME_CHAR = str.maketrans(
@@ -137,12 +139,15 @@ def _joiner(text: str, gap_start: int, start: int, number: str, previous: str, s
 
 
 class _Unreadable(str):
-    """A quantity whose unreadable remainder exceeded the limit; it equals no other token."""
+    """A quantity that cannot be read or compared safely; it equals no other token."""
 
     __slots__ = ()
 
     def __eq__(self, other: object) -> bool:
         return False
+
+    def __ne__(self, other: object) -> bool:
+        return True
 
     def __hash__(self) -> int:
         return object.__hash__(self)
@@ -150,7 +155,7 @@ class _Unreadable(str):
 
 def _spelled(text: str, end: int) -> str | None:
     """The rest of the line after `end`, without citation numbers, or None if it exceeds 200 characters."""
-    rest = text[end:].split("\n", 1)[0].lstrip()
+    rest = text[end : end + 201].split("\n", 1)[0]  # a bounded slice keeps many open signs linear
     if len(rest) > 200:
         return None
     return " ".join(re.sub(r"\[[\d, ]*\]", "", rest).split()).rstrip(" .,;:!?")
@@ -217,7 +222,9 @@ def quantities(text: str) -> set[str]:
         if re.fullmatch(r"\d+,\d{1,2}", number):
             number = number.replace(",", ".")
         parts.append((joiner or "", number, unit))
-        if _OPEN_SIGN.match(text, end):
+        if unit_match and (unit_match[3] or text[end : end + 1] in _FRAC) and _GLUED.match(text, end):
+            incomplete = None
+        if incomplete is not None and _OPEN_SIGN.match(text, end):
             rest = _spelled(text, end)
             incomplete = None if rest is None else "?" + rest
     flush()
