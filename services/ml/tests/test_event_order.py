@@ -1,6 +1,8 @@
 """US-064 (ML-06): a booking that arrives after the end of its appointment is never pending and never scored."""
 
+import itertools
 import uuid
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -163,6 +165,135 @@ def test_merge_between_the_end_and_the_late_booking(env: tuple[Any, NoShowConsum
     assert db.patient_stats.find_one({"_id": src}) is None
 
 
+def _norm_fact(doc: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in doc.items()}
+
+
+def _norm_stats(doc: dict[str, Any] | None) -> dict[str, Any]:
+    if doc is None:
+        return {}
+    return {k: v for k, v in doc.items() if k != "updatedAt"}
+
+
+def _booked_at(patient: str, appt: str, start: Any, booked_at: Any | None = None) -> dict[str, Any]:
+    e = booked(patient, appt)
+    e["data"]["start"] = iso(start)
+    e["data"]["end"] = iso(start + timedelta(minutes=15))
+    if booked_at is not None:
+        e["data"]["bookedAt"] = iso(booked_at)
+    return e
+
+
+def _status_at(patient: str, appt: str, new: str, changed_at: Any) -> dict[str, Any]:
+    e = status(patient, appt, new)
+    e["data"]["changedAt"] = iso(changed_at)
+    return e
+
+
+@pytest.mark.parametrize("kind", ["noshow", "fulfilled"])
+def test_last_stat_timestamp_matches_in_both_orders(mongo_uri: str, registry: FileRegistry, kind: str) -> None:
+    field = "lastNoshowAt" if kind == "noshow" else "lastVisitAt"
+    start_at = NOW
+    changed_at = NOW + timedelta(hours=1)
+    pid, appt = "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000002"
+    b = _booked_at(pid, appt, start_at)
+    s = _status_at(pid, appt, kind, changed_at)
+    results = {}
+    for order in ("booked-first", "end-first"):
+        client, db = fresh_db(mongo_uri, f"ml_{uuid.uuid4().hex[:8]}")
+        ensure_schema(db)
+        holder = ModelHolder(registry, shadow_enabled=False)
+        holder.refresh()
+        c = NoShowConsumer(client, db, holder, consent_checker=StaticConsentChecker(allow_all=True))
+        for e in [s, b] if order == "end-first" else [b, s]:
+            c.handle(e)
+            c.handle(e)
+        results[order] = (
+            _norm_fact(db.appointment_facts.find_one({"_id": appt})),
+            _norm_stats(db.patient_stats.find_one({"_id": pid})),
+        )
+    booked_fact, booked_stats = results["booked-first"]
+    end_fact, end_stats = results["end-first"]
+    assert booked_stats[field] == start_at
+    assert end_stats[field] == start_at
+    assert end_fact == booked_fact
+    assert end_stats == booked_stats
+
+
+@pytest.mark.parametrize("kind", ["noshow", "fulfilled"])
+@pytest.mark.parametrize(
+    ("a2_start_offset", "a2_changed_offset", "seq", "expected_offset"),
+    [
+        # Newer appointment A2 already ended at 11:00; late E1 for A1 (start 09:00, changed 10:00) must not pull back.
+        (120, 180, ("e5_a1", "e1_a2", "e5_a2", "e1_a1"), 120),
+        # Older A1 has changedAt 10:00 > A2's startAt 09:30; once A1's E1 arrives, value must become 09:30, not 10:00.
+        (30, 45, ("e5_a1", "e1_a2", "e5_a2", "e1_a1"), 30),
+        # Both end-first, older booked first: final value must be A2's startAt 09:30.
+        (30, 120, ("e5_a1", "e5_a2", "e1_a1", "e1_a2"), 30),
+    ],
+    ids=["newer-not-pulled-back", "older-changed-after-newer-start", "both-end-first"],
+)
+def test_last_stat_timestamp_with_multiple_appointments(
+    mongo_uri: str,
+    registry: FileRegistry,
+    kind: str,
+    a2_start_offset: int,
+    a2_changed_offset: int,
+    seq: tuple[str, ...],
+    expected_offset: int,
+) -> None:
+    field = "lastNoshowAt" if kind == "noshow" else "lastVisitAt"
+    pid = "00000000-0000-0000-0000-000000000010"
+    a1 = "00000000-0000-0000-0000-000000000011"
+    a2 = "00000000-0000-0000-0000-000000000012"
+    a1_start = NOW
+    a1_changed = NOW + timedelta(minutes=60)
+    a2_start = NOW + timedelta(minutes=a2_start_offset)
+    a2_changed = NOW + timedelta(minutes=a2_changed_offset)
+
+    by_key = {
+        "e1_a1": _booked_at(pid, a1, a1_start),
+        "e5_a1": _status_at(pid, a1, kind, a1_changed),
+        "e1_a2": _booked_at(pid, a2, a2_start),
+        "e5_a2": _status_at(pid, a2, kind, a2_changed),
+    }
+
+    def run_order(order: tuple[str, ...]) -> tuple[dict[str, dict[str, Any]], dict[str, Any]]:
+        client, db = fresh_db(mongo_uri, f"ml_{uuid.uuid4().hex[:8]}")
+        ensure_schema(db)
+        holder = ModelHolder(registry, shadow_enabled=False)
+        holder.refresh()
+        c = NoShowConsumer(client, db, holder, consent_checker=StaticConsentChecker(allow_all=True))
+        for key in order:
+            c.handle(by_key[key])
+        facts = {d["_id"]: _norm_fact(d) for d in db.appointment_facts.find({"patientId": pid})}
+        stats = _norm_stats(db.patient_stats.find_one({"_id": pid}))
+        return facts, stats
+
+    ref_facts, ref_stats = run_order(("e1_a1", "e5_a1", "e1_a2", "e5_a2"))
+    got_facts, got_stats = run_order(seq)
+    expected = NOW + timedelta(minutes=expected_offset)
+    assert ref_stats[field] == expected
+    assert got_stats[field] == expected
+    assert got_facts == ref_facts
+    assert got_stats == ref_stats
+
+
+@pytest.mark.parametrize("kind", ["noshow", "fulfilled"])
+def test_last_stat_timestamp_after_merge_and_late_booking(env: tuple[Any, NoShowConsumer], kind: str) -> None:
+    db, c = env
+    field = "lastNoshowAt" if kind == "noshow" else "lastVisitAt"
+    src, dst, appt = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    start_at = NOW
+    changed_at = NOW + timedelta(hours=1)
+    c.handle(_status_at(src, appt, kind, changed_at))
+    c.handle(evt(MERGED, {"sourcePatientId": src, "targetPatientId": dst, "mergedAt": iso(NOW)}, dst))
+    c.handle(_booked_at(src, appt, start_at))
+    stats = db.patient_stats.find_one({"_id": dst})
+    assert stats[field] == start_at
+    assert counters(db, dst) == expected_counters(kind)
+
+
 @pytest.mark.parametrize("inner", ["booking", "end"], ids=["booking-commits-first", "end-commits-first"])
 @pytest.mark.parametrize("kind", ENDS)
 def test_booking_and_end_handled_at_the_same_moment(
@@ -192,3 +323,200 @@ def test_booking_and_end_handled_at_the_same_moment(
     assert db.appointment_facts.find_one({"_id": appt})["outcome"] == ENDS[kind]
     assert counters(db, pid) == expected_counters(kind)
     assert scored(db, appt) == (1 if inner == "booking" else 0)
+
+
+def _rescheduled_at(
+    patient: str,
+    old: str,
+    new: str,
+    event_time: Any,
+    new_start: Any,
+    *,
+    version: int = 1,
+) -> dict[str, Any]:
+    e = evt(
+        RESCHEDULED,
+        {
+            "oldAppointmentId": old,
+            "newAppointmentId": new,
+            "version": version,
+            "patientId": patient,
+            "practitionerId": str(uuid.uuid4()),
+            "oldStart": iso(NOW + timedelta(days=2)),
+            "newStart": iso(new_start),
+            "newEnd": iso(new_start + timedelta(minutes=15)),
+            "specialty": "cardiology",
+        },
+        new,
+    )
+    e["time"] = iso(event_time)
+    return e
+
+
+def _run_sequence(
+    mongo_uri: str,
+    registry: FileRegistry,
+    pid: str,
+    seq: tuple[dict[str, Any], ...],
+) -> tuple[dict[str, dict[str, Any]], dict[str, Any], dict[str, dict[str, Any]]]:
+    client, db = fresh_db(mongo_uri, f"ml_{uuid.uuid4().hex[:8]}")
+    ensure_schema(db)
+    holder = ModelHolder(registry, shadow_enabled=False)
+    holder.refresh()
+    c = NoShowConsumer(client, db, holder, consent_checker=StaticConsentChecker(allow_all=True))
+    for e in seq:
+        c.handle(e)
+    facts = {d["_id"]: _norm_fact(d) for d in db.appointment_facts.find({"patientId": pid})}
+    stats = _norm_stats(db.patient_stats.find_one({"_id": pid}))
+    preds = {
+        d["appointmentId"]: d["features"]
+        for d in db.predictions.find({"patientId": pid, "shadow": False}).sort("predictedAt", 1)
+    }
+    return facts, stats, preds
+
+
+@pytest.mark.parametrize("end_b", [False, True], ids=["b-pending", "b-ended"])
+@pytest.mark.parametrize("order", list(itertools.permutations(["e1_a", "e3_ab"])))
+def test_reschedule_backfill_pair_all_orders(
+    mongo_uri: str,
+    registry: FileRegistry,
+    end_b: bool,
+    order: tuple[str, ...],
+) -> None:
+    pid = "00000000-0000-0000-0000-000000000100"
+    a = "00000000-0000-0000-0000-000000000101"
+    b = "00000000-0000-0000-0000-000000000102"
+    t_ab = NOW + timedelta(minutes=10)
+    b_start = NOW + timedelta(days=5)
+
+    e1_a = booked(pid, a, channel="staff", age="40-49")
+    e3_ab = _rescheduled_at(pid, a, b, t_ab, b_start)
+    by_key: dict[str, dict[str, Any]] = {"e1_a": e1_a, "e3_ab": e3_ab}
+    seq = tuple(by_key[k] for k in order)
+    ref_seq: tuple[dict[str, Any], ...] = (e1_a, e3_ab)
+    if end_b:
+        e5_b = _status_at(pid, b, "noshow", t_ab + timedelta(hours=1))
+        seq = (*seq, e5_b)
+        ref_seq = (*ref_seq, e5_b)
+
+    ref_facts, ref_stats, ref_preds = _run_sequence(mongo_uri, registry, pid, ref_seq)
+    got_facts, got_stats, got_preds = _run_sequence(mongo_uri, registry, pid, seq)
+
+    assert got_facts[b]["channel"] == "staff"
+    assert got_facts[b]["ageBand"] == "40-49"
+    assert got_facts == ref_facts
+    assert got_stats == ref_stats
+    if not end_b:
+        assert got_preds[b] == ref_preds[b]
+        assert got_preds[b]["channel"] == "staff"
+        assert got_preds[b]["age_band"] == "40-49"
+
+
+@pytest.mark.parametrize("end_c", [False, True], ids=["c-pending", "c-ended"])
+@pytest.mark.parametrize("order", list(itertools.permutations(["e1_a", "e3_ab", "e3_bc"])))
+def test_reschedule_backfill_chain_all_orders(
+    mongo_uri: str,
+    registry: FileRegistry,
+    end_c: bool,
+    order: tuple[str, ...],
+) -> None:
+    pid = "00000000-0000-0000-0000-000000000200"
+    a = "00000000-0000-0000-0000-000000000201"
+    b = "00000000-0000-0000-0000-000000000202"
+    c_id = "00000000-0000-0000-0000-000000000203"
+    t_ab = NOW + timedelta(minutes=10)
+    t_bc = NOW + timedelta(minutes=20)
+    b_start = NOW + timedelta(days=5)
+    c_start = NOW + timedelta(days=7)
+
+    e1_a = booked(pid, a, channel="chatbot", age="20-29")
+    e3_ab = _rescheduled_at(pid, a, b, t_ab, b_start)
+    e3_bc = _rescheduled_at(pid, b, c_id, t_bc, c_start)
+    by_key: dict[str, dict[str, Any]] = {"e1_a": e1_a, "e3_ab": e3_ab, "e3_bc": e3_bc}
+    seq = tuple(by_key[k] for k in order)
+    ref_seq: tuple[dict[str, Any], ...] = (e1_a, e3_ab, e3_bc)
+    if end_c:
+        e5_c = _status_at(pid, c_id, "fulfilled", t_bc + timedelta(hours=1))
+        seq = (*seq, e5_c)
+        ref_seq = (*ref_seq, e5_c)
+
+    ref_facts, ref_stats, ref_preds = _run_sequence(mongo_uri, registry, pid, ref_seq)
+    got_facts, got_stats, got_preds = _run_sequence(mongo_uri, registry, pid, seq)
+
+    assert got_facts[b]["channel"] == "chatbot"
+    assert got_facts[b]["ageBand"] == "20-29"
+    assert got_facts[c_id]["channel"] == "chatbot"
+    assert got_facts[c_id]["ageBand"] == "20-29"
+    assert got_facts == ref_facts
+    assert got_stats == ref_stats
+    if not end_c:
+        assert got_preds[c_id] == ref_preds[c_id]
+        assert got_preds[c_id]["channel"] == "chatbot"
+        assert got_preds[c_id]["age_band"] == "20-29"
+
+
+def test_reschedule_backfill_skips_when_two_candidates_match(env: tuple[Any, NoShowConsumer]) -> None:
+    db, c = env
+    pid = str(uuid.uuid4())
+    a, b, other = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    t_ab = NOW + timedelta(minutes=10)
+    b_start = NOW + timedelta(days=5)
+
+    c.handle(_rescheduled_at(pid, a, b, t_ab, b_start))
+    other_evt = booked(pid, other, channel="web", age="unknown")
+    other_evt["data"]["bookedAt"] = iso(t_ab)
+    c.handle(other_evt)
+    before_b = scored(db, b)
+    before_other = scored(db, other)
+
+    c.handle(booked(pid, a, channel="staff", age="70-79"))
+
+    assert db.appointment_facts.find_one({"_id": b})["channel"] == "web"
+    assert db.appointment_facts.find_one({"_id": b})["ageBand"] == "unknown"
+    assert db.appointment_facts.find_one({"_id": other})["channel"] == "web"
+    assert db.appointment_facts.find_one({"_id": other})["ageBand"] == "unknown"
+    assert scored(db, b) == before_b
+    assert scored(db, other) == before_other
+
+
+def test_e2_cancel_at_same_time_as_other_booking_does_not_backfill(env: tuple[Any, NoShowConsumer]) -> None:
+    db, c = env
+    pid = str(uuid.uuid4())
+    a, b = str(uuid.uuid4()), str(uuid.uuid4())
+    same_time = NOW + timedelta(minutes=10)
+
+    e2_a = cancelled(pid, a, version=2)
+    e2_a["data"]["cancelledAt"] = iso(same_time)
+    c.handle(e2_a)
+
+    e1_b = booked(pid, b, channel="chatbot", age="30-39")
+    e1_b["data"]["bookedAt"] = iso(same_time)
+    c.handle(e1_b)
+    before_b = scored(db, b)
+
+    c.handle(booked(pid, a, channel="staff", age="70-79"))
+
+    fact_b = db.appointment_facts.find_one({"_id": b})
+    assert fact_b["channel"] == "chatbot"
+    assert fact_b["ageBand"] == "30-39"
+    assert scored(db, b) == before_b
+
+
+def test_reschedule_backfill_stops_on_cycle(env: tuple[Any, NoShowConsumer]) -> None:
+    db, c = env
+    pid = str(uuid.uuid4())
+    a, b, c_id = str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())
+    t_ab = NOW + timedelta(minutes=10)
+    t_bc = NOW + timedelta(minutes=20)
+    future = NOW + timedelta(days=5)
+
+    c.handle(_rescheduled_at(pid, a, b, t_ab, future))
+    c.handle(_rescheduled_at(pid, b, c_id, t_bc, future))
+    # Force a synthetic cycle (C -> B) by pointing C's outcomeAt back to B's bookedAt.
+    db.appointment_facts.update_one({"_id": c_id}, {"$set": {"outcome": "cancelled", "outcomeAt": t_ab, "version": 1}})
+    c.handle(booked(pid, a, channel="staff", age="50-59"))
+
+    assert db.appointment_facts.find_one({"_id": b})["channel"] == "staff"
+    assert db.appointment_facts.find_one({"_id": b})["ageBand"] == "50-59"
+    assert db.appointment_facts.find_one({"_id": c_id})["channel"] == "staff"
+    assert db.appointment_facts.find_one({"_id": c_id})["ageBand"] == "50-59"

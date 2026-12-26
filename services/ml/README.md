@@ -97,6 +97,8 @@ scheduling ─E1/E2/E3/E5, clinical E7─► consumer (inbox, 1 transaction) ─
 Job       retrain: lock ─► Parquet snapshot 24 months (hash) ─► pipeline + gates ─► candidate alias (never production)
 ```
 
+When a booking arrives after an E3 reschedule, `consumer.py` copies `channel` and `ageBand` along the replacement chain (matching `patientId` and `bookedAt = outcomeAt` when unique) and re-scores replacements that are still pending with a future start.
+
 | Command | Task |
 |---|---|
 | `uvicorn shp_ml.main:app --port 8090` (needs `MONGODB_URI`, `RABBITMQ_URL`, `REGISTRY_DIR` or `MLFLOW_TRACKING_URI`) | service: consumer, outbox relay, model loading, daily monitoring, `/metrics` |

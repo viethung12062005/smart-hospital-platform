@@ -9,6 +9,7 @@ No production model yet: appointments are still recorded, just not scored
 No PII: only IDs, 10-year age band and timestamps.
 """
 
+import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -34,6 +35,7 @@ CONSENT_CHANGED = "shp.clinical.consent-changed.v1"
 TYPES = [BOOKED, CANCELLED, RESCHEDULED, STATUS, MERGED, CONSENT_CHANGED]
 SCORED = "shp.ml.no-show-scored.v1"
 
+logger = logging.getLogger(__name__)
 Doc = dict[str, Any]
 
 
@@ -229,8 +231,101 @@ class NoShowConsumer:
                 version=max(fact["version"], state["version"]),
             )
         self.db.appointment_facts.replace_one({"_id": fact["_id"]}, fact, upsert=True, session=s)
-        if not ended:
+        if ended:
+            if state["outcome"] in ("noshow", "fulfilled"):
+                self._recompute_last_at(s, fact["patientId"], state["outcome"])
+            elif state["outcome"] == "cancelled" and int(state.get("version", -1)) == 0:
+                self._backfill_rescheduled(s, fact, state)
+        else:
             self._score(s, fact)
+
+    def _backfill_rescheduled(self, s: ClientSession, fact: dict[str, Any], state: dict[str, Any]) -> None:
+        """When a late booking (or earlier E3) supplies channel/ageBand for an appointment that already ended
+        through E3, copy them to its replacement(s) along the reschedule chain and re-score any still pending."""
+        channel = fact["channel"]
+        age_band = fact["ageBand"]
+        current: dict[str, Any] = fact
+        current_state: dict[str, Any] | None = state
+        seen: set[str] = {str(current["_id"])}
+
+        while True:
+            if current_state is not None and "outcome" in current_state:
+                is_e3 = current_state["outcome"] == "cancelled" and int(current_state.get("version", -1)) == 0
+                outcome_at = current_state.get("outcomeAt")
+            else:
+                # Already booked before ending: E2 always bumps version above the initial version (1),
+                # whereas E3 leaves version unchanged when setting outcome="cancelled".
+                is_e3 = current.get("outcome") == "cancelled" and int(current.get("version", 0)) == 1
+                outcome_at = current.get("outcomeAt")
+            if not is_e3 or outcome_at is None:
+                return
+
+            matches = list(
+                self.db.appointment_facts.find(
+                    {"patientId": current["patientId"], "bookedAt": outcome_at, "_id": {"$ne": current["_id"]}},
+                    session=s,
+                ).limit(2)
+            )
+            if len(matches) != 1:
+                if matches:
+                    logger.warning("reschedule backfill skipped: %d matching appointments", len(matches))
+                return
+
+            nxt = matches[0]
+            nxt_id = str(nxt["_id"])
+            if nxt_id in seen:
+                return
+            seen.add(nxt_id)
+
+            self.db.appointment_facts.update_one(
+                {"_id": nxt["_id"]},
+                {"$set": {"channel": channel, "ageBand": age_band}},
+                session=s,
+            )
+            nxt["channel"] = channel
+            nxt["ageBand"] = age_band
+            if nxt["outcome"] == "pending":
+                if _aware(nxt["startAt"]) > datetime.now(UTC):
+                    self._score(s, nxt)
+                return
+
+            current = nxt
+            current_state = self.db.appointment_state.find_one({"_id": nxt["_id"]}, session=s)
+
+    def _recompute_last_at(self, s: ClientSession, patient_id: str, outcome: str) -> None:
+        """Recompute lastNoshowAt / lastVisitAt after a late booking supplies the real startAt.
+
+        An early E5 temporarily records changedAt because startAt is unknown. Once the booking arrives,
+        appointment_state has booked=True and appointment_facts holds startAt, so taking the max over booked
+        facts (startAt) and any still-unbooked early ends (outcomeAt) converges to the booking-first value
+        without moving behind a newer appointment or double-counting.
+        """
+        field = "lastNoshowAt" if outcome == "noshow" else "lastVisitAt"
+        best: datetime | None = None
+        fact = self.db.appointment_facts.find_one(
+            {"patientId": patient_id, "outcome": outcome},
+            {"startAt": 1},
+            sort=[("startAt", -1)],
+            session=s,
+        )
+        if fact is not None:
+            best = _aware(fact["startAt"])
+        state = self.db.appointment_state.find_one(
+            {"patientId": patient_id, "outcome": outcome, "booked": {"$ne": True}},
+            {"outcomeAt": 1},
+            sort=[("outcomeAt", -1)],
+            session=s,
+        )
+        if state is not None:
+            state_at = _aware(state["outcomeAt"])
+            best = state_at if best is None or state_at > best else best
+        if best is not None:
+            self.db.patient_stats.update_one(
+                {"_id": patient_id},
+                {"$set": {field: best, "updatedAt": datetime.now(UTC)}},
+                upsert=True,
+                session=s,
+            )
 
     def _remember_end(
         self, s: ClientSession, appointment_id: str, patient_id: str, outcome: str, at: datetime, version: int
