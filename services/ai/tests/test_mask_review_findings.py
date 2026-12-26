@@ -488,10 +488,11 @@ def _time_known_spans(n: int) -> float:
 
 
 def _time_known_pii(n: int) -> float:
-    text = "Nguyễn Văn An. " * n
+    # Mai is matched first, so every An span must precede all the Mai spans.
+    text = "An " * n + "Mai " * n
 
     def run() -> None:
-        assert _known_pii(lambda: ["Nguyễn Văn An"], [text]) is not None
+        assert _known_pii(lambda: ["Mai", "An"], [text]) is not None
 
     return _best_time(run)
 
@@ -503,4 +504,4 @@ def test_known_spans_stays_fast_with_many_matches() -> None:
 
 
 def test_known_pii_stays_fast_with_many_matches() -> None:
-    assert _time_known_pii(8_000) < 8 * _time_known_pii(2_000)
+    assert _time_known_pii(128_000) < 8 * _time_known_pii(32_000)
