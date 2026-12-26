@@ -645,37 +645,48 @@ def test_self_merge_is_a_no_op(env: tuple[Any, NoShowConsumer]) -> None:
     assert db.appointment_state.find_one({"_id": "merged:" + pid}) is None
 
 
-def test_rescore_after_merge_keeps_booking_time_history(mongo_uri: str, registry: FileRegistry) -> None:
+def test_rescore_after_merge_uses_the_current_history(mongo_uri: str, registry: FileRegistry) -> None:
     src, dst, d0, a, b = (str(uuid.uuid4()) for _ in range(5))
     dst_history = (_booked_at(dst, d0, NOW - timedelta(days=2)), _status_at(dst, d0, "noshow", NOW - timedelta(days=1)))
     e1_a = booked(src, a, channel="staff", age="40-49")
     e3_ab = _rescheduled_at(src, a, b, NOW + timedelta(minutes=10), NOW + timedelta(days=10))
-    merge = _merge(src, dst)
 
-    _, _, ref_preds = _replay(mongo_uri, registry, (*dst_history, e1_a, e3_ab, merge))
-    _, _, got_preds = _replay(mongo_uri, registry, (*dst_history, e3_ab, merge, e1_a))
+    _, _, got_preds = _replay(mongo_uri, registry, (*dst_history, e3_ab, _merge(src, dst), e1_a))
 
-    assert got_preds[b]["prior_noshow"] == 0
-    assert got_preds[b]["prior_booked"] == 0
-    assert got_preds[b]["is_first_visit"] == 1
+    assert got_preds[b]["prior_noshow"] == 1
+    assert got_preds[b]["is_first_visit"] == 0
     assert (got_preds[b]["channel"], got_preds[b]["age_band"]) == ("staff", "40-49")
-    assert got_preds[b] == ref_preds[b]
 
 
-def test_rescore_after_later_noshow_keeps_booking_time_history(mongo_uri: str, registry: FileRegistry) -> None:
+def test_late_historical_noshow_reaches_the_replacement(mongo_uri: str, registry: FileRegistry) -> None:
+    """X was missed before A was booked; its E5 is delivered only after the reschedule of A."""
     pid, a, b, x = (str(uuid.uuid4()) for _ in range(4))
+    e1_x = _booked_at(pid, x, NOW - timedelta(days=2))
+    e5_x = _status_at(pid, x, "noshow", NOW - timedelta(days=1))
     e1_a = booked(pid, a, channel="staff", age="40-49")
-    e1_a["data"]["bookedAt"] = iso(NOW)
     e3_ab = _rescheduled_at(pid, a, b, NOW + timedelta(minutes=10), NOW + timedelta(days=10))
-    e1_x = _booked_at(pid, x, NOW + timedelta(days=1))
-    e1_x["data"]["bookedAt"] = iso(NOW + timedelta(minutes=20))
-    e5_x = _status_at(pid, x, "noshow", NOW + timedelta(days=1, hours=1))
 
-    _, _, ref_preds = _replay(mongo_uri, registry, (e1_a, e3_ab, e1_x, e5_x))
-    _, _, got_preds = _replay(mongo_uri, registry, (e3_ab, e1_x, e5_x, e1_a))
+    _, _, ref_preds = _replay(mongo_uri, registry, (e1_x, e5_x, e1_a, e3_ab))
+    _, _, got_preds = _replay(mongo_uri, registry, (e1_x, e3_ab, e5_x, e1_a))
 
-    assert got_preds[b]["prior_noshow"] == 0
-    assert got_preds[b]["prior_booked"] == 0
-    assert got_preds[b]["is_first_visit"] == 1
-    assert (got_preds[b]["channel"], got_preds[b]["age_band"]) == ("staff", "40-49")
+    assert got_preds[b]["prior_noshow"] == 1
     assert got_preds[b] == ref_preds[b]
+
+
+@pytest.mark.parametrize("damage", [{"$unset": {"features": ""}}, {"$set": {"features": {}}}], ids=["missing", "empty"])
+def test_rescore_does_not_depend_on_the_stored_features(
+    env: tuple[Any, NoShowConsumer], damage: dict[str, Any]
+) -> None:
+    db, c = env
+    pid, a, b = (str(uuid.uuid4()) for _ in range(3))
+    c.handle(_rescheduled_at(pid, a, b, NOW + timedelta(minutes=10), NOW + timedelta(days=5)))
+    complete = set(db.predictions.find_one({"appointmentId": b})["features"])
+    db.predictions.update_many({"appointmentId": b}, damage)
+
+    c.handle(booked(pid, a, channel="staff", age="40-49"))
+
+    assert db.appointment_facts.find_one({"_id": a}) is not None
+    assert scored(db, b) == 2
+    feats = db.predictions.find_one({"appointmentId": b})["features"]
+    assert set(feats) == complete
+    assert (feats["channel"], feats["age_band"]) == ("staff", "40-49")
