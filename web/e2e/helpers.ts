@@ -20,10 +20,13 @@ export const NOW = new Date('2026-11-04T09:00:00+07:00');
 export async function loginAs(page: Page, role: Role, now: Date = NOW, signInAt?: Date) {
   await page.clock.install({ time: now }); // Date.now and timers both controlled; fastForward moves them together
   await page.goto('/login');
-  // Mock data is built at `now`; signing in at a later time avoids a clock jump inside the session, which the idle
-  // sign-out (NFR-SEC14, wall clock) correctly treats as inactivity.
+  const roleCard = page.locator('.shp-kpi', { hasText: ROLE_LABEL[role] }).first();
+  // main.tsx renders the app only after the dynamic MSW import (and createDb() at `now`) has finished.
+  await roleCard.waitFor();
+  // Signing in at a later time avoids a clock jump inside the session, which the idle sign-out (NFR-SEC14, wall clock)
+  // correctly treats as inactivity.
   if (signInAt) await page.clock.setFixedTime(signInAt);
-  await page.locator('.shp-kpi', { hasText: ROLE_LABEL[role] }).first().click();
+  await roleCard.click();
   await expect(page.getByRole('navigation').or(page.locator('header')).first()).toBeVisible();
 }
 
