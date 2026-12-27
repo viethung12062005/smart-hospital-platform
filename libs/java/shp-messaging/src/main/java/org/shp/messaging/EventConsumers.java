@@ -134,17 +134,7 @@ public final class EventConsumers {
   }
 
   private static final TextMapGetter<Map<String, String>> TRACE_GETTER =
-      new TextMapGetter<>() {
-        @Override
-        public Iterable<String> keys(Map<String, String> carrier) {
-          return carrier.keySet();
-        }
-
-        @Override
-        public String get(Map<String, String> carrier, String key) {
-          return carrier == null ? null : carrier.get(key);
-        }
-      };
+      (carrier, key) -> carrier == null ? null : carrier.get(key);
 
   private static CloudEvent parseEnvelope(ObjectNode envelope) {
     JsonNode trace = envelope.get("traceparent");
