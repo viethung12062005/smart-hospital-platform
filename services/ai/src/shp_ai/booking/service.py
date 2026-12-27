@@ -27,6 +27,7 @@ from shp_ai.booking.cancel_guard import (
     is_question_or_negation,
     is_reschedule,
     names_foreign_appointment,
+    normalize_text,
     parse_list_pick,
 )
 from shp_ai.booking.requested_date import (
@@ -77,6 +78,25 @@ _ALL_SHIFTS = frozenset(_SHIFT_ORDER)
 _BOOKING_INTENT_RE = re.compile(
     r"(đặt\s+lịch|đặt\s+khám|đặt\s+hẹn|muốn\s+đặt|book\s+appointment)",
     re.IGNORECASE,
+)
+# A question about the patient's own appointments. Matched on normalize_text output, so accented, unaccented, NFC and
+# NFD messages behave the same. "bên em", "phòng khám mình" and "bệnh viện mình" are the clinic, not the patient.
+# "con" is not a pronoun here: it is also "còn" ("còn lịch khám" asks for slots).
+_OWN_APPOINTMENTS_RE = re.compile(
+    r"\b(?:lich(?: hen| kham)?|cuoc hen)(?: \w+){0,2}? cua (?:toi|minh|em|chau)\b"
+    r"|\b(?<!\bben )(?<!\bkham )(?<!\bvien )(?:toi|minh|em|chau)(?: dang| da| con| van)? co(?: cac| nhung)?"
+    r" (?:lich hen|lich kham|lich nao|cuoc hen)\b"
+    r"|\b(?:toi|minh|em|chau) da dat (?:lich|hen)\b"
+    r"|\b(?:lich(?: hen| kham)?|cuoc hen) da dat\b"
+    r"|\b(?:xem|kiem tra|danh sach)(?: lai)?(?: cac)? (?:lich hen|cuoc hen)\b"
+    r"|\bmy (?:upcoming )?(?:appointments?|bookings?)\b"
+    r"|\bdo i have (?:an |any )?(?:upcoming )?(?:appointments?|bookings?)\b"
+)
+# A request for free slots also when it names "lịch hẹn" ("xem lịch hẹn còn trống"). Without diacritics "trống" (free)
+# reads like "trong" (in), so "lich nao trong tuan nay" is not taken as one.
+_FREE_SLOTS_RE = re.compile(
+    r"\bcon (?:trong|cho|slot|ranh)\b|\b(?:nao|gio|cho|lich) trong\b(?! (?:tuan|thang|ngay|nam|vong|khoang|hom)\b)"
+    r"|\b(?:khung gio|slot|ranh|available)\b|\bfree (?:slots?|times?)\b"
 )
 OFF_TOPIC_REPLY = "Mình chỉ hỗ trợ đặt lịch khám; bạn hỏi lại theo hướng đó giúp mình nhé."
 # Replaces a reply the output check dropped (AI-31): neutral, it does not say what was refused.
@@ -843,10 +863,17 @@ def _run_turn(
                     prior_cancel_choices=active_cancel_choices,
                     now=turn_now,
                 )
+            own_list_reply = False
             if auto_proposal is None and claims_card(reply_text):
-                # Never claim a card that is not shown; slots that were found still answer the message,
-                # then the appointments listed in this turn, and only then the fixed no-card reply.
-                if options and not is_reschedule(message):
+                # Never claim a card that is not shown; slots that were found still answer the message, unless it
+                # asks about the patient's own appointments and they were listed in this turn (from tool data).
+                text = normalize_text(message)
+                own_list_reply = (
+                    bool(listed_appointments)
+                    and _OWN_APPOINTMENTS_RE.search(text) is not None
+                    and _FREE_SLOTS_RE.search(text) is None
+                )
+                if options and not is_reschedule(message) and not own_list_reply:
                     reply_text = _slots_reply(requested, options)
                 elif listed_appointments:
                     reply_text = _appointments_reply(listed_appointments)
@@ -862,7 +889,12 @@ def _run_turn(
                     "Đã tìm thấy khung giờ khám phù hợp. "
                     "Vui lòng kiểm tra thông tin và bấm Xác nhận bên dưới (hiệu lực 5 phút):"
                 )
-            if auto_proposal is None and not next_cancel_choices and not has_cancel_intent(message):
+            if (
+                auto_proposal is None
+                and not own_list_reply
+                and not next_cancel_choices
+                and not has_cancel_intent(message)
+            ):
                 reply_text = closing_reply(reply_text)
             return TurnResult(
                 reply_text,

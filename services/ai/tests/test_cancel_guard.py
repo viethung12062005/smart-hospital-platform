@@ -532,9 +532,42 @@ def test_claims_card_catches_vn_and_en_claims(text: str) -> None:
         "Nếu bạn đã hủy lịch trước 24h thì không mất phí.",
         "Lịch đã hủy không thể khôi phục.",
         "Nếu lịch đã được hủy trước 24h thì không mất phí.",
+        "Bạn đã hủy lịch này trước đó.",
     ],
 )
 def test_claims_card_allows_non_claim_replies(text: str) -> None:
+    assert not claims_card(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Kết quả:\n- Đã hủy lịch khám của bạn",
+        "Kết quả:\n• Đã hủy lịch khám của bạn",
+        "Kết quả:\nDạ, đã hủy lịch.",
+        "Vâng ạ, đã hủy lịch.",
+        "Dạ - đã hủy lịch.",
+        "Dạ, đã hủy lịch.",
+        "Dạ, đã hủy lịch thì bạn yên tâm nhé.",
+        "Dạ, đã hủy lịch thì không mất phí, lịch của bạn đã xóa.",
+    ],
+)
+def test_claims_card_catches_claims_after_a_bullet_or_interjection(text: str) -> None:
+    assert claims_card(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Dạ, đã hủy lịch thì không thể khôi phục ạ.",
+        "Dạ, đã hủy lịch trước 24h thì không mất phí.",
+        "Vâng, đã hủy rồi thì bạn đặt lịch mới nhé.",
+        "Quy định:\n- Đã hủy lịch thì không thể khôi phục.",
+        "Quy định:\n- Đã hủy lịch thì không được khôi phục.",
+        "Dạ, đã hủy lịch thì không hoàn tiền.",
+    ],
+)
+def test_claims_card_allows_conditional_policy_after_an_interjection(text: str) -> None:
     assert not claims_card(text)
 
 
@@ -947,6 +980,10 @@ def test_non_identifying_wording_does_not_select_single_booking(message: str) ->
         "Sau khi kiểm tra, mình đã hủy lịch của bạn.",
         "Bạn không mất phí. Đã hủy lịch của bạn.",
         "Lịch khám với BS. Lê Minh Quân đã được hủy.",
+        "Đã hủy lịch khám của bạn.",
+        "Dạ, đã hủy lịch khám của bạn.",
+        "Vâng, đã hủy lịch khám của bạn.",
+        "- Đã hủy lịch khám của bạn.",
     ],
 )
 def test_claims_card_explicit_and_sentence_boundary_regressions(text: str) -> None:

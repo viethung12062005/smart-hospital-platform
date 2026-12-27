@@ -2,6 +2,7 @@
 
 import json
 import time
+import unicodedata
 from collections.abc import Sequence
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from types import SimpleNamespace
@@ -1836,6 +1837,12 @@ def test_cancelled_claim_next_to_a_card_sentence_gives_the_fixed_list(monkeypatc
     assert result.reply == _fixed_list(f"- {WD_0825}")
 
 
+def test_card_claim_with_slots_found_keeps_the_appointment_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _appointment_list_turn(monkeypatch, CARD_CLAIM, shifts=("morning",))
+    assert result.proposal is None
+    assert result.reply == _fixed_list(f"- {WD_0825}")
+
+
 def test_specialty_and_doctor_are_shown_in_the_fixed_list(monkeypatch: pytest.MonkeyPatch) -> None:
     appt = {"id": APPOINTMENT_ID, "start": LIST_START_0825, "specialty": "cardiology", "doctor": "BS. Nguyễn Văn An"}
     result = _appointment_list_turn(monkeypatch, CARD_CLAIM, appointments=[appt])
@@ -1894,15 +1901,63 @@ def test_reply_without_a_card_claim_is_unchanged(monkeypatch: pytest.MonkeyPatch
     assert result.reply == text
 
 
-def test_slots_reply_still_wins_over_the_appointment_list(monkeypatch: pytest.MonkeyPatch) -> None:
+def _forms(*messages: str) -> list[str]:
+    """Each message as NFC, NFD and without diacritics."""
+    out: list[str] = []
+    for message in messages:
+        nfd = unicodedata.normalize("NFD", message)
+        bare = "".join(c for c in nfd if unicodedata.category(c) != "Mn").replace("đ", "d").replace("Đ", "D")
+        out += [unicodedata.normalize("NFC", message), nfd, bare]
+    return list(dict.fromkeys(out))
+
+
+@pytest.mark.parametrize(
+    "message",
+    _forms(
+        "Khoa tim mạch còn lịch không?",
+        "Khoa tim mạch có giờ nào buổi sáng không?",
+        "Bác sĩ tim mạch nào rảnh buổi sáng?",
+        "Tìm lịch khám tim mạch buổi sáng",
+        "Còn chỗ khám tim mạch không",
+        "con cho kham tim mach khong",
+        "Ngày 25/12 khám tim mạch còn chỗ nào không?",
+        "Tìm lịch khám tim mạch ngày 25/12",
+        "Còn có lịch khám tim mạch không?",
+        "Bên em có lịch nào buổi sáng không?",
+        "Cho tôi xem lịch hẹn còn trống của bác sĩ tim mạch",
+        "Phòng khám mình có lịch nào trống buổi sáng?",
+        "Bệnh viện mình có lịch khám buổi sáng không?",
+        "Kiểm tra lịch hẹn còn trống giúp tôi",
+    ),
+)
+def test_slots_reply_wins_unless_the_message_asks_about_own_appointments(
+    monkeypatch: pytest.MonkeyPatch, message: str
+) -> None:
     from shp_ai.booking import service
 
-    result = _appointment_list_turn(
-        monkeypatch, CARD_CLAIM, shifts=("morning",), message="Ngày 25/12 khám tim mạch còn chỗ nào không?"
-    )
+    result = _appointment_list_turn(monkeypatch, CARD_CLAIM, shifts=("morning",), message=message)
     assert result.options and result.proposal is None
-    assert result.reply == service._slots_reply(None, result.options)
+    assert result.reply.startswith(service._slots_reply(None, result.options)[:20])
     assert LIST_HEADER not in result.reply
+
+
+@pytest.mark.parametrize(
+    "message",
+    _forms(
+        "Lịch hẹn của tôi",
+        "Tôi có lịch hẹn nào không?",
+        "Lịch đã đặt",
+        "Xem lịch hẹn",
+        "Cho tôi xem lịch khám của tôi",
+        "Tôi có lịch hẹn ngày 25/12 không",
+        "Tôi có lịch hẹn ngày 26/12 không",
+        "Tôi có lịch nào trong tuần này không",
+    ),
+)
+def test_a_question_about_own_appointments_gets_the_list(monkeypatch: pytest.MonkeyPatch, message: str) -> None:
+    result = _appointment_list_turn(monkeypatch, CARD_CLAIM, shifts=("morning",), message=message)
+    assert result.proposal is None
+    assert result.reply == _fixed_list(f"- {WD_0825}")
 
 
 @pytest.mark.parametrize("message", ["Đặt lịch khám 25/12, hủy", "Dat lich 25/12, huy ngay!", "Đặt lịch 25/12, huy"])

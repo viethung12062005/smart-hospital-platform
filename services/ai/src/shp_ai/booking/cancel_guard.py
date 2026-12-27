@@ -115,12 +115,23 @@ _CARD_CLAIM_PATTERNS = (
     re.compile(r"\b(?:click|press|tap|hit|select|use)\s+(?:the\s+)?confirm(?:\s+button)?\b", re.IGNORECASE),
     re.compile(r"\bconfirm[^.\n]{0,40}\bbelow\b", re.IGNORECASE),
 )
+# Bare "đã hủy" at the start of a sentence, after an optional bullet or interjection ("Dạ, đã hủy...").
+_BARE_CANCELLED_RE = re.compile(
+    r"(?<![^.!?\n])[\s\-–—*•,]*(?:(?:da|vang|ok|oke|a)\b[\s\-–—,]*)*\bda\s+huy\b", re.IGNORECASE
+)
+# What may follow such a "đã hủy" to make the whole sentence a policy, not a claim. Deliberately a closed list: any
+# other wording stays blocked.
+# claims_card drops the accented "thể" before normalising, hence the optional "the".
+_CANCEL_POLICY_TAIL_RE = re.compile(
+    r"(?: lich| hen)?(?: roi)?(?: truoc \d{1,3} ?(?:h|gio|tieng))? thi "
+    r"(?:khong (?:the |duoc )?(?:khoi phuc|hoan tien)|khong mat phi|ban dat lich moi)(?: a| nhe| nha)? ?(?=[.!?]|$)"
+)
 _COMPLETION_CLAIM_PATTERNS = (
     # Claims that a cancellation was performed or prepared without a card.
     # Active first-person/assistant completion ("mình đã hủy", "đã tiến hành hủy"); bare "đã hủy" is not enough.
     re.compile(r"\bda\s+(?:chuan\s+bi|tien\s+hanh|thuc\s+hien)\s+huy\b", re.IGNORECASE),
     re.compile(r"\b(?:minh|toi|em|chung\s+toi|he\s+thong|tro\s+ly)\s+da\s+huy\b", re.IGNORECASE),
-    re.compile(r"(?<![^.!?\n])\s*\bda\s+huy\b", re.IGNORECASE),
+    _BARE_CANCELLED_RE,
     # Passive completion ("lịch ... đã được hủy", "đã bị hủy").
     re.compile(
         r"\b(?:lich|cuoc\s+hen)\b(?:[^.!?\n]|\b(?:bs|ts|ths|dr|gs|pgs)\.){0,60}?\bda\s+(?:duoc|bi)\s+huy\b",
@@ -499,16 +510,28 @@ def claims_card(text: str) -> bool:
     """True when a reply claims a confirmation/cancel/booking card is shown or asks the user to click Confirm."""
     cleaned = _NON_CARD_THE_ACCENTED_RE.sub(" ", unicodedata.normalize("NFC", text))
     norm = normalize_text(cleaned)
-    for patterns, conditional_ok in ((_CARD_CLAIM_PATTERNS, False), (_COMPLETION_CLAIM_PATTERNS, True)):
+    passes: list[tuple[str, tuple[re.Pattern[str], ...], bool, bool]] = [
+        (norm, _CARD_CLAIM_PATTERNS, False, False),
+        (norm, _COMPLETION_CLAIM_PATTERNS, True, False),
+    ]
+    # normalize_text joins lines, so a bare "đã hủy" that opens a line or bullet is also looked for line by line.
+    passes += [(normalize_text(line), (_BARE_CANCELLED_RE,), True, True) for line in cleaned.splitlines()]
+    for target, patterns, conditional_ok, by_line in passes:
         for pattern in patterns:
-            for match in pattern.finditer(norm):
+            for match in pattern.finditer(target):
                 start = match.start() + (len(match.group(0)) - len(match.group(0).lstrip()))
-                sentence_start = max(norm.rfind(c, 0, start) for c in ".!?\n") + 1
-                prefix = norm[max(sentence_start, start - 40) : start]
+                sentence_start = max(target.rfind(c, 0, start) for c in ".!?\n") + 1
+                prefix = target[max(sentence_start, start - 40) : start]
                 if _NEGATED_CLAIM_PREFIX_RE.search(prefix):
                     continue
                 # Conditional/policy sentences ("Nếu lịch đã được hủy trước 24h...") are not completion claims.
-                if conditional_ok and _CONDITIONAL_RE.search(norm[sentence_start : match.end()]):
+                if conditional_ok and _CONDITIONAL_RE.search(target[sentence_start : match.end()]):
+                    continue
+                if (
+                    pattern is _BARE_CANCELLED_RE
+                    and (by_line or not match.group(0).lstrip().startswith("da huy"))
+                    and _CANCEL_POLICY_TAIL_RE.match(target, match.end())
+                ):
                     continue
                 return True
     return False
