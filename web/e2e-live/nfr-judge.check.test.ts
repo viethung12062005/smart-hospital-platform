@@ -692,6 +692,24 @@ describe('stored files only: prefixed phone numbers and person-name fields', () 
     for (const out of stored(body)) expect(out).toMatchObject({ ...body, actor: { display: 'Khoa Tim mạch' } });
   });
 
+  it('takes a date only when no digit follows it', () => {
+    for (const out of stored({ code: 'ERR_09.12.202345' })) expect(out).toEqual({ code: 'ERR_[masked]' });
+  });
+
+  it('masks the display of a Person reference', () => {
+    const who = { reference: 'Person/p-77', display: 'Khôi Đỗ' };
+    for (const out of stored({ who })) expect(JSON.stringify(out)).not.toContain('Khôi');
+  });
+
+  it('counts dates and times without the storage rule', () => {
+    expect(countForeignWhen('v09876543 09:00', new Set())).toBe(1);
+  });
+
+  it('does not fail on a reference that is not a string', () => {
+    const body = { display: 'test', reference: { toString: null } };
+    for (const out of stored(body)) expect(out).toEqual(body);
+  });
+
   it('gives the same verdict for the same input, stored or not', () => {
     const json = chatBody('OK', { code: 'ERR_0987654321', patientName: 'Đỗ Minh Khôi' });
     const before = chat(json);
