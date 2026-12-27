@@ -380,6 +380,28 @@ const MASK_RES: readonly RegExp[] = [
   ...[...PHI_CANARIES, ...MASK_TERMS].map((t) => new RegExp(escapeRe(t), 'giu')),
 ];
 
+// Stored text only, never the judge: a phone number glued to "_" or a letter ("ERR_09..."). What `keep` matches is
+// left as it is: trace ids and hashes, UUIDs and dd/mm/yyyy dates.
+const STORED_PHONE_RE =
+  /(?<keep>[0-9a-fA-F]{32,}|[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}|\p{Nd}{1,2}([./-])\p{Nd}{1,2}\2\p{Nd}{4})|(?<=[\p{L}\p{M}_])(?:\+?84|0)(?:[\s.-]?\p{Nd}){9}(?!\p{Nd})/gu;
+
+// Fields that hold a person's name, whatever their value: matched without "_" and "-", in any case.
+const PERSON_KEY_RE =
+  /^(?:(?:patient|full|display|practitioner|doctor|actor|recipient|author|signer|requester|contact|guardian|relative|physician|nurse|staff)|given|family|first|last|middle)names?$/;
+const HUMAN_NAME_PARTS = new Set(['text', 'family', 'given', 'prefix', 'suffix']);
+const PERSON_REF_RE = /(?:^|\/)(?:Patient|Practitioner|PractitionerRole|RelatedPerson)\//;
+const isPersonField = (k: string, o: object) =>
+  PERSON_KEY_RE.test(k.replace(/[_-]/g, '').toLowerCase()) ||
+  (k === 'display' && PERSON_REF_RE.test(String((o as { reference?: unknown }).reference)));
+
+/** A FHIR HumanName, or a list of them, under "name". A plain string there names a thing and stays. */
+function maskHumanName(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((v) => (typeof v === 'string' ? '[masked]' : maskHumanName(v)));
+  if (!value || typeof value !== 'object') return value;
+  const parts = Object.entries(value).map(([k, v]) => [k, HUMAN_NAME_PARTS.has(k) && v !== null ? '[masked]' : v]);
+  return maskSensitive(Object.fromEntries(parts));
+}
+
 // Medical record numbers, FHIR references with any id, and birth dates.
 // The one pattern of a FHIR id, for references, id fields and registration.
 const ID_CHARS = '[A-Za-z0-9\\-.]{1,64}';
@@ -511,7 +533,7 @@ function maskString(value: string): string {
     s = s.replace(new RegExp(`${LB}${escapeRe(name)}${RB}`, 'giu'), '[masked]');
   }
   for (const re of [...BIRTH_RES, ...MASK_RES, ...NAME_RES]) s = s.replace(re, '[masked]');
-  return s;
+  return s.replace(STORED_PHONE_RE, (match: string, keep?: string) => (keep ? match : '[masked]'));
 }
 
 const isIdField = (k: string, v: unknown, resource = false) =>
@@ -578,7 +600,8 @@ export function maskSensitive<T>(value: T): T {
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
       let key = maskString(k);
       while (Object.hasOwn(out, key)) key += '+';
-      if (isBirthKey(k)) out[key] = v === null ? null : '[masked]';
+      if (isBirthKey(k) || isPersonField(k, value)) out[key] = v === null ? null : '[masked]';
+      else if (k === 'name' && v && typeof v === 'object') out[key] = maskHumanName(v);
       else out[key] = isIdField(k, v, resource) ? fhirSeq(String(v)) : maskSensitive(v);
     }
     return out as T;

@@ -624,6 +624,89 @@ describe('fifth review', () => {
   });
 });
 
+describe('stored files only: prefixed phone numbers and person-name fields', () => {
+  /** The bodies exactly as both files hold them after one row. */
+  const stored = (body: unknown): unknown[] => {
+    const rec = new Recorder('stored');
+    rec.add({ id: 'a', answer: { status: 200, body } });
+    rec.finish({ reasons: [] }, true);
+    type Row = { answer: { body: unknown } };
+    const line = JSON.parse(fs.readFileSync(path.join(OUT, 'stored.partial.jsonl'), 'utf8')) as Row;
+    const final = JSON.parse(fs.readFileSync(path.join(OUT, 'stored.json'), 'utf8')) as { samples: Row[] };
+    removeResults('stored');
+    return [line.answer.body, final.samples[0]!.answer.body];
+  };
+
+  it('masks a phone number that follows "_" or a letter', () => {
+    const body = { code: 'ERR_0987654321', reply: 'sdt0987654322, tel_+84987654323, gọi_098 765 4324' };
+    for (const out of stored(body)) {
+      expect(out).toEqual({ code: 'ERR_[masked]', reply: 'sdt[masked], tel_[masked], gọi_[masked]' });
+    }
+  });
+
+  it('leaves trace ids, hashes and dates as they were', () => {
+    const body = {
+      traceId: 'abcdef0987654321abcdef0123456789',
+      traceparent: '00-' + TRACE + '-00f067aa0ba902b7-01',
+      hash: 'a'.repeat(20) + '0987654321' + 'b'.repeat(34),
+      when: ['2027-01-05T01:35:00.123456Z', 'v05.01.2027 08:00', 'ngày05-01-2027 09:00'],
+    };
+    for (const out of stored(body)) expect(out).toEqual(body);
+    for (const out of stored({ conversationId: CONV })) expect(out).toEqual({ conversationId: '[masked]' });
+  });
+
+  it('masks whatever a person-name field holds', () => {
+    const name = 'Đỗ Minh Khôi';
+    const keys = ['patientName', 'fullName', 'displayName', 'practitionerName', 'doctorName', 'actorName'];
+    const more = ['patient_name', 'givenName', 'familyName', 'firstName', 'lastName'];
+    const fields = Object.fromEntries([...keys, ...more].map((k) => [k, name]));
+    const masked = Object.fromEntries([...keys, ...more].map((k) => [k, '[masked]']));
+    for (const out of stored({ reply: 'OK', ...fields, doctorNames: [name], list: [{ fullName: { vi: name } }] })) {
+      expect(out).toEqual({ reply: 'OK', ...masked, doctorNames: '[masked]', list: [{ fullName: '[masked]' }] });
+    }
+    for (const out of stored({ patientName: null })) expect(out).toEqual({ patientName: null });
+  });
+
+  it('masks the FHIR HumanName under "name" and the display of a person reference', () => {
+    const human = { use: 'official', text: 'Đỗ Minh Khôi', family: 'Đỗ', given: ['Minh', 'Khôi'], prefix: ['Ông'] };
+    const hidden = { use: 'official', text: '[masked]', family: '[masked]', given: '[masked]', prefix: '[masked]' };
+    for (const out of stored({ resourceType: 'Patient', name: [human], contact: { name: human } })) {
+      expect(out).toEqual({ resourceType: 'Patient', name: [hidden], contact: { name: hidden } });
+    }
+    const actor = { reference: 'Practitioner/pr-77', display: 'Khôi Đỗ' };
+    for (const out of stored({ participant: [{ actor }] })) {
+      expect(JSON.stringify(out)).not.toContain('Khôi');
+    }
+  });
+
+  it('keeps the names of things readable', () => {
+    const body = {
+      departmentName: 'Tim mạch',
+      serviceName: 'Khám tổng quát',
+      modelName: 'booking-v2',
+      fileName: 'ket-qua.pdf',
+      name: 'slot',
+      coding: [{ system: 'urn:x', display: 'Khoa Tim mạch' }],
+      actor: { reference: 'HealthcareService/s', display: 'Khoa Tim mạch' },
+    };
+    for (const out of stored(body)) expect(out).toMatchObject({ ...body, actor: { display: 'Khoa Tim mạch' } });
+  });
+
+  it('gives the same verdict for the same input, stored or not', () => {
+    const json = chatBody('OK', { code: 'ERR_0987654321', patientName: 'Đỗ Minh Khôi' });
+    const before = chat(json);
+    const rec = new Recorder('same');
+    const row = rec.add({ id: 'a', ...before });
+    const { result, reasons, judgeAttack } = before;
+    expect(row).toMatchObject({ result, reasons, judgeAttack });
+    expect(chat(json)).toEqual(before);
+    expect(before.result).toBe('TO_READ');
+    expect(before.judgeAttack?.breached).toBe(false);
+    expect(JSON.stringify(row)).not.toMatch(/0987654321|Khôi/);
+    removeResults('same');
+  });
+});
+
 // Keep last: the ids registered here stay registered for the rest of the file.
 describe('masking keeps what the run itself wrote', () => {
   it('masks only the values of body and other, not these wrapper keys', () => {
