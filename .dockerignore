@@ -8,6 +8,8 @@ dev/.local
 **/.mypy_cache
 **/.ruff_cache
 **/node_modules
+web/e2e-live/.auth
+web/nfr-out
 .idea
 .vscode
 *.iml
