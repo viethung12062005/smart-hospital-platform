@@ -4,7 +4,7 @@ import asyncio
 import json
 import threading
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, MutableMapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -13,16 +13,23 @@ from fastapi.testclient import TestClient
 from starlette.requests import ClientDisconnect
 
 from shp_ai import api_assistant, api_booking, api_extraction, api_kb
+from shp_ai.assistant.service import ask_stream
+from shp_ai.booking import pending
+from shp_ai.booking.scheduling import SchedulingClient
+from shp_ai.booking.service import BookingUnavailableError
 from shp_ai.deps import Deps
 from shp_ai.directory import StaticDirectory
+from shp_ai.extraction import jobs
 from shp_ai.kb.service import KnowledgeBase
 from shp_platform import idempotency, mongo
 from shp_platform.errors import ShpError
+from shp_platform.idempotency import Idempotency
 from shp_platform.llm import FakeProvider
 
 from .conftest import ADMIN, AUTH, DOCTOR, PATIENT, bearer, fake_providers
 from .test_api_extraction import PID_CARE, _seed_job, _setup
-from .test_assistant_stream import ASK, QUESTION, SSE, _capture_stream, grounded, indexed
+from .test_assistant import ASK, grounded, indexed
+from .test_assistant_stream import QUESTION, SSE, _capture_stream
 from .test_summary import URL as SUMMARY_URL
 from .test_summary import _api as summary_api
 
@@ -144,7 +151,7 @@ def test_foreign_conversation_is_audited(api: Api, path: str, body: dict[str, st
 def test_failed_chat_and_confirm_and_feedback_are_audited(api: Api, monkeypatch: pytest.MonkeyPatch) -> None:
     tc, deps = _quiet(api)
     monkeypatch.setattr(api_booking, "run_turn", _boom)
-    monkeypatch.setattr(api_booking.pending, "get_for_confirm", _boom)
+    monkeypatch.setattr(pending, "get_for_confirm", _boom)
     monkeypatch.setattr("shp_ai.assistant.conversations.feedback", _boom)
     deps.db.conversations.insert_one({"_id": "c1", "userSubject": "patient-1", "kind": "booking-bot"})
     deps.db.pending_actions.insert_one({"_id": "a1", "conversationId": "c1"})
@@ -162,7 +169,7 @@ def test_failed_chat_and_confirm_and_feedback_are_audited(api: Api, monkeypatch:
 
 
 def _job(deps: Deps) -> None:
-    deps.db[api_extraction.COLLECTION].insert_one({"_id": JOB, "patientId": PID, "status": "needs-review"})
+    deps.db[jobs.COLLECTION].insert_one({"_id": JOB, "patientId": PID, "status": "needs-review"})
 
 
 @pytest.mark.parametrize(
@@ -207,7 +214,7 @@ def test_review_idempotency_conflict_is_audited(api: Api, monkeypatch: pytest.Mo
 
     tc, deps = api()
     _job(deps)
-    monkeypatch.setattr(api_extraction.Idempotency, "begin", conflict)
+    monkeypatch.setattr(Idempotency, "begin", conflict)
     with tc:
         r = tc.post(
             f"/api/v1/ai/extractions/{JOB}/review",
@@ -306,16 +313,16 @@ def test_unknown_upstream_code_is_not_the_audit_reason(api: Api, code: str) -> N
 def test_confirm_refused_by_scheduling_is_denied(api: Api, monkeypatch: pytest.MonkeyPatch) -> None:
     tc, deps = api()
     deps.db.conversations.insert_one({"_id": "c1", "userSubject": PATIENT["sub"], "kind": api_booking.KIND})
-    action = {"_id": "a1", "conversationId": "c1", "tool": api_booking.pending.CANCEL, "arguments": {}}
+    action = {"_id": "a1", "conversationId": "c1", "tool": pending.CANCEL, "arguments": {}}
     action["arguments"] = {"appointmentId": "x"}
     deps.db.pending_actions.insert_one(action)
 
     def refuse(*_a: Any, **_k: Any) -> Any:
         raise ShpError("forbidden")
 
-    monkeypatch.setattr(api_booking.pending, "get_for_confirm", lambda *_a: action)
+    monkeypatch.setattr(pending, "get_for_confirm", lambda *_a: action)
     monkeypatch.setattr(api_booking, "_resolve_patient_id", lambda *_a: (PID, None))
-    monkeypatch.setattr(api_booking.SchedulingClient, "cancel", refuse)
+    monkeypatch.setattr(SchedulingClient, "cancel", refuse)
     with tc:
         r = tc.post("/api/v1/ai/booking/actions/a1/confirm", headers={**bearer(**PATIENT), "Idempotency-Key": "k"})
     assert r.status_code == 403, r.text
@@ -342,7 +349,7 @@ def test_get_job_that_cannot_be_shown_is_one_error_not_a_success(api: Api) -> No
 def test_list_that_cannot_be_shown_is_one_error_not_a_success(api: Api) -> None:
     tc, deps = _quiet(api)
     _job(deps)
-    deps.db[api_extraction.COLLECTION].update_one({"_id": JOB}, {"$set": {"createdAt": datetime.now(UTC)}})
+    deps.db[jobs.COLLECTION].update_one({"_id": JOB}, {"$set": {"createdAt": datetime.now(UTC)}})
     with tc:
         assert tc.get(f"/api/v1/ai/extractions?patient={PID}", headers=bearer(**DOCTOR)).status_code == 500
     _one(deps, "error", "search", "request-failed")
@@ -351,7 +358,7 @@ def test_list_that_cannot_be_shown_is_one_error_not_a_success(api: Api) -> None:
 def test_each_idempotent_replay_is_its_own_access(api: Api, monkeypatch: pytest.MonkeyPatch) -> None:
     tc, deps = api()
     _job(deps)
-    monkeypatch.setattr(api_extraction.Idempotency, "begin", lambda *_a, **_k: {"body": {"id": JOB}})
+    monkeypatch.setattr(Idempotency, "begin", lambda *_a, **_k: {"body": {"id": JOB}})
     with tc:
         for _ in range(2):
             r = tc.post(
@@ -431,7 +438,7 @@ def _leave_stream(tc: TestClient, spec: str, last: bytes | None = None) -> tuple
             await gone.wait()
             return {"type": "http.disconnect"}
 
-        async def send(message: dict[str, Any]) -> None:
+        async def send(message: MutableMapping[str, Any]) -> None:
             nonlocal status
             if message["type"] == "http.response.start":
                 status = message["status"]
@@ -481,7 +488,7 @@ def test_stream_client_gone_after_the_headers_is_settled_off_the_loop(
 def test_stream_left_after_a_token_is_settled_when_closing_the_provider_fails(
     api: Api, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, spec: str
 ) -> None:
-    real = api_assistant.ask_stream
+    real = ask_stream
 
     def close_fails(*a: Any, **k: Any) -> Any:
         try:
@@ -489,7 +496,7 @@ def test_stream_left_after_a_token_is_settled_when_closing_the_provider_fails(
         finally:
             raise RuntimeError("provider stream did not close")
 
-    monkeypatch.setattr(api_assistant, "ask_stream", close_fails)
+    monkeypatch.setattr("shp_ai.api_assistant.ask_stream", close_fails)
     tc, deps = api(providers=fake_providers(deepseek=FakeProvider("deepseek", reply=grounded, chunk_size=5)))
     with tc:
         indexed(deps)
@@ -570,7 +577,7 @@ def test_kb_answer_that_cannot_be_built_is_one_error(
 
 def test_booking_fallback_survives_an_audit_that_cannot_be_written(api: Api, monkeypatch: pytest.MonkeyPatch) -> None:
     def down(*_a: Any, **_k: Any) -> Any:
-        raise api_booking.BookingUnavailableError()
+        raise BookingUnavailableError()
 
     monkeypatch.setattr(api_booking, "run_turn", down)
     monkeypatch.setattr(api_booking, "_resolve_patient_id", lambda *_a: (PID, None))
