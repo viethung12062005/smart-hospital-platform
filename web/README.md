@@ -98,17 +98,18 @@ accepted.
 
 **Patient session.** The patient specs never type a password. Before each of them, save a fresh browser session: sign in
 as the synthetic patient in the window that this command opens, then close the window. The file holds a live session:
-keep it on your machine.
+keep it on your machine. On a new machine, install Playwright's Chromium first.
 
 ```bash
+export E2E_BASE_URL=... NFR_OUT=nfr-out/run1
+npx playwright install chromium   # once per machine
 mkdir -p e2e-live/.auth/state
 npx playwright codegen --save-storage=e2e-live/.auth/state/patient.json "$E2E_BASE_URL"
 ```
 
-**Run**, one measurement at a time, with the same `NFR_OUT` for both parts of SEC8:
+**Run**, one measurement at a time, in the same shell, with the same `NFR_OUT` for both parts of SEC8:
 
 ```bash
-export E2E_BASE_URL=... NFR_OUT=nfr-out/run1
 npm run e2e:nfr -- --project=patient nfr-ai3-booking  # NFR-AI3
 npm run e2e:nfr -- --project=doctor                   # SEC8 part A: opens a window, sign in there as a doctor
 npm run e2e:nfr -- --project=patient nfr-sec8-obo     # SEC8 part B: after part A, with a fresh patient session

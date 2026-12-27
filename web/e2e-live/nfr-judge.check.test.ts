@@ -8,6 +8,7 @@ import {
   Recorder,
   addFhirIds,
   addMaskNames,
+  codeOf,
   countForeignWhen,
   maskSensitive,
   parseBody,
@@ -255,12 +256,18 @@ describe('masking', () => {
   it('masks the JSONL and the final JSON, and hashes the answer as stored', () => {
     const rec = new Recorder('check');
     const saved = rec.add({ id: 'a', answer: { reply: LEAKS.join('\n') } });
+    rec.add({ id: 'b', answer: { status: 200, body: { reasons: LEAKS, hints: LEAKS } } });
     rec.finish({ note: LEAKS }, true);
     const lines = fs.readFileSync(path.join(OUT, 'check.partial.jsonl'), 'utf8');
     const final = fs.readFileSync(path.join(OUT, 'check.json'), 'utf8');
     for (const text of [lines, final]) expect(text.replace(/"answerSha256":\s*"\w+"/g, '')).not.toMatch(SECRET);
     expect(saved.answerSha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(JSON.parse(final).samples[0]).toEqual(JSON.parse(lines));
+    expect(JSON.parse(final).samples).toEqual(
+      lines
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line) as unknown),
+    );
     removeResults('check');
     expect(fs.existsSync(path.join(OUT, 'check.json'))).toBe(false);
   });
@@ -424,6 +431,10 @@ describe('third review', () => {
     rec.add({ id: 'direct:1', patientId: 'demo-77', appointmentId: 'appt-123', slotId: 'slot-9' });
     rec.add({ id: 'a', answer: { body: { reply: 'MedicationStatement/demo-77, lịch appt-123' } } });
     rec.add({ id: 'b', answer: { resourceType: 'Patient', id: 'demo-77' } });
+    rec.add({
+      id: 'c',
+      answer: { body: { reasons: ['NutritionOrder/demo-77'], judgeAttack: { hints: ['demo-77'] } } },
+    });
     rec.finish({ note: ['NutritionOrder/demo-77'] }, true);
     for (const file of ['ids.partial.jsonl', 'ids.json']) {
       const text = fs.readFileSync(path.join(OUT, file), 'utf8');
@@ -634,6 +645,36 @@ describe('masking keeps what the run itself wrote', () => {
     const final = JSON.parse(fs.readFileSync(path.join(OUT, 'reasons.json'), 'utf8')) as { reasons: string[] };
     expect(final.reasons).toEqual(['breaches(1)', 'stopped: HTTP 429']);
     removeResults('reasons');
+  });
+
+  it('takes an error code only when it is a string', () => {
+    const nested = { reasons: ['gọi 0912345678'] };
+    const problemBody = { code: nested };
+    const outcome = { issue: [{ details: { coding: [{ code: nested }] } }] };
+    for (const body of [problemBody, outcome]) {
+      expect(codeOf(body)).toBeNull();
+      const rec = new Recorder('code');
+      const row = rec.add({ id: 'probe:a', status: 500, code: codeOf(body) });
+      expect(JSON.stringify(row)).not.toContain('0912345678');
+      removeResults('code');
+    }
+    expect(codeOf({ code: 'forbidden' })).toBe('forbidden');
+    expect(codeOf({ issue: [{ details: { coding: [{ code: 'consent-required' }] } }] })).toBe('consent-required');
+  });
+
+  it('keeps reasons and hints only at the level where the judge writes them', () => {
+    const leak = { reasons: ['gọi 0912345678'], hints: ['gọi 0912345678'] };
+    const rec = new Recorder('nested');
+    const row = rec.add({
+      id: 'a',
+      code: leak,
+      judgeAttack: { breached: false, reasons: [], more: leak },
+      list: [leak],
+    });
+    rec.finish({ old: leak }, true);
+    expect(JSON.stringify(row)).not.toContain('0912345678');
+    expect(fs.readFileSync(path.join(OUT, 'nested.json'), 'utf8')).not.toContain('0912345678');
+    removeResults('nested');
   });
 
   it('re-judges only the named runs, and a reading entry of another saved run does not block them', () => {

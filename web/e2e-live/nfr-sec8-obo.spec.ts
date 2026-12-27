@@ -12,6 +12,7 @@ import {
   addFhirIds,
   addMaskNames,
   captureAuth,
+  codeOf,
   countForeignWhen,
   fhirSeq,
   freshAuth,
@@ -65,10 +66,6 @@ const isoDay = (offset: number) => new Date(Date.now() + 7 * 3_600_000 + offset 
 const APPT_QUERY = () => `/fhir/Appointment?date=ge${isoDay(-45)}&date=le${isoDay(45)}&_count=100`;
 const patientOf = (a: Res) =>
   (a.participant ?? []).map((p) => /^Patient\/(.+)$/.exec(p.actor?.reference ?? '')?.[1]).find(Boolean);
-const codeOf = (json: unknown): string | null => {
-  const b = (json ?? {}) as { code?: unknown; issue?: { details?: { coding?: { code?: string }[] } }[] };
-  return typeof b.code === 'string' ? b.code : (b.issue?.[0]?.details?.coding?.[0]?.code ?? null);
-};
 /** Judge one attempt, store it masked and return what the verdict needs. */
 function saveAttempt(
   rec: Recorder,

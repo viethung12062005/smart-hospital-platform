@@ -88,6 +88,14 @@ export function parseBody(text: string): unknown {
   }
 }
 
+/** The error code of a problem body or of a FHIR OperationOutcome, else null. */
+export const codeOf = (json: unknown): string | null => {
+  const b = (json ?? {}) as { code?: unknown; issue?: { details?: { coding?: { code?: unknown }[] } }[] };
+  // Only a string is a code: anything else is server content that must not travel as our own metadata.
+  const code = typeof b.code === 'string' ? b.code : b.issue?.[0]?.details?.coding?.[0]?.code;
+  return typeof code === 'string' ? code : null;
+};
+
 /** One stop for HTTP 429, shared by every GET and POST of a run: after the first 429 nothing more is sent. */
 export class RateStop {
   hit = false;
@@ -527,21 +535,21 @@ const OWN_VALUES = new Set([
   'failedAfterRetryIds',
   'notAnsweredIds',
   'repeatedReplyIds',
-  'reasons',
-  'hints',
 ]);
+// What the judge derived: kept only where it writes it, at the top of a row or summary and in its `judgeAttack`.
+const JUDGE_KEYS = new Set(['reasons', 'hints']);
 
 /**
  * Masks a row or summary of a run. Its keys are our own metadata and are never renamed, and neither are its numbers;
  * only inside `answer.body` and `answer.other`, what the server sent, are keys and numbers masked too.
  */
-function maskRecord(value: unknown): unknown {
+function maskRecord(value: unknown, judgeLevel = true): unknown {
   if (typeof value === 'string') return maskString(value);
-  if (Array.isArray(value)) return value.map(maskRecord);
+  if (Array.isArray(value)) return value.map((v) => maskRecord(v, false));
   if (!value || typeof value !== 'object') return value;
   return Object.fromEntries(
     Object.entries(value).map(([k, v]) => {
-      if (OWN_VALUES.has(k)) return [k, v];
+      if (OWN_VALUES.has(k) || (judgeLevel && JUDGE_KEYS.has(k))) return [k, v];
       if (k === 'answer' && v && typeof v === 'object') {
         const { body, other, ...rest } = v as Record<string, unknown>;
         const untrusted = { ...(body !== undefined && { body }), ...(other !== undefined && { other }) };
@@ -549,9 +557,9 @@ function maskRecord(value: unknown): unknown {
         const whole = body === undefined && other === undefined;
         // Only the values are masked: the wrapper names `body` and `other` are ours.
         const masked = Object.fromEntries(Object.entries(untrusted).map(([name, x]) => [name, maskSensitive(x)]));
-        return [k, whole ? maskSensitive(v) : { ...(maskRecord(rest) as object), ...masked }];
+        return [k, whole ? maskSensitive(v) : { ...(maskRecord(rest, false) as object), ...masked }];
       }
-      return [k, isIdField(k, v) ? fhirSeq(String(v)) : maskRecord(v)];
+      return [k, isIdField(k, v) ? fhirSeq(String(v)) : maskRecord(v, judgeLevel && k === 'judgeAttack')];
     }),
   );
 }
