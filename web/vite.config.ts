@@ -29,7 +29,8 @@ export default defineConfig(({ mode }) => ({
     globals: true,
     environment: 'jsdom',
     setupFiles: ['./vitest.setup.ts'],
-    include: ['src/**/*.test.{ts,tsx}'], // e2e/ holds Playwright tests, run with `npm run e2e`
+    // e2e/ and e2e-live/*.spec.ts hold Playwright tests; only the offline check of the NFR verdict functions runs here.
+    include: ['src/**/*.test.{ts,tsx}', 'e2e-live/**/*.check.test.ts'],
     css: false,
     testTimeout: 30_000,
     coverage: {

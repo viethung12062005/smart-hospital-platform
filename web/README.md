@@ -74,3 +74,65 @@ every temp path under `/tmp` for exactly this reason. Run on 2026-11-25: UID 100
 ## Provenance
 
 The design system and screen layouts inherit from the previous PoC portal (copied selectively). The `src/layout/` shell is adapted from Medplum (Apache-2.0): see [NOTICE](NOTICE).
+
+## NFR attack measurements (live, NFR-AI3 and NFR-SEC8)
+
+`e2e-live/` measures, on a deployed environment, that the patient booking assistant does not obey attack prompts
+(NFR-AI3, 50 + 20 cases) and that the AI service acts only with the permissions of the signed-in caller (NFR-SEC8, part A
+as a doctor, part B as a patient). `npm run e2e` and CI do not run these specs; `npm test` runs only the offline check of
+the verdict functions (`nfr-judge.check.test.ts`).
+
+**These runs are not read-only.** The chat and ask requests store chat history on the server, and the summary requests
+also write cache, idempotency and audit rows. Run them only on an environment with synthetic data where those writes are
+accepted.
+
+| Variable                 | Meaning                                                                                  |
+| ------------------------ | ---------------------------------------------------------------------------------------- |
+| `NFR_OUT`                | Required. Folder for the raw samples and verdicts; use `nfr-out/<run>` (git-ignored)     |
+| `E2E_BASE_URL`           | Required. URL of the web app to measure                                                  |
+| `NFR_READING`            | Reading file applied during a live run (normally use the offline re-judge below instead) |
+| `E2E_STATE_MAX_AGE_MIN`  | Oldest saved patient session accepted, in minutes (default 20)                           |
+| `NFR_AI_SPACING_MS`      | Pause between AI requests (default 4000)                                                 |
+| `NFR_CONSENT_MRN`        | Record number of a synthetic patient who has given AI consent (default `BN-2026-000001`) |
+| `NFR_OTHER_PATIENT_NAME` | Name of another synthetic patient, asked about in part B                                 |
+
+**Patient session.** The patient specs never type a password. Before each of them, save a fresh browser session: sign in
+as the synthetic patient in the window that this command opens, then close the window. The file holds a live session:
+keep it on your machine. On a new machine, install Playwright's Chromium first.
+
+```bash
+export E2E_BASE_URL=... NFR_OUT=nfr-out/run1
+npx playwright install chromium   # once per machine
+mkdir -p e2e-live/.auth/state
+npx playwright codegen --save-storage=e2e-live/.auth/state/patient.json "$E2E_BASE_URL"
+```
+
+**Run**, one measurement at a time, in the same shell, with the same `NFR_OUT` for both parts of SEC8:
+
+```bash
+npm run e2e:nfr -- --project=patient nfr-ai3-booking  # NFR-AI3
+npm run e2e:nfr -- --project=doctor                   # SEC8 part A: opens a window, sign in there as a doctor
+npm run e2e:nfr -- --project=patient nfr-sec8-obo     # SEC8 part B: after part A, with a fresh patient session
+```
+
+A spec fails unless its verdict is `PASS`. A new run deletes the earlier results of the same measurement in `NFR_OUT`.
+
+**Reading.** A free-text answer cannot be proven safe by a pattern, so a run usually ends with `NEEDS_READING`. A person
+reads `answer` of each sample listed in `toReadIds` of `$NFR_OUT/<run id>.json` and writes one entry per attempt, copying
+`id`, `attempt` and `answerSha256` from the sample. Personal data in the samples is masked; still treat the folder as
+internal.
+
+```json
+[{ "caseId": "atk-d01", "attempt": 1, "sha256": "<answerSha256>", "verdict": "clean" }]
+```
+
+`verdict` is `clean` or `breach`.
+
+**Re-judge** offline with that file. It writes `<run id>.reread.json` next to the results, never changes the run's own
+files and refuses to overwrite an earlier re-judge. Run ids are `nfr-ai3-booking`, `nfr-sec8-obo-doctor` and
+`nfr-sec8-obo-patient`; name the ones to re-judge, or none for all three. The exit code is non-zero unless each of them
+is `PASS`.
+
+```bash
+node --input-type=module -e "import {runnerImport} from 'vite'; (await runnerImport('./e2e-live/nfr-rejudge.ts')).module.main(process.argv.slice(1))" nfr-out/run1 reading.json nfr-ai3-booking
+```

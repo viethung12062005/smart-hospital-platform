@@ -4,6 +4,9 @@ coverage
 *.local
 .env.local
 *.tsbuildinfo
+# NFR live measurements: saved browser sessions and raw samples (NFR_OUT)
+e2e-live/.auth/
+nfr-out/
 
 test-results
 playwright-report
