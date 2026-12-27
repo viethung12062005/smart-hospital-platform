@@ -173,6 +173,28 @@ def test_require_service_checks_azp_and_the_internal_role() -> None:
     assert call(aud=["shp-api"], roles=["doctor"], amr=["mfa"]) == 403
 
 
+def test_require_service_reports_the_refusal_to_on_deny() -> None:
+    auth = Authenticator(CLINICAL, resolver)
+    app = FastAPI()
+    install_error_handlers(app)
+    refusals: list[str] = []
+
+    def record(_request: Request, _p: Principal, reason: str) -> None:
+        refusals.append(reason)
+
+    @app.get("/internal/v1/x")
+    def internal(
+        _: Annotated[Principal, Depends(auth.require_service("clinical", "svc-scheduling", on_deny=record))],
+    ) -> dict[str, str]:
+        return {}
+
+    c = TestClient(app)
+    for azp, status in (("svc-scheduling", 200), ("svc-ai", 403)):
+        t = token(aud=["svc-clinical"], azp=azp, roles=["internal.clinical"])
+        assert c.get("/internal/v1/x", headers={"Authorization": f"Bearer {t}"}).status_code == status
+    assert refusals == ["forbidden-role"]
+
+
 def _clinical_app(refusals: list[tuple[str, frozenset[str]]]) -> TestClient:
     auth = Authenticator(SETTINGS, resolver)
     app = FastAPI()

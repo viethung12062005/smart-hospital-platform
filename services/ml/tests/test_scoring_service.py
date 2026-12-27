@@ -16,7 +16,7 @@ from shp_ml.registry import FileRegistry
 from shp_ml.serving import ModelHolder
 from shp_ml.settings import Settings
 from shp_ml.store import ensure_schema
-from shp_platform import events
+from shp_platform import events, mongo
 from shp_platform.testing import fresh_db
 
 from .conftest import AUTH, bearer
@@ -299,3 +299,208 @@ def test_api_m1_refusals_are_audited_as_denied(mongo_uri: str, registry: FileReg
     assert all(d["resource"] == "Appointment" and d["reason"] == "forbidden-role" for d in denied)
     assert all(d["action"] == "read" and d["actor"]["subject"] for d in denied)
     assert appt not in str(denied)
+
+
+def test_api_m2_role_refusal_is_audited_once(mongo_uri: str, registry: FileRegistry) -> None:
+    tc, db = _client(mongo_uri, registry)
+    with tc:
+        assert tc.get("/api/v1/ml/model", headers=bearer(roles=["nurse"], amr=["mfa"])).status_code == 403
+    records = [o["payload"]["data"] for o in db.outbox.find({"eventType": "shp.audit.recorded.v1"})]
+    assert [(r["outcome"], r.get("reason"), r["resource"]) for r in records] == [("denied", "forbidden-role", "Model")]
+
+
+def test_api_m1_failed_read_is_audited_once(
+    mongo_uri: str, registry: FileRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pymongo.collection import Collection
+
+    original = Collection.find_one
+
+    def find_one(self: Collection[Any], *a: Any, **k: Any) -> Any:
+        if self.name == "predictions":
+            raise RuntimeError("boom")
+        return original(self, *a, **k)
+
+    tc, db = _client(mongo_uri, registry)
+    monkeypatch.setattr(Collection, "find_one", find_one)
+    with tc, pytest.raises(RuntimeError):
+        tc.get(f"/api/v1/ml/predictions?appointment={uuid.uuid4()}", headers=bearer(roles=["nurse"], amr=["mfa"]))
+    records = [o["payload"]["data"] for o in db.outbox.find({"eventType": "shp.audit.recorded.v1"})]
+    assert [(r["outcome"], r.get("reason")) for r in records] == [("error", "query-failed")]
+
+
+def _audit_records(db: Any) -> list[dict[str, Any]]:
+    return [o["payload"]["data"] for o in db.outbox.find({"eventType": "shp.audit.recorded.v1"})]
+
+
+NURSE_HEADERS = {"roles": ["nurse"], "amr": ["mfa"]}
+
+
+def _stored(db: Any, appt: str, **over: Any) -> None:
+    doc = {
+        "appointmentId": appt,
+        "patientId": str(uuid.uuid4()),
+        "score": 0.4,
+        "threshold": 0.5,
+        "highRisk": False,
+        "modelName": "noshow",
+        "modelVersion": "1",
+        "predictedAt": datetime.now(UTC),
+        "shadow": False,
+    }
+    doc.update(over)
+    db.predictions.insert_one({k: v for k, v in doc.items() if v is not None})
+
+
+def test_api_m1_unknown_prediction_is_a_denial(mongo_uri: str, registry: FileRegistry) -> None:
+    tc, db = _client(mongo_uri, registry)
+    with tc:
+        r = tc.get(f"/api/v1/ml/predictions?appointment={uuid.uuid4()}", headers=bearer(**NURSE_HEADERS))
+    assert r.status_code == 404
+    assert [(a["outcome"], a.get("reason")) for a in _audit_records(db)] == [("denied", "not-found")]
+
+
+def test_api_m1_answer_that_cannot_be_built_is_one_error(mongo_uri: str, registry: FileRegistry) -> None:
+    tc, db = _client(mongo_uri, registry)
+    appt = str(uuid.uuid4())
+    with tc, pytest.raises(KeyError):
+        _stored(db, appt, threshold=None)
+        tc.get(f"/api/v1/ml/predictions?appointment={appt}", headers=bearer(**NURSE_HEADERS))
+    assert [(a["outcome"], a.get("reason")) for a in _audit_records(db)] == [("error", "request-failed")]
+
+
+def test_api_m3_caller_refusal_is_audited_once(mongo_uri: str, registry: FileRegistry) -> None:
+    tc, db = _client(mongo_uri, registry)
+    with tc:
+        wrong = bearer(azp="svc-ai", roles=["internal.ml"])
+        assert tc.post("/internal/v1/ml/predict", json={}, headers=wrong).status_code == 403
+    records = _audit_records(db)
+    assert [(a["outcome"], a.get("reason"), a["resource"]) for a in records] == [
+        ("denied", "forbidden-role", "Prediction")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("path", "roles", "status"),
+    [
+        ("/api/v1/ml/model", ["nurse"], 403),
+        ("/api/v1/ml/predictions?appointment=11111111-1111-4111-8111-111111111111", ["patient"], 403),
+        ("/api/v1/ml/predictions?appointment=11111111-1111-4111-8111-111111111111", ["nurse"], 404),
+    ],
+)
+def test_api_refusal_keeps_its_status_when_the_audit_cannot_be_written(
+    mongo_uri: str,
+    registry: FileRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    path: str,
+    roles: list[str],
+    status: int,
+) -> None:
+    def down(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("audit store down")
+
+    monkeypatch.setattr(mongo, "add_to_outbox", down)
+    tc, _ = _client(mongo_uri, registry)
+    with tc:
+        assert tc.get(path, headers=bearer(roles=roles, amr=["mfa"])).status_code == status
+    assert any(x.levelname == "ERROR" and "audit" in x.getMessage() for x in caplog.records)
+
+
+@pytest.mark.parametrize(("value", "kept"), [("Nguyen Van A", False), ("4bf92f3577b34da6a3ce929d0e0e4736", True)])
+def test_api_only_a_trace_id_is_taken_from_the_request_id_header(
+    mongo_uri: str, registry: FileRegistry, value: str, kept: bool
+) -> None:
+    tc, db = _client(mongo_uri, registry)
+    with tc:
+        tc.get("/api/v1/ml/model", headers={**bearer(**NURSE_HEADERS), "X-Request-Id": value})
+    assert _audit_records(db)[0].get("traceId") == (value if kept else None)
+
+
+SVC = {"sub": "service-account-svc-scheduling", "azp": "svc-scheduling", "roles": ["internal.ml"]}
+VECTOR = {
+    "lead_time_days": 3,
+    "prior_booked": 1,
+    "prior_noshow": 0,
+    "prior_late_cancel": 0,
+    "noshow_rate_smoothed": 0.1,
+    "days_since_last_noshow": 0,
+    "is_first_visit": 0,
+    "start_hour": "9",
+    "weekday": "2",
+    "specialty": "cardiology",
+    "channel": "web",
+    "age_band": "30-39",
+}
+
+
+@pytest.mark.parametrize(
+    ("score", "status", "expected"),
+    [
+        (None, 200, ("success", None)),
+        (lambda *_a: None, 503, ("error", "model-unavailable")),
+        (lambda *_a: object(), 500, ("error", "request-failed")),
+    ],
+)
+def test_api_m3_accepted_call_is_audited_once(
+    mongo_uri: str,
+    registry: FileRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    score: Any,
+    status: int,
+    expected: tuple[str, str | None],
+) -> None:
+    if score is not None:
+        monkeypatch.setattr(ModelHolder, "score", score)
+    client_, db = _client(mongo_uri, registry)
+    tc = TestClient(client_.app, raise_server_exceptions=False)
+    with tc:
+        r = tc.post("/internal/v1/ml/predict", json=VECTOR, headers=bearer(**SVC))
+    assert r.status_code == status, r.text
+    (record,) = _audit_records(db)
+    assert (record["outcome"], record.get("reason")) == expected
+    assert (record["resource"], record["actor"]["subject"]) == ("Prediction", SVC["sub"])
+    assert record.get("patientId") is None and "cardiology" not in str(record)
+
+
+@pytest.mark.parametrize("patient", [None, "not-a-uuid"])
+def test_api_m1_damaged_patient_id_is_one_error_without_a_patient(
+    mongo_uri: str, registry: FileRegistry, patient: str | None
+) -> None:
+    client_, db = _client(mongo_uri, registry)
+    tc = TestClient(client_.app, raise_server_exceptions=False)
+    appt = str(uuid.uuid4())
+    with tc:
+        _stored(db, appt, patientId=patient)
+        r = tc.get(f"/api/v1/ml/predictions?appointment={appt}", headers=bearer(**NURSE_HEADERS))
+    assert r.status_code == 500
+    (record,) = _audit_records(db)
+    assert (record["outcome"], record.get("reason")) == ("error", "request-failed")
+    assert record.get("patientId") is None
+
+
+@pytest.mark.parametrize(("vector_ok", "status"), [(True, 200), (False, 500)])
+def test_api_m3_service_call_is_recorded_as_system(
+    mongo_uri: str, registry: FileRegistry, monkeypatch: pytest.MonkeyPatch, vector_ok: bool, status: int
+) -> None:
+    if not vector_ok:
+        monkeypatch.setattr(ModelHolder, "score", lambda *_a: object())
+    client_, db = _client(mongo_uri, registry)
+    tc = TestClient(client_.app, raise_server_exceptions=False)
+    token = bearer(**{**SVC, "roles": ["internal.ml", "patient"]})
+    with tc:
+        assert tc.post("/internal/v1/ml/predict", json=VECTOR, headers=token).status_code == status
+    (record,) = _audit_records(db)
+    assert (record["actor"]["role"], record["purposeOfUse"]) == ("system", "HOPERAT")
+
+
+@pytest.mark.parametrize(("roles", "actor_role"), [(["internal.ml", "patient"], "system"), (["patient"], "patient")])
+def test_api_m3_refusal_names_a_service_as_system_and_a_person_by_role(
+    mongo_uri: str, registry: FileRegistry, roles: list[str], actor_role: str
+) -> None:
+    tc, db = _client(mongo_uri, registry)
+    with tc:
+        r = tc.post("/internal/v1/ml/predict", json={}, headers=bearer(azp="svc-ai", roles=roles))
+    assert r.status_code == 403
+    (record,) = _audit_records(db)
+    assert (record["outcome"], record["actor"]["role"]) == ("denied", actor_role)

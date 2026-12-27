@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, FastAPI, Header, Request
 from pydantic import BaseModel
 
 from shp_ai import main, usage
-from shp_ai.deps import Deps, record_audit, refusal_hook
+from shp_ai.deps import Deps, audit_failure, failures_audited, record_audit, refusal_hook, safe_audit
 from shp_ai.llm_config import cost_usd
 from shp_ai.summary.clinical import ClinicalReader, Evidence
 from shp_ai.summary.service import AI_LABEL, TASK, TIMELINE_LABEL, summarize
@@ -55,6 +55,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
     doctor = auth.require_roles("doctor", clinical=True, on_deny=refusal_hook(deps, "ai-summary", "Patient"))
 
     @r.post("/patients/{patient_id}/summary")
+    @failures_audited(deps, "ai-summary", lambda kw: f"Patient/{kw['patient_id']}")
     def summary(
         request: Request,
         patient_id: uuid.UUID,
@@ -66,7 +67,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         pid = str(patient_id)
         via = d.directory.care_via(p, pid)
         if via is None:
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -78,12 +79,13 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             )
             raise ShpError("no-care-relationship")
         purpose = "ETREAT" if via == "break-glass" else "TREAT"
+        request.state.purpose = purpose
         # Consent check at time of use (AC-CS.1, AC-SM.1): MUST run before idempotency replay,
         # cache lookup, clinical fetch, and model invocation; fails closed when unreachable.
         try:
             consented = d.directory.has_ai_consent(pid)
         except ShpError:
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -96,7 +98,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             )
             raise
         if not consented:
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -110,7 +112,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             raise ShpError("consent-required")
         if not idempotency_key:
             # the access decisions above come first; a caller allowed to read gets the header answer with its purpose
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -128,6 +130,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         replay = idem.begin(p.subject, scope_key, idempotency_key, request_hash({"p": pid, "from": str(since)}))
         if replay is not None:
             # the cached answer is still patient data handed to the doctor: it is audited like a fresh one (NFR-SEC5)
+            out = dict(replay["body"])
             record_audit(
                 d,
                 p,
@@ -138,7 +141,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 purpose=purpose,
                 reason="idempotent-replay",
             )
-            return dict(replay["body"])
+            return out
         try:
             exchanger = d.extras["exchanger"]
             reader = ClinicalReader(
@@ -178,19 +181,20 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                     {"_id": cache_id, "patientId": pid, "response": out, "createdAt": datetime.now(UTC)},
                     upsert=True,
                 )
-        except Exception:
+        except Exception as exc:
             idem.abandon(p.subject, scope_key, idempotency_key)
-            record_audit(
+            audit_failure(
                 d,
                 p,
                 request,
+                exc,
+                fallback="summary-failed",
                 action="ai-summary",
                 resource=f"Patient/{pid}",
-                outcome="error",
                 patient_id=pid,
                 purpose=purpose,
-                reason="summary-failed",
             )
+            request.state.audited = True
             raise
         idem.finish(p.subject, scope_key, idempotency_key, 200, out)
         reason = f"mode={out.get('mode', 'ai')} records={len(ev)} dropped={out['droppedItems']}"

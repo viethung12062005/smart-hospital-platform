@@ -12,7 +12,7 @@ from shp_ai.assistant import conversations as conv
 from shp_ai.booking import pending, service
 from shp_ai.booking.scheduling import SchedulingClient, SlotConflictError
 from shp_ai.booking.service import TASK, BookingUnavailableError, format_slot, run_turn
-from shp_ai.deps import Deps, record_audit, refusal_hook
+from shp_ai.deps import Deps, audit_failure, failures_audited, record_audit, refusal_hook, safe_audit
 from shp_ai.llm_config import cost_usd
 from shp_ai.name_lookup import NameLookup
 from shp_platform import audit
@@ -57,6 +57,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
     )
 
     @r.post("/chat")
+    @failures_audited(deps, "ai-query", "Conversation")
     def chat(request: Request, body: ChatBody, p: Annotated[Principal, Depends(patient)]) -> dict[str, Any]:
         d = deps()
         cid = conv.open_conversation(d.db, p.subject, body.conversationId, KIND)
@@ -106,7 +107,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 deadline=deadline,
             )
         except BookingUnavailableError:
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -168,6 +169,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         }
 
     @r.post("/actions/{action_id}/confirm")
+    @failures_audited(deps, "update", "PendingAction")
     def confirm(
         request: Request,
         action_id: str,
@@ -181,7 +183,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         action = d.db.pending_actions.find_one({"_id": action_id})
         if action is None or action["conversationId"] not in own_convo_ids:
             # refused without touching the action: audited as denied (15 §6), the id is not put in the audit
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -192,7 +194,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             )
             raise ShpError("forbidden" if action else "not-found")
         if not idempotency_key:  # after ownership, so a refusal to a stranger never carries the id
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -205,7 +207,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         try:
             action = pending.get_for_confirm(d.db, action_id, action["conversationId"])
         except ShpError as exc:
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -245,15 +247,17 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 "status": "conflict",
                 "options": [{"slotId": s.get("id"), "label": format_slot(s).label} for s in exc.suggestions[:3]],
             }
-        except ShpError:
-            record_audit(
+        except ShpError as exc:
+            audit_failure(
                 d,
                 p,
                 request,
+                exc,
+                fallback=exc.info.code,
                 action="update",
                 resource=audit.path_resource("PendingAction", action_id),
-                outcome="error",
             )
+            request.state.audited = True
             raise
         pending.mark_confirmed(d.db, action_id)
         if action["tool"] == pending.BOOK:

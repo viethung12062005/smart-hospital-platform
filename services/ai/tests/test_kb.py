@@ -180,7 +180,9 @@ def test_api_permissions_and_audit(api: Any) -> None:
         assert listed[0]["status"] == "indexed"
         assert tc.get("/api/v1/ai/kb/documents", headers=bearer(**PATIENT)).status_code == 403
         audits = [o["payload"]["data"] for o in deps.db.outbox.find({"eventType": "shp.audit.recorded.v1"})]
-        assert [a["action"] for a in audits] == ["create", "update"]
+        assert [a["action"] for a in audits if a["outcome"] == "success"] == ["create", "update"]
+        refused = [a["action"] for a in audits if a["outcome"] == "denied"]
+        assert refused == ["create", "update", "search"]  # NFR-SEC5: the three 403s above
         assert all("Phác đồ" not in str(a) for a in audits)
 
 

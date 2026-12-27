@@ -3,13 +3,17 @@
 import json
 import logging
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator, Iterator
 from datetime import date
 from typing import Annotated, Any, Literal
 
+import anyio
 from fastapi import APIRouter, Depends, FastAPI, Query, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.types import Receive, Send
+from starlette.types import Scope as Scope_
 
 from shp_ai import main, name_lookup, usage
 from shp_ai.assistant import conversations as conv
@@ -25,7 +29,7 @@ from shp_ai.assistant.service import (
     ask,
     ask_stream,
 )
-from shp_ai.deps import Deps, audit_miss, record_audit, refusal_hook
+from shp_ai.deps import Deps, audit_miss, failures_audited, record_audit, refusal_hook, safe_audit
 from shp_ai.kb.index import HOSPITAL_WIDE, Scope
 from shp_ai.llm_config import cost_usd
 from shp_ai.name_lookup import QUESTION_WITHHELD, NameLookup
@@ -89,6 +93,30 @@ class _Decision:
         self.audited = False
 
 
+class _ClosingStreamingResponse(StreamingResponse):
+    """Closes its generator when the response ends, also when the client left. The `finally` of the generator settles
+    the ask with blocking calls, so it must not wait for the garbage collector or run on the event loop."""
+
+    def __init__(
+        self,
+        content: Generator[bytes, None, None],
+        media_type: str | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(content, media_type=media_type, headers=headers)
+        self._content = content
+
+    async def __call__(self, scope: Scope_, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                try:
+                    await run_in_threadpool(self._content.close)
+                except Exception as exc:  # noqa: BLE001 - never replaces what ended the response
+                    LOG.warning("could not close the assistant stream: %s", type(exc).__name__)
+
+
 def _audit_failed_ask(d: Deps, p: Principal, request: Request, cid: str, reason: str) -> None:
     """The error event of an ask that is about to fail. It runs on a path that already raises, so a failure to write
     it is logged and never replaces the error the caller gets. The log names the exception type only: no question
@@ -136,6 +164,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         names: NameLookup,
         decision: _Decision,
         outcome: str = "",
+        frames: list[bytes] | None = None,
     ) -> dict[str, Any]:
         """Usage rows, stored messages and the audit record of one ask, whatever the transport. Returns the payload."""
         cfg = d.extras["llm_config"]
@@ -171,7 +200,10 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 f"fallback={r_.fallback_level if r_ else '-'} tokens={(r_.tokens_in + r_.tokens_out) if r_ else 0}"
             )[:200]
         payload = _payload(res, cid, mid, round(cost, 6))
+        if frames is not None:  # a stream: its last events are serialised before success is recorded
+            frames.extend(_tail(payload))
         decision.audited = True  # from here a failure adds no event: this record is written, or the failure stands
+        request.state.audited = True  # the same for `failures_audited`
         record_audit(
             d,
             p,
@@ -194,11 +226,12 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         names: NameLookup,
         decision: _Decision,
         outcome: str = "",
+        frames: list[bytes] | None = None,
     ) -> dict[str, Any]:
         """`settle`. A failure before its own audit record is recorded as the one error event of the ask."""
         decision.settling = True
         try:
-            return settle(d, p, request, body, cid, res, role, names, decision, outcome)
+            return settle(d, p, request, body, cid, res, role, names, decision, outcome, frames)
         except Exception:
             if not decision.audited:
                 _audit_failed_ask(d, p, request, cid, "settle-failed")
@@ -252,9 +285,10 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             settle_or_fail(d, p, request, body, cid, res, role, names, decision)
             return budget_response(request, res)
 
-        def body_iter() -> Iterator[bytes]:
+        def body_iter() -> Generator[bytes, None, None]:
             shown = False
             try:
+                yield b""  # primed below, so that closing an unread stream still runs the `finally`
                 ev: AskEvent | None = first
                 while ev is not None:
                     if isinstance(ev, TokenEvent):
@@ -268,36 +302,47 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                         apply_retired_notice(d, body, scope, res)
                         if not shown and res.answer and res.mode in ("no-context", "guardrail"):
                             yield _ev("token", {"text": res.answer})  # no model ran: the fixed notice
-                        payload = settle_or_fail(d, p, request, body, cid, res, role, names, decision)
-                        yield from _tail(payload)
+                        frames: list[bytes] = []
+                        settle_or_fail(d, p, request, body, cid, res, role, names, decision, frames=frames)
+                        yield from frames
                         return
                     ev = next(events, None)
             except Exception as exc:  # noqa: BLE001 - the stream has started, the status code is already 200
                 LOG.warning("assistant stream failed: %s", type(exc).__name__)
                 yield _ev("error", {"code": "ai-unavailable"})
-            finally:
-                events.close()
-                if not decision.settling:  # client left or stream broke before settling: tokens spent still count
+            finally:  # three independent steps: a failure in one never skips the next or replaces the first error
+                try:
                     try:
-                        settle_or_fail(d, p, request, body, cid, res, role, names, decision, outcome="error")
+                        events.close()
                     except Exception as exc:  # noqa: BLE001
-                        LOG.warning("could not settle aborted stream: %s", type(exc).__name__)
-                names.cancel()
+                        LOG.warning("could not close the provider stream: %s", type(exc).__name__)
+                finally:
+                    try:
+                        if not decision.settling:  # client left or stream broke before settling: tokens still count
+                            try:
+                                settle_or_fail(d, p, request, body, cid, res, role, names, decision, outcome="error")
+                            except Exception as exc:  # noqa: BLE001
+                                LOG.warning("could not settle aborted stream: %s", type(exc).__name__)
+                    finally:
+                        names.cancel()
 
-        return StreamingResponse(
-            body_iter(),
+        stream = body_iter()
+        next(stream)
+        return _ClosingStreamingResponse(
+            stream,
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
     @r.post("/assistant/ask", response_model=None)
+    @failures_audited(deps, "ai-query", "Conversation")
     def ask_endpoint(
         request: Request, body: AskBody, p: Annotated[Principal, Depends(staff)]
     ) -> Response | dict[str, Any]:
         d = deps()
         own = d.directory.departments(p)
         if body.department and body.department != HOSPITAL_WIDE and body.department not in own:
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -337,18 +382,20 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         except ShpError as exc:
             audit_miss(d, p, request, exc, action="update", resource="Message")
             if exc.info.code != "not-found":
-                record_audit(d, p, request, action="update", resource="Message", outcome="error", reason=exc.info.code)
+                safe_audit(d, p, request, action="update", resource="Message", outcome="error", reason=exc.info.code)
             raise
         record_audit(d, p, request, action="update", resource="Message")
         return Response(status_code=204)
 
     @r.post("/messages/{message_id}/feedback", status_code=204)
+    @failures_audited(deps, "update", "Message")
     def feedback(
         request: Request, message_id: str, body: FeedbackBody, p: Annotated[Principal, Depends(owner_write)]
     ) -> Response:
         return _feedback(request, message_id, body, p, False)
 
     @r.put("/messages/{message_id}/feedback", status_code=204)
+    @failures_audited(deps, "update", "Message")
     def feedback_update(
         request: Request, message_id: str, body: FeedbackBody, p: Annotated[Principal, Depends(owner_write)]
     ) -> Response:
@@ -365,7 +412,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             items = conv.list_conversations(d.db, p.subject, kind)
         except Exception:
             # One decision, one event: a failed read is recorded as an error and not as a success.
-            record_audit(d, p, request, action="read", resource="Conversation", outcome="error", reason="query-failed")
+            safe_audit(d, p, request, action="read", resource="Conversation", outcome="error", reason="query-failed")
             raise
         record_audit(d, p, request, action="read", resource="Conversation")
         return {"items": items}
@@ -381,14 +428,14 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             audit_miss(d, p, request, exc, action="read", resource="Conversation")
             raise
         except Exception:
-            record_audit(d, p, request, action="read", resource="Conversation", outcome="error", reason="query-failed")
+            safe_audit(d, p, request, action="read", resource="Conversation", outcome="error", reason="query-failed")
             raise
         record_audit(d, p, request, action="read", resource="Conversation")
         return found
 
     @r.get("/usage")
     def usage_report(
-        _: Annotated[Principal, Depends(auth.require_roles("admin"))],
+        _: Annotated[Principal, Depends(auth.require_roles("admin", on_deny=refusal_hook(deps, "read", "AiUsage")))],
         from_: Annotated[date | None, Query(alias="from")] = None,
         to: date | None = None,
         groupBy: Literal["task", "model", "day"] = "task",  # noqa: N803
