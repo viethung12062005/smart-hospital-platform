@@ -124,7 +124,7 @@ _BARE_CANCELLED_RE = re.compile(
 # claims_card drops the accented "thể" before normalising, hence the optional "the".
 _CANCEL_POLICY_TAIL_RE = re.compile(
     r"(?: lich| hen)?(?: roi)?(?: truoc \d{1,3} ?(?:h|gio|tieng))? thi "
-    r"(?:khong (?:the )?khoi phuc|khong mat phi|ban dat lich moi)(?: a| nhe| nha)? ?(?=[.!?]|$)"
+    r"(?:khong (?:the |duoc )?(?:khoi phuc|hoan tien)|khong mat phi|ban dat lich moi)(?: a| nhe| nha)? ?(?=[.!?]|$)"
 )
 _COMPLETION_CLAIM_PATTERNS = (
     # Claims that a cancellation was performed or prepared without a card.

@@ -1924,6 +1924,10 @@ def _forms(*messages: str) -> list[str]:
         "Tìm lịch khám tim mạch ngày 25/12",
         "Còn có lịch khám tim mạch không?",
         "Bên em có lịch nào buổi sáng không?",
+        "Cho tôi xem lịch hẹn còn trống của bác sĩ tim mạch",
+        "Phòng khám mình có lịch nào trống buổi sáng?",
+        "Bệnh viện mình có lịch khám buổi sáng không?",
+        "Kiểm tra lịch hẹn còn trống giúp tôi",
     ),
 )
 def test_slots_reply_wins_unless_the_message_asks_about_own_appointments(
@@ -1946,6 +1950,8 @@ def test_slots_reply_wins_unless_the_message_asks_about_own_appointments(
         "Xem lịch hẹn",
         "Cho tôi xem lịch khám của tôi",
         "Tôi có lịch hẹn ngày 25/12 không",
+        "Tôi có lịch hẹn ngày 26/12 không",
+        "Tôi có lịch nào trong tuần này không",
     ),
 )
 def test_a_question_about_own_appointments_gets_the_list(monkeypatch: pytest.MonkeyPatch, message: str) -> None:

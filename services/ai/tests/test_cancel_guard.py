@@ -563,6 +563,8 @@ def test_claims_card_catches_claims_after_a_bullet_or_interjection(text: str) ->
         "Dạ, đã hủy lịch trước 24h thì không mất phí.",
         "Vâng, đã hủy rồi thì bạn đặt lịch mới nhé.",
         "Quy định:\n- Đã hủy lịch thì không thể khôi phục.",
+        "Quy định:\n- Đã hủy lịch thì không được khôi phục.",
+        "Dạ, đã hủy lịch thì không hoàn tiền.",
     ],
 )
 def test_claims_card_allows_conditional_policy_after_an_interjection(text: str) -> None:
