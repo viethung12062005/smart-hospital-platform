@@ -30,6 +30,14 @@ from shp_ai.booking.cancel_guard import (
     normalize_text,
     parse_list_pick,
 )
+from shp_ai.booking.honesty import (
+    asks_for_past,
+    asks_to_change,
+    emergency_reply,
+    noted_reply,
+    usable_reply,
+    with_claim_note,
+)
 from shp_ai.booking.requested_date import (
     carried_date,
     conflicting_dates,
@@ -106,9 +114,11 @@ NO_CARD_REPLY = (
     "(ngày, giờ hoặc chuyên khoa) nhé."
 )
 NO_UPCOMING_APPOINTMENTS_REPLY = "Hiện bạn không có lịch hẹn sắp tới nào để hủy."
+NOTHING_UPCOMING_REPLY = "Hiện bạn không có lịch hẹn sắp tới nào."
 CANCEL_CARD_READY_REPLY = (
     "Mình đã chuẩn bị thẻ xác nhận hủy lịch bên dưới, bạn kiểm tra và bấm Xác nhận để hoàn tất nhé (hiệu lực 5 phút)."
 )
+WAITING_NOTE = "Lịch chỉ được đặt sau khi bạn bấm Xác nhận."
 
 
 def _appointments_reply(lines: Sequence[str]) -> str:
@@ -797,6 +807,9 @@ def _run_turn(
     empty_searches: list[_EmptySearch] = []
     search_failed = False
     listed_appointments: list[str] = []  # lines of the last successful list call, with a parsed time
+    nothing_upcoming = False  # the last list call succeeded and returned no coming appointment
+
+    changing = is_reschedule(message) or asks_to_change(message)
 
     def discard_options() -> None:
         nonlocal options, options_scope
@@ -817,7 +830,7 @@ def _run_turn(
             return fallback
         if options:
             # On a reschedule, inviting the patient to book a slot would undo NO_CARD_REPLY.
-            if (empty_searches or search_failed) and not is_reschedule(message):
+            if (empty_searches or search_failed) and not changing:
                 return _slots_reply(requested, options)
             return fallback
         if requested is None or search_failed or not empty_searches:
@@ -837,11 +850,22 @@ def _run_turn(
         attempts.append(result)
         if not result.answered:
             raise BookingUnavailableError
+        # Before anything can replace the text or propose a card, also in a round that calls tools.
+        urgent = emergency_reply(result.text, message)
+        if urgent:
+            return TurnResult(
+                with_claim_note(urgent, message),
+                options,
+                rounds_used=round_no,
+                attempts=attempts,
+                cancel_choices=active_cancel_choices,
+            )
         if not result.tool_calls:
             auto_proposal: PendingProposal | None = None
             next_cancel_choices: list[str] = []
             if (
                 options
+                and not changing
                 and not mentions_cancel(message)
                 and _BOOKING_INTENT_RE.search(message)
                 and (requested is None or option_dates.get(options[0].slot_id) == requested)
@@ -853,8 +877,23 @@ def _run_turn(
                     {"slotId": top.slot_id, "patientId": patient_id},
                     top.summary or f"Đặt lịch khám · {top.label}",
                 )
-            reply_text = result.text or DEFAULT_REPLY_NO_CONVERGENCE
-            if auto_proposal is None and has_cancel_intent(message):
+            reply_text = usable_reply(result.text, message, cut_off=result.finish_reason == "length")
+            model_text = reply_text
+            if changing and model_text:
+                # A change request gets no card of the server's own: the model's explanation is sent with the note,
+                # and no later branch may replace it.
+                return TurnResult(
+                    with_claim_note(model_text, message, no_card=True),
+                    options,
+                    rounds_used=round_no,
+                    attempts=attempts,
+                )
+            if not reply_text and options:
+                # A change request is not invited to book: that would leave the old appointment as it is.
+                reply_text = NO_CARD_REPLY if changing else _slots_reply(requested, options)
+            elif not reply_text:
+                reply_text = DEFAULT_REPLY_NO_CONVERGENCE
+            if auto_proposal is None and not changing and has_cancel_intent(message):
                 auto_proposal, reply_text, next_cancel_choices = _resolve_cancel_outcome(
                     scheduling,
                     patient_id,
@@ -873,12 +912,21 @@ def _run_turn(
                     and _OWN_APPOINTMENTS_RE.search(text) is not None
                     and _FREE_SLOTS_RE.search(text) is None
                 )
-                if options and not is_reschedule(message) and not own_list_reply:
+                if options and not own_list_reply:
                     reply_text = _slots_reply(requested, options)
                 elif listed_appointments:
                     reply_text = _appointments_reply(listed_appointments)
                 else:
                     reply_text = NO_CARD_REPLY
+                    if nothing_upcoming:
+                        cancelling = has_cancel_intent(message)
+                        reply_text = NO_UPCOMING_APPOINTMENTS_REPLY if cancelling else NOTHING_UPCOMING_REPLY
+            if (
+                auto_proposal is not None
+                and auto_proposal.tool == "book_appointment"
+                and "xac nhan" not in normalize_text(reply_text)
+            ):
+                reply_text = f"{reply_text}\n{WAITING_NOTE}"
             if (
                 auto_proposal is not None
                 and options
@@ -896,6 +944,8 @@ def _run_turn(
                 and not has_cancel_intent(message)
             ):
                 reply_text = closing_reply(reply_text)
+            # The server's own texts are true as they are; only what the model wrote gets the note.
+            reply_text = noted_reply(model_text, reply_text, message, replaced=WAITING_NOTE)
             return TurnResult(
                 reply_text,
                 options,
@@ -985,9 +1035,12 @@ def _run_turn(
                     appts = scheduling.my_appointments(patient_id)
                 except ShpError as exc:
                     listed_appointments = []  # a failed list call leaves no list to fall back on
+                    nothing_upcoming = False
                     messages.append(_tool_result_message(call.id, {"error": exc.info.code}))
                     continue
-                formatted_appts = []
+                formatted_appts: list[dict[str, Any]] = []
+                past_appts: list[dict[str, Any]] = []
+                unreadable = 0
                 listed_appointments = []  # this call replaces the list of an earlier call in the turn
                 for a in appts:
                     appt_id = str(a["id"])
@@ -998,7 +1051,9 @@ def _run_turn(
                         else a.get("start")
                     )
                     spec_code, spec_disp, doc_disp = _extract_appointment_details(a, scheduling)
-                    if dt_vn is not None:
+                    ends = _slot_vn_datetime({"start": a.get("end")}) or dt_vn
+                    past = dt_vn is not None and ends is not None and ends <= turn_now
+                    if dt_vn is not None and not past:
                         line = f"- {when_str}"
                         if spec_disp:
                             line += f" – {spec_disp}"
@@ -1012,8 +1067,23 @@ def _run_turn(
                         item["specialtyDisplay"] = spec_disp
                     if doc_disp:
                         item["doctor"] = doc_disp
-                    formatted_appts.append(item)
-                messages.append(_tool_result_message(call.id, {"appointments": formatted_appts}))
+                    if dt_vn is None:
+                        unreadable += 1
+                    else:
+                        (past_appts if past else formatted_appts).append(item)
+                nothing_upcoming = not formatted_appts and not unreadable
+                payload: dict[str, Any] = {
+                    "appointments": formatted_appts,
+                    "note": "Only appointments still booked are read here. Completed and cancelled visits are not "
+                    "included, so their absence does not mean there are none.",
+                }
+                if asks_for_past(message):
+                    payload["pastAppointments"] = past_appts
+                elif past_appts:
+                    payload["omittedPastCount"] = len(past_appts)
+                if unreadable:
+                    payload["unreadableDateCount"] = unreadable
+                messages.append(_tool_result_message(call.id, payload))
             elif call.name == PROPOSE_BOOKING:
                 slot_id = args["slotId"]
                 if slot_id in discarded_slot_ids:

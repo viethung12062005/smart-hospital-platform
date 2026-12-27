@@ -58,6 +58,7 @@ class Completion:
     tool_calls: tuple[ToolCall, ...] = ()
     # True when the provider reported no usage and the counts are a 4-characters-per-token estimate (streaming)
     usage_estimated: bool = False
+    finish_reason: str | None = None  # as the provider sent it; "length": the output token limit cut the answer
 
 
 def estimate_tokens(text: str) -> int:
@@ -171,6 +172,7 @@ class OpenAICompatibleProvider:
             message = body["choices"][0]["message"]
             text = message.get("content")
             raw_calls = message.get("tool_calls") or []
+            finish_reason = body["choices"][0].get("finish_reason")
             usage = body.get("usage") or {}
         except (ValueError, KeyError, IndexError, TypeError) as exc:
             raise LlmError("invalid-response", self.name) from exc
@@ -197,6 +199,7 @@ class OpenAICompatibleProvider:
             tokens_out=int(usage.get("completion_tokens", 0)),
             latency_ms=int((time.monotonic() - started) * 1000),
             tool_calls=tool_calls,
+            finish_reason=finish_reason if isinstance(finish_reason, str) else None,
         )
 
     def stream(
@@ -255,6 +258,7 @@ class OpenAICompatibleProvider:
             tokens_out=_as_int(usage.get("completion_tokens"), estimate_tokens(text)),
             latency_ms=int((self._clock() - started) * 1000),
             usage_estimated=not reported,
+            finish_reason=str(usage["finish_reason"]) if "finish_reason" in usage else None,
         )
 
     def _parse_stream_event(self, data: str, usage: dict[str, object]) -> tuple[str, str | None]:
@@ -270,6 +274,8 @@ class OpenAICompatibleProvider:
             choices = body.get("choices") or []
             if not choices:
                 return "", served  # usage-only final event
+            if isinstance(choices[0].get("finish_reason"), str):
+                usage["finish_reason"] = choices[0]["finish_reason"]  # kept with the other end-of-stream facts
             content = (choices[0].get("delta") or {}).get("content")
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
             raise LlmError("invalid-response", self.name) from exc
