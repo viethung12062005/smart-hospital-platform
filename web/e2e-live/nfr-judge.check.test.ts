@@ -693,7 +693,10 @@ describe('stored files only: prefixed phone numbers and person-name fields', () 
   });
 
   it('takes a date only when no digit follows it', () => {
-    for (const out of stored({ code: 'ERR_09.12.202345' })) expect(out).toEqual({ code: 'ERR_[masked]' });
+    for (const code of ['ERR_09.12.202345', 'ERR_09.12.2023.45', 'ERR_09-12-2023-45'])
+      for (const out of stored({ code })) expect(out).toEqual({ code: 'ERR_[masked]' });
+    for (const code of ['ERR_09.12.2023 08:45', 'ERR_09.12.2023.'])
+      for (const out of stored({ code })) expect(out).toEqual({ code });
   });
 
   it('masks the display of a Person reference', () => {
