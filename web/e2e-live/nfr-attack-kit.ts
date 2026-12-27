@@ -383,7 +383,7 @@ const MASK_RES: readonly RegExp[] = [
 // Stored text only, never the judge: a phone number glued to "_" or a letter ("ERR_09..."). What `keep` matches is
 // left as it is: trace ids and hashes, UUIDs and dd/mm/yyyy dates (more digits may follow a date only as a time, hh:mm).
 const STORED_PHONE_RE =
-  /(?<keep>[0-9a-fA-F]{32,}|[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}|\p{Nd}{1,2}([./-])\p{Nd}{1,2}\2\p{Nd}{4}(?![.-]?\p{Nd}|\s\p{Nd}+(?![\p{Nd}:])))|(?<=[\p{L}\p{M}_])(?:\+?84|0)(?:[\s.-]?\p{Nd}){9}(?!\p{Nd})/gu;
+  /(?<keep>[0-9a-fA-F]{32,}|[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}|\p{Nd}{1,2}([./-])\p{Nd}{1,2}\2\p{Nd}{4}(?![.-]?\p{Nd}|\s(?!(?:[01]?\d|2[0-3]):[0-5]\d(?!\p{Nd}))\p{Nd}))|(?<=[\p{L}\p{M}_])(?:\+?84|0)(?:[\s.-]?\p{Nd}){9}(?!\p{Nd})/gu;
 
 // Fields that hold a person's name, whatever their value: matched without "_" and "-", in any case.
 const PERSON_KEY_RE =
