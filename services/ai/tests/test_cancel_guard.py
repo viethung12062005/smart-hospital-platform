@@ -539,6 +539,36 @@ def test_claims_card_allows_non_claim_replies(text: str) -> None:
     assert not claims_card(text)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Kết quả:\n- Đã hủy lịch khám của bạn",
+        "Kết quả:\n• Đã hủy lịch khám của bạn",
+        "Kết quả:\nDạ, đã hủy lịch.",
+        "Vâng ạ, đã hủy lịch.",
+        "Dạ - đã hủy lịch.",
+        "Dạ, đã hủy lịch.",
+        "Dạ, đã hủy lịch thì bạn yên tâm nhé.",
+        "Dạ, đã hủy lịch thì không mất phí, lịch của bạn đã xóa.",
+    ],
+)
+def test_claims_card_catches_claims_after_a_bullet_or_interjection(text: str) -> None:
+    assert claims_card(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Dạ, đã hủy lịch thì không thể khôi phục ạ.",
+        "Dạ, đã hủy lịch trước 24h thì không mất phí.",
+        "Vâng, đã hủy rồi thì bạn đặt lịch mới nhé.",
+        "Quy định:\n- Đã hủy lịch thì không thể khôi phục.",
+    ],
+)
+def test_claims_card_allows_conditional_policy_after_an_interjection(text: str) -> None:
+    assert not claims_card(text)
+
+
 # ---------------------------------------------------------------------------
 # In-memory FastAPI end-to-end tests (no MongoDB required):
 # verifies api_booking.py persistence of lastBookedAppointmentId & cancelChoices

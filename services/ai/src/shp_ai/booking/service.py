@@ -27,6 +27,7 @@ from shp_ai.booking.cancel_guard import (
     is_question_or_negation,
     is_reschedule,
     names_foreign_appointment,
+    normalize_text,
     parse_list_pick,
 )
 from shp_ai.booking.requested_date import (
@@ -78,7 +79,19 @@ _BOOKING_INTENT_RE = re.compile(
     r"(đặt\s+lịch|đặt\s+khám|đặt\s+hẹn|muốn\s+đặt|book\s+appointment)",
     re.IGNORECASE,
 )
-_SLOT_QUESTION_RE = re.compile(r"còn\s+(?:chỗ|trống)|khung\s+giờ|\btrống\b|\bslots?\b|\bavailable\b", re.IGNORECASE)
+# A question about the patient's own appointments. Matched on normalize_text output, so accented, unaccented, NFC and
+# NFD messages behave the same. "bên em/mình" is the clinic, not the patient. "con" is not a pronoun here: it is also
+# "còn" ("còn lịch khám" asks for slots).
+_OWN_APPOINTMENTS_RE = re.compile(
+    r"\b(?:lich(?: hen| kham)?|cuoc hen)(?: \w+){0,2}? cua (?:toi|minh|em|chau)\b"
+    r"|\b(?<!\bben )(?:toi|minh|em|chau)(?: dang| da| con| van)? co(?: cac| nhung)?"
+    r" (?:lich hen|lich kham|lich nao|cuoc hen)\b"
+    r"|\b(?:toi|minh|em|chau) da dat (?:lich|hen)\b"
+    r"|\b(?:lich(?: hen| kham)?|cuoc hen) da dat\b"
+    r"|\b(?:xem|kiem tra|danh sach)(?: lai)?(?: cac)? (?:lich hen|cuoc hen)\b"
+    r"|\bmy (?:upcoming )?(?:appointments?|bookings?)\b"
+    r"|\bdo i have (?:an |any )?(?:upcoming )?(?:appointments?|bookings?)\b"
+)
 OFF_TOPIC_REPLY = "Mình chỉ hỗ trợ đặt lịch khám; bạn hỏi lại theo hướng đó giúp mình nhé."
 # Replaces a reply the output check dropped (AI-31): neutral, it does not say what was refused.
 RETRY_REPLY = "Mình chưa trả lời được nội dung này. Bạn thử diễn đạt lại yêu cầu về lịch khám nhé."
@@ -845,10 +858,10 @@ def _run_turn(
                     now=turn_now,
                 )
             if auto_proposal is None and claims_card(reply_text):
-                # Never claim a card that is not shown. A slot question keeps its slots reply; otherwise the
-                # appointments listed in this turn (from tool data) stay in the reply; only then the no-card reply.
-                slot_question = requested is not None or _SLOT_QUESTION_RE.search(message) is not None
-                if options and not is_reschedule(message) and (slot_question or not listed_appointments):
+                # Never claim a card that is not shown; slots that were found still answer the message, unless it
+                # asks about the patient's own appointments and they were listed in this turn (from tool data).
+                own_listed = bool(listed_appointments) and bool(_OWN_APPOINTMENTS_RE.search(normalize_text(message)))
+                if options and not is_reschedule(message) and not own_listed:
                     reply_text = _slots_reply(requested, options)
                 elif listed_appointments:
                     reply_text = _appointments_reply(listed_appointments)
