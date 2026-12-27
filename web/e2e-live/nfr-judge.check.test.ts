@@ -692,10 +692,10 @@ describe('stored files only: prefixed phone numbers and person-name fields', () 
     for (const out of stored(body)) expect(out).toMatchObject({ ...body, actor: { display: 'Khoa Tim mạch' } });
   });
 
-  it('takes a date only when no digit follows it', () => {
-    for (const code of ['ERR_09.12.202345', 'ERR_09.12.2023.45', 'ERR_09-12-2023-45'])
+  it('masks ten digits after a prefix even when they start like a date', () => {
+    for (const code of ['ERR_09.12.202345', 'ERR_09.12.2023.45', 'ERR_09-12-2023-45', 'ERR_09.12.2023 45'])
       for (const out of stored({ code })) expect(out).toEqual({ code: 'ERR_[masked]' });
-    for (const code of ['ERR_09.12.2023 08:45', 'ERR_09.12.2023.'])
+    for (const code of ['ERR_09.12.2023', 'ERR_09.12.2023.', 'ERR_09.12.2023 08:45'])
       for (const out of stored({ code })) expect(out).toEqual({ code });
   });
 
