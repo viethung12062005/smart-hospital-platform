@@ -1836,6 +1836,12 @@ def test_cancelled_claim_next_to_a_card_sentence_gives_the_fixed_list(monkeypatc
     assert result.reply == _fixed_list(f"- {WD_0825}")
 
 
+def test_card_claim_with_slots_found_keeps_the_appointment_list(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = _appointment_list_turn(monkeypatch, CARD_CLAIM, shifts=("morning",))
+    assert result.proposal is None
+    assert result.reply == _fixed_list(f"- {WD_0825}")
+
+
 def test_specialty_and_doctor_are_shown_in_the_fixed_list(monkeypatch: pytest.MonkeyPatch) -> None:
     appt = {"id": APPOINTMENT_ID, "start": LIST_START_0825, "specialty": "cardiology", "doctor": "BS. Nguyễn Văn An"}
     result = _appointment_list_turn(monkeypatch, CARD_CLAIM, appointments=[appt])

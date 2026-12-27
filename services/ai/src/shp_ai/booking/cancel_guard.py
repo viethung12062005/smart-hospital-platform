@@ -120,7 +120,8 @@ _COMPLETION_CLAIM_PATTERNS = (
     # Active first-person/assistant completion ("mình đã hủy", "đã tiến hành hủy"); bare "đã hủy" is not enough.
     re.compile(r"\bda\s+(?:chuan\s+bi|tien\s+hanh|thuc\s+hien)\s+huy\b", re.IGNORECASE),
     re.compile(r"\b(?:minh|toi|em|chung\s+toi|he\s+thong|tro\s+ly)\s+da\s+huy\b", re.IGNORECASE),
-    re.compile(r"(?<![^.!?\n])\s*\bda\s+huy\b", re.IGNORECASE),
+    # Bare "đã hủy" at the start of a sentence, after an optional bullet or interjection ("Dạ, đã hủy...").
+    re.compile(r"(?<![^.!?\n])[\s\-*•,]*(?:(?:da|vang|ok|oke)\b[\s,]*)*\bda\s+huy\b", re.IGNORECASE),
     # Passive completion ("lịch ... đã được hủy", "đã bị hủy").
     re.compile(
         r"\b(?:lich|cuoc\s+hen)\b(?:[^.!?\n]|\b(?:bs|ts|ths|dr|gs|pgs)\.){0,60}?\bda\s+(?:duoc|bi)\s+huy\b",
