@@ -101,7 +101,7 @@ class RateLimitFilter implements GlobalFilter, Ordered {
           }
           var res = exchange.getResponse();
           res.getHeaders().set("Retry-After", Long.toString(policy.retryAfterSeconds()));
-          return GatewaySecurity.problem(res, HttpStatus.TOO_MANY_REQUESTS, "rate-limited");
+          return GatewaySecurity.problem(exchange, HttpStatus.TOO_MANY_REQUESTS, "rate-limited");
         });
   }
 
