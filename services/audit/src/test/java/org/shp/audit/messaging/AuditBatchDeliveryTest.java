@@ -33,6 +33,7 @@ import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.SpanBuilder;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -84,6 +85,7 @@ import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mongodb.MongoDBContainer;
+import tools.jackson.databind.node.ObjectNode;
 
 /** Batched audit intake on a real broker and MongoDB replica set. */
 @SpringBootTest(
@@ -574,6 +576,37 @@ class AuditBatchDeliveryTest {
     for (long tag = 0; tag < 5; tag++) {
       verify(channel).basicNack(tag, false, true);
     }
+  }
+
+  @Test
+  void consumeSpanContinuesTheTraceOfTheEvent() throws Exception {
+    OpenTelemetry otel = mock(OpenTelemetry.class);
+    Tracer tracer = mock(Tracer.class);
+    SpanBuilder builder = mock(SpanBuilder.class);
+    Span span = mock(Span.class);
+    when(otel.getTracer("org.shp.messaging")).thenReturn(tracer);
+    when(tracer.spanBuilder("event.consume")).thenReturn(builder);
+    when(builder.setParent(any())).thenReturn(builder);
+    when(builder.setSpanKind(any())).thenReturn(builder);
+    when(builder.startSpan()).thenReturn(span);
+    when(span.makeCurrent()).thenReturn(mock(Scope.class));
+    var tracedConsumer =
+        new AuditBatchConsumer(
+            otel, mongo, tx, clock, intake, 1, Duration.ofMillis(10), Duration.ofSeconds(5));
+    String traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+    String parentSpanId = "00f067aa0ba902b7";
+    var envelope = (ObjectNode) CloudEvents.JSON.readTree(AuditEvents.json(UUID.randomUUID()));
+    envelope.put("traceparent", "00-" + traceId + "-" + parentSpanId + "-01");
+
+    tracedConsumer.receive(
+        batchOf(
+            mock(Channel.class), List.of(envelope.toString().getBytes(StandardCharsets.UTF_8))));
+
+    ArgumentCaptor<Context> parent = ArgumentCaptor.forClass(Context.class);
+    verify(builder).setParent(parent.capture());
+    var parentSpan = Span.fromContext(parent.getValue()).getSpanContext();
+    assertThat(parentSpan.getTraceId()).isEqualTo(traceId);
+    assertThat(parentSpan.getSpanId()).isEqualTo(parentSpanId);
   }
 
   @Test
