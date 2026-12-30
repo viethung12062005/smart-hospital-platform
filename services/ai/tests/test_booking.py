@@ -12,9 +12,11 @@ import httpx
 import pytest
 
 from shp_ai.booking.cancel_guard import claims_card, identify_cancel_target
+from shp_ai.booking.honesty import CLAIM_NOTE, NO_CARD_NOTE
 from shp_ai.booking.requested_date import conflicting_dates, mentions_cancel, requested_date
 from shp_ai.booking.service import (
     NO_CARD_REPLY,
+    NOTHING_UPCOMING_REPLY,
     RETRY_REPLY,
     _normalize_llm_tool_args,
     _upcoming_appointments,
@@ -420,13 +422,13 @@ def test_old_appointment_is_not_offered_as_the_just_booked_one(api: Any) -> None
         assert "1." in body["reply"]
 
 
-def test_reply_never_claims_a_card_without_pending_action(api: Any) -> None:
+def test_change_request_keeps_a_card_claim_and_notes_it(api: Any) -> None:
     tc, _ = api(providers=fake_providers(deepseek=_text_only_cancel_claim_model()), scheduling_http=scheduling_mock())
     with tc:
-        # a reschedule request has no deterministic card, so the false claim must be replaced
+        # a change request keeps the model's text; the note says that nothing was changed
         r = tc.post(CHAT, json={"message": "Hủy hoặc đổi lịch giúp tôi"}, headers=bearer(**PATIENT))
         body = r.json()
-        assert body["pendingAction"] is None and body["reply"] == NO_CARD_REPLY and not claims_card(body["reply"])
+        assert body["pendingAction"] is None and body["reply"].endswith(f"\n\n{CLAIM_NOTE} {NO_CARD_NOTE}")
 
 
 def _appt(appt_id: str, start_in: timedelta, booked_ago: timedelta) -> dict[str, Any]:
@@ -1730,11 +1732,11 @@ def _run_scripted_turn(
     return result, calls
 
 
-def test_reschedule_keeps_the_no_card_reply_when_one_search_was_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_reschedule_keeps_the_model_text_when_one_search_was_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     claim = "Bạn bấm Xác nhận trên thẻ bên dưới nhé."
     result, _ = _run_scripted_turn(monkeypatch, "Đổi lịch sang ngày 25/12", ["morning", "afternoon"], claim)
     assert result.options and result.proposal is None
-    assert result.reply == NO_CARD_REPLY
+    assert result.reply == f"{claim}\n\n{CLAIM_NOTE} {NO_CARD_NOTE}"
 
 
 LIST_START_0825 = "2026-12-25T01:00:00Z"  # 08:00 on 25/12/2026 in Asia/Ho_Chi_Minh; synthetic data only
@@ -1878,9 +1880,9 @@ def test_failed_list_call_gives_the_no_card_reply(monkeypatch: pytest.MonkeyPatc
     assert result.reply == NO_CARD_REPLY
 
 
-def test_empty_list_gives_the_no_card_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_empty_list_says_there_is_no_upcoming_appointment(monkeypatch: pytest.MonkeyPatch) -> None:
     result = _appointment_list_turn(monkeypatch, CARD_CLAIM, appointments=[])
-    assert result.reply == NO_CARD_REPLY
+    assert result.reply == NOTHING_UPCOMING_REPLY
 
 
 @pytest.mark.parametrize("parsed_too", [False, True])

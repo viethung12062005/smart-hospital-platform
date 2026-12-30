@@ -62,6 +62,7 @@ class RouterResult:
     tool_calls: tuple[Any, ...] = ()  # ToolCall; empty unless the task calls complete(..., tools=...)
     errors: list[str] = field(default_factory=list)  # "deepseek:timeout"; contains no content
     redactions: Sequence[Redaction] = field(default=(), repr=False)  # what was masked for the step that answered
+    finish_reason: str | None = None  # of the answering step; "length": `text` was cut at the output token limit
 
     def restore(self, value: str, json_text: bool = False) -> str:
         """Put masked values back into text taken from `tool_calls` (`text` is already restored); `json_text=True` for
@@ -386,6 +387,7 @@ class Router:
         result.fallback_level = level
         result.tokens_in, result.tokens_out, result.latency_ms = c.tokens_in, c.tokens_out, c.latency_ms
         result.tool_calls = c.tool_calls
+        result.finish_reason = c.finish_reason
 
     def budget_exhausted(self) -> bool:
         """True when the daily token budget is used up: no model is called until the next day (UTC)."""
