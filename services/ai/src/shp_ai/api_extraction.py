@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from pymongo import DESCENDING
 
 from shp_ai import main
-from shp_ai.deps import Deps, record_audit
+from shp_ai.deps import Deps, audit_failure, failures_audited, record_audit, safe_audit
 from shp_ai.extraction.jobs import (
     COLLECTION,
     DOC_TYPE_PRESCRIPTION,
@@ -39,7 +39,7 @@ from shp_ai.extraction.jobs import (
     utc_now,
 )
 from shp_platform import audit
-from shp_platform.errors import ErrorInfo, ShpError, problem_response
+from shp_platform.errors import ErrorInfo, ShpError, error_info, problem_response
 from shp_platform.idempotency import Idempotency, request_hash
 from shp_platform.security import Authenticator, Principal
 
@@ -168,6 +168,16 @@ class _FieldValidationError(Exception):
     def __init__(self, detail: str) -> None:
         self.detail = detail
         super().__init__(detail)
+
+
+def _known_reason(code: str) -> str:
+    """An upstream error code enters the audit record only when it is one of our catalogue codes."""
+    if code == "value-out-of-range":  # clinical's observation refusal (07 §4); not raised by the Python services
+        return code
+    try:
+        return error_info(code).code
+    except ValueError:
+        return "upstream-error"
 
 
 class _ClinicalUnprocessableError(Exception):
@@ -823,7 +833,7 @@ def _require_roles_audited(
     Each refusal is audited (NFR-SEC5). A bare admin on the admin-only retry route follows the matrix."""
     barred = p.is_clinically_barred and bool(p.roles & CLINICAL_ROLES)
     if not p.has_any(allowed) or barred:
-        record_audit(
+        safe_audit(
             d,
             p,
             request,
@@ -850,7 +860,7 @@ def _require_care_if_doctor(
         return "TREAT"
     via = d.directory.care_via(p, patient_id)
     if via is None:
-        record_audit(
+        safe_audit(
             d,
             p,
             request,
@@ -863,7 +873,7 @@ def _require_care_if_doctor(
         )
         raise ShpError("no-care-relationship")
     if via == "break-glass" and not allow_break_glass:
-        record_audit(
+        safe_audit(
             d,
             p,
             request,
@@ -882,6 +892,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
     r = APIRouter(prefix="/api/v1/ai")
 
     @r.get("/extractions")
+    @failures_audited(deps, "search", "ExtractionJob", skip=("validation-failed",))
     def list_extractions(
         request: Request,
         p: Annotated[Principal, Depends(auth.principal)],
@@ -916,6 +927,9 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
 
         query: dict[str, Any] = {"status": status}
         is_nurse = "nurse" in p.roles
+        # a bad cursor is a pure input error: refuse it before anything looks at a patient
+        position = _decode_cursor(cursor) if cursor else None
+
         if patient_uuid is not None:
             if not is_nurse:
                 _require_care_if_doctor(
@@ -928,8 +942,8 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 )
             query["patientId"] = str(patient_uuid)
 
-        if cursor:
-            c_dt, c_id = _decode_cursor(cursor)
+        if position:
+            c_dt, c_id = position
             query["$or"] = [
                 {"createdAt": {"$lt": c_dt}},
                 {"createdAt": c_dt, "_id": {"$lt": c_id}},
@@ -958,6 +972,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         next_cursor = (
             _encode_cursor(page_rows[-1]["createdAt"], str(page_rows[-1]["_id"])) if has_more and page_rows else None
         )
+        items = [_format_summary(doc) for doc in page_rows]
         record_audit(
             d,
             p,
@@ -968,11 +983,12 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             reason=f"status={status} returned={len(page_rows)}"[:200],
         )
         return {
-            "items": [_format_summary(doc) for doc in page_rows],
+            "items": items,
             "nextCursor": next_cursor,
         }
 
     @r.get("/extractions/{extraction_id}")
+    @failures_audited(deps, "read", lambda kw: _job_resource(kw["extraction_id"]))
     def get_extraction(
         request: Request,
         extraction_id: str,
@@ -989,7 +1005,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         )
         job = get_job(d.db, extraction_id)
         if job is None:
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -999,6 +1015,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 reason="not-found",
             )
             raise ShpError("not-found")
+        request.state.patient_id = _uuid_or_none(str(job["patientId"]))
         purpose = _require_care_if_doctor(
             d,
             p,
@@ -1007,6 +1024,8 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             action="read",
             resource=_job_resource(extraction_id),
         )
+        request.state.purpose = purpose
+        out = _format_detail(job)
         record_audit(
             d,
             p,
@@ -1016,9 +1035,10 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             patient_id=_uuid_or_none(str(job["patientId"])),
             purpose=purpose,
         )
-        return _format_detail(job)
+        return out
 
     @r.post("/extractions/{extraction_id}/review", response_model=None)
+    @failures_audited(deps, "update", lambda kw: _job_resource(kw["extraction_id"]))
     def review_extraction(
         request: Request,
         extraction_id: str,
@@ -1037,7 +1057,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         )
         job = get_job(d.db, extraction_id)
         if job is None:
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -1048,6 +1068,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             )
             raise ShpError("not-found")
 
+        request.state.patient_id = _uuid_or_none(str(job["patientId"]))
         # Permission check MUST run before header validation or cached idempotency replay (06 §5.1).
         # Break-glass sessions are strictly read-only, so POST /review rejects break-glass with 403 forbidden.
         purpose = _require_care_if_doctor(
@@ -1061,10 +1082,11 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         )
 
         patient_uuid = _uuid_or_none(str(job["patientId"]))
+        request.state.purpose = purpose
 
         def refused(reason: str) -> None:
             """A refusal after the role and care checks (409, 422, 500) is still a decision on patient data: audited."""
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -1117,6 +1139,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         )
         replay = idem.begin(p.subject, IDEM_SCOPE, idempotency_key, body_hash)
         if replay is not None:
+            cached = dict(replay["body"])  # built before the record: a damaged entry is an error, not a success
             record_audit(
                 d,
                 p,
@@ -1127,7 +1150,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
                 purpose=purpose,
                 reason="idempotent-replay",
             )
-            return dict(replay["body"])
+            return cached
 
         lock_acquired = False
         lock_token: str | None = None
@@ -1201,7 +1224,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             if lock_acquired:
                 release_review_lock(d.db, extraction_id, lock_token=lock_token)
             idem.abandon(p.subject, IDEM_SCOPE, idempotency_key)
-            refused(exc.code)
+            refused(_known_reason(exc.code))
             info = ErrorInfo(exc.code, 422, "business-rule", exc.detail, exc.detail)
             return problem_response(request, info, exc.detail)
         except InvalidStateTransitionError as exc:
@@ -1210,11 +1233,22 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             idem.abandon(p.subject, IDEM_SCOPE, idempotency_key)
             refused("invalid-state-transition")
             raise ShpError("invalid-state-transition") from exc
-        except Exception:
+        except Exception as exc:
             if lock_acquired:
                 release_review_lock(d.db, extraction_id, lock_token=lock_token)
             idem.abandon(p.subject, IDEM_SCOPE, idempotency_key)
-            refused("review-failed")
+            audit_failure(
+                d,
+                p,
+                request,
+                exc,
+                fallback="review-failed",
+                action="update",
+                resource=_job_resource(extraction_id),
+                patient_id=patient_uuid,
+                purpose=purpose,
+            )
+            request.state.audited = True
             raise
 
         idem.finish(p.subject, IDEM_SCOPE, idempotency_key, 200, out)
@@ -1234,6 +1268,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         return out
 
     @r.post("/extractions/{extraction_id}/retry")
+    @failures_audited(deps, "update", lambda kw: _job_resource(kw["extraction_id"]))
     def retry_extraction(
         request: Request,
         extraction_id: str,
@@ -1250,7 +1285,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         )
         job = get_job(d.db, extraction_id)
         if job is None:
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -1261,10 +1296,11 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             )
             raise ShpError("not-found")
         pid = str(job["patientId"])
+        request.state.patient_id = _uuid_or_none(pid)
         try:
             consented = d.directory.has_ai_consent(pid)
         except ShpError:
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -1276,7 +1312,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             )
             raise
         if not consented:
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -1290,7 +1326,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
         try:
             updated = reset_for_retry(d.db, extraction_id)
         except JobNotFoundError as exc:
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -1302,7 +1338,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             )
             raise ShpError("not-found") from exc
         except InvalidStateTransitionError as exc:
-            record_audit(
+            safe_audit(
                 d,
                 p,
                 request,
@@ -1314,6 +1350,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             )
             raise ShpError("invalid-state-transition") from exc
 
+        out = _format_summary(updated)
         record_audit(
             d,
             p,
@@ -1323,7 +1360,7 @@ def register(app: FastAPI, deps: Callable[[], Deps], auth: Authenticator) -> Non
             patient_id=_uuid_or_none(str(updated["patientId"])),
             reason="ai-extraction-retry",
         )
-        return _format_summary(updated)
+        return out
 
     app.include_router(r)
 

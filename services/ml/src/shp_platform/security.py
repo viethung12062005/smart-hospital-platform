@@ -178,15 +178,18 @@ class Authenticator:
 
         return dependency
 
-    def require_service(self, service: str, *callers: str) -> Callable[..., Principal]:
+    def require_service(self, service: str, *callers: str, on_deny: DenyHook | None = None) -> Callable[..., Principal]:
         """`/internal/*` endpoint (15 §7): a service token (client credentials) with role `internal.<service>` and `azp`
-        in the list of allowed callers. The gateway always blocks `/internal/**` from outside."""
+        in the list of allowed callers. The gateway always blocks `/internal/**` from outside. `on_deny` is called
+        before the 403, as in `require_roles`."""
         allowed = frozenset(callers)
 
-        def dependency(principal: Annotated[Principal, Depends(self.principal)]) -> Principal:
+        def dependency(request: Request, principal: Annotated[Principal, Depends(self.principal)]) -> Principal:
             raw = principal.claims.get("roles")
             roles = raw if isinstance(raw, list) else []
             if principal.claims.get("azp") not in allowed or f"internal.{service}" not in roles:
+                if on_deny is not None:
+                    on_deny(request, principal, REASON_FORBIDDEN_ROLE)
                 raise ShpError("forbidden")
             return principal
 
