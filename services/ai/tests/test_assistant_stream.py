@@ -371,7 +371,7 @@ def _capture_stream(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
             captured.append(body_iterator)
             super().__init__(content=b"", media_type=media_type, headers=headers)
 
-    monkeypatch.setattr(api_assistant, "StreamingResponse", Capture)
+    monkeypatch.setattr(api_assistant, "_ClosingStreamingResponse", Capture)
     return captured
 
 

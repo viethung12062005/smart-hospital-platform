@@ -9,8 +9,9 @@ from collections.abc import Callable
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 
-from shp_ai.deps import Deps, record_audit
+from shp_ai.deps import Deps, audit_miss, failures_audited, record_audit, refusal_hook, safe_audit
 from shp_ai.kb.parsers import MAX_BYTES
 from shp_ai.kb.service import NewDocument
 from shp_platform import audit
@@ -51,22 +52,42 @@ async def _read_limited(file: UploadFile) -> bytes:
 
 def router(deps: Callable[[], Deps], auth: Authenticator) -> APIRouter:
     r = APIRouter(prefix="/api/v1/ai/kb")
-    admin = auth.require_roles("admin")
-    reviewer = auth.require_roles("doctor", "admin")
-    reader = auth.require_roles("doctor", "nurse", "admin")
+
+    def allow(action: str, *roles: str) -> Callable[..., Principal]:
+        return auth.require_roles(*roles, on_deny=refusal_hook(deps, action, "KnowledgeDocument"))
+
+    def document(kwargs: dict[str, Any]) -> str:
+        return audit.path_resource("KnowledgeDocument", kwargs["doc_id"])
+
+    def shown(p: Principal, request: Request, action: str, resource: str, doc: dict[str, Any]) -> dict[str, Any]:
+        """The answer, built before success is recorded: if it cannot be, the one record of the request is an error."""
+        try:
+            return public(doc)
+        except Exception:
+            safe_audit(deps(), p, request, action=action, resource=resource, outcome="error", reason="request-failed")
+            raise
 
     def index_in_background(doc_id: str) -> None:
         d = deps()
         threading.Thread(target=d.kb.index_document, args=(doc_id,), name=f"kb-index-{doc_id}", daemon=True).start()
 
     @r.get("/documents")
-    def list_documents(p: Annotated[Principal, Depends(reviewer)], status: str | None = None) -> dict[str, Any]:
+    def list_documents(
+        request: Request,
+        p: Annotated[Principal, Depends(allow("search", "doctor", "admin"))],
+        status: str | None = None,
+    ) -> dict[str, Any]:
         d = deps()
         scope = None if "admin" in p.roles else d.directory.departments(p)
         return {"items": [public(x) for x in d.kb.list_documents(scope, status)]}
 
     @r.get("/documents/{doc_id}/content")
-    def get_content(doc_id: str, p: Annotated[Principal, Depends(reader)]) -> dict[str, Any]:
+    @failures_audited(deps, "read", document, refusals_only=True)
+    def get_content(
+        request: Request,
+        doc_id: str,
+        p: Annotated[Principal, Depends(allow("read", "doctor", "nurse", "admin"))],
+    ) -> dict[str, Any]:
         d = deps()
         is_admin = "admin" in p.roles
         scope = None if is_admin else d.directory.departments(p)
@@ -81,7 +102,7 @@ def router(deps: Callable[[], Deps], auth: Authenticator) -> APIRouter:
     @r.post("/documents", status_code=201)
     async def upload(
         request: Request,
-        p: Annotated[Principal, Depends(admin)],
+        p: Annotated[Principal, Depends(allow("create", "admin"))],
         file: Annotated[UploadFile, File()],
         title: Annotated[str, Form(min_length=3, max_length=200)],
         source: Annotated[str, Form(min_length=3, max_length=300)],
@@ -97,42 +118,65 @@ def router(deps: Callable[[], Deps], auth: Authenticator) -> APIRouter:
             p.subject,
             filename=file.filename or "",
         )
-        record_audit(d, p, request, action="create", resource=f"KnowledgeDocument/{doc['_id']}")
-        return public(doc)
+        # off the event loop: the outbox transaction blocks
+        resource = f"KnowledgeDocument/{doc['_id']}"
+        out = await run_in_threadpool(shown, p, request, "create", resource, doc)
+        await run_in_threadpool(record_audit, d, p, request, action="create", resource=resource)
+        return out
 
     @r.put("/documents/{doc_id}")
     async def replace(
-        request: Request, doc_id: str, p: Annotated[Principal, Depends(admin)], file: Annotated[UploadFile, File()]
+        request: Request,
+        doc_id: str,
+        p: Annotated[Principal, Depends(allow("update", "admin"))],
+        file: Annotated[UploadFile, File()],
     ) -> dict[str, Any]:
         d = deps()
-        doc = d.kb.replace(
-            doc_id,
-            await _read_limited(file),
-            file.content_type or "",
-            p.subject,
-            filename=file.filename or "",
-        )
-        record_audit(d, p, request, action="update", resource=audit.path_resource("KnowledgeDocument", doc_id))
-        return public(doc)
+        try:
+            doc = d.kb.replace(
+                doc_id,
+                await _read_limited(file),
+                file.content_type or "",
+                p.subject,
+                filename=file.filename or "",
+            )
+        except ShpError as exc:
+            resource = audit.path_resource("KnowledgeDocument", doc_id)
+            await run_in_threadpool(audit_miss, d, p, request, exc, action="update", resource=resource)
+            raise
+        resource = audit.path_resource("KnowledgeDocument", doc_id)
+        out = await run_in_threadpool(shown, p, request, "update", resource, doc)
+        await run_in_threadpool(record_audit, d, p, request, action="update", resource=resource)
+        return out
 
     @r.post("/documents/{doc_id}/approve")
-    def approve(request: Request, doc_id: str, p: Annotated[Principal, Depends(reviewer)]) -> dict[str, Any]:
+    @failures_audited(deps, "update", document, refusals_only=True)
+    def approve(
+        request: Request, doc_id: str, p: Annotated[Principal, Depends(allow("update", "doctor", "admin"))]
+    ) -> dict[str, Any]:
         d = deps()
         is_admin = "admin" in p.roles
         doc = d.kb.approve(doc_id, p.subject, () if is_admin else d.directory.departments(p), is_admin)
-        record_audit(
-            d, p, request, action="update", resource=audit.path_resource("KnowledgeDocument", doc_id), reason="approve"
-        )
+        resource = audit.path_resource("KnowledgeDocument", doc_id)
+        try:
+            out = shown(p, request, "update", resource, doc)
+        except Exception:
+            index_in_background(doc_id)  # the approval is stored: the document still has to be indexed
+            raise
+        record_audit(d, p, request, action="update", resource=resource, reason="approve")
         index_in_background(doc_id)
-        return public(doc)
+        return out
 
     @r.post("/documents/{doc_id}/retire")
-    def retire(request: Request, doc_id: str, p: Annotated[Principal, Depends(admin)]) -> dict[str, Any]:
+    @failures_audited(deps, "delete", document, refusals_only=True)
+    def retire(
+        request: Request, doc_id: str, p: Annotated[Principal, Depends(allow("delete", "admin"))]
+    ) -> dict[str, Any]:
         d = deps()
         doc = d.kb.retire(doc_id, p.subject)
-        record_audit(
-            d, p, request, action="delete", resource=audit.path_resource("KnowledgeDocument", doc_id), reason="retire"
-        )
-        return public(doc)
+        resource = audit.path_resource("KnowledgeDocument", doc_id)
+        out = shown(p, request, "delete", resource, doc)
+        record_audit(d, p, request, action="delete", resource=resource, reason="retire")
+        return out
 
     return r

@@ -6,6 +6,7 @@ M3 POST /internal/v1/ml/predict             (service token: scheduling, CI)
 """
 
 import logging
+import re
 import threading
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -34,6 +35,7 @@ from shp_platform.service_token import ServiceTokenProvider, StaticToken
 from shp_platform.telemetry import install_tracing
 
 LOG = logging.getLogger("shp.ml")
+TRACE_ID = re.compile(r"[0-9a-f]{32}")  # the W3C trace id the Java audit records carry
 
 
 class State:
@@ -178,7 +180,7 @@ def build_app(
 
     def refused(request: Request, principal: Principal, reason: str) -> None:
         """A role refusal on a prediction is an audited decision (NFR-SEC5); the appointment id is not in the record."""
-        _audit(state(), principal, request, "Appointment", None, "denied", reason=reason)
+        _safe_audit(state(), principal, request, "Appointment", None, "denied", reason=reason)
 
     @app.get("/api/v1/ml/predictions")
     def get_prediction(
@@ -189,33 +191,53 @@ def build_app(
         st = state()
         if st.db is None:
             raise ShpError("dependency-unavailable")
-        doc = st.db.predictions.find_one(
-            {"appointmentId": str(appointment), "shadow": {"$ne": True}}, sort=[("predictedAt", DESCENDING)]
-        )
-        _audit(
-            st,
-            principal,
-            request,
-            f"Appointment/{appointment}",
-            doc["patientId"] if doc else None,
-            "success" if doc else "error",
-        )
+        try:
+            doc = st.db.predictions.find_one(
+                {"appointmentId": str(appointment), "shadow": {"$ne": True}}, sort=[("predictedAt", DESCENDING)]
+            )
+        except Exception:
+            _safe_audit(st, principal, request, f"Appointment/{appointment}", None, "error", reason="query-failed")
+            raise
         if doc is None:
+            # a 404 on patient data is a denial (15 §6)
+            _safe_audit(st, principal, request, f"Appointment/{appointment}", None, "denied", reason="not-found")
             raise ShpError("not-found")
-        f = doc.get("features", {})
-        return {
-            "appointmentId": doc["appointmentId"],
-            "score": doc["score"],
-            "threshold": doc["threshold"],
-            "highRisk": doc["highRisk"],
-            "modelName": doc["modelName"],
-            "modelVersion": doc["modelVersion"],
-            "predictedAt": iso(doc["predictedAt"]),
-            "features": {k: f.get(k) for k in FEATURES if k in f},
-        }
+        patient_id = None
+        try:
+            patient_id = str(uuid.UUID(str(doc["patientId"])))
+            f = doc.get("features", {})
+            out = {
+                "appointmentId": doc["appointmentId"],
+                "score": doc["score"],
+                "threshold": doc["threshold"],
+                "highRisk": doc["highRisk"],
+                "modelName": doc["modelName"],
+                "modelVersion": doc["modelVersion"],
+                "predictedAt": iso(doc["predictedAt"]),
+                "features": {k: f.get(k) for k in FEATURES if k in f},
+            }
+        except Exception:
+            _safe_audit(
+                st,
+                principal,
+                request,
+                f"Appointment/{appointment}",
+                patient_id,
+                "error",
+                reason="request-failed",
+            )
+            raise
+        _audit(st, principal, request, f"Appointment/{appointment}", patient_id, "success")
+        return out
+
+    def model_refused(request: Request, principal: Principal, reason: str) -> None:
+        """A role refusal on the model card is an audited decision too; the card itself holds no patient data."""
+        _safe_audit(state(), principal, request, "Model", None, "denied", reason=reason)
 
     @app.get("/api/v1/ml/model")
-    def get_model(_: Annotated[Principal, Depends(auth.require_roles("admin"))]) -> dict[str, Any]:
+    def get_model(
+        _: Annotated[Principal, Depends(auth.require_roles("admin", on_deny=model_refused))],
+    ) -> dict[str, Any]:
         prod = state().holder.production()
         if prod is None:
             raise ShpError("not-found")
@@ -232,15 +254,32 @@ def build_app(
             "shadowCandidateVersion": cand.version if cand else None,
         }
 
+    def caller_refused(request: Request, principal: Principal, reason: str) -> None:
+        claimed = principal.claims.get("roles")
+        # a service identity is `system` (15 §7), whatever other roles its token holds; a person keeps their role
+        service = isinstance(claimed, list) and any(str(x).startswith("internal.") for x in claimed)
+        actor_role = "system" if service else None
+        _safe_audit(state(), principal, request, "Prediction", None, "denied", reason=reason, actor_role=actor_role)
+
     @app.post("/internal/v1/ml/predict")
     def predict(
+        request: Request,
         body: PredictRequest,
-        _: Annotated[Principal, Depends(auth.require_service("ml", *predict_callers))],
+        principal: Annotated[Principal, Depends(auth.require_service("ml", *predict_callers, on_deny=caller_refused))],
     ) -> dict[str, Any]:
-        result = state().holder.score(body.model_dump())
-        if result is None:
-            raise ShpError("dependency-unavailable")
-        return {"score": result.score, "highRisk": result.high_risk, "modelVersion": result.model_version}
+        st = state()
+        reason = "request-failed"
+        try:
+            result = st.holder.score(body.model_dump())
+            if result is None:
+                reason = "model-unavailable"
+                raise ShpError("dependency-unavailable")
+            out = {"score": result.score, "highRisk": result.high_risk, "modelVersion": result.model_version}
+        except Exception:
+            _safe_audit(st, principal, request, "Prediction", None, "error", reason=reason, actor_role="system")
+            raise
+        _audit(st, principal, request, "Prediction", None, "success", actor_role="system")
+        return out
 
     return app
 
@@ -264,25 +303,45 @@ def _audit(
     patient_id: str | None,
     outcome: str,
     reason: str | None = None,
+    actor_role: str | None = None,
 ) -> None:
     if st.client is None or st.db is None:
         return
+    trace_id = request.headers.get("x-request-id")
     rec = audit.build(
         service="ml",
         action="read",
         outcome=outcome,
         actor_subject=p.subject,
-        actor_role=sorted(p.roles)[0] if p.roles else "system",
+        actor_role=actor_role or (sorted(p.roles)[0] if p.roles else "system"),
         resource=resource,
         patient_id=uuid.UUID(patient_id) if patient_id else None,
         purpose_of_use="HOPERAT",
         reason=reason,
-        trace_id=request.headers.get("x-request-id"),
+        trace_id=trace_id if trace_id and TRACE_ID.fullmatch(trace_id) else None,  # set by the caller
         client_ip=request.client.host if request.client else None,
         user_agent=request.headers.get("user-agent"),
     )
     db = st.db
     mongo.in_transaction(st.client, lambda s: mongo.add_to_outbox(db, s, audit.to_event(rec)))
+
+
+def _safe_audit(
+    st: State,
+    p: Principal,
+    request: Request,
+    resource: str,
+    patient_id: str | None,
+    outcome: str,
+    reason: str | None = None,
+    actor_role: str | None = None,
+) -> None:
+    """`_audit` on a path that already refuses or fails: a failed write is logged and the caller still gets the
+    original 403/404/error."""
+    try:
+        _audit(st, p, request, resource, patient_id, outcome, reason, actor_role)
+    except Exception as exc:  # noqa: BLE001 - the original answer is the one the caller sees
+        LOG.error("could not write an audit record: %s", type(exc).__name__)
 
 
 def _start_relay(st: State, bus: Bus, stop: threading.Event) -> None:

@@ -100,7 +100,7 @@ def test_openai_adapter_rejects_both_content_and_tool_calls_missing() -> None:
 
 
 def test_redaction_does_not_touch_tool_result_content() -> None:
-    """role='tool' content is backend JSON (slot/appointment ids...), not user text: do not redact."""
+    """role='tool' content is backend JSON: the record ids the model sends back are never redacted."""
     from collections.abc import Sequence
 
     seen: list[ChatMessage] = []

@@ -179,6 +179,8 @@ class GatewayRateLimitTest {
     assertThat(limited.headers().firstValue("Content-Type"))
         .hasValueSatisfying(ct -> assertThat(ct).startsWith("application/problem+json"));
     assertThat(limited.body()).contains("\"code\":\"rate-limited\"").contains("\"status\":429");
+    assertThat(limited.body())
+        .contains("\"detail\":\"Bạn gửi quá nhiều yêu cầu. Vui lòng thử lại sau.\"");
   }
 
   @Test

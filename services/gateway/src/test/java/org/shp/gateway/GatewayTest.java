@@ -149,6 +149,16 @@ class GatewayTest {
   }
 
   @Test
+  void errorsCarryAMessageInTheRequestedLanguage() throws Exception {
+    assertThat(get("/fhir/Slot", null).body()).contains("\"detail\":\"Bạn cần đăng nhập.\"");
+    assertThat(get("/fhir/Slot", null, "Accept-Language", "en-US,en;q=0.9").body())
+        .contains("\"detail\":\"Authentication is required.\"");
+    String t = token(List.of("patient"), null, "shp-api");
+    assertThat(get("/internal/v1/identity/abc", t).body())
+        .contains("\"detail\":\"Không tìm thấy.\"");
+  }
+
+  @Test
   void staffWithoutMfaIsRejectedAtTheEdge() throws Exception {
     assertThat(get("/fhir/Slot", token(List.of("doctor"), null, "shp-api")).statusCode())
         .isEqualTo(401);
