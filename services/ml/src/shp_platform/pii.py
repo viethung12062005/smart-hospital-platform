@@ -14,6 +14,7 @@ import re
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 # Credentials that must never reach a log (mask_pii only): "Bearer <token>" in any case, and a bare JWT (its header
@@ -188,8 +189,73 @@ def _name(value: str) -> _Name | None:
 
 
 _ID = dict(_PATTERNS)["ID"]
+_EMAIL = dict(_PATTERNS)["EMAIL"]
+# "@" and a domain with a dot that no further "@" follows: what stands before it is an address, also where `_EMAIL`
+# cannot start a match (directly behind another address)
+_AT_DOMAIN = re.compile(r"@\w++(?:-++\w++)*+(?:\.\w++(?:-++\w++)*+)++(?!@)")
 _PLACEHOLDER = re.compile(r"\[\w+_\d+\]")
 _JSON_ESCAPE = re.compile(r"\\u([0-9a-fA-F]{4})")
+# The FHIR resource types of this project, as in SearchParameterRegistry.RESOURCE_TYPES (libs/java/shp-fhir)
+_RESOURCE_TYPES = (
+    "Patient",
+    "Practitioner",
+    "PractitionerRole",
+    "Schedule",
+    "Slot",
+    "Appointment",
+    "Encounter",
+    "Observation",
+    "Condition",
+    "AllergyIntolerance",
+    "DocumentReference",
+)
+_FHIR_ID = r"[A-Za-z0-9.-]{1,64}"
+# A whole string of a tool result that is a reference, not text: a FHIR reference
+_REFERENCE = re.compile(rf"(?:{'|'.join(_RESOURCE_TYPES)})/{_FHIR_ID}(?:/_history/{_FHIR_ID})?")
+# The shape of an ISO date or date/time; `_is_time` also asks whether it is a real one
+_TIME = re.compile(
+    r"(?:19|20|21)\d{2}-\d{2}-\d{2}"
+    r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-](?:0\d|1[0-4]):?(?:00|15|30|45))?)?",
+    re.ASCII,
+)
+# The strings, numbers and structure of a valid JSON text; literals and spaces lie between the matches
+_JSON_TOKEN = re.compile(r'"(?:[^"\\]++|\\.)*+"|[{}\[\]:,]|-?\d++(?:\.\d++)?(?:[eE][+-]?\d++)?')
+# A date with its time written directly after it: the DATE pattern sees no word boundary there
+_DATE_BEFORE_TIME = re.compile(r"\b\d{4}-\d{2}-\d{2}(?=T\d{2})")
+_SURROGATE = re.compile(r"[\ud800-\udfff]")
+_BIRTH_DATE_KEYS = frozenset(
+    {"birthdate", "birth_date", "date_of_birth", "dob", "dateofbirth", "ngaysinh", "ngay_sinh"}
+)
+
+
+# Fields that hold personal data by their name (casefolded, without "_"): a number there is masked as this kind
+_NUMBER_KINDS = {
+    **dict.fromkeys(("phone", "phonenumber", "telecom"), "PHONE"),
+    **dict.fromkeys(("cccd", "cmnd", "nationalid"), "NATIONAL_ID"),
+    **dict.fromkeys(("insurancenumber", "insurancecardnumber", "bhyt"), "INSURANCE"),
+}
+# How a value is masked: the rule for its text ("birth", "error" or none) and the kind a number there stands for
+_Mode = tuple[str | None, str | None]
+
+
+def _field_mode(parent: _Mode, key: str) -> _Mode:
+    """The mode of the values under `key`. Birth date and `error` also hold for everything nested in them; a number's
+    kind passes on only to a `value` (FHIR telecom), so that a `rank` next to it stays."""
+    text_mode, kind = parent
+    if text_mode == "birth" or key.casefold() in _BIRTH_DATE_KEYS:
+        return "birth", "DATE"
+    inherited = kind if key == "value" else None
+    return "error" if key == "error" else text_mode, _NUMBER_KINDS.get(key.casefold().replace("_", ""), inherited)
+
+
+def _is_time(value: str) -> bool:
+    if not _TIME.fullmatch(value):
+        return False
+    try:
+        datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
 
 
 class Redactor:
@@ -256,6 +322,65 @@ class Redactor:
         # unchanged content is sent exactly as the model wrote it
         return self._redaction(text if masked == data else json.dumps(masked, ensure_ascii=False))
 
+    def redact_tool_result(self, text: str) -> Redaction:
+        """Redact the values of a tool result made by the backend. Only those that change are rewritten: keys
+        (duplicates too), other numbers, spacing and escapes stay byte for byte. Record ids, FHIR references and
+        dates/times in any format stay as they are: the model has to reason about them. Masked all the same: what a
+        birth date field holds, a number in a field that by its name holds personal data, a known value, and dates in an
+        `error`. A text that is not JSON, or that is nested too deep for the parser, is redacted as plain text, record
+        ids excepted. The result is always encodable as UTF-8.
+
+        Known limits: a name or number glued to other letters or digits is missed (as by `redact`), an absolute URL is
+        not treated as a reference, and JSON nested deeper than the parser allows gets no field rules.
+        Also missed, as by `redact`: a phone number with a group in brackets, and a known name with a comma inside."""
+        self.reserve(text)
+        try:
+            json.loads(text, parse_int=str)  # no limit on the digits of a number
+        except (ValueError, RecursionError):
+            out = self._mask_keeping_ids(text)
+        else:
+            out = self._mask_tokens(text)
+        return self._redaction(_SURROGATE.sub(lambda m: f"\\u{ord(m.group(0)):04x}", out))
+
+    def _mask_tokens(self, text: str) -> str:
+        """Mask the values of a valid JSON text in place, without recursion."""
+        out, end, previous = [], 0, ""
+        stack: list[tuple[bool, _Mode, _Mode]] = []  # (is an object, its mode, mode of the next value)
+        for m in _JSON_TOKEN.finditer(text):
+            part = m.group(0)
+            is_object, mode, value_mode = stack[-1] if stack else (False, (None, None), (None, None))
+            if part in ("{", "["):
+                stack.append((part == "{", value_mode, value_mode))
+            elif part in ("}", "]"):
+                stack.pop()
+            elif part[0] == "-" or part[0].isdigit():
+                if value_mode[1]:
+                    out += [text[end : m.start()], json.dumps(self._token(value_mode[1], part))]
+                    end = m.end()
+            elif part not in (":", ","):
+                value = json.loads(part)
+                if is_object and previous in ("{", ","):  # a key
+                    stack[-1] = (True, mode, _field_mode(mode, value))
+                elif (masked := self._mask_value(value, value_mode[0])) != value:
+                    out += [text[end : m.start()], json.dumps(masked, ensure_ascii=False)]
+                    end = m.end()
+            previous = part
+        return "".join([*out, text[end:]])
+
+    def _mask_value(self, value: str, mode: str | None) -> str:
+        if mode == "birth":
+            return self._token("DATE", value) if value else value
+        if mode == "error":
+            return self._mask_keeping_ids(_DATE_BEFORE_TIME.sub(self._replacer("DATE"), value))
+        if (_REFERENCE.fullmatch(value) or _is_time(value)) and not self._holds_known(value):
+            return value
+        return self._mask_keeping_ids(value, dates=False)
+
+    def _holds_known(self, value: str) -> bool:
+        return any(v.casefold() in value.casefold() for _, v in self._values) or any(
+            name.matches(m.group(0)) for name in self._names for m in name.pattern.finditer(value)
+        )
+
     def _mask_json(self, value: Any) -> Any:
         if isinstance(value, str):
             return self._mask_keeping_ids(value)
@@ -268,17 +393,24 @@ class Redactor:
             return value if masked == str(value) else masked
         return value
 
-    def _mask_keeping_ids(self, text: str) -> str:
+    def _mask_keeping_ids(self, text: str, dates: bool = True) -> str:
         out, end = [], 0
+        emails = [m.span() for m in _EMAIL.finditer(text)]
+        nxt = 0  # the first address that does not end before the UUID; both are in text order
         for m in _ID.finditer(text):
-            out += [self._mask(text[end : m.start()]), m.group(0)]
+            while nxt < len(emails) and emails[nxt][1] <= m.start():
+                nxt += 1
+            if (nxt < len(emails) and emails[nxt][0] < m.end()) or _AT_DOMAIN.match(text, m.end()):
+                continue  # a UUID that is part of an address is personal data, not a record id
+            out += [self._mask(text[end : m.start()], dates), m.group(0)]
             end = m.end()
-        return "".join([*out, self._mask(text[end:])])
+        return "".join([*out, self._mask(text[end:], dates)])
 
     def _redaction(self, out: str) -> Redaction:
-        return Redaction(out, {token: value for (_, value), token in self._forward.items() if token in out})
+        found = set(_PLACEHOLDER.findall(out))  # one pass, however many tokens there are
+        return Redaction(out, {token: value for (_, value), token in self._forward.items() if token in found})
 
-    def _mask(self, text: str) -> str:
+    def _mask(self, text: str, dates: bool = True) -> str:
         out = text
         for kind, value in self._values:
             out = re.sub(re.escape(value), self._replacer(kind, value), out, flags=re.IGNORECASE)
@@ -288,7 +420,7 @@ class Redactor:
         for name in self._names:
             out = name.pattern.sub(self._name_replacer(name), out)
         for kind, pattern in _PATTERNS:
-            if kind != "EMAIL":
+            if kind != "EMAIL" and (dates or kind != "DATE"):
                 out = pattern.sub(self._replacer(kind), out)
         return out
 

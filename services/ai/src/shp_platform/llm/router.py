@@ -355,15 +355,16 @@ class Router:
         """The messages as this step may see them, and the redactions needed to restore its answer."""
         if not (step.redact_pii or provider.external):
             return list(messages), []
-        # role="tool": tool-result JSON produced by the backend (slot/appointment ids...), not natural text from
-        # the user; redacting PII here would corrupt ids the model must read back intact in the next turn
-        # (booking-agent).
+        # role="tool": a result made by the backend (booking-agent). Only its string values are masked, so that the
+        # keys, numbers, record ids, FHIR references and ISO times the model must read back stay intact.
         # The arguments of earlier tool calls are masked too: the step that wrote them may have seen the real values.
         redactor = Redactor(known)
         for m in messages:
             for text in (m.content, *(c.arguments for c in m.tool_calls or ())):
                 redactor.reserve(text)
-        redactions = [redactor.redact(m.content) if m.role != "tool" else Redaction(m.content, {}) for m in messages]
+        redactions = [
+            redactor.redact_tool_result(m.content) if m.role == "tool" else redactor.redact(m.content) for m in messages
+        ]
         sent = [replace(m, content=r.text) for m, r in zip(messages, redactions, strict=True)]
         for i, m in enumerate(sent):
             if m.tool_calls:
