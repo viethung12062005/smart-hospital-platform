@@ -10,12 +10,12 @@ permissions:
   contents: read
 jobs:
   ci:
-    uses: viethung12062005/shp-platform-templates/.github/workflows/python-ci.yml@v0.2.0
+    uses: viethung12062005/shp-platform-templates/.github/workflows/python-ci.yml@v0.4.0
     with:
       working-directory: services/ai
   container:
     needs: ci
-    uses: viethung12062005/shp-platform-templates/.github/workflows/container.yml@v0.2.0
+    uses: viethung12062005/shp-platform-templates/.github/workflows/container.yml@v0.4.0
     permissions:
       contents: read
       packages: write
@@ -28,7 +28,7 @@ jobs:
   promote-oci:
     if: github.ref == 'refs/heads/main' && needs.container.outputs.digest != '' && vars.GITOPS_APP_ID != ''
     needs: container
-    uses: viethung12062005/shp-platform-templates/.github/workflows/gitops-promote.yml@v0.2.0
+    uses: viethung12062005/shp-platform-templates/.github/workflows/gitops-promote.yml@v0.4.0
     with:
       service: ai
       environment: oci
