@@ -5,12 +5,12 @@
 #   - every Python dependency is pinned with hashes (requirements-train.lock) and installed with --require-hashes;
 #   - one thread (OMP/OpenBLAS/MKL), fixed hash seed, UTC, no bytecode: nothing depends on the host's CPU count or clock.
 # Usage and the reproducibility experiment: README.md, "Training image".
-FROM mirror.gcr.io/library/python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d AS build
+FROM mirror.gcr.io/library/python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS build
 WORKDIR /src
 COPY requirements-train.lock ./
 RUN pip install --no-cache-dir --require-hashes --no-deps --prefix=/install -r requirements-train.lock
 
-FROM mirror.gcr.io/library/python:3.15-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
+FROM mirror.gcr.io/library/python:3.15-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 RUN useradd --uid 10001 --create-home trainer
 # lightgbm's wheel links libgomp dynamically; python:*-slim does not ship it. Same pinned packages as the serving image
 # (hadolint DL3008); zlib1g carries the fixes for the HIGH findings the base image does not have yet.
